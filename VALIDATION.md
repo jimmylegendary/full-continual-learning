@@ -19,7 +19,7 @@ Library에서 실제 확보한 원본 파일의 `SHA1('blob '+length+'\\0'+bytes
 | `requirements.txt` | `871c966c09f89af68c058514f0f7ecce9f1578d3` | 예 |
 | `verification.original.json` | `c57c4be0d7ca32e9ba186f14bb8ae1de6eee701d` | 예 — 원본 `verification.json`의 파일명만 구분 |
 
-원본 코드2개는 Python AST parsing도 통과했다. 원본 PDF와 ZIP의 SHA-256도 다시 계산해 [EVIDENCE](EVIDENCE.md)의 값과 일치함을 확인했다.
+원본 코드2개는 Python AST parsing도 통과했다. 원본 PDF와 ZIP의 SHA-256도 다시 계산해 [EVIDENCE](/home/jimmy/repos/full-continual-learning/EVIDENCE.md)의 값과 일치함을 확인했다.
 
 ## 3. 작은 Phase-0의 실제 재실행
 
@@ -43,7 +43,7 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python verify.py
 
 현재 환경: Python3.13.5, NumPy2.3.5, SciPy1.17.0. 역사적 환경의 Python3.12.14와 다르지만 비교한 수치 필드는 같았다. 환경·실행시간을 포함한 JSON 전체 bytes가 같다는 주장은 하지 않는다. 이번 전체 작은 실험의 실행시간은 약3.079초였으며 **LLM latency benchmark가 아니다.**
 
-Machine-readable receipt: [publication-validation.json](experiments/phase0/publication-validation.json).
+Machine-readable receipt: [publication-validation.json](/home/jimmy/repos/full-continual-learning/experiments/phase0/publication-validation.json).
 
 ## 4. 검증하지 않은 것
 

@@ -1,6 +1,6 @@
 # Ali 미팅 이후 A/B/C 비교 실험 설계
 
-작성: 2026-11-22 (Asia/Seoul). **PROPOSAL / NOT RUN**. 사용자 제안은 [직접 확보 원문](../sources/sync/2026-11-22-discussion.md), 문헌 확인은 [보충 참고문헌](../references/abc-evaluation-2026-11-22.md)에 분리한다. 아래 운영 정의·비교 조건·판정 방식은 제안이며 승인된 수치 gate나 실행 결과가 아니다.
+작성: 2026-11-22 (Asia/Seoul). **PROPOSAL / NOT RUN**. 사용자 제안은 [직접 확보 원문](/home/jimmy/repos/full-continual-learning/sources/sync/2026-11-22-discussion.md), 문헌 확인은 [보충 참고문헌](/home/jimmy/repos/full-continual-learning/references/abc-evaluation-2026-11-22.md)에 분리한다. 아래 운영 정의·비교 조건·판정 방식은 제안이며 승인된 수치 gate나 실행 결과가 아니다.
 
 ## 1. 질문과 주장의 범위
 
@@ -141,7 +141,7 @@ G_m(n)=Q_m(\text{관련 이력},n)-Q_m(\text{대조 이력},n).
 
 n은 새 과제에서 받은 추가 고유 경험 수다. 관련/대조 이력 뒤에는 같은 후속 경험 prefix와 같은 계산·저장 예산을 적용한다. G_Melete − G_baseline, 목표 전이 품질까지의 N*, 같은 품질에서의 C*, 부적합 조건의 correction latency·오적용률·calibration을 함께 본다. 잘못된 label을 무작위로 섞어 task 자체를 망가뜨린 조건만을 유일한 무관 이력 대조로 쓰지 않는다.
 
-숙고가 직관으로 바뀌었는지는 같은 난도의 새 구조 공유 사례에서 S0/SE/SES의 고정 depth/update grid를 먼저 비교한다. 그 뒤 controller를 켜 같은 품질을 유지하며 실제 저비용 경로를 고르는지 본다. 쉬운 문제만 조기 종료해 평균 loop가 줄어든 결과와 구별한다. 기존 [08-evaluation.md](../docs/08-evaluation.md) §3의 대표 실험을 유지한다.
+숙고가 직관으로 바뀌었는지는 같은 난도의 새 구조 공유 사례에서 S0/SE/SES의 고정 depth/update grid를 먼저 비교한다. 그 뒤 controller를 켜 같은 품질을 유지하며 실제 저비용 경로를 고르는지 본다. 쉬운 문제만 조기 종료해 평균 loop가 줄어든 결과와 구별한다. 기존 [08-evaluation.md](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md) §3의 대표 실험을 유지한다.
 
 Schema 관련 상태 제거·교환, 관계 결속 교란, 쓰기 차단으로 관련 전이만 선택적으로 감소하는지 검사하고 같은 규모의 무관 상태 교란을 대조한다. 재학습한 ablation과 동일 checkpoint lesion을 구분한다. Latent probe의 높은 분류 정확도나 예쁜 clustering만으로 표현의 실제 사용을 확정하지 않는다.
 
@@ -149,7 +149,7 @@ Schema 관련 상태 제거·교환, 관계 결속 교란, 쓰기 차단으로 �
 
 ### 기존 Einstein test와 연결
 
-사용자 C를 [17-einstein-test.md](../docs/17-einstein-test.md)의 경험 조건부 발견 시험(ET)에 연결한다. 그 문서는 이미 실제 지식 마감 T0를 가진 시간캡슐 기반, W(≤T0), P_pre, P_post, W_delta, checkpoint별 발견 곡선을 구분한다. 이번 제안으로 역사적 최종 목표나 ET-0~ET-4(+ET-3p)를 폐기·재명명하지 않는다. 아래 세 트랙은 실험 조건이며 기존 ET 단이나 입력 tier A/B/C와 다르다.
+사용자 C를 [17-einstein-test.md](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md)의 경험 조건부 발견 시험(ET)에 연결한다. 그 문서는 이미 실제 지식 마감 T0를 가진 시간캡슐 기반, W(≤T0), P_pre, P_post, W_delta, checkpoint별 발견 곡선을 구분한다. 이번 제안으로 역사적 최종 목표나 ET-0~ET-4(+ET-3p)를 폐기·재명명하지 않는다. 아래 세 트랙은 실험 조건이며 기존 ET 단이나 입력 tier A/B/C와 다르다.
 
 | 트랙 | 비교 조건 | 목표 |
 |---|---|---|
@@ -216,4 +216,4 @@ Ali에게 보여줄 핵심 결과는 (1) 품질–고유 경험 수, (2) 목표 
 
 직접 읽은 범위: 이번 사용자 메시지, 기존 FCL의 작업 지침·동기화 정책, README, 평가 설계, ET의 원문/운영 정의/입력 조건, Sleep v2 관련 절·표, DiscoverPhysics v2 관련 절, TEM의 공개 원문 검색 발췌, Transformer/PMLR 공식 초록. 논문 전체를 모두 재현하거나 모든 관련 문헌을 전수 검토한 것이 아니다.
 
-문서 무결성 검사는 저장소 `tools/validate_docs.py`의 로컬 링크·TSV·JSON·Python syntax 범위다. 모델 실행·학습·효용 실험·클라우드 지출은 **NOT RUN**이다. 원격 게시 여부와 실제 문서 검사 결과는 [동기화 manifest](../sources/sync/manifest.json)의 2026-11-22 항목에 기록한다.
+문서 무결성 검사는 저장소 `tools/validate_docs.py`의 로컬 링크·TSV·JSON·Python syntax 범위다. 모델 실행·학습·효용 실험·클라우드 지출은 **NOT RUN**이다. 원격 게시 여부와 실제 문서 검사 결과는 [동기화 manifest](/home/jimmy/repos/full-continual-learning/sources/sync/manifest.json)의 2026-11-22 항목에 기록한다.

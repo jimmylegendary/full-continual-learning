@@ -30,6 +30,6 @@ Schema를 중심 이론으로 명시한 직접 연구와 cognitive map·latent-c
 
 ## 초기 baseline
 
-2026-11-02 대화 기준: TEM, transformer–hippocampal models, Goudar subspace, LCNet, Chu attractor, Yoshida sleep manifold, Spens compressive RAG, Kumar schemas, Hippoformer, S-HAI, IP2-RSNN/capacity allocation, Hidden Schema Networks, schema-learning/rebinding, Schema Networks, Schema for ICL, The schema spectrum. 식별자는 [catalog](../references/catalog.tsv)에 있다.
+2026-11-02 대화 기준: TEM, transformer–hippocampal models, Goudar subspace, LCNet, Chu attractor, Yoshida sleep manifold, Spens compressive RAG, Kumar schemas, Hippoformer, S-HAI, IP2-RSNN/capacity allocation, Hidden Schema Networks, schema-learning/rebinding, Schema Networks, Schema for ICL, The schema spectrum. 식별자는 [catalog](/home/jimmy/repos/full-continual-learning/references/catalog.tsv)에 있다.
 
 S-HAI v3의 다중 grounding과 단일 schema를 구분한다. Spens의 narrative Mistral+xRAG+LoRA와 별도 GPT-2 구조추론 실험을 섞지 않는다. 과거 기록의 최신 버전을 이후 보고에서 재확인한다.

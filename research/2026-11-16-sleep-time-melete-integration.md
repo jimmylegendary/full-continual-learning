@@ -21,7 +21,7 @@
 | [Maximizing Capacity Utilization of LoRA Adapters](https://arxiv.org/abs/2611.17191), Tomohiro Sawada, **11/12 v1** | Configured rank보다 실제 effective rank가 낮은 현상과 Rényi-2 regularizer 제시; mixed-domain learning–forgetting 비교 | **Update/Create:** expert의 유효 rank와 저장·학습 예산을 비교. rank 사용률이 곧 schema 형성은 아님 |
 | [Evolving Infra: Agent-Adaptive LLM Serving at Scale](https://arxiv.org/abs/2611.12304), Hao Kang, **11/09 v1, 11/12 v2** | Agent context에 따른 P/D 자원과 분산 KV cache 관리. 256개까지의 GB300 실험에서 Dynamo 대비 평균 latency 최대 4.1배, P95 TTFT 최대 14배 개선 주장 | **Read 비용의 인접 연구:** expert cold-load/prefetch·logical lifetime과 물리 메모리 배치의 분리. HBF·schema serving 직접 검증 아님 |
 
-모든 결과의 benchmark·비교군·조건이 달라 수치를 서로 직접 비교하지 않는다. 이 연구들은 대부분 neural SBL을 표방하지 않으므로 SBL 신규 논문으로 재분류하지 않는다. [서지·표현 및 읽기 범위](../references/2026-11-16-sleep-time-melete.md) 참조.
+모든 결과의 benchmark·비교군·조건이 달라 수치를 서로 직접 비교하지 않는다. 이 연구들은 대부분 neural SBL을 표방하지 않으므로 SBL 신규 논문으로 재분류하지 않는다. [서지·표현 및 읽기 범위](/home/jimmy/repos/full-continual-learning/references/2026-11-16-sleep-time-melete.md) 참조.
 
 ## 2. 현행 Schema CRUD 연구에 대한 새 가설 (PROPOSAL)
 
@@ -40,4 +40,4 @@
 3. **Update/merge:** 같은 rank·bytes·update budget에서 random partition, schema-conditioned update, effective-rank regularization, margin-guided merge를 비교하고 기존 유효 기능의 회귀를 확인한다.
 4. **Delete의 비용:** offload-only, 압축, 통합, 실제 폐기를 별개 군으로 비교. Cold/warm p95, 활성/외부 저장량, 학습·Sleep 비용, 이전 schema 복귀 능력과 기능 손실을 함께 보고한다.
 
-이 기록은 [CRUD·Ali 공동논문 연구안](../docs/14-schema-lifecycle-crud-and-joint-paper.md), [SBL 전용 주간 보고](2026-11-16-sbl-tracking.md), [기존 평가 명세](../docs/08-evaluation.md)의 **보충 참고자료**다. 원래 보고의 다른 자료를 무조건 이관하지 않았다. 모델의 실제 학습·재현·보호 보장은 **OPEN**으로 유지한다.
+이 기록은 [CRUD·Ali 공동논문 연구안](/home/jimmy/repos/full-continual-learning/docs/14-schema-lifecycle-crud-and-joint-paper.md), [SBL 전용 주간 보고](/home/jimmy/repos/full-continual-learning/research/2026-11-16-sbl-tracking.md), [기존 평가 명세](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md)의 **보충 참고자료**다. 원래 보고의 다른 자료를 무조건 이관하지 않았다. 모델의 실제 학습·재현·보호 보장은 **OPEN**으로 유지한다.

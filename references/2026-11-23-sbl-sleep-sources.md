@@ -21,7 +21,7 @@
 
 ## 2026-11-24 보충 — 이전 Sleep-time 보고의 recurrent architecture 두 편
 
-기존 10개 선별 범위에 대한 과거 기록은 유지한다. 추가 근거 및 읽은 범위는 [recurrence 비용 통제](../research/2026-11-24-recurrence-cost-controls.md) 참조.
+기존 10개 선별 범위에 대한 과거 기록은 유지한다. 추가 근거 및 읽은 범위는 [recurrence 비용 통제](/home/jimmy/repos/full-continual-learning/research/2026-11-24-recurrence-cost-controls.md) 참조.
 
 | ID | 원문 / 공개일 | 확인 범위 |
 |---|---|---|
@@ -32,7 +32,7 @@
 
 ## 2026-11-24 보충 — objective-only와 외부 routing 비교
 
-[보충 검토](../research/2026-11-24-objective-and-routing-controls.md)의 원문. 11/23 보고 재선별이며 이전 범위를 소급 수정하지 않는다.
+[보충 검토](/home/jimmy/repos/full-continual-learning/research/2026-11-24-objective-and-routing-controls.md)의 원문. 11/23 보고 재선별이며 이전 범위를 소급 수정하지 않는다.
 
 | ID | 원문 / 판본 | 확인 범위 |
 |---|---|---|
@@ -47,4 +47,4 @@
 |---|---|---|
 | S170 | [Chung & Du, Chorus: Shared N-gram Embeddings with Layer-wise Adaptation](https://arxiv.org/abs/2611.23386v2), v1 2026-11-17, v2 2026-11-19 | 11/24 arXiv abstract/version 및 [HTML](https://arxiv.org/html/2611.23386v2) §1, §2 lookup/layer-wise adaptation, §3.2 Table 2, Appendix D 발췌; [저자 코드 링크](https://github.com/dualverse-ai/chorus), 미실행. Discrete lexical address + continuous embedding, shared conditional read; not continual schema |
 
-[연구 비교 제안](../research/2026-11-24-shared-schema-read-control.md). 과거 11/23 보고 원문은 이번 재조회에서 404; 대화 검색 요약에서 제목 회수, 수치는 위 공식 원문에서 확인한 저자 보고다. 기존 보고의 원문/읽기 범위를 소급 수정하지 않는다.
+[연구 비교 제안](/home/jimmy/repos/full-continual-learning/research/2026-11-24-shared-schema-read-control.md). 과거 11/23 보고 원문은 이번 재조회에서 404; 대화 검색 요약에서 제목 회수, 수치는 위 공식 원문에서 확인한 저자 보고다. 기존 보고의 원문/읽기 범위를 소급 수정하지 않는다.

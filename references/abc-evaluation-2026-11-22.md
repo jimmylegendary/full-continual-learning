@@ -1,6 +1,6 @@
 # A/B/C 비교 실험의 보충 참고문헌
 
-확인: 2026-11-22 (Asia/Seoul). [연구 제안](../research/2026-11-22-ali-abc-evaluation.md)의 근거다. 논문 결과는 Melete의 결과가 아니다. 아래 확인 범위를 넘어서 전문 정독·독립 재현했다고 주장하지 않는다. 기존 catalog의 과거 확인 기록은 보존한다.
+확인: 2026-11-22 (Asia/Seoul). [연구 제안](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md)의 근거다. 논문 결과는 Melete의 결과가 아니다. 아래 확인 범위를 넘어서 전문 정독·독립 재현했다고 주장하지 않는다. 기존 catalog의 과거 확인 기록은 보존한다.
 
 | 출처 | 직접 확인한 범위 | 이번 설계에 쓰는 내용 |
 |---|---|---|
@@ -14,4 +14,4 @@ DiscoverPhysics의 22개 세계는 curated 법칙이며 trajectory가 실행 시
 
 TEM에서 빌리는 것은 구조 전이의 평가 논리다. 그 논문을 장기 망각 방지나 같은 품질의 추론 계산 절감이 이미 입증됐다는 근거로 쓰지 않는다. Sleep의 표에 Transformer가 있다는 사실도 특정 HOPE 재현이나 Melete의 이득을 증명하지 않는다.
 
-기존 [아인슈타인 테스트 설계](../docs/17-einstein-test.md)의 시간캡슐 모델 후보 및 corpus provenance는 이번에 새로 감사하지 않았다. 현대 pretrained 모델을 prompt만으로 시대 제한한 결과와 검증된 시대 제한 기반의 결과는 구분한다.
+기존 [아인슈타인 테스트 설계](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md)의 시간캡슐 모델 후보 및 corpus provenance는 이번에 새로 감사하지 않았다. 현대 pretrained 모델을 prompt만으로 시대 제한한 결과와 검증된 시대 제한 기반의 결과는 구분한다.

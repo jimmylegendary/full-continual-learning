@@ -9,7 +9,7 @@
 - 원래 결과의 핵심 표와 설명을 아래에 보존.
 - 원본 전체 ZIP, 2.9 MB per-task `results.json`, 상세 README/plan은 출처 해시로 추적한다. 큰 raw JSON은 이 초기 Git tree에 수동 복사하지 않고 아래 명령으로 재생성할 수 있다. 원본 전체 파일은 이 게시 작업의 별도 다운로드 백업에도 포함한다.
 
-새 실행의 `results.json`, `verification.json`은 원래 결과와 다른 파일이며 원본 검증을 덮어쓰지 않는다. 재생성 결과의 byte identity는 환경·runtime 필드 때문에 자동 보장되지 않는다. 현재 게시 검사는 [VALIDATION](../../VALIDATION.md)에 별도 기록한다.
+새 실행의 `results.json`, `verification.json`은 원래 결과와 다른 파일이며 원본 검증을 덮어쓰지 않는다. 재생성 결과의 byte identity는 환경·runtime 필드 때문에 자동 보장되지 않는다. 현재 게시 검사는 [VALIDATION](/home/jimmy/repos/full-continual-learning/VALIDATION.md)에 별도 기록한다.
 
 ## 2. 재현
 
@@ -104,4 +104,4 @@ results.json SHA-256: `b55365218445817ec032cf5bfc63bc2805e46f2c771c77e12f7d5a52d
 
 verification.json SHA-256: `bff8f9ffe97fe0efb2bd08e3ba590d712da05c6eac2b88f28bb1a5b084c51284`
 
-원래 `MELETE_RESEARCH_PLAN.md`에는 사용자 통합 모델 정정 이전의 phase도 포함된다. 현재의 권장 계획은 [09-roadmap](../../docs/09-roadmap.md)이며 과거 계획을 현재 승인된 명세로 오인하지 않는다.
+원래 `MELETE_RESEARCH_PLAN.md`에는 사용자 통합 모델 정정 이전의 phase도 포함된다. 현재의 권장 계획은 [09-roadmap](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)이며 과거 계획을 현재 승인된 명세로 오인하지 않는다.

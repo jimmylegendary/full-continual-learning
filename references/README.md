@@ -1,10 +1,10 @@
 # 참고문헌·공식 구현 전체 목록
 
-원천 데이터: [catalog.tsv](catalog.tsv). `N`=기억/인지, `R`=리듬/가소성, `S`=SBL·표상·평가, `A`=아키텍처, `E`=자동 연구/진화. 논문과 관련 공식 코드 URL을 한 record에 연결한다. TSV는 GitHub에서 표로 열거나 프로그램으로 읽을 수 있다.
+원천 데이터: [catalog.tsv](/home/jimmy/repos/full-continual-learning/references/catalog.tsv). `N`=기억/인지, `R`=리듬/가소성, `S`=SBL·표상·평가, `A`=아키텍처, `E`=자동 연구/진화. 논문과 관련 공식 코드 URL을 한 record에 연결한다. TSV는 GitHub에서 표로 열거나 프로그램으로 읽을 수 있다.
 
 ## 확인 수준
 
-- `fulltext-read`: 원문 본문·Methods·부록을 읽고 주장과 수치를 위치와 함께 대조했다. 읽은 판본(VoR/accepted manuscript/preprint)과 해시는 [evidence.json](../research/2026-11-11-sbl-fulltext/evidence.json)에 있다. 코드 실행이나 결과 재현은 아니다.
+- `fulltext-read`: 원문 본문·Methods·부록을 읽고 주장과 수치를 위치와 함께 대조했다. 읽은 판본(VoR/accepted manuscript/preprint)과 해시는 [evidence.json](/home/jimmy/repos/full-continual-learning/research/2026-11-11-sbl-fulltext/evidence.json)에 있다. 코드 실행이나 결과 재현은 아니다.
 - `metadata-checked`: 이번 이관에서 공식 arXiv/학회/저널 metadata를 확인했다. 전체 본문 수치의 독립 재검증은 아니다.
 - `official-search-checked`: 공식 원문 검색 결과에서 제목/식별자 확인.
 - `discussion-import`: 이전 대화/PDF의 참고문헌과 보고를 보존. 이번 작업에서는 재확인하지 않았다.
@@ -34,7 +34,7 @@
 
 ### 신경망 SBL 구현 원문 검토 (2026-11-11)
 
-11편을 원문으로 읽고 외부 요약을 검증했다. 종합은 [2026-11-11-sbl-fulltext-review.md](../research/2026-11-11-sbl-fulltext-review.md)에 있다.
+11편을 원문으로 읽고 외부 요약을 검증했다. 종합은 [2026-11-11-sbl-fulltext-review.md](/home/jimmy/repos/full-continual-learning/research/2026-11-11-sbl-fulltext-review.md)에 있다.
 
 - 생성 모델 공고화: S31 [Spens & Burgess 2024](https://doi.org/10.1038/s41562-023-01799-z)
 - schema 의존 부호화와 neuromodulation: S32 [Hwu & Krichmar 2020](https://doi.org/10.1007/s00422-019-00808-7)
@@ -63,11 +63,11 @@ S-HAI의 다중 grounding을 다중 schema 생성으로, Spens의 narrative Mist
 
 ## 2026-11-17 델타 검토에서 추가한 후보
 
-[catalog.tsv](catalog.tsv) 끝의 33행(S36–S46·A19–A38·E05·N32)은 2026-11-17 델타 설계 반영 감사가 추가한 후보다. 11-16~17 Sleep-time 선별 논문, 11-14·11-16 보충 참고문헌 파일에는 있었으나 catalog에 없던 논문, 사용자 공유 링크 카드에서 확정한 논문이다. 확인 수준은 각 행의 status를 따르며 전문 정독(fulltext-read)이 아니다. 사용자 공유 링크에서 확정한 5건은 읽은 범위와 함께 [shared-links-2026-11-17.md](shared-links-2026-11-17.md)에 있다. 영향 가설 기록의 링크 전용 7건(가소성 손실·Hopfield·Attention·MoE·CoT·OpenAI 글·Levels of AGI)은 이번에 넣지 않았다(결정 대기).
+[catalog.tsv](/home/jimmy/repos/full-continual-learning/references/catalog.tsv) 끝의 33행(S36–S46·A19–A38·E05·N32)은 2026-11-17 델타 설계 반영 감사가 추가한 후보다. 11-16~17 Sleep-time 선별 논문, 11-14·11-16 보충 참고문헌 파일에는 있었으나 catalog에 없던 논문, 사용자 공유 링크 카드에서 확정한 논문이다. 확인 수준은 각 행의 status를 따르며 전문 정독(fulltext-read)이 아니다. 사용자 공유 링크에서 확정한 5건은 읽은 범위와 함께 [shared-links-2026-11-17.md](/home/jimmy/repos/full-continual-learning/references/shared-links-2026-11-17.md)에 있다. 영향 가설 기록의 링크 전용 7건(가소성 손실·Hopfield·Attention·MoE·CoT·OpenAI 글·Levels of AGI)은 이번에 넣지 않았다(결정 대기).
 
 ## 2026-11-22 A/B/C 비교 실험 보완
 
-[abc-evaluation-2026-11-22.md](abc-evaluation-2026-11-22.md)는 Sleep의 Transformer 적용·비용 비교, TEM의 구조 전이 평가, DiscoverPhysics의 trajectory 기반 법칙 검증, LLM-SRBench의 암기 통제를 연결한다. 각 출처의 실제 확인 범위를 명시하며 전체 재현을 뜻하지 않는다. 새 catalog 항목 S161은 DiscoverPhysics다. 기존 후보 메타데이터와 역사적 ET 모델의 감사 상태를 이번 읽기로 소급 변경하지 않는다.
+[abc-evaluation-2026-11-22.md](/home/jimmy/repos/full-continual-learning/references/abc-evaluation-2026-11-22.md)는 Sleep의 Transformer 적용·비용 비교, TEM의 구조 전이 평가, DiscoverPhysics의 trajectory 기반 법칙 검증, LLM-SRBench의 암기 통제를 연결한다. 각 출처의 실제 확인 범위를 명시하며 전체 재현을 뜻하지 않는다. 새 catalog 항목 S161은 DiscoverPhysics다. 기존 후보 메타데이터와 역사적 ET 모델의 감사 상태를 이번 읽기로 소급 변경하지 않는다.
 
 ## 재생성
 
@@ -75,4 +75,4 @@ S-HAI의 다중 grounding을 다중 schema 생성으로, Spens의 narrative Mist
 
 ## 2026-11-23 주간 보고의 선별 원문 대조
 
-신규 참고문헌 S162–S165·A72–A75·E15–E16의 원문 링크·최초 공개/개정/학술지 발행일·읽은 범위와 FCL에 직접 관련된 이유는 [2026-11-23-sbl-sleep-sources.md](2026-11-23-sbl-sleep-sources.md)에 있다. `metadata-checked`는 초록·선택 본문을 확인했다는 뜻이지 원문 정독 또는 효용 재현이 아니다.
+신규 참고문헌 S162–S165·A72–A75·E15–E16의 원문 링크·최초 공개/개정/학술지 발행일·읽은 범위와 FCL에 직접 관련된 이유는 [2026-11-23-sbl-sleep-sources.md](/home/jimmy/repos/full-continual-learning/references/2026-11-23-sbl-sleep-sources.md)에 있다. `metadata-checked`는 초록·선택 본문을 확인했다는 뜻이지 원문 정독 또는 효용 재현이 아니다.

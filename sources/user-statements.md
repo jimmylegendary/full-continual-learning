@@ -127,7 +127,7 @@ depth attention
 
 ## U-T10 — 상세 트래킹 지시
 
-후속 주간 보고의 범위·분류·초기 추적 논문·확인 경계는 [TRACKING_POLICY](../research/TRACKING_POLICY.md)에 정리한다. 현재 저장소 업로드가 자동화의 수정·추가 실행이나 외부 메일 발송을 의미하지 않는다.
+후속 주간 보고의 범위·분류·초기 추적 논문·확인 경계는 [TRACKING_POLICY](/home/jimmy/repos/full-continual-learning/research/TRACKING_POLICY.md)에 정리한다. 현재 저장소 업로드가 자동화의 수정·추가 실행이나 외부 메일 발송을 의미하지 않는다.
 
 ## U-T11 — 이번 게시 요청
 
@@ -135,7 +135,7 @@ depth attention
 
 ## U-T12 — CRUD 관점과 공동논문 목적 (2026-11-16 동기화 블록)
 
-원문은 [2026-11-16-discussion.md](../sources/sync/2026-11-16-discussion.md)의 「사용자 원문: CRUD와 공동논문 목적」 블록에 있다. 위 U-T01–U-T11과 달리 동기화 작업이 직접 확보한 블록이라 여기에 옮기지 않고 위치만 적는다. 발화일은 확인하지 못했다.
+원문은 [2026-11-16-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-11-16-discussion.md)의 「사용자 원문: CRUD와 공동논문 목적」 블록에 있다. 위 U-T01–U-T11과 달리 동기화 작업이 직접 확보한 블록이라 여기에 옮기지 않고 위치만 적는다. 발화일은 확인하지 못했다.
 
 ## U-T13 — 지속 동기화 요청 (2026-11-16 동기화 블록)
 
@@ -143,11 +143,11 @@ depth attention
 
 ## U-T14 — 재검토·저장소 반영·runcrate 계산 계획 (2026-11-17)
 
-원문은 [2026-11-17-discussion.md](../sources/sync/2026-11-17-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 요청이며 위치만 적는다.
+원문은 [2026-11-17-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-11-17-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 요청이며 위치만 적는다.
 
 ## U-T15 — 이상 청사진·비모수 POC·단계별 구현과 논문·runcrate 실험 계획·아인슈타인 테스트 (2026-11-18)
 
-원문은 [2026-11-18-discussion.md](../sources/sync/2026-11-18-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 요청이며 위치만 적는다.
+원문은 [2026-11-18-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-11-18-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 요청이며 위치만 적는다.
 
 ## U-T16 — Ali의 지적과 A/B/C 비교 실험 (2026-11-22 동기화 블록)
 
@@ -156,3 +156,7 @@ depth attention
 ## U-T17 — Melete의 변할 수 없는 핵심, 두 track의 시험, HOPE 출발 (2026-12-02)
 
 원문은 [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 진술이며 위치만 적는다. 사용자가 「변할 수 없는 핵심」이라고 밝힌 내용이므로 설계 문서가 어긋나면 이 원문을 따른다. 항목별 정리는 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md)다.
+
+## U-T18 — 2026-12-02 결정: 로드맵 재편, 무학습 단계의 역할, HOPE 출발의 뜻, 목표 문장의 읽기, 절대 경로 링크
+
+원문은 [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)의 「사용자 원문: 결정」 블록에 있다. 결정 번호로는 D-54, D-49, D-50이고, 목표 문장(CORE-2)의 읽기와 로컬 링크 표기가 함께 정해졌다. 위치만 적는다.

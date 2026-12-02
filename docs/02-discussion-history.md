@@ -1,6 +1,6 @@
 # 02. 논의의 발전, 정정, 보존할 논점
 
-이 문서는 현재 확보한 대화의 **주제별 재구성**이다. 발화 전체의 문자 단위 transcript는 아니다. 정확한 날짜가 없는 발화에 임의 날짜를 붙이지 않는다. 사용자 원문 발췌는 [사용자 요구 원문](../sources/user-statements.md), 22쪽 PDF의 원문 범위는 [출처 안내](../sources/README.md)를 본다.
+이 문서는 현재 확보한 대화의 **주제별 재구성**이다. 발화 전체의 문자 단위 transcript는 아니다. 정확한 날짜가 없는 발화에 임의 날짜를 붙이지 않는다. 사용자 원문 발췌는 [사용자 요구 원문](/home/jimmy/repos/full-continual-learning/sources/user-statements.md), 22쪽 PDF의 원문 범위는 [출처 안내](/home/jimmy/repos/full-continual-learning/sources/README.md)를 본다.
 
 ## T01. 최초 Melete의 의미
 
@@ -32,7 +32,7 @@
 
 Symbolic, continuous neural, discrete latent/structured probabilistic, hybrid를 구분했다. latent가 continuous라는 뜻은 아니다. CSCG/Hidden Schema Networks/S-HAI의 확률값이 실수라는 이유로 연속 schema로 분류하지 않는다. continuous representation과 continual learning은 직교 축이다.
 
-직접 SBL 연구와 cognitive map/latent-cause/world model 등 인접 연구를 분리하고, 일반 memory/RAG 논문을 이름만으로 SBL에 포함하지 않는다. 최초 공개일, 개정일, 학회 연도, 코드 상태를 각각 기록한다. 추적 대상 전체는 [문헌 목록](../references/README.md)에 보존한다.
+직접 SBL 연구와 cognitive map/latent-cause/world model 등 인접 연구를 분리하고, 일반 memory/RAG 논문을 이름만으로 SBL에 포함하지 않는다. 최초 공개일, 개정일, 학회 연도, 코드 상태를 각각 기록한다. 추적 대상 전체는 [문헌 목록](/home/jimmy/repos/full-continual-learning/references/README.md)에 보존한다.
 
 ## T06. Titans + HOPE + Sleep을 SBL 재료로 사용
 
@@ -72,7 +72,7 @@ Symbolic, continuous neural, discrete latent/structured probabilistic, hybrid를
 
 ## T11. 2026-11-09 주간 조사
 
-새로운 참고점으로 schema 압축과 예외 학습, 표현 안정화와 과제 구조 형성의 시간차, selective write, episodic 재구성과 판단의 간극, 저랭크 recurrent scaffold, task schema와 binding 분리, stable schema/upstream plasticity가 제시됐다. 문헌별 수치와 한계는 [주간 보고 아카이브](../research/2026-11-09-sbl-tracking.md)에 보존한다. 과거 답변에 실린 수치를 이번 업로드에서 독립 재현한 것처럼 표시하지 않는다.
+새로운 참고점으로 schema 압축과 예외 학습, 표현 안정화와 과제 구조 형성의 시간차, selective write, episodic 재구성과 판단의 간극, 저랭크 recurrent scaffold, task schema와 binding 분리, stable schema/upstream plasticity가 제시됐다. 문헌별 수치와 한계는 [주간 보고 아카이브](/home/jimmy/repos/full-continual-learning/research/2026-11-09-sbl-tracking.md)에 보존한다. 과거 답변에 실린 수치를 이번 업로드에서 독립 재현한 것처럼 표시하지 않는다.
 
 ## 보존해야 할 정정표
 

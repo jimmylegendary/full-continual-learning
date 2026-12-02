@@ -25,11 +25,11 @@
 - p20: PDF·이메일 전송 요청. 개인 이메일은 공개 문서에서 제외.
 - p21–22: 22개 원문 참고 링크.
 
-PDF에 실제 내장된 `preserved_messages.json`, `preserved_transcript_utf8.txt`를 추출해 확인했다. 연구 원문 발췌는 [neuroscience-origin.md](neuroscience-origin.md)에 있다. 이메일을 제거한 전체 **확보 부분** 전사는 별도 다운로드 source-backup에 포함한다. 해당 전사를 Git에 모두 게시했다고 주장하지 않는다. 원본 PDF의 Content Credentials는 연구 내용이 아니므로 이관 대상에서 제외했다.
+PDF에 실제 내장된 `preserved_messages.json`, `preserved_transcript_utf8.txt`를 추출해 확인했다. 연구 원문 발췌는 [neuroscience-origin.md](/home/jimmy/repos/full-continual-learning/sources/neuroscience-origin.md)에 있다. 이메일을 제거한 전체 **확보 부분** 전사는 별도 다운로드 source-backup에 포함한다. 해당 전사를 Git에 모두 게시했다고 주장하지 않는다. 원본 PDF의 Content Credentials는 연구 내용이 아니므로 이관 대상에서 제외했다.
 
 ## 별도 원본 백업
 
-게시 응답의 source-backup ZIP에는 기존 Phase-0 ZIP 전체와 공개용 redacted PDF 전사, 이번 검증 receipt가 포함된다. Git에는 큰 per-task raw 결과를 복제하지 않고 정확한 source hashes, 실행 코드, 결과 요약을 보존한다. 이 구분은 [Phase-0 manifest](../experiments/phase0/archive-manifest.json)에도 명시한다.
+게시 응답의 source-backup ZIP에는 기존 Phase-0 ZIP 전체와 공개용 redacted PDF 전사, 이번 검증 receipt가 포함된다. Git에는 큰 per-task raw 결과를 복제하지 않고 정확한 source hashes, 실행 코드, 결과 요약을 보존한다. 이 구분은 [Phase-0 manifest](/home/jimmy/repos/full-continual-learning/experiments/phase0/archive-manifest.json)에도 명시한다.
 
 ## 인용 원칙
 

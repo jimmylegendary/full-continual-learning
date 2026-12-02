@@ -1,6 +1,6 @@
 # 2026-11-23 SBL 주간 보고 — Melete 관련 항목 선별 동기화
 
-**ARCHIVE / discussion-import + 일부 LITERATURE(official abstract checked); NOT RUN.** 독립 자동화 `Schema 기반 AI 연구 동향`의 2026-11-23 완료 보고(run `cf2a13f1-5a60-832b-a5f2-ae489225b19e`, 표기 조사 범위 11/16–23)를 직접 읽어 **전체 보고가 아니라 Melete/System ONE과 연결되는 사항만 선별·재구성**했다. 아래 메타데이터와 초록 핵심은 별도로 공식 arXiv/PubMed/학술지 페이지에서 대조했고, 실험 상세 수치·ablation·코드는 이번 동기화에서 재현하지 않았다. 신경망의 연속 표상(continuous representation)과 세션 간 지속학습(continual learning)은 독립 축이다. **출처/확인 범위:** [2026-11-23 보충 원문 목록](../references/2026-11-23-sbl-sleep-sources.md). 이전 기록 [11/16 SBL](2026-11-16-sbl-tracking.md), [11/11 full-text 검토](2026-11-11-sbl-fulltext-review.md)를 대체하지 않는다.
+**ARCHIVE / discussion-import + 일부 LITERATURE(official abstract checked); NOT RUN.** 독립 자동화 `Schema 기반 AI 연구 동향`의 2026-11-23 완료 보고(run `cf2a13f1-5a60-832b-a5f2-ae489225b19e`, 표기 조사 범위 11/16–23)를 직접 읽어 **전체 보고가 아니라 Melete/System ONE과 연결되는 사항만 선별·재구성**했다. 아래 메타데이터와 초록 핵심은 별도로 공식 arXiv/PubMed/학술지 페이지에서 대조했고, 실험 상세 수치·ablation·코드는 이번 동기화에서 재현하지 않았다. 신경망의 연속 표상(continuous representation)과 세션 간 지속학습(continual learning)은 독립 축이다. **출처/확인 범위:** [2026-11-23 보충 원문 목록](/home/jimmy/repos/full-continual-learning/references/2026-11-23-sbl-sleep-sources.md). 이전 기록 [11/16 SBL](/home/jimmy/repos/full-continual-learning/research/2026-11-16-sbl-tracking.md), [11/11 full-text 검토](/home/jimmy/repos/full-continual-learning/research/2026-11-11-sbl-fulltext-review.md)를 대체하지 않는다.
 
 ## 1. 최근 변화 — 새 출판과 이전 연구의 새 발견을 구분
 
@@ -18,9 +18,9 @@
 | A: 경험량·계산 | SchemaMem식 지연보존·값 변경·미기록 기본값을 분리하고 target quality까지 **unique experience N***, optimization steps/FLOPs, online/Sleep·storage C*를 모두 기록 | 같은 품질/원천 경험/저장 예산. retention이 좋아도 학습 비용이 커질 수 있음 |
 | B: 구조 전이·편향 | 처음 겪는 이력 H1/H2를 다르게 준 뒤 **동일한 새 데이터**에서 update direction과 unseen 구조 공유 사례의 sample efficiency를 측정 | scaffold alignment와 유익한 transfer를 별도로 입증. 강제 subspace update와 random constraint, wrong-schema, frozen/ablation |
 | B: schema 선택 | Shared Schema-LoRA + Session-LoRA를 **oracle session ID 제공** 진단군과 task-ID-free context-conditioned read/activate군으로 분리 | oracle session ID의 편의와 expert content/routing의 효과, 저장량 증가, negative transfer 구분 |
-| C: 발견 | 표면이 다른 새 환경과 관계 mismatch를 사용하여 발견 후 새로운 예측과 법칙 수정 확인 | 기존 [ET](../docs/17-einstein-test.md)와 A/B/C 조건 구별, 현대 사전지식/trajectory 누수 봉쇄 |
+| C: 발견 | 표면이 다른 새 환경과 관계 mismatch를 사용하여 발견 후 새로운 예측과 법칙 수정 확인 | 기존 [ET](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md)와 A/B/C 조건 구별, 현대 사전지식/trajectory 누수 봉쇄 |
 
-Schema가 내부적으로 연속 latent에 있다는 것, 그 부분공간이 사후 관측되는 것, 새로운 사례의 학습량/계산을 절약하는 것, 장기간 망각이 없는 것은 각각 다른 claim이다. 수치 gate·신규 모델 구현·실험 착수는 **승인된 사실 아님**. 관련 기준: [Ali A/B/C](2026-11-22-ali-abc-evaluation.md), [Schema lifecycle](../docs/14-schema-lifecycle-crud-and-joint-paper.md), [평가](../docs/08-evaluation.md).
+Schema가 내부적으로 연속 latent에 있다는 것, 그 부분공간이 사후 관측되는 것, 새로운 사례의 학습량/계산을 절약하는 것, 장기간 망각이 없는 것은 각각 다른 claim이다. 수치 gate·신규 모델 구현·실험 착수는 **승인된 사실 아님**. 관련 기준: [Ali A/B/C](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md), [Schema lifecycle](/home/jimmy/repos/full-continual-learning/docs/14-schema-lifecycle-crud-and-joint-paper.md), [평가](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md).
 
 ## 3. 접근 제한
 

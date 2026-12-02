@@ -35,7 +35,7 @@ schema에 대한 정의를 우리 solution에서 딱 손에 잡히는거로 뭐�
 이런 접근이 가능할지, 타당할지 검토좀. 가능하다면 수학적/실험적 증명을 어떻게 할 수 있을지도
 ```
 
-대응 연구 요약: [Schema 정의·분해·변경 간섭](../../docs/13-schema-decomposition-and-interference.md). **PROPOSAL:** 기존 LLM 내 재사용 가능 기능의 존재, post-training에서 활성화 변화와 구조적 분리, catastrophic forgetting의 인과 관계는 각각 별도로 실험해야 한다. **OPEN:** 이 메시지와 저장소의 더 오래된 사용자 발언 U-T06(“하나의 schema” 관점)의 정확한 시간순서·수정 관계는 독립 확인되지 않았다. 두 관점을 어느 하나로 소급해서 덮어쓰지 않는다.
+대응 연구 요약: [Schema 정의·분해·변경 간섭](/home/jimmy/repos/full-continual-learning/docs/13-schema-decomposition-and-interference.md). **PROPOSAL:** 기존 LLM 내 재사용 가능 기능의 존재, post-training에서 활성화 변화와 구조적 분리, catastrophic forgetting의 인과 관계는 각각 별도로 실험해야 한다. **OPEN:** 이 메시지와 저장소의 더 오래된 사용자 발언 U-T06(“하나의 schema” 관점)의 정확한 시간순서·수정 관계는 독립 확인되지 않았다. 두 관점을 어느 하나로 소급해서 덮어쓰지 않는다.
 
 ## 2. 증명 시 산업·학술 영향과 AGI/ASI 가능성 질문 — USER
 
@@ -50,7 +50,7 @@ schema에 대한 정의를 우리 solution에서 딱 손에 잡히는거로 뭐�
 3. AGI/ASI를 만드는 가장 핵심 논문이 될까?
 ```
 
-대응 기록: [조건부 영향 평가](../../research/2026-11-16-impact-hypotheses.md). 실제 성과·수상·AGI/ASI 실현의 근거가 아니라 조건부 질문이다.
+대응 기록: [조건부 영향 평가](/home/jimmy/repos/full-continual-learning/research/2026-11-16-impact-hypotheses.md). 실제 성과·수상·AGI/ASI 실현의 근거가 아니라 조건부 질문이다.
 
 ## 검증 범위
 

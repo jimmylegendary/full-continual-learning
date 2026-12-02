@@ -1,6 +1,6 @@
 # 2026-11-24 — recurrence 비용 통제 보충 검토
 
-**ARCHIVE / LITERATURE (selected primary text checked) / PROPOSAL / OPEN / NOT RUN.** 11/23 Sleep-time 주간 보고(run ba80ff6c-c93c-8332-b32f-968bbee0c1c6)의 이미 발표된 논문 중 기존 [기억·공고화 선별 기록](2026-11-23-sleep-time-melete-selected.md)에 미포함된 두 recurrent architecture 연구를 추가 검토했다. 새 주간 보고나 새 사용자 정정이 아니다. 11/24 공식 arXiv v1 초록과 HTML 선택 구간을 대조했다. 단일 통합 System ONE을 유지하며, 별도 소형 System1+외부 LLM으로 변경하지 않는다.
+**ARCHIVE / LITERATURE (selected primary text checked) / PROPOSAL / OPEN / NOT RUN.** 11/23 Sleep-time 주간 보고(run ba80ff6c-c93c-8332-b32f-968bbee0c1c6)의 이미 발표된 논문 중 기존 [기억·공고화 선별 기록](/home/jimmy/repos/full-continual-learning/research/2026-11-23-sleep-time-melete-selected.md)에 미포함된 두 recurrent architecture 연구를 추가 검토했다. 새 주간 보고나 새 사용자 정정이 아니다. 11/24 공식 arXiv v1 초록과 HTML 선택 구간을 대조했다. 단일 통합 System ONE을 유지하며, 별도 소형 System1+외부 LLM으로 변경하지 않는다.
 
 ## LITERATURE — 두 가지 서로 다른 recurrence
 
@@ -15,4 +15,4 @@
 - depth-axis에서는 full loop, early exit, late entry를 동일 cache/precision/장치/배치/출력 품질에서 비교하는 후보로 둔다. 깊은 KV 완성·재실행·검증의 FLOPs, TTFT/TPOT, peak state, setup/SFT 비용, 동시성별 throughput을 포함한다. Token feedback과 loop count, CMS update clock은 서로 독립이다.
 - A에서의 효율 개선이 B의 구조 전이 또는 C의 발견을 자동 증명하지 않는다. neural schema를 선택·갱신하는 효과와 recurrence만의 효과를 분리한다. 새 실험군·수치 gate는 확정하지 않으며 기존 단계별 실행 가능한 MVP 계획을 변경하지 않는다.
 
-연결: [통합 구조](../docs/05-integrated-architecture.md), [평가](../docs/08-evaluation.md), [Ali A/B/C](2026-11-22-ali-abc-evaluation.md), [원문 목록](../references/2026-11-23-sbl-sleep-sources.md).
+연결: [통합 구조](/home/jimmy/repos/full-continual-learning/docs/05-integrated-architecture.md), [평가](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md), [Ali A/B/C](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md), [원문 목록](/home/jimmy/repos/full-continual-learning/references/2026-11-23-sbl-sleep-sources.md).

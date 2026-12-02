@@ -20,7 +20,7 @@ Continual learning의 목적은
 이걸 하는 목적은 이제 ali에게 joint paper에 대한 상세한 내용을 제안할거라서 그걸 위해서 어떤 내용을 어떤 흐름으로 얘기할지 만들어야해서 그럼
 ```
 
-대응 문서: [CRUD·공동논문 연구안](../../docs/14-schema-lifecycle-crud-and-joint-paper.md). 사용자 원문의 'Schemal'은 여기서 보존했고 설계문서는 schema-based learning으로 표기했다. Assistant가 제안한 상세 정책과 수치는 별도 PROPOSAL이며 사용자 확정사항으로 승격하지 않는다. 공동논문 제안은 미발송이다.
+대응 문서: [CRUD·공동논문 연구안](/home/jimmy/repos/full-continual-learning/docs/14-schema-lifecycle-crud-and-joint-paper.md). 사용자 원문의 'Schemal'은 여기서 보존했고 설계문서는 schema-based learning으로 표기했다. Assistant가 제안한 상세 정책과 수치는 별도 PROPOSAL이며 사용자 확정사항으로 승격하지 않는다. 공동논문 제안은 미발송이다.
 
 ## 사용자 원문: 지속 동기화
 
@@ -28,19 +28,19 @@ Continual learning의 목적은
 full continual learning repo에 대화내용과 정보를 항상 update해둬
 ```
 
-대응 문서: [SYNC_POLICY](../../SYNC_POLICY.md). 프로젝트 관련 접근 가능한 대화와 보고의 변경분을 지속 반영하되, 전체 계정의 모든 대화에 대한 실시간 접근을 보장하지 않는다.
+대응 문서: [SYNC_POLICY](/home/jimmy/repos/full-continual-learning/SYNC_POLICY.md). 프로젝트 관련 접근 가능한 대화와 보고의 변경분을 지속 반영하되, 전체 계정의 모든 대화에 대한 실시간 접근을 보장하지 않는다.
 
 ## 최근 assistant 내용의 이관
 
-- [11/16 SBL 보고](../../research/2026-11-16-sbl-tracking.md): 원 보고의 중심 주장, 수치, 한계, 링크, 다음 추적 항목을 재구성했다. 논문 본문을 이번에 다시 읽은 것이 아니다.
-- [영향·AGI 가설 기록](../../research/2026-11-16-impact-hypotheses.md): '강한 형태를 입증한다면'이라는 조건부 평가다. 실제 성과·수상·기업 반응이 아니다.
-- Schema 정의·분해·간섭과 수학적 조건은 기존 [13번 문서](../../docs/13-schema-decomposition-and-interference.md)에 이미 반영되어 있어 덮어쓰거나 중복 생성하지 않는다.
+- [11/16 SBL 보고](/home/jimmy/repos/full-continual-learning/research/2026-11-16-sbl-tracking.md): 원 보고의 중심 주장, 수치, 한계, 링크, 다음 추적 항목을 재구성했다. 논문 본문을 이번에 다시 읽은 것이 아니다.
+- [영향·AGI 가설 기록](/home/jimmy/repos/full-continual-learning/research/2026-11-16-impact-hypotheses.md): '강한 형태를 입증한다면'이라는 조건부 평가다. 실제 성과·수상·기업 반응이 아니다.
+- Schema 정의·분해·간섭과 수학적 조건은 기존 [13번 문서](/home/jimmy/repos/full-continual-learning/docs/13-schema-decomposition-and-interference.md)에 이미 반영되어 있어 덮어쓰거나 중복 생성하지 않는다.
 
 ## 보존 중 확인한 정정 필요
 
 11/16 보고는 Tian의 영장류 schema 연구를 처음 발견한 것으로 표현했지만, 현재 대화의 이전 SBL 개괄 답변에도 이미 소개가 있다. 원 보고의 출처는 유지하면서 신규성 표시를 확정하지 않는다. 이는 대화 간 중복 판정이며 논문의 내용·날짜를 새로 검증한 작업은 아니다.
 
-**처리 (2026-11-17 검토):** 저장소 안에서 확인되는 사실로 판정한다. Tian et al.은 [catalog.tsv](../../references/catalog.tsv) N28(Tian et al.; 2026-01-29, official-search-checked)과 [2026-11-02-baseline.md](../../research/2026-11-02-baseline.md) 33행에 첫 커밋(2026-11-09)부터 있고 [03-foundations.md](../../docs/03-foundations.md) §4가 [N25–N30]으로 인용한다. 2026-11-09 주간 기록과 2026-11-11 원문 검토 11편에는 이 논문이 없다. 따라서 11/16 보고의 '신규 발견' 표시는 저장소 기준으로 신규가 아니며 기존 N28의 재검토·상세화로 분류하고 주간 신규 발견 수에 넣지 않는다. 서지만 DOI 레지스트리(Crossref)로 대조했다. Nature Communications 17, 2150, 2026-01-29, 저자 8명이며 보고와 일치한다. 이전 bioRxiv 2024-10-27, 원문 수치, 분석 코드는 확인하지 못해 보고 이관으로 남긴다.
+**처리 (2026-11-17 검토):** 저장소 안에서 확인되는 사실로 판정한다. Tian et al.은 [catalog.tsv](/home/jimmy/repos/full-continual-learning/references/catalog.tsv) N28(Tian et al.; 2026-01-29, official-search-checked)과 [2026-11-02-baseline.md](/home/jimmy/repos/full-continual-learning/research/2026-11-02-baseline.md) 33행에 첫 커밋(2026-11-09)부터 있고 [03-foundations.md](/home/jimmy/repos/full-continual-learning/docs/03-foundations.md) §4가 [N25–N30]으로 인용한다. 2026-11-09 주간 기록과 2026-11-11 원문 검토 11편에는 이 논문이 없다. 따라서 11/16 보고의 '신규 발견' 표시는 저장소 기준으로 신규가 아니며 기존 N28의 재검토·상세화로 분류하고 주간 신규 발견 수에 넣지 않는다. 서지만 DOI 레지스트리(Crossref)로 대조했다. Nature Communications 17, 2150, 2026-01-29, 저자 8명이며 보고와 일치한다. 이전 bioRxiv 2024-10-27, 원문 수치, 분석 코드는 확인하지 못해 보고 이관으로 남긴다.
 
 ## 이번 작업의 경계
 

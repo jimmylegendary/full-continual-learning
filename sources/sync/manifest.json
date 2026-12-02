@@ -265,6 +265,21 @@
       "source": "User statement typed in a Claude Code session on 2026-12-02 (Asia/Seoul); not visible to the hourly sync automation",
       "evidence": "Verbatim user text restating the invariant core of Melete (schema-based learning with assimilation/accommodation, inductive-bias goal, two test tracks, schema store / context switch / unified system 1-2 inference, start from HOPE with Sleep); conformance check of existing design documents and dated annotations",
       "caveat": "Design-document conformance and terminology alignment only; itemization (CORE-n, TR-n) and the roadmap restructuring are assistant proposals pending user decisions D-48 to D-54; no implementation, training, experiment or spending"
+    },
+    {
+      "id": "user-decisions-2026-12-02",
+      "status": "user_decision_verbatim_claude_code_session",
+      "path": "sources/sync/2026-12-02-discussion.md",
+      "related_paths": [
+        "docs/20-melete-core.md",
+        "docs/09-roadmap.md",
+        "SYNC_POLICY.md",
+        "AGENTS.md",
+        "tools/validate_docs.py"
+      ],
+      "source": "User reply typed in a Claude Code session on 2026-12-02 (Asia/Seoul) to five numbered questions",
+      "evidence": "Verbatim reply: approve roadmap restructuring (D-54), redefinition of the no-training phase (D-49) and the HOPE starting path (D-50) as recommended; chosen reading of the goal sentence (CORE-2); keep absolute-path local links. All 1,186 relative local Markdown links restored to absolute paths under /home/jimmy/repos/full-continual-learning/; validator maps that prefix onto the repository root and reports relative local links as errors",
+      "caveat": "Absolute-path links are a user decision and are not to be rewritten as repository-relative links by later sync runs; they do not navigate on the GitHub web UI (accepted). Roadmap, compute plan and paper plan rewrites follow in later commits; no implementation, training, experiment or spending"
     }
   ],
   "source_excerpts": "sources/sync/2026-11-16-discussion.md",

@@ -1,6 +1,6 @@
 # 2026-11-24 — 공유 기억과 조건부 Read의 비용 대조
 
-**ARCHIVE / LITERATURE (selected primary text checked) / PROPOSAL / OPEN / NOT RUN.** 11/23 Sleep-time 주간 보고의 접근 가능한 대화 검색 요약에서 Chorus 제목을 회수했다. 이번에 독립 보고 원문 재조회는 404로 실패했으므로 원 보고의 문장·수치를 복원하지 않는다. 기존 [기억 공고화 선별](2026-11-23-sleep-time-melete-selected.md) 및 [objective/routing 대조](2026-11-24-objective-and-routing-controls.md)에 없는 공유 기억의 조건부 read 비용 비교를 보충한다.
+**ARCHIVE / LITERATURE (selected primary text checked) / PROPOSAL / OPEN / NOT RUN.** 11/23 Sleep-time 주간 보고의 접근 가능한 대화 검색 요약에서 Chorus 제목을 회수했다. 이번에 독립 보고 원문 재조회는 404로 실패했으므로 원 보고의 문장·수치를 복원하지 않는다. 기존 [기억 공고화 선별](/home/jimmy/repos/full-continual-learning/research/2026-11-23-sleep-time-melete-selected.md) 및 [objective/routing 대조](/home/jimmy/repos/full-continual-learning/research/2026-11-24-objective-and-routing-controls.md)에 없는 공유 기억의 조건부 read 비용 비교를 보충한다.
 
 ## LITERATURE — Chorus의 실제 범위
 
@@ -18,4 +18,4 @@ Chung & Du, [Chorus: Shared N-gram Embeddings with Layer-wise Adaptation](https:
 
 이것은 구현 또는 gate 확정이 아니다. 단일 통합 System ONE, continuous neural schema, 단계별 실행 가능한 전체 MVP와 self-evolution 방향을 유지한다. CAIMS 같은 하드웨어 검색과 dLoop 같은 diffusion 전용 생성 가속은 기존 선별 경계를 유지하며 이관하지 않는다. 최근 검색에서 신규 직접 USER 정정은 확보되지 않았다.
 
-연결: [Ali A/B/C](2026-11-22-ali-abc-evaluation.md), [평가](../docs/08-evaluation.md), [schema lifecycle](../docs/14-schema-lifecycle-crud-and-joint-paper.md), [참고문헌](../references/2026-11-23-sbl-sleep-sources.md).
+연결: [Ali A/B/C](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md), [평가](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md), [schema lifecycle](/home/jimmy/repos/full-continual-learning/docs/14-schema-lifecycle-crud-and-joint-paper.md), [참고문헌](/home/jimmy/repos/full-continual-learning/references/2026-11-23-sbl-sleep-sources.md).

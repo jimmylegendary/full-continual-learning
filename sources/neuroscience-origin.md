@@ -1,6 +1,6 @@
 # 신경과학 원자료의 핵심 발화와 공개용 전사 안내
 
-출처: `neuroscience_conversation_available_originals(1).pdf`, 22쪽, 작성일 표기 2026-10-31. PDF에 실제 포함된 텍스트 및 embedded `preserved_messages.json`을 확인했다. 아래는 연구 출발점의 **발췌 원문**이다. 이 파일이 PDF 전체의 문자 단위 전사라는 주장은 하지 않는다. 전체 연구 내용은 [기반 이론](../docs/03-foundations.md)에, PDF 22개 참고문헌은 [N01–N22](../references/catalog.tsv)에 보존한다.
+출처: `neuroscience_conversation_available_originals(1).pdf`, 22쪽, 작성일 표기 2026-10-31. PDF에 실제 포함된 텍스트 및 embedded `preserved_messages.json`을 확인했다. 아래는 연구 출발점의 **발췌 원문**이다. 이 파일이 PDF 전체의 문자 단위 전사라는 주장은 하지 않는다. 전체 연구 내용은 [기반 이론](/home/jimmy/repos/full-continual-learning/docs/03-foundations.md)에, PDF 22개 참고문헌은 [N01–N22](/home/jimmy/repos/full-continual-learning/references/catalog.tsv)에 보존한다.
 
 ## p2 기억 version에 대한 사용자 질문
 
@@ -38,8 +38,8 @@
 
 ## p14–19 이론표 보존 위치
 
-CLS, SBL, hippocampal mismatch, retrieval-mediated learning, reconsolidation, latent-cause inference, familiarity/recollection, structure-mapping, chunking/expertise, automaticity, TEM, vmPFC→MEC 조직화, MS→MEC 선택의 13개 항목은 [03-foundations](../docs/03-foundations.md)에 같은 구분을 유지하여 재구성했다.
+CLS, SBL, hippocampal mismatch, retrieval-mediated learning, reconsolidation, latent-cause inference, familiarity/recollection, structure-mapping, chunking/expertise, automaticity, TEM, vmPFC→MEC 조직화, MS→MEC 선택의 13개 항목은 [03-foundations](/home/jimmy/repos/full-continual-learning/docs/03-foundations.md)에 같은 구분을 유지하여 재구성했다.
 
 ## 누락과 개인정보 처리
 
-원 PDF의 p11은 두 번째 질문의 긴 assistant 답변과 일부 진행 메시지가 확보되지 않았다고 명시한다. 그 부분을 추정해서 복원하지 않았다. p20의 개인 이메일 전송 요청은 연구 내용이 아니므로 공개 발췌에서 제외했다. 원 PDF 전체와 ZIP의 원래 해시는 [EVIDENCE](../EVIDENCE.md)에 남긴다.
+원 PDF의 p11은 두 번째 질문의 긴 assistant 답변과 일부 진행 메시지가 확보되지 않았다고 명시한다. 그 부분을 추정해서 복원하지 않았다. p20의 개인 이메일 전송 요청은 연구 내용이 아니므로 공개 발췌에서 제외했다. 원 PDF 전체와 ZIP의 원래 해시는 [EVIDENCE](/home/jimmy/repos/full-continual-learning/EVIDENCE.md)에 남긴다.

@@ -1,6 +1,6 @@
 # 2026-11-24 — objective-only / external routing 대조 보충
 
-**ARCHIVE / LITERATURE (selected primary text checked) / PROPOSAL / OPEN / NOT RUN.** 11/23 SBL 주간 보고(cf2a13f1-5a60-832b-a5f2-ae489225b19e) 전체와 Sleep-time 주간 보고(ba80ff6c-c93c-8332-b32f-968bbee0c1c6)의 접근 가능한 본문을 재검토했다. 기존 11/23 선별 기록 및 [recurrence 보충](2026-11-24-recurrence-cost-controls.md)에 없는 두 비교 기준을 추가한다. 새 사용자 정정이나 새 통합 모델의 검증이 아니다.
+**ARCHIVE / LITERATURE (selected primary text checked) / PROPOSAL / OPEN / NOT RUN.** 11/23 SBL 주간 보고(cf2a13f1-5a60-832b-a5f2-ae489225b19e) 전체와 Sleep-time 주간 보고(ba80ff6c-c93c-8332-b32f-968bbee0c1c6)의 접근 가능한 본문을 재검토했다. 기존 11/23 선별 기록 및 [recurrence 보충](/home/jimmy/repos/full-continual-learning/research/2026-11-24-recurrence-cost-controls.md)에 없는 두 비교 기준을 추가한다. 새 사용자 정정이나 새 통합 모델의 검증이 아니다.
 
 ## LITERATURE — 서로 다른 효율 개선 경로
 
@@ -15,6 +15,6 @@
 2. AnyS1의 컴파일/위임 분해에서 착안하여 단일 통합 Melete 내부에서 모든 사례에 동일 깊이를 쓰는 기준, 동일 구조의 고정 정책, context-conditioned depth/activation, 잘못된 schema일 때 깊은 처리의 회복을 별도 진단한다. 같은 관측/출력 품질에서 activation coverage, 잘못된 빠른 결정률, confidence calibration, fallback/reprocessing 비용, offline compilation/학습비를 기록한다. 외부 dual-model 구조를 채택하거나 새로운 MVP gate를 확정하지 않는다.
 3. 위 통제에서 품질/비용 이득이 남아야 CRUD의 독립 기여를 주장할 후보가 된다. 원본/파생 state, answer read/learning read, offload/delete를 기존대로 구분하며 self-evolution·단계별 실행 가능한 MVP 방향을 유지한다. 실험군 수와 통과 기준은 OPEN.
 
-연결: [Ali A/B/C](2026-11-22-ali-abc-evaluation.md), [평가](../docs/08-evaluation.md), [통합 구조](../docs/05-integrated-architecture.md), [lifecycle](../docs/14-schema-lifecycle-crud-and-joint-paper.md), [보충 문헌](../references/2026-11-23-sbl-sleep-sources.md).
+연결: [Ali A/B/C](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md), [평가](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md), [통합 구조](/home/jimmy/repos/full-continual-learning/docs/05-integrated-architecture.md), [lifecycle](/home/jimmy/repos/full-continual-learning/docs/14-schema-lifecycle-crud-and-joint-paper.md), [보충 문헌](/home/jimmy/repos/full-continual-learning/references/2026-11-23-sbl-sleep-sources.md).
 
 **범위:** 주간 보고에서 hardware-only 항목과 diffusion-only 반복 사례는 별도 직접 관련 근거가 생기기 전에는 이관하지 않는다. Sleep-time 본문 후반은 retrieval truncation이 있어 복원하지 않았다. 최근 대화 검색에서 새 직접 사용자 연구 정정은 발견되지 않았다.

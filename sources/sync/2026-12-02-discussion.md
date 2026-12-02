@@ -42,10 +42,30 @@ melete의 핵심 다시 짚어줄게
 | 기제 3 system 1/2 통합 추론 | loop transformer(mixture of recursion)와 mixture of depth에서 출발. 동화가 가장 빠르고 조절이 그다음, schema formation이 가장 느리다 | CORE-6 |
 | 출발점 | HOPE(「model needs sleep」 포함)에서 시작해 HOPE에 위 기제를 적용 | 재편안 §7, 결정 D-50·D-54 |
 
+## 사용자 원문: 결정 (같은 날 뒤이은 메시지)
+
+assistant가 대조 결과를 보고하면서 다섯 가지를 물었고, 사용자가 아래와 같이 답했다. 번호는 그 다섯 질문의 번호다.
+
+```text
+1,2,3 추천대로 동의
+4. 그 주관이 인과를 가지고 형성된 schema를 시험이 요구한다.
+5. 절대경로 유지
+```
+
+| 번호 | assistant가 물은 것 | 사용자의 답 | 반영 |
+|---|---|---|---|
+| 1 | 로드맵을 핵심에 맞춘 재편안으로 다시 쓸지(D-54). 추천: 다시 쓴다 | 추천대로 동의 | D-54 (a) 결정. 로드맵, 계산 계획, 논문 계획을 다시 쓴다 |
+| 2 | 무학습 단계 P0(NP)의 역할(D-49). 추천: 추론 시점 비교의 시험대와 Transformer 방식 대조군(다 쓰기, compaction, agent)을 완성하는 단계로 다시 정의 | 추천대로 동의 | D-49 (a) 결정 |
+| 3 | 「HOPE에서 시작」의 뜻(D-50). 추천: pretrained 소형 모델에 HOPE 기제와 Sleep을 얹는다 | 추천대로 동의 | D-50 (a) 결정. 처음부터 학습하는 방식은 배포 전 비교에 필요한 범위만 |
+| 4 | 목표 문장 「해당 주관이 … schema를 요구하는」의 읽기 둘 가운데 어느 쪽인지 | 「그 주관이 인과를 가지고 형성된 schema를 시험이 요구한다」 | [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) CORE-2의 읽기 확정 |
+| 5 | 저장소의 로컬 링크를 절대 경로로 둘지 상대 경로로 둘지 | 절대경로 유지 | 저장소 전체의 로컬 링크를 절대 경로로 되돌리고 [SYNC_POLICY.md](/home/jimmy/repos/full-continual-learning/SYNC_POLICY.md)에 규칙을 적었다 |
+
+4번 질문에는 둘째 물음(찾지 못했을 때 되묻고 학습 기회를 얻은 뒤 새 schema를 만드는 순서로 이어도 되는지)이 함께 있었다. 사용자의 답은 첫째 물음에 대한 것이고 둘째 물음에는 답이 없다. 그 순서는 계속 assistant의 제안(PROPOSAL)이다. 사용자 진술 목록의 번호는 U-T18이다.
+
 ## 해석과 한계
 
 - 사용자가 말한 것은 원문의 문장이다. 그 내용을 항목으로 나누고 번호(CORE-1 ~ CORE-6)를 붙인 것, track 이름(TR-1, TR-2), 세 경우와 경로·판정의 대응, 되묻기 뒤에 create로 잇는 순서, schema를 weight로 정의하는 후보, 로드맵 재편안은 모두 assistant의 **PROPOSAL**이다.
-- 목표 문장의 「해당 주관이 … schema를 요구하는」은 두 가지로 읽힌다(그 주관이 그런 schema를 요구한다 / 그 주관이 인과를 가지고 형성된 schema를 시험이 요구한다). 어느 쪽인지 확인받지 않았다.
+- 목표 문장의 「해당 주관이 … schema를 요구하는」은 두 가지로 읽혔다(그 주관이 그런 schema를 요구한다 / 그 주관이 인과를 가지고 형성된 schema를 시험이 요구한다). 사용자가 같은 날 둘째 읽기라고 답했다(위 「결정」 블록).
 - 원문의 「accomodation」은 accommodation(조절)으로 읽었다. 「model needs sleep」은 저장소 catalog의 A03(「Language Models Need Sleep: Learning to Self-Modify and Consolidate Memories」)으로 읽었다. 둘 다 사용자 확인을 받지 않았다.
 - 사용자는 2026-11-22에 Ali의 지적과 A/B/C 실험을 따로 남겼다([2026-11-22-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-11-22-discussion.md)). 이번 진술의 「더 쉬운 시험」은 그때의 A Basic과, inductive bias 시험은 C Bias와 같은 질문으로 읽었다. B Schema는 이번 원문에 나오지 않는다.
 - 이번 작업은 설계 문서의 대조와 수정이다. 구현, 학습, 실험, 비용 지출은 없다.
