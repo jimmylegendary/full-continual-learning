@@ -1,6 +1,6 @@
 # 20. Melete의 변할 수 없는 핵심과 설계 정합
 
-**상태 라벨:** §2의 핵심 항목의 내용은 **USER**다(원문과 위치: [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)). 사용자가 「변할 수 없는 핵심」이라고 밝힌 내용이다. 항목으로 나누고 번호를 붙인 것은 작성자의 정리다. 그 밖의 용어 대응, 정합 판정, 시험 설계 초안, HOPE 위의 구현 대응, 로드맵 영향은 **PROPOSAL**과 **OPEN**이다. 구현·학습·실험은 **NOT RUN**이다. 비용은 이 문서가 다루지 않는다(계산 계획이 가진다). 문헌 사실은 확인한 수준을 적었다(**LITERATURE**). 작성: 2026-12-02.
+**상태 라벨:** §2의 핵심 항목의 내용은 **USER**다(원문과 위치: [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)). 사용자가 「변할 수 없는 핵심」이라고 밝힌 내용이다. 항목으로 나누고 번호를 붙인 것은 작성자의 정리다. 그 밖의 용어 대응, 정합 판정, 시험 설계 초안, HOPE 위의 구현 대응, 로드맵 영향은 **PROPOSAL**과 **OPEN**이다. 구현·학습·실험은 **NOT RUN**이다. 비용은 이 문서가 다루지 않는다(계산 계획이 가진다). 문헌 사실은 확인한 수준을 적었다(**LITERATURE**). 작성: 2026-12-02. 2026-12-03에 §4, §5.2, §6, §7.4, §8, §9에 보충을 더했다. 원문 정리인 §2의 핵심 표는 바꾸지 않았다.
 
 ## 한눈에 보기
 
@@ -86,7 +86,7 @@
 | CORE-3c 추론 시점 비교 | [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)의 대조군(전체 이력, 요약 기억, dense RAG)과 호출·token·저장 장부, 2026-11-22 기록의 A1·A2·A3 | 부분 | agent 방식의 대조군, 호출마다의 context 길이와 e2e 시간, 「마지막에 과제」 형식이 없었다. §5.2에 초안을 썼다 |
 | CORE-4 schema store | 헌장 U10, docs/07의 residency와 offload, BF-B2·B5·G2·G4, 2026-11-16의 low rank expert | 부분, 순서 차이 | 「활성화되는 weight의 모음」이라는 정의와 DRAM 계층이 없었다. 로드맵은 외부화를 P4에 둔다. 정의 후보는 §6.3, 순서는 §7 |
 | CORE-5 context switch | 헌장 U09, [05-integrated-architecture.md](/home/jimmy/repos/full-continual-learning/docs/05-integrated-architecture.md) §4의 문맥 head, BF-B3·C1·C2, BF-D4 | 부분 | 세 경우를 정식 정의로 올렸다. (c)의 되묻기를 hold와 BF-D4에 연결했다 |
-| CORE-6 system 1/2 | 헌장 U05·U08, docs/05 §7–§9, 규칙형 controller v0(fast는 쓰기 없이 r=1, learn은 쓰기 뒤 r=1, deep은 쓰기 뒤 r=2), P2의 깊이 격자 | 부분 | 빠르기의 순서(동화, 조절, 형성)는 맞는다. 그러나 controller v0에서 fast와 learn은 loop 수가 같고 depth를 줄이는 장치(mixture of depth)는 P2 이후에 있다. 동화에서 loop와 depth가 모두 적다는 정의에는 아직 못 미친다. 형성 때의 forward pass는 사용자도 열어 둔 항목이다(OPEN) |
+| CORE-6 system 1/2 | 헌장 U05·U08, docs/05 §7–§9, 규칙형 controller v0(fast는 쓰기 없이 r=1, learn은 쓰기 뒤 r=1, deep은 쓰기 뒤 r=2), P2의 깊이 격자 | 부분 | 빠르기의 순서(동화, 조절, 형성)는 맞는다. 그러나 controller v0에서 fast와 learn은 loop 수가 같고 depth를 줄이는 장치(mixture of depth)는 P2 이후에 있다. 동화에서 loop와 depth가 모두 적다는 정의에는 아직 못 미친다. 형성 때의 forward pass는 사용자도 열어 둔 항목이다(OPEN). 2026-12-03: P1 상세 계획의 system 1/2 v0는 깊이를 줄이지 않고 어려운 경우에 계산을 더한다(D-84, [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §3.6) |
 | 출발점 HOPE(+Sleep) | docs/05의 USER 최종 방향(sequence layer를 Titan-Llama 계열로, FFN을 CMS로, Sleep으로 통합), 로드맵 P1(Titans식 기억과 CMS 분기), Sleep은 P4 | 순서 차이 | 재료는 같다. Sleep과 schema store를 첫 학습 단계로 당기는 재편안을 §7에 썼다(D-54) |
 
 **그대로 유효한 것.** 하나의 통합 모델(U05), continuous latent schema 우선, 생성물과 관측의 분리, 같은 예산의 대조군 의무, 결과 등급과 문구 규칙, 판정 기준을 미리 봉인하는 절차, 점진적 해상도 규칙. 이번 핵심은 이것들을 바꾸지 않는다.
@@ -127,6 +127,7 @@ track 이름은 TR-1(학습 한계의 확장), TR-2(inductive bias)로 쓴다. �
 - **과제의 종류.** 단순 회수, 여러 조각의 결합, 나중 정보가 앞 정보를 고친 경우, 구조가 같은 새 사례. 한 점수로 섞지 않는다.
 - **같은 기반.** Transformer 군의 모델과 Melete의 기반은 같은 checkpoint로 맞춘다. HOPE(Sleep) 군은 Melete와 같은 절차(시간순 투입 뒤 과제)로 돈다.
 - **무학습 단계와의 관계.** (a)(b)(c)는 학습이 필요 없다. 대조 당시 docs/18의 P0(NP)에는 전체 이력 arm(= a), 요약 기억 arm(= b), dense RAG arm(c의 일부)이 있었고, agent 방식 arm, 호출마다의 context 길이와 e2e 시간 지표, 「마지막에 과제」 형식이 빠져 있었다. 비모수 schema 기억 arm은 frozen Transformer가 외부 기억을 쓰는 방식이므로 (c) 계열의 가장 강한 대조군으로 읽을 수 있다. 사용자가 D-49를 정한 뒤 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)를 이 시험대를 완성하는 단계(P0(시험대))로 다시 썼다. 이 절의 초안보다 그 문서의 정의가 우선한다.
+- **참고선(2026-12-03, PROPOSAL).** 구독으로 쓰는 agent 제품(Claude Code, Codex CLI)을 같은 시험대에서 돌려 날짜와 버전이 붙은 참고선(층 R)으로 두고, 통제된 비교는 같은 기반의 소형 모델 층(층 S)에서만 한다([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §6.1). 사용자의 물음(「우리 지금 사용중인 여러 agent들(codex, claude, agy)써서 해보면 되는거 아님?」)을 제안으로 읽은 것이고 결정 후보 D-78이다.
 
 ### 5.3 TR-1A 배포 전 시험 (CORE-3b)
 
@@ -167,6 +168,8 @@ track 이름은 TR-1(학습 한계의 확장), TR-2(inductive bias)로 쓴다. �
 
 공식 구현이 없으면 HOPE(Sleep) 군은 논문을 보고 다시 만든 것이다. 어느 부분을 옮겼는지(재현 수준)를 결과마다 밝힌다(2026-11-22 기록 §2).
 
+**2026-12-03 보충(본문 전체, [hope-sleep-sources.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/hope-sleep-sources.md) B3-1, B4-5).** HOPE 논문이 pretrained 모델(Llama 계열 3B·8B)에 쓴 것은 attention을 유지하고 MLP를 CMS로 바꾼 형태(Hope-Attention)뿐이고, 자기 수정 Titans는 처음부터 학습한 실험에만 있다. Sleep 논문에서 지식 주입 효과의 대부분은 Dreaming에서 나온다.
+
 ### 6.2 기제와 HOPE의 대응
 
 | Melete 기제 | HOPE(Sleep)에 이미 있는 것 | 더해야 하는 것 | 기존 문서의 자리 |
@@ -175,6 +178,8 @@ track 이름은 TR-1(학습 한계의 확장), TR-2(inductive bias)로 쓴다. �
 | context switch (CORE-5) | 없다 | context의 서명으로 store를 조회하고, 세 경우를 판정하고, 맞는 schema를 올리는 것. 못 찾았을 때의 되묻기 | BF-B3, BF-C1·C2, BF-D4, docs/05 §4 |
 | system 1/2 (CORE-6) | 고정된 깊이 | 세 경우에 따라 loop 수와 depth를 바꾸는 것(MoR, MoD) | BF-D2·D3, BF-C3, docs/05 §7–§9 |
 | Sleep | 단기 기억을 장기 parameter로 옮기는 단계 | 늘어나는 store의 정리와 병합에 연결하는 것 | BF-E3, BF-G4 |
+
+**2026-12-03 보충(본문 전체, [hope-sleep-sources.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/hope-sleep-sources.md) B9-22, B5-7).** 위 표의 「추론 중에 갱신되는 기억 weight」는 자기 수정 Titans에는 맞고, CMS 수준을 추론 시점에 갱신해 평가했는지는 명시 없음이다. Titan-Llama는 신경 기억 모듈이 먼 정보의 유일한 통로일 때 회수가 매우 낮다고 보고한다(부록 C.1 Table 4, single needle 최대 4.7%).
 
 ### 6.3 schema를 weight로 정의하는 후보 (OPEN)
 
@@ -225,7 +230,7 @@ Transformer(기반) → HOPE(Sleep)(기반에 다중 시간척도 기억과 Slee
 
 ### 7.4 계산과 비용
 
-이 재편안을 쓸 때는 HOPE(Sleep)의 재현, 세 군 비교, TR-1A의 배포 전 학습을 계산하지 않았다. 승인 뒤 [15-compute-plan.md](/home/jimmy/repos/full-continual-learning/docs/15-compute-plan.md)의 2026-12-02 개정이 새 phase 정의로 다시 추정했다(ESTIMATE).
+이 재편안을 쓸 때는 HOPE(Sleep)의 재현, 세 군 비교, TR-1A의 배포 전 학습을 계산하지 않았다. 승인 뒤 [15-compute-plan.md](/home/jimmy/repos/full-continual-learning/docs/15-compute-plan.md)의 2026-12-02 개정이 새 phase 정의로 다시 추정했다(ESTIMATE). 2026-12-03 개정은 P0와 P1의 기본 계획을 클라우드 비용 0(같은 기반의 소형 모델은 host와 노트북, 참고 층은 구독 agent 제품)으로 옮겼다.
 
 ## 8. 사용자 결정
 
@@ -265,6 +270,8 @@ Transformer(기반) → HOPE(Sleep)(기반에 다중 시간척도 기억과 Slee
 | D-30 「입력」의 해석 | 해석 L 쪽에 무게가 실렸다(§5.4) |
 | N-4 「못 찾으면 create」의 해석 | 못 찾았을 때 되묻고 학습 기회를 요구한다는 점이 더해졌다. 되묻기 뒤에 create로 잇는 순서는 작성자의 제안이다. 트리거의 정의는 그대로 열려 있다 |
 
+**2026-12-03 (USER, 원문은 [2026-12-03-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-03-discussion.md)).** 사용자가 「일단 P0, P1까지 해서 메커니즘의 증명을 해야할듯해」라고 했고, 학습이 없는 P0의 비용이 왜 큰지 묻고 지금 쓰는 agent들(codex, claude, agy)을 써 보면 되지 않느냐고 물었으며(물음의 형태), P0와 P1의 상세 계획(data, 실험 과정, 환경 통제, 학습 레시피, 모델 구조 등)을 준비하라고 요청했다. 사용자가 정한 결정은 없다. 이에 따라 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)가 P0(시험대)의 상세 계획으로 개정됐고 [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md)가 새로 생겼다. 「메커니즘의 증명」이 무엇을 통과하면 성립하는지(L0 동작, L1 인과, L2 효용의 첫 판독, 탐색 L3)는 작성자의 제안이다. 새 결정 후보 D-78 ~ D-85가 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10에 있다. agent 제품에 관한 문장은 물음의 형태라서 확정 결정으로 적지 않았다.
+
 ## 9. OPEN과 한계
 
 - CORE-2의 「평균 추론 함수」와 「극단의 방향」을 수치로 옮기는 정의가 없다(§5.4의 이탈 지표는 후보일 뿐이다). 「주관이 인과를 가지고 형성됐다」를 어떻게 확인할지도 정하지 않았다(대조 stream과 핵심 입력 제거가 후보다).
@@ -272,4 +279,5 @@ Transformer(기반) → HOPE(Sleep)(기반에 다중 시간척도 기억과 Slee
 - CORE-4의 「단조 증가」를 이 문서는 지우지 않고 내린다는 뜻으로 읽는다(§6.3). 뒤 phase의 Sleep에 의한 정리·병합과 압축·통합·폐기가 그 읽기와 어떻게 맞는지는 정해지지 않았다.
 - 「정해진 분량의 정보」로 무엇을 쓸지는 정해지지 않았다. 재편에서 선택지와 추천을 냈다(D-56, docs/18 §3·§12).
 - HOPE와 Sleep의 공식 구현 여부는 검색 요약으로만 확인했다. 논문 원문을 다시 읽지 않았다.
+- **P1 상세 계획이 원문과 다르게 가는 점(2026-12-03, PROPOSAL).** CORE-6은 동화에서 loop와 depth가 적은 빠른 판단을 말하는데, P1 상세 계획([21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §3.6)의 첫 판은 깊이를 줄이지 않고 어려운 경우에 계산을 더해 순서(동화 < 조절 < 형성)만 만든다(D-84). 학습 없는 조기 종료가 소형 모델에서 무너진다는 보고 때문이다. 깊이 줄이기를 P2로 미루는 것은 추천이고 사용자가 정한 것이 아니다. 또 첫 판의 store 단위는 context라 구조가 같은 context를 한 schema로 묶지 못한다. schema를 구조를 공유하는 경험의 단위로 읽는 것은 docs/21 §1.5의 읽기이고, 그 읽기로는 이 점이 원문과 다르게 가는 곳이다. 이 밖에 원문과 다르게 가는 곳은 [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §1.5의 표에 있다.
 - 이 문서는 설계의 대조와 정리다. 어떤 기제도 구현하거나 측정하지 않았다.

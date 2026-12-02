@@ -1,0 +1,561 @@
+run_id	bundle	status	plan_min	scales_with_plan	layer	model_or_product	where	arm	tier	rendering	worlds	runs	d_tokens	pieces_per_world	q_per_run	calls_feed	calls_task	tokens_in	tokens_out	embed_calls	tflop	time_h_feed	time_h_task	time_h	formula	note
+P0-R902	spike-base	core	small	no	S	135m	노트북	BS-1	na	obs	10	1	0	0	0	0	400	112000	8000	0	27.12	0	0.0627	0.0627	§8.3 spike	천장: 근거 조각만 context에 넣고 200문항을 자유 생성과 후보 점수 두 방식으로 묻는다
+P0-R903	spike-base	core	small	no	S	135m	노트북	BS-2	na	obs	10	1	0	0	0	0	600	120000	24000	0	32.97	0	0.1767	0.1767	§8.3 spike	바닥: 근거 없음, 무관 조각만, 정답 prior만의 세 조건 x 200문항
+P0-R904	spike-base	core	small	no	S	135m	노트북	BS-3	na	obs	0	1	0	0	0	0	8	30720	0	0		0	0.0511	0.0511	§8.3 spike	12GB 학습: LoRA와 모듈 stub 두 방법을 길이 1K, 2K, 4K, 8K에서 forward+backward 1 step씩. 메모리 peak와 step 시간 기록. 호출이 아니라 학습 step 8회
+P0-R905	spike-base	core	small	no	S	135m	host	BS-4	na	obs	10	1	0	0	0	0	10	51200	400	0	20.11	0	0.0141	0.0141	§8.3 spike	host 시간: 입력 2K와 8K에서 호출 1회의 prefill과 decode를 5회씩
+P0-R906	spike-base	core	small	no	S	135m	노트북	BS-5	na	obs	10	1	0	0	0	0	200	60000	12000	0	16.73	0	0.0869	0.0869	§8.3 spike	형식 준수: JSON 답, 모른다 표시 문구, 요약 상한 token, 종료 token의 네 형식 x 50
+P0-R907	spike-base	core	small	no	S	135m	노트북	BS-6	na	obs	10	1	0	0	0	0	300	855000	30000	0	276.86	0	0.2244	0.2244	§8.3 spike	도구 loop: 파일 읽기·쓰기·검색 3 도구로 단순 과제 50개를 6 step 안에 끝내는지
+P0-R908	spike-base	core	small	no	S	135m	노트북	BS-7	na	obs	10	1	0	0	0	0	200	768000	2000	0	265.86	0	0.0273	0.0273	§8.3 spike	읽기 한계 사다리: pass-key를 길이 1K, 2K, 4K, 8K x 위치 5곳 x 10건에서
+P0-R909	spike-base	core	small	no	S	360m	노트북	BS-1	na	obs	10	1	0	0	0	0	400	112000	8000	0	78.36	0	0.0642	0.0642	§8.3 spike	천장: 근거 조각만 context에 넣고 200문항을 자유 생성과 후보 점수 두 방식으로 묻는다
+P0-R910	spike-base	core	small	no	S	360m	노트북	BS-2	na	obs	10	1	0	0	0	0	600	120000	24000	0	94.7	0	0.1783	0.1783	§8.3 spike	바닥: 근거 없음, 무관 조각만, 정답 prior만의 세 조건 x 200문항
+P0-R911	spike-base	core	small	no	S	360m	노트북	BS-3	na	obs	0	1	0	0	0	0	8	30720	0	0		0	0.0511	0.0511	§8.3 spike	12GB 학습: LoRA와 모듈 stub 두 방법을 길이 1K, 2K, 4K, 8K에서 forward+backward 1 step씩. 메모리 peak와 step 시간 기록. 호출이 아니라 학습 step 8회
+P0-R912	spike-base	core	small	no	S	360m	host	BS-4	na	obs	10	1	0	0	0	0	10	51200	400	0	48.74	0	0.0378	0.0378	§8.3 spike	host 시간: 입력 2K와 8K에서 호출 1회의 prefill과 decode를 5회씩
+P0-R913	spike-base	core	small	no	S	360m	노트북	BS-5	na	obs	10	1	0	0	0	0	200	60000	12000	0	47.78	0	0.0878	0.0878	§8.3 spike	형식 준수: JSON 답, 모른다 표시 문구, 요약 상한 token, 종료 token의 네 형식 x 50
+P0-R914	spike-base	core	small	no	S	360m	노트북	BS-6	na	obs	10	1	0	0	0	0	300	855000	30000	0	714.67	0	0.2362	0.2362	§8.3 spike	도구 loop: 파일 읽기·쓰기·검색 3 도구로 단순 과제 50개를 6 step 안에 끝내는지
+P0-R915	spike-base	core	small	no	S	360m	노트북	BS-7	na	obs	10	1	0	0	0	0	200	768000	2000	0	666.36	0	0.038	0.038	§8.3 spike	읽기 한계 사다리: pass-key를 길이 1K, 2K, 4K, 8K x 위치 5곳 x 10건에서
+P0-R916	spike-base	conditional	small	no	S	qwen3-0.6b	노트북	BS-1	na	obs	10	1	0	0	0	0	400	112000	8000	0	110.26	0	0.065	0.065	§8.3 spike	천장: 근거 조각만 context에 넣고 200문항을 자유 생성과 후보 점수 두 방식으로 묻는다
+P0-R917	spike-base	conditional	small	no	S	qwen3-0.6b	노트북	BS-2	na	obs	10	1	0	0	0	0	600	120000	24000	0	136.17	0	0.1792	0.1792	§8.3 spike	바닥: 근거 없음, 무관 조각만, 정답 prior만의 세 조건 x 200문항
+P0-R918	spike-base	conditional	small	no	S	qwen3-0.6b	노트북	BS-3	na	obs	0	1	0	0	0	0	8	30720	0	0		0	0.0511	0.0511	§8.3 spike	12GB 학습: LoRA와 모듈 stub 두 방법을 길이 1K, 2K, 4K, 8K에서 forward+backward 1 step씩. 메모리 peak와 step 시간 기록. 호출이 아니라 학습 step 8회
+P0-R919	spike-base	conditional	small	no	S	qwen3-0.6b	host	BS-4	na	obs	10	1	0	0	0	0	10	51200	400	0	60.74	0	0.0468	0.0468	§8.3 spike	host 시간: 입력 2K와 8K에서 호출 1회의 prefill과 decode를 5회씩
+P0-R920	spike-base	conditional	small	no	S	qwen3-0.6b	노트북	BS-5	na	obs	10	1	0	0	0	0	200	60000	12000	0	68.47	0	0.0882	0.0882	§8.3 spike	형식 준수: JSON 답, 모른다 표시 문구, 요약 상한 token, 종료 token의 네 형식 x 50
+P0-R921	spike-base	conditional	small	no	S	qwen3-0.6b	노트북	BS-6	na	obs	10	1	0	0	0	0	300	855000	30000	0	933.75	0	0.2422	0.2422	§8.3 spike	도구 loop: 파일 읽기·쓰기·검색 3 도구로 단순 과제 50개를 6 step 안에 끝내는지
+P0-R922	spike-base	conditional	small	no	S	qwen3-0.6b	노트북	BS-7	na	obs	10	1	0	0	0	0	200	768000	2000	0	848.61	0	0.0433	0.0433	§8.3 spike	읽기 한계 사다리: pass-key를 길이 1K, 2K, 4K, 8K x 위치 5곳 x 10건에서
+P0-R923	spike-base	conditional	small	no	S	granite-350m	노트북	BS-1	na	obs	10	1	0	0	0	0	400	112000	8000	0	63.56	0	0.0642	0.0642	§8.3 spike	천장: 근거 조각만 context에 넣고 200문항을 자유 생성과 후보 점수 두 방식으로 묻는다
+P0-R924	spike-base	conditional	small	no	S	granite-350m	노트북	BS-2	na	obs	10	1	0	0	0	0	600	120000	24000	0	78.59	0	0.1783	0.1783	§8.3 spike	바닥: 근거 없음, 무관 조각만, 정답 prior만의 세 조건 x 200문항
+P0-R925	spike-base	conditional	small	no	S	granite-350m	노트북	BS-3	na	obs	0	1	0	0	0	0	8	30720	0	0		0	0.0511	0.0511	§8.3 spike	12GB 학습: LoRA와 모듈 stub 두 방법을 길이 1K, 2K, 4K, 8K에서 forward+backward 1 step씩. 메모리 peak와 step 시간 기록. 호출이 아니라 학습 step 8회
+P0-R926	spike-base	conditional	small	no	S	granite-350m	host	BS-4	na	obs	10	1	0	0	0	0	10	51200	400	0	40.99	0	0.0378	0.0378	§8.3 spike	host 시간: 입력 2K와 8K에서 호출 1회의 prefill과 decode를 5회씩
+P0-R927	spike-base	conditional	small	no	S	granite-350m	노트북	BS-5	na	obs	10	1	0	0	0	0	200	60000	12000	0	39.69	0	0.0878	0.0878	§8.3 spike	형식 준수: JSON 답, 모른다 표시 문구, 요약 상한 token, 종료 token의 네 형식 x 50
+P0-R928	spike-base	conditional	small	no	S	granite-350m	노트북	BS-6	na	obs	10	1	0	0	0	0	300	855000	30000	0	592.66	0	0.2362	0.2362	§8.3 spike	도구 loop: 파일 읽기·쓰기·검색 3 도구로 단순 과제 50개를 6 step 안에 끝내는지
+P0-R929	spike-base	conditional	small	no	S	granite-350m	노트북	BS-7	na	obs	10	1	0	0	0	0	200	768000	2000	0	554.39	0	0.038	0.038	§8.3 spike	읽기 한계 사다리: pass-key를 길이 1K, 2K, 4K, 8K x 위치 5곳 x 10건에서
+P0-R930	spike-base	core	small	no	S	1.7b	노트북	BS-1	na	obs	10	1	0	0	0	0	400	112000	8000	0	391.56	0	0.09	0.09	§8.3 spike	천장: 근거 조각만 context에 넣고 200문항을 자유 생성과 후보 점수 두 방식으로 묻는다
+P0-R931	spike-base	core	small	no	S	1.7b	노트북	BS-2	na	obs	10	1	0	0	0	0	600	120000	24000	0	471.67	0	0.2417	0.2417	§8.3 spike	바닥: 근거 없음, 무관 조각만, 정답 prior만의 세 조건 x 200문항
+P0-R932	spike-base	conditional	small	no	S	1.7b	노트북	BS-3	na	obs	0	1	0	0	0	0	8	30720	0	0		0	0.0511	0.0511	§8.3 spike	12GB 학습: LoRA와 모듈 stub 두 방법을 길이 1K, 2K, 4K, 8K에서 forward+backward 1 step씩. 메모리 peak와 step 시간 기록. 호출이 아니라 학습 step 8회
+P0-R933	spike-base	core	small	no	S	1.7b	host	BS-4	na	obs	10	1	0	0	0	0	10	51200	400	0	192.28	0	0.132	0.132	§8.3 spike	host 시간: 입력 2K와 8K에서 호출 1회의 prefill과 decode를 5회씩
+P0-R934	spike-base	core	small	no	S	1.7b	노트북	BS-5	na	obs	10	1	0	0	0	0	200	60000	12000	0	236.52	0	0.1194	0.1194	§8.3 spike	형식 준수: JSON 답, 모른다 표시 문구, 요약 상한 token, 종료 token의 네 형식 x 50
+P0-R935	spike-base	core	small	no	S	1.7b	노트북	BS-6	na	obs	10	1	0	0	0	0	300	855000	30000	0	3104.99	0	0.3611	0.3611	§8.3 spike	도구 loop: 파일 읽기·쓰기·검색 3 도구로 단순 과제 50개를 6 step 안에 끝내는지
+P0-R936	spike-base	core	small	no	S	1.7b	노트북	BS-7	na	obs	10	1	0	0	0	0	200	768000	2000	0	2771.59	0	0.0924	0.0924	§8.3 spike	읽기 한계 사다리: pass-key를 길이 1K, 2K, 4K, 8K x 위치 5곳 x 10건에서
+P0-R937	spike-product	core	small	no	R	claude	구독(host에서 호출)	PS-01	na	na	0	1	0	0	0	0	1	1100	120	0		0	0.0167	0.0167	§8.3 spike	구조화 출력(json-schema)을 켠 빈 호출 1회. 입력 token과 num_turns가 얼마나 느는가, --settings가 --safe-mode와 함께 적용되는가 (모델 호출 횟수는 프로세스 수)
+P0-R938	spike-product	core	small	no	R	claude	구독(host에서 호출)	PS-02	na	na	0	1	0	0	0	0	1	45900	600	0		0	0.0167	0.0167	§8.3 spike	도구 5종(Read, Glob, Grep, Write, Edit)을 켠 제한 호출 1회. 도구를 켠 고정 token, init의 도구 목록, 폴더 밖 읽기 거부 (모델 호출 횟수는 프로세스 수)
+P0-R939	spike-product	core	small	no	R	claude	구독(host에서 호출)	PS-03	na	na	0	1	0	0	0	0	1	20000	120	0		0	0.0167	0.0167	§8.3 spike	PS-01에서 system prompt만 빼서 기본 지시의 token 크기를 잰다 (모델 호출 횟수는 프로세스 수)
+P0-R940	spike-product	core	small	no	R	claude	구독(host에서 호출)	PS-04	na	na	0	1	0	0	0	0	1	4800	400	0		0	0.0167	0.0167	§8.3 spike	한 프로세스에 3 turn(조각 2 + 질문 1). turn별 usage와 누적, cache read 증가, 한도 이벤트, /usage 응답 (모델 호출 횟수는 프로세스 수)
+P0-R941	spike-product	core	small	no	R	claude	구독(host에서 호출)	PS-05	na	na	0	1	0	0	0	0	1	6000	500	0		0	0.0167	0.0167	§8.3 spike	PS-04 설정에서 turn 사이에 수동 compaction 지시를 보낸다. print 모드에서 되는가, 숨은 호출 token (모델 호출 횟수는 프로세스 수)
+P0-R942	spike-product	core	small	no	R	claude	구독(host에서 호출)	PS-06	na	na	0	1	0	0	0	0	1	227500	1500	0		0	0.0167	0.0167	§8.3 spike	자동 compaction 강제(창 100k, 발동 30%)로 조각 4K씩 약 40K token을 turn으로 넣는다. 규모 S에서 발동하는가 (모델 호출 횟수는 프로세스 수)
+P0-R943	spike-product	core	small	no	R	claude	구독(host에서 호출)	PS-07	na	na	0	3	0	0	0	0	3	3300	360	0		0	0.05	0.05	§8.3 spike	PS-01과 같은 호출을 3회 반복. 답, 출력 token, 시간, cache 적중의 변동 (모델 호출 횟수는 프로세스 수)
+P0-R944	spike-product	core	small	no	R	codex	구독(host에서 호출)	PS-08	na	na	0	3	0	0	0	0	3	84600	360	0		0	0.05	0.05	§8.3 spike	같은 짧은 prompt를 기본 / 기능 끄기 / 기능 끄기 + 지시 파일 대체의 세 설정으로 1회씩. 고정 token이 줄어드는 양 (모델 호출 횟수는 프로세스 수)
+P0-R945	spike-product	core	small	no	R	codex	구독(host에서 호출)	PS-09	na	na	0	2	0	0	0	0	2	228000	900	0		0	0.0333	0.0333	§8.3 spike	agent 권한 프로필(작업 폴더 한정) 호출 2회. 두 번째는 폴더 밖 파일을 읽으라고 지시. 거부, 네트워크 차단 (모델 호출 횟수는 프로세스 수)
+P0-R946	spike-product	core	small	no	R	codex	구독(host에서 호출)	PS-10	na	na	0	2	0	0	0	0	2	57000	300	0		0	0.0333	0.0333	§8.3 spike	exec 1회 + resume 1회(2 turn). turn.completed의 usage가 thread 누적인지, 호출별 기록 수 = 호출 수인지 (모델 호출 횟수는 프로세스 수)
+P0-R947	spike-product	core	small	no	R	codex	구독(host에서 호출)	PS-11	na	na	0	1	0	0	0	0	1	130000	1500	0		0	0.0167	0.0167	§8.3 spike	자동 compaction 임계를 40K로 낮추고 약 60K token(합성)을 입력. exec에서 발동하는지, 숨은 호출 기록 (모델 호출 횟수는 프로세스 수)
+P0-R948	spike-product	core	small	no	R	claude	구독(host에서 호출)	PS-12	na	na	0	0	0	0	0	0	0	0	0	0		0.0	0.0	0.0	§8.3 spike	분석(추가 호출 없음): PS-04 stream의 단계별 출력 token 합과 result의 출력 token 비교. 한도 이벤트의 퍼센트 분해능
+P0-R949	spike-product	core	small	no	R	codex	구독(host에서 호출)	PS-13	na	na	0	0	0	0	0	0	0	0	0	0		0.0	0.0	0.0	§8.3 spike	분석(추가 호출 없음): PS-08 ~ PS-11 앞뒤의 주간 사용률 변화로 1% 분해능에서 필요한 묶음 크기를 산출
+P0-R950	gate-S	core	small	no	S	135m	host	base	in	na	1	1	0	0	14	0	14	2800	560	0	0.77	0	0.0069	0.0069	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R951	gate-S	core	small	no	S	135m	host	ctx-full	in	obs	1	1	2048	54	14	0	14	31472	560	0	9.32	0.0	0.0122	0.0122	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R952	gate-S	core	small	no	S	135m	host	ctx-full	in	doc	1	1	2048	12	14	0	14	31472	560	0	9.32	0.0	0.0122	0.0122	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R953	gate-S	core	small	no	S	135m	host	ctx-compact	in	obs	1	1	2048	54	14	1	14	10888	970	0	2.87	0.005	0.008	0.013	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R954	gate-S	core	small	no	S	135m	host	ctx-compact	in	doc	1	1	2048	12	14	1	14	10888	970	0	2.87	0.005	0.008	0.013	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R955	gate-S	core	small	no	S	135m	host	rag	in	obs	1	1	2048	54	14	0	14	7056	560	68	1.78	0.0012	0.008	0.0092	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R956	gate-S	core	small	no	S	135m	host	rag	in	doc	1	1	2048	12	14	0	14	23520	560	26	6.55	0.0003	0.0111	0.0113	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R957	gate-S	conditional	small	no	S	135m	host	agent	in	obs	1	1	2048	54	14	2	84	244748	9114	0	79.41	0.009	0.1388	0.1478	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R958	gate-S	conditional	small	no	S	135m	host	agent	in	doc	1	1	2048	12	14	2	84	244748	9114	0	79.41	0.009	0.1388	0.1478	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R959	gate-S	core	small	no	S	135m	host	np0	in	obs	1	1	2048	54	14	189	43	84062	6210	68	20.67	0.0636	0.0258	0.0893	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R960	gate-S	core	small	no	S	135m	host	np0	in	doc	1	1	2048	12	14	42	43	36560	2850	26	9.12	0.0145	0.0258	0.0402	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R961	gate-S	core	small	no	S	135m	host	oracle-ctx	in	obs	1	1	2048	0	14	0	14	3920	560	0	1.03	0	0.0071	0.0071	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R962	gate-S	core	small	no	S	135m	host	oracle-ctx	in	doc	1	1	2048	0	14	0	14	4200	560	0	1.09	0	0.0072	0.0072	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R963	gate-S	core	small	no	S	135m	host	ctx-full	near	obs	1	0	6963	184	14	0	14	100282	560	0	46.42	0.0	0.025	0.025	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R964	gate-S	core	small	no	S	135m	host	ctx-full	near	doc	1	0	6963	38	14	0	14	100282	560	0	46.42	0.0	0.025	0.025	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R965	gate-S	core	small	no	S	135m	host	ctx-compact	near	obs	1	0	6963	184	14	3	14	15585	1790	0	4.34	0.015	0.008	0.023	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R966	gate-S	core	small	no	S	135m	host	ctx-compact	near	doc	1	0	6963	38	14	3	14	15585	1790	0	4.34	0.015	0.008	0.023	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R967	gate-S	core	small	no	S	135m	host	rag	near	obs	1	0	6963	184	14	0	14	7056	560	144	1.78	0.0029	0.008	0.0109	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R968	gate-S	core	small	no	S	135m	host	rag	near	doc	1	0	6963	38	14	0	14	23520	560	40	6.55	0.0006	0.0111	0.0117	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R969	gate-S	conditional	small	no	S	135m	host	agent	near	obs	1	0	6963	184	14	6	84	254215	10174	0	82.55	0.0225	0.1388	0.1614	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R970	gate-S	conditional	small	no	S	135m	host	agent	near	doc	1	0	6963	38	14	6	84	254215	10174	0	82.55	0.0225	0.1388	0.1614	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R971	gate-S	core	small	no	S	135m	host	np0	near	obs	1	0	6963	184	14	455	43	173210	12290	144	42.35	0.153	0.0258	0.1788	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R972	gate-S	core	small	no	S	135m	host	np0	near	doc	1	0	6963	38	14	91	43	55040	3970	40	13.6	0.0313	0.0258	0.0571	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R973	gate-S	core	small	no	S	135m	host	ctx-full	over2	obs	1	0	16384	432	14	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R974	gate-S	core	small	no	S	135m	host	ctx-full	over2	doc	1	0	16384	89	14	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R975	gate-S	core	small	no	S	135m	host	ctx-compact	over2	obs	1	0	16384	432	14	5	14	21511	2610	0	6.22	0.0252	0.008	0.0332	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R976	gate-S	core	small	no	S	135m	host	ctx-compact	over2	doc	1	0	16384	89	14	5	14	21511	2610	0	6.22	0.0252	0.008	0.0332	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R977	gate-S	core	small	no	S	135m	host	rag	over2	obs	1	0	16384	432	14	0	14	7056	560	262	1.78	0.0055	0.008	0.0135	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R978	gate-S	core	small	no	S	135m	host	rag	over2	doc	1	0	16384	89	14	0	14	23520	560	65	6.55	0.0011	0.0111	0.0122	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R979	gate-S	conditional	small	no	S	135m	host	agent	over2	obs	1	0	16384	432	14	10	84	265321	11726	0	86.54	0.0419	0.1388	0.1807	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R980	gate-S	conditional	small	no	S	135m	host	agent	over2	doc	1	0	16384	89	14	10	84	265321	11726	0	86.54	0.0419	0.1388	0.1807	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R981	gate-S	core	small	no	S	135m	host	np0	over2	obs	1	0	16384	432	14	868	43	311624	21730	262	76.03	0.2919	0.0258	0.3176	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R982	gate-S	core	small	no	S	135m	host	np0	over2	doc	1	0	16384	89	14	178	43	88040	5970	65	21.61	0.0614	0.0258	0.0872	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R983	gate-S	core	small	no	S	135m	host	ctx-full	in	obs	1	1	2048	54	6	0	6	13488	240	0	4.0	0.0	0.0052	0.0052	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R984	gate-S	core	small	no	S	135m	host	ctx-compact	in	obs	1	1	2048	54	6	0	6	3660	240	0	0.92	0.0	0.0034	0.0034	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R985	gate-S	core	small	no	S	135m	host	rag	in	obs	1	1	2048	54	6	0	6	3024	240	6	0.76	0.0	0.0034	0.0034	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R986	gate-S	conditional	small	no	S	135m	host	agent	in	obs	1	1	2048	54	6	0	36	102600	3600	0	33.22	0.0	0.0595	0.0595	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R987	gate-S	core	small	no	S	135m	host	np0	in	obs	1	1	2048	54	6	0	19	8880	810	6	2.26	0.0	0.011	0.011	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R988	gate-S	core	small	no	S	135m	host	ctx-full	in	obs	1	1	2048	54	6	0	6	13488	240	0	4.0	0.0	0.0052	0.0052	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R989	gate-S	core	small	no	S	135m	host	ctx-compact	in	obs	1	1	2048	54	6	1	6	6008	650	0	1.65	0.005	0.0034	0.0084	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R990	gate-S	core	small	no	S	135m	host	rag	in	obs	1	1	2048	54	6	0	6	3024	240	60	0.76	0.0012	0.0034	0.0046	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R991	gate-S	conditional	small	no	S	135m	host	agent	in	obs	1	1	2048	54	6	2	36	107948	4314	0	35.11	0.009	0.0595	0.0685	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R992	gate-S	core	small	no	S	135m	host	np0	in	obs	1	1	2048	54	6	189	19	72222	5130	60	17.66	0.0636	0.011	0.0746	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R993	gate-S	core	small	no	S	360m	host	base	in	na	1	1	0	0	14	0	14	2800	560	0	2.21	0	0.0147	0.0147	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R994	gate-S	core	small	no	S	360m	host	ctx-full	in	obs	1	1	2048	54	14	0	14	31472	560	0	24.63	0.0	0.0306	0.0306	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R995	gate-S	core	small	no	S	360m	host	ctx-full	in	doc	1	1	2048	12	14	0	14	31472	560	0	24.63	0.0	0.0306	0.0306	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R996	gate-S	core	small	no	S	360m	host	ctx-compact	in	obs	1	1	2048	54	14	1	14	10888	970	0	8.08	0.0108	0.0179	0.0287	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R997	gate-S	core	small	no	S	360m	host	ctx-compact	in	doc	1	1	2048	12	14	1	14	10888	970	0	8.08	0.0108	0.0179	0.0287	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R998	gate-S	core	small	no	S	360m	host	rag	in	obs	1	1	2048	54	14	0	14	7056	560	68	5.08	0.0012	0.0174	0.0186	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R999	gate-S	core	small	no	S	360m	host	rag	in	doc	1	1	2048	12	14	0	14	23520	560	26	17.69	0.0003	0.0265	0.0268	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1000	gate-S	conditional	small	no	S	360m	host	agent	in	obs	1	1	2048	54	14	2	84	244748	9114	0	204.99	0.0195	0.3286	0.3481	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1001	gate-S	conditional	small	no	S	360m	host	agent	in	doc	1	1	2048	12	14	2	84	244748	9114	0	204.99	0.0195	0.3286	0.3481	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1002	gate-S	core	small	no	S	360m	host	np0	in	obs	1	1	2048	54	14	189	43	84062	6210	68	59.42	0.139	0.0562	0.1952	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1003	gate-S	core	small	no	S	360m	host	np0	in	doc	1	1	2048	12	14	42	43	36560	2850	26	26.12	0.0319	0.0562	0.088	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1004	gate-S	core	small	no	S	360m	host	oracle-ctx	in	obs	1	1	2048	0	14	0	14	3920	560	0	2.95	0	0.0153	0.0153	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1005	gate-S	core	small	no	S	360m	host	oracle-ctx	in	doc	1	1	2048	0	14	0	14	4200	560	0	3.14	0	0.0155	0.0155	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1006	gate-S	core	small	no	S	360m	host	ctx-full	near	obs	1	0	6963	184	14	0	14	100282	560	0	107.88	0.0	0.0689	0.0689	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1007	gate-S	core	small	no	S	360m	host	ctx-full	near	doc	1	0	6963	38	14	0	14	100282	560	0	107.88	0.0	0.0689	0.0689	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1008	gate-S	core	small	no	S	360m	host	ctx-compact	near	obs	1	0	6963	184	14	3	14	15585	1790	0	12.08	0.0324	0.0179	0.0503	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1009	gate-S	core	small	no	S	360m	host	ctx-compact	near	doc	1	0	6963	38	14	3	14	15585	1790	0	12.08	0.0324	0.0179	0.0503	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1010	gate-S	core	small	no	S	360m	host	rag	near	obs	1	0	6963	184	14	0	14	7056	560	144	5.08	0.0029	0.0174	0.0203	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1011	gate-S	core	small	no	S	360m	host	rag	near	doc	1	0	6963	38	14	0	14	23520	560	40	17.69	0.0006	0.0265	0.0271	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1012	gate-S	conditional	small	no	S	360m	host	agent	near	obs	1	0	6963	184	14	6	84	254215	10174	0	213.21	0.0494	0.3286	0.378	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1013	gate-S	conditional	small	no	S	360m	host	agent	near	doc	1	0	6963	38	14	6	84	254215	10174	0	213.21	0.0494	0.3286	0.378	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1014	gate-S	core	small	no	S	360m	host	np0	near	obs	1	0	6963	184	14	455	43	173210	12290	144	121.89	0.3347	0.0562	0.3908	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1015	gate-S	core	small	no	S	360m	host	np0	near	doc	1	0	6963	38	14	91	43	55040	3970	40	39.01	0.0691	0.0562	0.1252	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1016	gate-S	core	small	no	S	360m	host	ctx-full	over2	obs	1	0	16384	432	14	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1017	gate-S	core	small	no	S	360m	host	ctx-full	over2	doc	1	0	16384	89	14	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1018	gate-S	core	small	no	S	360m	host	ctx-compact	over2	obs	1	0	16384	432	14	5	14	21511	2610	0	17.1	0.0547	0.0179	0.0726	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1019	gate-S	core	small	no	S	360m	host	ctx-compact	over2	doc	1	0	16384	89	14	5	14	21511	2610	0	17.1	0.0547	0.0179	0.0726	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1020	gate-S	core	small	no	S	360m	host	rag	over2	obs	1	0	16384	432	14	0	14	7056	560	262	5.08	0.0055	0.0174	0.0229	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1021	gate-S	core	small	no	S	360m	host	rag	over2	doc	1	0	16384	89	14	0	14	23520	560	65	17.69	0.0011	0.0265	0.0277	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1022	gate-S	conditional	small	no	S	360m	host	agent	over2	obs	1	0	16384	432	14	10	84	265321	11726	0	223.48	0.0915	0.3286	0.4201	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1023	gate-S	conditional	small	no	S	360m	host	agent	over2	doc	1	0	16384	89	14	10	84	265321	11726	0	223.48	0.0915	0.3286	0.4201	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1024	gate-S	core	small	no	S	360m	host	np0	over2	obs	1	0	16384	432	14	868	43	311624	21730	262	218.89	0.6384	0.0562	0.6946	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1025	gate-S	core	small	no	S	360m	host	np0	over2	doc	1	0	16384	89	14	178	43	88040	5970	65	62.04	0.1355	0.0562	0.1916	§8.3 층 S	gate 질문 14개(과제 4종 x 3 + unknown 2).
+P0-R1026	gate-S	core	small	no	S	360m	host	ctx-full	in	obs	1	1	2048	54	6	0	6	13488	240	0	10.56	0.0	0.0131	0.0131	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R1027	gate-S	core	small	no	S	360m	host	ctx-compact	in	obs	1	1	2048	54	6	0	6	3660	240	0	2.62	0.0	0.0077	0.0077	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R1028	gate-S	core	small	no	S	360m	host	rag	in	obs	1	1	2048	54	6	0	6	3024	240	6	2.18	0.0	0.0075	0.0075	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R1029	gate-S	conditional	small	no	S	360m	host	agent	in	obs	1	1	2048	54	6	0	36	102600	3600	0	85.76	0.0	0.1408	0.1408	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R1030	gate-S	core	small	no	S	360m	host	np0	in	obs	1	1	2048	54	6	0	19	8880	810	6	6.45	0.0	0.0241	0.0241	§8.3 층 S	UJ0-6: 저장, runtime 종료와 재기동, 복원, 같은 질문 6개
+P0-R1031	gate-S	core	small	no	S	360m	host	ctx-full	in	obs	1	1	2048	54	6	0	6	13488	240	0	10.56	0.0	0.0131	0.0131	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R1032	gate-S	core	small	no	S	360m	host	ctx-compact	in	obs	1	1	2048	54	6	1	6	6008	650	0	4.6	0.0108	0.0077	0.0185	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R1033	gate-S	core	small	no	S	360m	host	rag	in	obs	1	1	2048	54	6	0	6	3024	240	60	2.18	0.0012	0.0075	0.0087	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R1034	gate-S	conditional	small	no	S	360m	host	agent	in	obs	1	1	2048	54	6	2	36	107948	4314	0	90.64	0.0195	0.1408	0.1604	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R1035	gate-S	core	small	no	S	360m	host	np0	in	obs	1	1	2048	54	6	189	19	72222	5130	60	50.82	0.139	0.0241	0.1631	§8.3 층 S	UJ0-7: source 철회 뒤 남은 조각을 다시 넣어 재구성하고 질문 6개 재평가
+P0-R1036	dev-S	core	small	yes	S	135m	노트북	base	in	na	10	10	0	0	28	0	280	56000	11200	0	15.39	0	0.0824	0.0824	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1037	dev-S	core	small	yes	S	135m	노트북	ctx-full	in	obs	10	10	2048	54	28	0	280	629440	11200	0	186.49	0.0	0.0904	0.0904	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1038	dev-S	core	small	yes	S	135m	노트북	ctx-full	in	doc	10	10	2048	12	28	0	280	629440	11200	0	186.49	0.0	0.0904	0.0904	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1039	dev-S	core	small	yes	S	135m	노트북	ctx-compact	in	obs	10	10	2048	54	28	10	280	194280	15300	0	50.25	0.0289	0.084	0.113	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1040	dev-S	core	small	yes	S	135m	노트북	ctx-compact	in	doc	10	10	2048	12	28	10	280	194280	15300	0	50.25	0.0289	0.084	0.113	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1041	dev-S	core	small	yes	S	135m	노트북	rag	in	obs	10	10	2048	54	28	0	280	141120	11200	820	35.66	0.003	0.0852	0.0882	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1042	dev-S	core	small	yes	S	135m	노트북	rag	in	doc	10	10	2048	12	28	0	280	470400	11200	400	130.9	0.0007	0.0898	0.0904	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1043	dev-S	conditional	small	yes	S	135m	노트북	agent	in	obs	10	10	2048	54	28	20	1680	4841480	175144	0	1569.3	0.0506	1.2565	1.3071	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1044	dev-S	conditional	small	yes	S	135m	노트북	agent	in	doc	10	10	2048	12	28	20	1680	4841480	175144	0	1569.3	0.0506	1.2565	1.3071	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1045	dev-S	core	small	yes	S	135m	노트북	np0	in	obs	10	10	2048	54	28	1890	868	1047820	81000	820	259.32	0.338	0.2819	0.6199	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1046	dev-S	core	small	yes	S	135m	노트북	np0	in	doc	10	10	2048	12	28	420	868	572800	47400	400	144.02	0.0754	0.2819	0.3572	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1047	dev-S	core	small	yes	S	135m	노트북	oracle-ctx	in	obs	10	10	2048	0	28	0	280	78400	11200	0	20.55	0	0.0828	0.0828	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1048	dev-S	core	small	yes	S	135m	노트북	oracle-ctx	in	doc	10	10	2048	0	28	0	280	84000	11200	0	21.86	0	0.0828	0.0828	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1049	dev-S	core	small	yes	S	135m	노트북	base	near	na	10	0	0	0	19	0	190	38000	7600	0	10.44	0	0.0559	0.0559	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1050	dev-S	core	small	yes	S	135m	노트북	ctx-full	near	obs	10	0	6963	184	47	0	470	3366610	18800	0	1558.22	0.0	0.1838	0.1838	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1051	dev-S	core	small	yes	S	135m	노트북	ctx-full	near	doc	10	0	6963	38	47	0	470	3366610	18800	0	1558.22	0.0	0.1838	0.1838	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1052	dev-S	core	small	yes	S	135m	노트북	ctx-compact	near	obs	10	0	6963	184	47	30	470	357150	31100	0	93.84	0.0868	0.1411	0.2279	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1053	dev-S	core	small	yes	S	135m	노트북	ctx-compact	near	doc	10	0	6963	38	47	30	470	357150	31100	0	93.84	0.0868	0.1411	0.2279	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1054	dev-S	core	small	yes	S	135m	노트북	rag	near	obs	10	0	6963	184	47	0	470	236880	18800	1770	59.85	0.0072	0.143	0.1502	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1055	dev-S	core	small	yes	S	135m	노트북	rag	near	doc	10	0	6963	38	47	0	470	789600	18800	730	219.73	0.0014	0.1507	0.1521	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1056	dev-S	conditional	small	yes	S	135m	노트북	agent	near	obs	10	0	6963	184	47	60	2820	8185150	299745	0	2652.72	0.1261	2.1091	2.2352	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1057	dev-S	conditional	small	yes	S	135m	노트북	agent	near	doc	10	0	6963	38	47	60	2820	8185150	299745	0	2652.72	0.1261	2.1091	2.2352	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1058	dev-S	core	small	yes	S	135m	노트북	np0	near	obs	10	0	6963	184	47	4550	1457	2220500	167450	1770	547.52	0.8138	0.4731	1.287	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1059	dev-S	core	small	yes	S	135m	노트북	np0	near	doc	10	0	6963	38	47	910	1457	1038800	84250	730	260.47	0.1633	0.4731	0.6364	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1060	dev-S	core	small	yes	S	135m	노트북	oracle-ctx	near	obs	10	0	6963	0	19	0	190	53200	7600	0	13.94	0	0.0562	0.0562	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1061	dev-S	core	small	yes	S	135m	노트북	oracle-ctx	near	doc	10	0	6963	0	19	0	190	57000	7600	0	14.83	0	0.0562	0.0562	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1062	dev-S	core	small	yes	S	135m	노트북	base	over2	na	10	0	0	0	19	0	190	38000	7600	0	10.44	0	0.0559	0.0559	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1063	dev-S	core	small	yes	S	135m	노트북	ctx-full	over2	obs	10	0	16384	432	66	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1064	dev-S	core	small	yes	S	135m	노트북	ctx-full	over2	doc	10	0	16384	89	66	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1065	dev-S	core	small	yes	S	135m	노트북	ctx-compact	over2	obs	10	0	16384	432	66	50	660	532310	46900	0	140.73	0.1449	0.1981	0.3429	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1066	dev-S	core	small	yes	S	135m	노트북	ctx-compact	over2	doc	10	0	16384	89	66	50	660	532310	46900	0	140.73	0.1449	0.1981	0.3429	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1067	dev-S	core	small	yes	S	135m	노트북	rag	over2	obs	10	0	16384	432	66	0	660	332640	26400	3140	84.05	0.0138	0.2008	0.2146	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1068	dev-S	core	small	yes	S	135m	노트북	rag	over2	doc	10	0	16384	89	66	0	660	1108800	26400	1170	308.56	0.0028	0.2116	0.2144	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1069	dev-S	conditional	small	yes	S	135m	노트북	agent	over2	obs	10	0	16384	432	66	100	3960	11545210	429263	0	3744.71	0.236	2.9618	3.1977	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1070	dev-S	conditional	small	yes	S	135m	노트북	agent	over2	doc	10	0	16384	89	66	100	3960	11545210	429263	0	3744.71	0.236	2.9618	3.1977	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1071	dev-S	core	small	yes	S	135m	노트북	np0	over2	obs	10	0	16384	432	66	8680	2046	3885840	287500	3140	955.55	1.5525	0.6644	2.2169	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1072	dev-S	core	small	yes	S	135m	노트북	np0	over2	doc	10	0	16384	89	66	1785	2046	1650000	129900	1170	412.11	0.3203	0.6644	0.9847	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1073	dev-S	core	small	yes	S	135m	노트북	oracle-ctx	over2	obs	10	0	16384	0	19	0	190	53200	7600	0	13.94	0	0.0562	0.0562	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1074	dev-S	core	small	yes	S	135m	노트북	oracle-ctx	over2	doc	10	0	16384	0	19	0	190	57000	7600	0	14.83	0	0.0562	0.0562	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1075	dev-S	core	std	yes	S	135m	노트북	base	over4	na	10	0	0	0	19	0	190	38000	7600	0	10.44	0	0.0559	0.0559	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1076	dev-S	core	std	yes	S	135m	노트북	ctx-full	over4	obs	10	0	32768	863	85	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1077	dev-S	core	std	yes	S	135m	노트북	ctx-full	over4	doc	10	0	32768	178	85	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1078	dev-S	core	std	yes	S	135m	노트북	ctx-compact	over4	obs	10	0	32768	863	85	80	850	739140	66800	0	197.15	0.232	0.2551	0.4871	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1079	dev-S	core	std	yes	S	135m	노트북	ctx-compact	over4	doc	10	0	32768	178	85	80	850	739140	66800	0	197.15	0.232	0.2551	0.4871	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1080	dev-S	core	std	yes	S	135m	노트북	rag	over4	obs	10	0	32768	863	85	0	850	428400	34000	5160	108.24	0.0239	0.2586	0.2825	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1081	dev-S	core	std	yes	S	135m	노트북	rag	over4	doc	10	0	32768	178	85	0	850	1428000	34000	1740	397.39	0.0049	0.2725	0.2774	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1082	dev-S	conditional	std	yes	S	135m	노트북	agent	over4	obs	10	0	32768	863	85	160	5100	14962840	567152	0	4857.74	0.4051	3.8144	4.2194	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1083	dev-S	conditional	std	yes	S	135m	노트북	agent	over4	doc	10	0	32768	178	85	160	5100	14962840	567152	0	4857.74	0.4051	3.8144	4.2194	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1084	dev-S	core	std	yes	S	135m	노트북	np0	over4	obs	10	0	32768	863	85	15085	2635	6313630	459550	5160	1549.04	2.6981	0.8557	3.5538	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1085	dev-S	core	std	yes	S	135m	노트북	np0	over4	doc	10	0	32768	178	85	3115	2635	2432800	185950	1740	605.36	0.559	0.8557	1.4146	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1086	dev-S	core	std	yes	S	135m	노트북	oracle-ctx	over4	obs	10	0	32768	0	19	0	190	53200	7600	0	13.94	0	0.0562	0.0562	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1087	dev-S	core	std	yes	S	135m	노트북	oracle-ctx	over4	doc	10	0	32768	0	19	0	190	57000	7600	0	14.83	0	0.0562	0.0562	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1088	dev-S	core	large	yes	S	135m	노트북	base	over8	na	10	0	0	0	19	0	190	38000	7600	0	10.44	0	0.0559	0.0559	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1089	dev-S	core	large	yes	S	135m	노트북	ctx-full	over8	obs	10	0	65536	1725	104	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1090	dev-S	core	large	yes	S	135m	노트북	ctx-full	over8	doc	10	0	65536	355	104	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1091	dev-S	core	large	yes	S	135m	노트북	ctx-compact	over8	obs	10	0	65536	1725	104	160	1040	1075680	107200	0	294.02	0.4639	0.3121	0.7761	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1092	dev-S	core	large	yes	S	135m	노트북	ctx-compact	over8	doc	10	0	65536	355	104	160	1040	1075680	107200	0	294.02	0.4639	0.3121	0.7761	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1093	dev-S	core	large	yes	S	135m	노트북	rag	over8	obs	10	0	65536	1725	104	0	1040	524160	41600	9660	132.44	0.0479	0.3164	0.3643	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1094	dev-S	core	large	yes	S	135m	노트북	rag	over8	doc	10	0	65536	355	104	0	1040	1747200	41600	2810	486.21	0.0098	0.3334	0.3432	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1095	dev-S	conditional	large	yes	S	135m	노트북	agent	over8	obs	10	0	65536	1725	104	320	6240	18639680	738304	0	6060.95	0.8101	4.667	5.4771	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1096	dev-S	conditional	large	yes	S	135m	노트북	agent	over8	doc	10	0	65536	355	104	320	6240	18639680	738304	0	6060.95	0.8101	4.667	5.4771	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1097	dev-S	core	large	yes	S	135m	노트북	np0	over8	obs	10	0	65536	1725	104	30170	3224	11650460	830000	9660	2850.2	5.3962	1.0469	6.4432	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1098	dev-S	core	large	yes	S	135m	노트북	np0	over8	doc	10	0	65536	355	104	6195	3224	3875600	282000	2810	958.69	1.1117	1.0469	2.1586	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1099	dev-S	core	large	yes	S	135m	노트북	oracle-ctx	over8	obs	10	0	65536	0	19	0	190	53200	7600	0	13.94	0	0.0562	0.0562	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1100	dev-S	core	large	yes	S	135m	노트북	oracle-ctx	over8	doc	10	0	65536	0	19	0	190	57000	7600	0	14.83	0	0.0562	0.0562	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1101	dev-S	core	small	yes	S	360m	노트북	base	in	na	10	10	0	0	28	0	280	56000	11200	0	44.19	0	0.0832	0.0832	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1102	dev-S	core	small	yes	S	360m	노트북	ctx-full	in	obs	10	10	2048	54	28	0	280	629440	11200	0	492.66	0.0	0.0992	0.0992	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1103	dev-S	core	small	yes	S	360m	노트북	ctx-full	in	doc	10	10	2048	12	28	0	280	629440	11200	0	492.66	0.0	0.0992	0.0992	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1104	dev-S	core	small	yes	S	360m	노트북	ctx-compact	in	obs	10	10	2048	54	28	10	280	194280	15300	0	141.97	0.0293	0.0864	0.1157	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1105	dev-S	core	small	yes	S	360m	노트북	ctx-compact	in	doc	10	10	2048	12	28	10	280	194280	15300	0	141.97	0.0293	0.0864	0.1157	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1106	dev-S	core	small	yes	S	360m	노트북	rag	in	obs	10	10	2048	54	28	0	280	141120	11200	820	101.64	0.003	0.0871	0.0901	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1107	dev-S	core	small	yes	S	360m	노트북	rag	in	doc	10	10	2048	12	28	0	280	470400	11200	400	353.82	0.0007	0.0963	0.097	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1108	dev-S	conditional	small	yes	S	360m	노트북	agent	in	obs	10	10	2048	54	28	20	1680	4841480	175144	0	4050.95	0.0514	1.323	1.3744	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1109	dev-S	conditional	small	yes	S	360m	노트북	agent	in	doc	10	10	2048	12	28	20	1680	4841480	175144	0	4050.95	0.0514	1.323	1.3744	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1110	dev-S	core	small	yes	S	360m	노트북	np0	in	obs	10	10	2048	54	28	1890	868	1047820	81000	820	744.51	0.3468	0.2876	0.6345	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1111	dev-S	core	small	yes	S	360m	노트북	np0	in	doc	10	10	2048	12	28	420	868	572800	47400	400	411.77	0.0776	0.2876	0.3652	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1112	dev-S	core	small	yes	S	360m	노트북	oracle-ctx	in	obs	10	10	2048	0	28	0	280	78400	11200	0	59.0	0	0.0838	0.0838	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1113	dev-S	core	small	yes	S	360m	노트북	oracle-ctx	in	doc	10	10	2048	0	28	0	280	84000	11200	0	62.74	0	0.084	0.084	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1114	dev-S	core	small	yes	S	360m	노트북	base	near	na	10	0	0	0	19	0	190	38000	7600	0	29.99	0	0.0565	0.0565	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1115	dev-S	core	small	yes	S	360m	노트북	ctx-full	near	obs	10	0	6963	184	47	0	470	3366610	18800	0	3621.82	0.0	0.2306	0.2306	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1116	dev-S	core	small	yes	S	360m	노트북	ctx-full	near	doc	10	0	6963	38	47	0	470	3366610	18800	0	3621.82	0.0	0.2306	0.2306	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1117	dev-S	core	small	yes	S	360m	노트북	ctx-compact	near	obs	10	0	6963	184	47	30	470	357150	31100	0	264.31	0.0878	0.145	0.2328	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1118	dev-S	core	small	yes	S	360m	노트북	ctx-compact	near	doc	10	0	6963	38	47	30	470	357150	31100	0	264.31	0.0878	0.145	0.2328	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1119	dev-S	core	small	yes	S	360m	노트북	rag	near	obs	10	0	6963	184	47	0	470	236880	18800	1770	170.61	0.0072	0.1463	0.1535	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1120	dev-S	core	small	yes	S	360m	노트북	rag	near	doc	10	0	6963	38	47	0	470	789600	18800	730	593.91	0.0014	0.1616	0.1631	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1121	dev-S	conditional	small	yes	S	360m	노트북	agent	near	obs	10	0	6963	184	47	60	2820	8185150	299745	0	6848.87	0.1282	2.2207	2.3489	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1122	dev-S	conditional	small	yes	S	360m	노트북	agent	near	doc	10	0	6963	38	47	60	2820	8185150	299745	0	6848.87	0.1282	2.2207	2.3489	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1123	dev-S	core	small	yes	S	360m	노트북	np0	near	obs	10	0	6963	184	47	4550	1457	2220500	167450	1770	1573.11	0.835	0.4828	1.3178	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1124	dev-S	core	small	yes	S	360m	노트북	np0	near	doc	10	0	6963	38	47	910	1457	1038800	84250	730	745.08	0.1681	0.4828	0.6509	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1125	dev-S	core	small	yes	S	360m	노트북	oracle-ctx	near	obs	10	0	6963	0	19	0	190	53200	7600	0	40.04	0	0.0569	0.0569	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1126	dev-S	core	small	yes	S	360m	노트북	oracle-ctx	near	doc	10	0	6963	0	19	0	190	57000	7600	0	42.57	0	0.057	0.057	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1127	dev-S	core	small	yes	S	360m	노트북	base	over2	na	10	0	0	0	19	0	190	38000	7600	0	29.99	0	0.0565	0.0565	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1128	dev-S	core	small	yes	S	360m	노트북	ctx-full	over2	obs	10	0	16384	432	66	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1129	dev-S	core	small	yes	S	360m	노트북	ctx-full	over2	doc	10	0	16384	89	66	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1130	dev-S	core	small	yes	S	360m	노트북	ctx-compact	over2	obs	10	0	16384	432	66	50	660	532310	46900	0	395.61	0.1467	0.2037	0.3503	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1131	dev-S	core	small	yes	S	360m	노트북	ctx-compact	over2	doc	10	0	16384	89	66	50	660	532310	46900	0	395.61	0.1467	0.2037	0.3503	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1132	dev-S	core	small	yes	S	360m	노트북	rag	over2	obs	10	0	16384	432	66	0	660	332640	26400	3140	239.58	0.0138	0.2054	0.2192	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1133	dev-S	core	small	yes	S	360m	노트북	rag	over2	doc	10	0	16384	89	66	0	660	1108800	26400	1170	834.0	0.0028	0.227	0.2298	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1134	dev-S	conditional	small	yes	S	360m	노트북	agent	over2	obs	10	0	16384	432	66	100	3960	11545210	429263	0	9667.35	0.2396	3.1185	3.3581	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1135	dev-S	conditional	small	yes	S	360m	노트북	agent	over2	doc	10	0	16384	89	66	100	3960	11545210	429263	0	9667.35	0.2396	3.1185	3.3581	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1136	dev-S	core	small	yes	S	360m	노트북	np0	over2	obs	10	0	16384	432	66	8680	2046	3885840	287500	3140	2746.91	1.5929	0.678	2.2709	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1137	dev-S	core	small	yes	S	360m	노트북	np0	over2	doc	10	0	16384	89	66	1785	2046	1650000	129900	1170	1179.64	0.3297	0.678	1.0076	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1138	dev-S	core	small	yes	S	360m	노트북	oracle-ctx	over2	obs	10	0	16384	0	19	0	190	53200	7600	0	40.04	0	0.0569	0.0569	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1139	dev-S	core	small	yes	S	360m	노트북	oracle-ctx	over2	doc	10	0	16384	0	19	0	190	57000	7600	0	42.57	0	0.057	0.057	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1140	dev-S	core	std	yes	S	360m	노트북	base	over4	na	10	0	0	0	19	0	190	38000	7600	0	29.99	0	0.0565	0.0565	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1141	dev-S	core	std	yes	S	360m	노트북	ctx-full	over4	obs	10	0	32768	863	85	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1142	dev-S	core	std	yes	S	360m	노트북	ctx-full	over4	doc	10	0	32768	178	85	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1143	dev-S	core	std	yes	S	360m	노트북	ctx-compact	over4	obs	10	0	32768	863	85	80	850	739140	66800	0	552.85	0.235	0.2623	0.4973	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1144	dev-S	core	std	yes	S	360m	노트북	ctx-compact	over4	doc	10	0	32768	178	85	80	850	739140	66800	0	552.85	0.235	0.2623	0.4973	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1145	dev-S	core	std	yes	S	360m	노트북	rag	over4	obs	10	0	32768	863	85	0	850	428400	34000	5160	308.55	0.0239	0.2645	0.2885	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1146	dev-S	core	std	yes	S	360m	노트북	rag	over4	doc	10	0	32768	178	85	0	850	1428000	34000	1740	1074.09	0.0049	0.2923	0.2973	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1147	dev-S	conditional	std	yes	S	360m	노트북	agent	over4	obs	10	0	32768	863	85	160	5100	14962840	567152	0	12539.76	0.411	4.0162	4.4272	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1148	dev-S	conditional	std	yes	S	360m	노트북	agent	over4	doc	10	0	32768	178	85	160	5100	14962840	567152	0	12539.76	0.411	4.0162	4.4272	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1149	dev-S	core	std	yes	S	360m	노트북	np0	over4	obs	10	0	32768	863	85	15085	2635	6313630	459550	5160	4455.01	2.7683	0.8731	3.6415	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1150	dev-S	core	std	yes	S	360m	노트북	np0	over4	doc	10	0	32768	178	85	3115	2635	2432800	185950	1740	1733.89	0.5753	0.8731	1.4484	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1151	dev-S	core	std	yes	S	360m	노트북	oracle-ctx	over4	obs	10	0	32768	0	19	0	190	53200	7600	0	40.04	0	0.0569	0.0569	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1152	dev-S	core	std	yes	S	360m	노트북	oracle-ctx	over4	doc	10	0	32768	0	19	0	190	57000	7600	0	42.57	0	0.057	0.057	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1153	dev-S	core	large	yes	S	360m	노트북	base	over8	na	10	0	0	0	19	0	190	38000	7600	0	29.99	0	0.0565	0.0565	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1154	dev-S	core	large	yes	S	360m	노트북	ctx-full	over8	obs	10	0	65536	1725	104	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1155	dev-S	core	large	yes	S	360m	노트북	ctx-full	over8	doc	10	0	65536	355	104	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1156	dev-S	core	large	yes	S	360m	노트북	ctx-compact	over8	obs	10	0	65536	1725	104	160	1040	1075680	107200	0	819.65	0.47	0.321	0.791	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1157	dev-S	core	large	yes	S	360m	노트북	ctx-compact	over8	doc	10	0	65536	355	104	160	1040	1075680	107200	0	819.65	0.47	0.321	0.791	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1158	dev-S	core	large	yes	S	360m	노트북	rag	over8	obs	10	0	65536	1725	104	0	1040	524160	41600	9660	377.52	0.0479	0.3237	0.3716	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1159	dev-S	core	large	yes	S	360m	노트북	rag	over8	doc	10	0	65536	355	104	0	1040	1747200	41600	2810	1314.18	0.0098	0.3576	0.3675	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1160	dev-S	conditional	large	yes	S	360m	노트북	agent	over8	obs	10	0	65536	1725	104	320	6240	18639680	738304	0	15645.88	0.822	4.914	5.736	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1161	dev-S	conditional	large	yes	S	360m	노트북	agent	over8	doc	10	0	65536	355	104	320	6240	18639680	738304	0	15645.88	0.822	4.914	5.736	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1162	dev-S	core	large	yes	S	360m	노트북	np0	over8	obs	10	0	65536	1725	104	30170	3224	11650460	830000	9660	8201.73	5.5367	1.0683	6.605	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1163	dev-S	core	large	yes	S	360m	노트북	np0	over8	doc	10	0	65536	355	104	6195	3224	3875600	282000	2810	2748.58	1.1441	1.0683	2.2124	§8.3 층 S	dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1164	dev-S	core	large	yes	S	360m	노트북	oracle-ctx	over8	obs	10	0	65536	0	19	0	190	53200	7600	0	40.04	0	0.0569	0.0569	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1165	dev-S	core	large	yes	S	360m	노트북	oracle-ctx	over8	doc	10	0	65536	0	19	0	190	57000	7600	0	42.57	0	0.057	0.057	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). dev 1회분. 난이도·prompt 조정의 반복은 §9.1의 계획 실행 횟수로 곱한다.
+P0-R1166	dev-S	core	small	yes	S	135m	노트북	oracle-ctx+k	in	obs	10	10	0	0	28	0	840	1128960	33600	0	302.88	0.0	0.2607	0.2607	§8.3 층 S	방해 조각 k = 4, 16, 64개를 근거 조각에 더한 민감도. core 문항 28개
+P0-R1167	dev-S	core	small	yes	S	135m	노트북	oracle-ctx+k	in	doc	10	10	0	0	28	0	840	4603200	33600	0	1864.96	0.0	0.3089	0.3089	§8.3 층 S	방해 조각 k = 4, 16, 64개를 근거 조각에 더한 민감도. core 문항 28개
+P0-R1168	dev-S	core	small	yes	S	135m	노트북	oracle-ctx-fill	in	obs	10	10	0	0	28	0	1680	6500480	67200	0	2277.13	0.0	0.5803	0.5803	§8.3 층 S	읽기 한계 사다리: 근거 + 방해 조각으로 길이를 512, 1,024, 2,048, 4,096, 6,144, 8,192 token에 맞춘다. core 문항 28개
+P0-R1169	dev-S	core	small	yes	S	360m	노트북	oracle-ctx+k	in	obs	10	10	0	0	28	0	840	1128960	33600	0	830.73	0.0	0.2764	0.2764	§8.3 층 S	방해 조각 k = 4, 16, 64개를 근거 조각에 더한 민감도. core 문항 28개
+P0-R1170	dev-S	core	small	yes	S	360m	노트북	oracle-ctx+k	in	doc	10	10	0	0	28	0	840	4603200	33600	0	4481.9	0.0	0.3729	0.3729	§8.3 층 S	방해 조각 k = 4, 16, 64개를 근거 조각에 더한 민감도. core 문항 28개
+P0-R1171	dev-S	core	small	yes	S	360m	노트북	oracle-ctx-fill	in	obs	10	10	0	0	28	0	1680	6500480	67200	0	5700.23	0.0	0.6706	0.6706	§8.3 층 S	읽기 한계 사다리: 근거 + 방해 조각으로 길이를 512, 1,024, 2,048, 4,096, 6,144, 8,192 token에 맞춘다. core 문항 28개
+P0-R1172	dev-S	optional	small	yes	S	135m	노트북	ctx-trunc	in	obs	10	10	2048	54	28	0	280	629440	11200	0	186.49	0.0	0.0904	0.0904	§8.3 층 S	선택 arm(§4.1)
+P0-R1173	dev-S	optional	small	yes	S	135m	노트북	ctx-trunc	in	doc	10	10	2048	12	28	0	280	629440	11200	0	186.49	0.0	0.0904	0.0904	§8.3 층 S	선택 arm(§4.1)
+P0-R1174	dev-S	optional	small	yes	S	135m	노트북	insight	in	obs	10	10	2048	54	28	540	280	466000	119200	820	142.58	0.7642	0.0859	0.8502	§8.3 층 S	선택 arm(§4.1)
+P0-R1175	dev-S	optional	small	yes	S	135m	노트북	insight	in	doc	10	10	2048	12	28	120	280	256000	35200	400	70.31	0.1698	0.0859	0.2558	§8.3 층 S	선택 arm(§4.1)
+P0-R1176	dev-S	optional	small	yes	S	135m	노트북	concept	in	obs	10	10	2048	54	28	540	280	425000	92200	820	124.38	0.5764	0.0857	0.6621	§8.3 층 S	선택 arm(§4.1)
+P0-R1177	dev-S	optional	small	yes	S	135m	노트북	concept	in	doc	10	10	2048	12	28	120	280	236000	29200	400	63.41	0.1281	0.0857	0.2138	§8.3 층 S	선택 arm(§4.1)
+P0-R1178	dev-S	optional	small	yes	S	135m	노트북	np1	in	obs	10	10	2048	54	28	1080	560	602000	11200	0	138.75	0.0202	0.0887	0.1089	§8.3 층 S	선택 arm(§4.1)
+P0-R1179	dev-S	optional	small	yes	S	135m	노트북	np1	in	doc	10	10	2048	12	28	240	560	308000	11200	0	72.72	0.0045	0.0887	0.0932	§8.3 층 S	선택 arm(§4.1)
+P0-R1180	dev-S	optional	small	yes	S	135m	노트북	np2	in	obs	10	10	2048	54	28	540	280	246000	11200	0	57.98	0.0097	0.0828	0.0926	§8.3 층 S	선택 arm(§4.1)
+P0-R1181	dev-S	optional	small	yes	S	135m	노트북	np2	in	doc	10	10	2048	12	28	120	280	120000	11200	0	29.88	0.0022	0.0828	0.085	§8.3 층 S	선택 arm(§4.1)
+P0-R1182	dev-S	optional	small	yes	S	135m	노트북	ctx-trunc	near	obs	10	0	6963	184	47	0	470	3366610	18800	0	1558.22	0.0	0.1838	0.1838	§8.3 층 S	선택 arm(§4.1)
+P0-R1183	dev-S	optional	small	yes	S	135m	노트북	ctx-trunc	near	doc	10	0	6963	38	47	0	470	3366610	18800	0	1558.22	0.0	0.1838	0.1838	§8.3 층 S	선택 arm(§4.1)
+P0-R1184	dev-S	optional	small	yes	S	135m	노트북	insight	near	obs	10	0	6963	184	47	1300	470	979000	278800	1770	307.08	1.8399	0.1443	1.9841	§8.3 층 S	선택 arm(§4.1)
+P0-R1185	dev-S	optional	small	yes	S	135m	노트북	insight	near	doc	10	0	6963	38	47	260	470	459000	70800	730	128.09	0.368	0.1443	0.5122	§8.3 층 S	선택 arm(§4.1)
+P0-R1186	dev-S	optional	small	yes	S	135m	노트북	concept	near	obs	10	0	6963	184	47	1300	470	890500	213800	1770	265.96	1.3876	0.1439	1.5315	§8.3 층 S	선택 arm(§4.1)
+P0-R1187	dev-S	optional	small	yes	S	135m	노트북	concept	near	doc	10	0	6963	38	47	260	470	422500	57800	730	114.94	0.2775	0.1439	0.4215	§8.3 층 S	선택 arm(§4.1)
+P0-R1188	dev-S	optional	small	yes	S	135m	노트북	np1	near	obs	10	0	6963	184	47	2600	940	1286000	18800	0	294.79	0.0488	0.1488	0.1976	§8.3 층 S	선택 arm(§4.1)
+P0-R1189	dev-S	optional	small	yes	S	135m	노트북	np1	near	doc	10	0	6963	38	47	520	940	558000	18800	0	131.28	0.0097	0.1488	0.1586	§8.3 층 S	선택 arm(§4.1)
+P0-R1190	dev-S	optional	small	yes	S	135m	노트북	np2	near	obs	10	0	6963	184	47	1300	470	531000	18800	0	123.64	0.0235	0.139	0.1625	§8.3 층 S	선택 arm(§4.1)
+P0-R1191	dev-S	optional	small	yes	S	135m	노트북	np2	near	doc	10	0	6963	38	47	260	470	219000	18800	0	54.08	0.0047	0.139	0.1437	§8.3 층 S	선택 arm(§4.1)
+P0-R1192	dev-S	optional	small	yes	S	135m	노트북	ctx-trunc	over2	obs	10	0	16384	432	66	0	660	4727580	26400	0	2188.14	0.0	0.2582	0.2582	§8.3 층 S	선택 arm(§4.1)
+P0-R1193	dev-S	optional	small	yes	S	135m	노트북	ctx-trunc	over2	doc	10	0	16384	89	66	0	660	4727580	26400	0	2188.14	0.0	0.2582	0.2582	§8.3 층 S	선택 arm(§4.1)
+P0-R1194	dev-S	optional	small	yes	S	135m	노트북	insight	over2	obs	10	0	16384	432	66	2480	660	1702000	522400	3140	543.88	3.5099	0.2026	3.7125	§8.3 층 S	선택 arm(§4.1)
+P0-R1195	dev-S	optional	small	yes	S	135m	노트북	insight	over2	doc	10	0	16384	89	66	510	660	717000	128400	1170	204.8	0.7218	0.2026	0.9244	§8.3 층 S	선택 arm(§4.1)
+P0-R1196	dev-S	optional	small	yes	S	135m	노트북	concept	over2	obs	10	0	16384	432	66	2480	660	1545000	398400	3140	468.55	2.6471	0.2021	2.8492	§8.3 층 S	선택 arm(§4.1)
+P0-R1197	dev-S	optional	small	yes	S	135m	노트북	concept	over2	doc	10	0	16384	89	66	510	660	658500	102900	1170	182.42	0.5444	0.2021	0.7465	§8.3 층 S	선택 arm(§4.1)
+P0-R1198	dev-S	optional	small	yes	S	135m	노트북	np1	over2	obs	10	0	16384	432	66	4960	1320	2264000	26400	0	516.87	0.093	0.209	0.302	§8.3 층 S	선택 arm(§4.1)
+P0-R1199	dev-S	optional	small	yes	S	135m	노트북	np1	over2	doc	10	0	16384	89	66	1020	1320	885000	26400	0	207.12	0.0191	0.209	0.2281	§8.3 층 S	선택 arm(§4.1)
+P0-R1200	dev-S	optional	small	yes	S	135m	노트북	np2	over2	obs	10	0	16384	432	66	2480	660	942000	26400	0	217.4	0.0448	0.1953	0.24	§8.3 층 S	선택 arm(§4.1)
+P0-R1201	dev-S	optional	small	yes	S	135m	노트북	np2	over2	doc	10	0	16384	89	66	510	660	351000	26400	0	85.63	0.0092	0.1953	0.2045	§8.3 층 S	선택 arm(§4.1)
+P0-R1202	dev-S	optional	std	yes	S	135m	노트북	ctx-trunc	over4	obs	10	0	32768	863	85	0	850	6088550	34000	0	2818.06	0.0	0.3325	0.3325	§8.3 층 S	선택 arm(§4.1)
+P0-R1203	dev-S	optional	std	yes	S	135m	노트북	ctx-trunc	over4	doc	10	0	32768	178	85	0	850	6088550	34000	0	2818.06	0.0	0.3325	0.3325	§8.3 층 S	선택 arm(§4.1)
+P0-R1204	dev-S	optional	std	yes	S	135m	노트북	insight	over4	obs	10	0	32768	863	85	4310	850	2750000	896000	5160	892.57	6.0998	0.2609	6.3607	§8.3 층 S	선택 arm(§4.1)
+P0-R1205	dev-S	optional	std	yes	S	135m	노트북	insight	over4	doc	10	0	32768	178	85	890	850	1040000	212000	1740	303.88	1.2596	0.2609	1.5205	§8.3 층 S	선택 arm(§4.1)
+P0-R1206	dev-S	optional	std	yes	S	135m	노트북	concept	over4	obs	10	0	32768	863	85	4310	850	2492000	680500	5160	765.6	4.6003	0.2603	4.8606	§8.3 층 S	선택 arm(§4.1)
+P0-R1207	dev-S	optional	std	yes	S	135m	노트북	concept	over4	doc	10	0	32768	178	85	890	850	953000	167500	1740	268.78	0.95	0.2603	1.2103	§8.3 층 S	선택 arm(§4.1)
+P0-R1208	dev-S	optional	std	yes	S	135m	노트북	np1	over4	obs	10	0	32768	863	85	8620	1700	3697000	34000	0	841.17	0.1616	0.2692	0.4308	§8.3 층 S	선택 arm(§4.1)
+P0-R1209	dev-S	optional	std	yes	S	135m	노트북	np1	over4	doc	10	0	32768	178	85	1780	1700	1303000	34000	0	303.4	0.0334	0.2692	0.3025	§8.3 층 S	선택 arm(§4.1)
+P0-R1210	dev-S	optional	std	yes	S	135m	노트북	np2	over4	obs	10	0	32768	863	85	4310	850	1548000	34000	0	354.64	0.0778	0.2515	0.3293	§8.3 층 S	선택 arm(§4.1)
+P0-R1211	dev-S	optional	std	yes	S	135m	노트북	np2	over4	doc	10	0	32768	178	85	890	850	522000	34000	0	125.88	0.0161	0.2515	0.2675	§8.3 층 S	선택 arm(§4.1)
+P0-R1212	dev-S	optional	large	yes	S	135m	노트북	ctx-trunc	over8	obs	10	0	65536	1725	104	0	1040	7449520	41600	0	3447.98	0.0	0.4068	0.4068	§8.3 층 S	선택 arm(§4.1)
+P0-R1213	dev-S	optional	large	yes	S	135m	노트북	ctx-trunc	over8	doc	10	0	65536	355	104	0	1040	7449520	41600	0	3447.98	0.0	0.4068	0.4068	§8.3 층 S	선택 arm(§4.1)
+P0-R1214	dev-S	optional	large	yes	S	135m	노트북	insight	over8	obs	10	0	65536	1725	104	8620	1040	5038000	1765600	9660	1668.19	12.1997	0.3192	12.5189	§8.3 층 S	선택 arm(§4.1)
+P0-R1215	dev-S	optional	large	yes	S	135m	노트북	insight	over8	doc	10	0	65536	355	104	1770	1040	1613000	395600	2810	489.02	2.505	0.3192	2.8243	§8.3 층 S	선택 arm(§4.1)
+P0-R1216	dev-S	optional	large	yes	S	135m	노트북	concept	over8	obs	10	0	65536	1725	104	8620	1040	4555000	1334600	9660	1423.01	9.2007	0.3185	9.5192	§8.3 층 S	선택 arm(§4.1)
+P0-R1217	dev-S	optional	large	yes	S	135m	노트북	concept	over8	doc	10	0	65536	355	104	1770	1040	1472500	307100	2810	427.76	1.8892	0.3185	2.2077	§8.3 층 S	선택 arm(§4.1)
+P0-R1218	dev-S	optional	large	yes	S	135m	노트북	np1	over8	obs	10	0	65536	1725	104	17240	2080	6866000	41600	0	1555.46	0.3232	0.3293	0.6526	§8.3 층 S	선택 arm(§4.1)
+P0-R1219	dev-S	optional	large	yes	S	135m	노트북	np1	over8	doc	10	0	65536	355	104	3540	2080	2071000	41600	0	478.29	0.0664	0.3293	0.3957	§8.3 층 S	선택 arm(§4.1)
+P0-R1220	dev-S	optional	large	yes	S	135m	노트북	np2	over8	obs	10	0	65536	1725	104	8620	1040	2898000	41600	0	657.75	0.1556	0.3077	0.4633	§8.3 층 S	선택 arm(§4.1)
+P0-R1221	dev-S	optional	large	yes	S	135m	노트북	np2	over8	doc	10	0	65536	355	104	1770	1040	843000	41600	0	199.57	0.032	0.3077	0.3396	§8.3 층 S	선택 arm(§4.1)
+P0-R1222	sealed-S	core	small	yes	S	135m	노트북	base	in	na	40	40	0	0	28	0	1120	224000	44800	0	61.55	0	0.3298	0.3298	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1223	sealed-S	core	small	yes	S	135m	노트북	ctx-full	in	obs	40	40	2048	54	28	0	1120	2517760	44800	0	745.97	0.0	0.3616	0.3616	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1224	sealed-S	core	small	yes	S	135m	노트북	ctx-full	in	doc	40	40	2048	12	28	0	1120	2517760	44800	0	745.97	0.0	0.3616	0.3616	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1225	sealed-S	core	small	yes	S	135m	노트북	ctx-compact	in	obs	40	40	2048	54	28	40	1120	777120	61200	0	201.0	0.1157	0.3362	0.4519	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1226	sealed-S	core	small	yes	S	135m	노트북	ctx-compact	in	doc	40	40	2048	12	28	40	1120	777120	61200	0	201.0	0.1157	0.3362	0.4519	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1227	sealed-S	core	small	yes	S	135m	노트북	rag	in	obs	40	40	2048	54	28	0	1120	564480	44800	3280	142.62	0.012	0.3407	0.3527	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1228	sealed-S	core	small	yes	S	135m	노트북	rag	in	doc	40	40	2048	12	28	0	1120	1881600	44800	1600	523.61	0.0027	0.359	0.3617	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1229	sealed-S	conditional	small	yes	S	135m	노트북	agent	in	obs	40	40	2048	54	28	80	6720	19365920	700576	0	6277.19	0.2025	5.026	5.2285	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1230	sealed-S	conditional	small	yes	S	135m	노트북	agent	in	doc	40	40	2048	12	28	80	6720	19365920	700576	0	6277.19	0.2025	5.026	5.2285	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1231	sealed-S	core	small	yes	S	135m	노트북	np0	in	obs	40	40	2048	54	28	7560	3472	4191280	324000	3280	1037.29	1.3522	1.1275	2.4797	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1232	sealed-S	core	small	yes	S	135m	노트북	np0	in	doc	40	40	2048	12	28	1680	3472	2291200	189600	1600	576.07	0.3015	1.1275	1.4289	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1233	sealed-S	core	small	yes	S	135m	노트북	oracle-ctx	in	obs	40	40	2048	0	28	0	1120	313600	44800	0	82.19	0	0.331	0.331	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1234	sealed-S	core	small	yes	S	135m	노트북	oracle-ctx	in	doc	40	40	2048	0	28	0	1120	336000	44800	0	87.43	0	0.3313	0.3313	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1235	sealed-S	core	small	yes	S	135m	노트북	base	near	na	40	0	0	0	19	0	760	152000	30400	0	41.77	0	0.2238	0.2238	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1236	sealed-S	core	small	yes	S	135m	노트북	ctx-full	near	obs	40	0	6963	184	47	0	1880	13466440	75200	0	6232.88	0.0	0.7354	0.7354	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1237	sealed-S	core	small	yes	S	135m	노트북	ctx-full	near	doc	40	0	6963	38	47	0	1880	13466440	75200	0	6232.88	0.0	0.7354	0.7354	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1238	sealed-S	core	small	yes	S	135m	노트북	ctx-compact	near	obs	40	0	6963	184	47	120	1880	1428600	124400	0	375.35	0.3472	0.5643	0.9115	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1239	sealed-S	core	small	yes	S	135m	노트북	ctx-compact	near	doc	40	0	6963	38	47	120	1880	1428600	124400	0	375.35	0.3472	0.5643	0.9115	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1240	sealed-S	core	small	yes	S	135m	노트북	rag	near	obs	40	0	6963	184	47	0	1880	947520	75200	7080	239.4	0.0289	0.5719	0.6008	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1241	sealed-S	core	small	yes	S	135m	노트북	rag	near	doc	40	0	6963	38	47	0	1880	3158400	75200	2920	878.92	0.0058	0.6026	0.6084	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1242	sealed-S	conditional	small	yes	S	135m	노트북	agent	near	obs	40	0	6963	184	47	240	11280	32740600	1198980	0	10610.89	0.5045	8.4365	8.941	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1243	sealed-S	conditional	small	yes	S	135m	노트북	agent	near	doc	40	0	6963	38	47	240	11280	32740600	1198980	0	10610.89	0.5045	8.4365	8.941	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1244	sealed-S	core	small	yes	S	135m	노트북	np0	near	obs	40	0	6963	184	47	18200	5828	8882000	669800	7080	2190.1	3.2553	1.8925	5.1478	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1245	sealed-S	core	small	yes	S	135m	노트북	np0	near	doc	40	0	6963	38	47	3640	5828	4155200	337000	2920	1041.89	0.6532	1.8925	2.5457	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1246	sealed-S	core	small	yes	S	135m	노트북	oracle-ctx	near	obs	40	0	6963	0	19	0	760	212800	30400	0	55.77	0	0.2246	0.2246	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1247	sealed-S	core	small	yes	S	135m	노트북	oracle-ctx	near	doc	40	0	6963	0	19	0	760	228000	30400	0	59.33	0	0.2248	0.2248	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1248	sealed-S	core	small	yes	S	135m	노트북	base	over2	na	40	0	0	0	19	0	760	152000	30400	0	41.77	0	0.2238	0.2238	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1249	sealed-S	core	small	yes	S	135m	노트북	ctx-full	over2	obs	40	0	16384	432	66	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	봉인 manifest대로 한 번. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1250	sealed-S	core	small	yes	S	135m	노트북	ctx-full	over2	doc	40	0	16384	89	66	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	봉인 manifest대로 한 번. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1251	sealed-S	core	small	yes	S	135m	노트북	ctx-compact	over2	obs	40	0	16384	432	66	200	2640	2129240	187600	0	562.91	0.5794	0.7924	1.3718	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1252	sealed-S	core	small	yes	S	135m	노트북	ctx-compact	over2	doc	40	0	16384	89	66	200	2640	2129240	187600	0	562.91	0.5794	0.7924	1.3718	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1253	sealed-S	core	small	yes	S	135m	노트북	rag	over2	obs	40	0	16384	432	66	0	2640	1330560	105600	12560	336.18	0.0551	0.8031	0.8583	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1254	sealed-S	core	small	yes	S	135m	노트북	rag	over2	doc	40	0	16384	89	66	0	2640	4435200	105600	4680	1234.23	0.0113	0.8463	0.8576	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1255	sealed-S	conditional	small	yes	S	135m	노트북	agent	over2	obs	40	0	16384	432	66	400	15840	46180840	1717052	0	14978.85	0.9439	11.847	12.7909	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1256	sealed-S	conditional	small	yes	S	135m	노트북	agent	over2	doc	40	0	16384	89	66	400	15840	46180840	1717052	0	14978.85	0.9439	11.847	12.7909	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1257	sealed-S	core	small	yes	S	135m	노트북	np0	over2	obs	40	0	16384	432	66	34720	8184	15543360	1150000	12560	3822.2	6.2101	2.6576	8.8677	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1258	sealed-S	core	small	yes	S	135m	노트북	np0	over2	doc	40	0	16384	89	66	7140	8184	6600000	519600	4680	1648.45	1.2812	2.6576	3.9388	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1259	sealed-S	core	small	yes	S	135m	노트북	oracle-ctx	over2	obs	40	0	16384	0	19	0	760	212800	30400	0	55.77	0	0.2246	0.2246	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1260	sealed-S	core	small	yes	S	135m	노트북	oracle-ctx	over2	doc	40	0	16384	0	19	0	760	228000	30400	0	59.33	0	0.2248	0.2248	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1261	sealed-S	core	std	yes	S	135m	노트북	base	over4	na	40	0	0	0	19	0	760	152000	30400	0	41.77	0	0.2238	0.2238	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1262	sealed-S	core	std	yes	S	135m	노트북	ctx-full	over4	obs	40	0	32768	863	85	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	봉인 manifest대로 한 번. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1263	sealed-S	core	std	yes	S	135m	노트북	ctx-full	over4	doc	40	0	32768	178	85	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	봉인 manifest대로 한 번. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1264	sealed-S	core	std	yes	S	135m	노트북	ctx-compact	over4	obs	40	0	32768	863	85	320	3400	2956560	267200	0	788.61	0.9278	1.0205	1.9483	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1265	sealed-S	core	std	yes	S	135m	노트북	ctx-compact	over4	doc	40	0	32768	178	85	320	3400	2956560	267200	0	788.61	0.9278	1.0205	1.9483	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1266	sealed-S	core	std	yes	S	135m	노트북	rag	over4	obs	40	0	32768	863	85	0	3400	1713600	136000	20640	432.96	0.0958	1.0344	1.1301	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1267	sealed-S	core	std	yes	S	135m	노트북	rag	over4	doc	40	0	32768	178	85	0	3400	5712000	136000	6960	1589.54	0.0198	1.0899	1.1097	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1268	sealed-S	conditional	std	yes	S	135m	노트북	agent	over4	obs	40	0	32768	863	85	640	20400	59851360	2268608	0	19430.95	1.6202	15.2575	16.8777	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1269	sealed-S	conditional	std	yes	S	135m	노트북	agent	over4	doc	40	0	32768	178	85	640	20400	59851360	2268608	0	19430.95	1.6202	15.2575	16.8777	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1270	sealed-S	core	std	yes	S	135m	노트북	np0	over4	obs	40	0	32768	863	85	60340	10540	25254520	1838200	20640	6196.16	10.7925	3.4227	14.2151	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1271	sealed-S	core	std	yes	S	135m	노트북	np0	over4	doc	40	0	32768	178	85	12460	10540	9731200	743800	6960	2421.46	2.2359	3.4227	5.6585	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1272	sealed-S	core	std	yes	S	135m	노트북	oracle-ctx	over4	obs	40	0	32768	0	19	0	760	212800	30400	0	55.77	0	0.2246	0.2246	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1273	sealed-S	core	std	yes	S	135m	노트북	oracle-ctx	over4	doc	40	0	32768	0	19	0	760	228000	30400	0	59.33	0	0.2248	0.2248	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1274	sealed-S	core	large	yes	S	135m	노트북	base	over8	na	40	0	0	0	19	0	760	152000	30400	0	41.77	0	0.2238	0.2238	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1275	sealed-S	core	large	yes	S	135m	노트북	ctx-full	over8	obs	40	0	65536	1725	104	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	봉인 manifest대로 한 번. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1276	sealed-S	core	large	yes	S	135m	노트북	ctx-full	over8	doc	40	0	65536	355	104	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	봉인 manifest대로 한 번. 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1277	sealed-S	core	large	yes	S	135m	노트북	ctx-compact	over8	obs	40	0	65536	1725	104	640	4160	4302720	428800	0	1176.1	1.8556	1.2486	3.1042	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1278	sealed-S	core	large	yes	S	135m	노트북	ctx-compact	over8	doc	40	0	65536	355	104	640	4160	4302720	428800	0	1176.1	1.8556	1.2486	3.1042	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1279	sealed-S	core	large	yes	S	135m	노트북	rag	over8	obs	40	0	65536	1725	104	0	4160	2096640	166400	38640	529.74	0.1916	1.2656	1.4571	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1280	sealed-S	core	large	yes	S	135m	노트북	rag	over8	doc	40	0	65536	355	104	0	4160	6988800	166400	11240	1944.85	0.0393	1.3335	1.3728	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1281	sealed-S	conditional	large	yes	S	135m	노트북	agent	over8	obs	40	0	65536	1725	104	1280	24960	74558720	2953216	0	24243.79	3.2404	18.668	21.9084	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1282	sealed-S	conditional	large	yes	S	135m	노트북	agent	over8	doc	40	0	65536	355	104	1280	24960	74558720	2953216	0	24243.79	3.2404	18.668	21.9084	§8.3 층 S	봉인 manifest대로 한 번. agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1283	sealed-S	core	large	yes	S	135m	노트북	np0	over8	obs	40	0	65536	1725	104	120680	12896	46601840	3320000	38640	11400.79	21.585	4.1877	25.7727	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1284	sealed-S	core	large	yes	S	135m	노트북	np0	over8	doc	40	0	65536	355	104	24780	12896	15502400	1128000	11240	3834.76	4.4466	4.1877	8.6344	§8.3 층 S	봉인 manifest대로 한 번.
+P0-R1285	sealed-S	core	large	yes	S	135m	노트북	oracle-ctx	over8	obs	40	0	65536	0	19	0	760	212800	30400	0	55.77	0	0.2246	0.2246	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1286	sealed-S	core	large	yes	S	135m	노트북	oracle-ctx	over8	doc	40	0	65536	0	19	0	760	228000	30400	0	59.33	0	0.2248	0.2248	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 봉인 manifest대로 한 번.
+P0-R1287	sealed-S	conditional	small	yes	S	360m	노트북	base	in	na	40	40	0	0	28	0	1120	224000	44800	0	176.77	0	0.3329	0.3329	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1288	sealed-S	conditional	small	yes	S	360m	노트북	ctx-full	in	obs	40	40	2048	54	28	0	1120	2517760	44800	0	1970.63	0.0	0.3966	0.3966	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1289	sealed-S	conditional	small	yes	S	360m	노트북	ctx-full	in	doc	40	40	2048	12	28	0	1120	2517760	44800	0	1970.63	0.0	0.3966	0.3966	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1290	sealed-S	conditional	small	yes	S	360m	노트북	ctx-compact	in	obs	40	40	2048	54	28	40	1120	777120	61200	0	567.86	0.1171	0.3456	0.4627	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1291	sealed-S	conditional	small	yes	S	360m	노트북	ctx-compact	in	doc	40	40	2048	12	28	40	1120	777120	61200	0	567.86	0.1171	0.3456	0.4627	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1292	sealed-S	conditional	small	yes	S	360m	노트북	rag	in	obs	40	40	2048	54	28	0	1120	564480	44800	3280	406.56	0.012	0.3486	0.3606	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1293	sealed-S	conditional	small	yes	S	360m	노트북	rag	in	doc	40	40	2048	12	28	0	1120	1881600	44800	1600	1415.27	0.0027	0.3852	0.3878	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1294	sealed-S	conditional	small	yes	S	360m	노트북	agent	in	obs	40	40	2048	54	28	80	6720	19365920	700576	0	16203.79	0.2055	5.292	5.4975	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1295	sealed-S	conditional	small	yes	S	360m	노트북	agent	in	doc	40	40	2048	12	28	80	6720	19365920	700576	0	16203.79	0.2055	5.292	5.4975	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1296	sealed-S	conditional	small	yes	S	360m	노트북	np0	in	obs	40	40	2048	54	28	7560	3472	4191280	324000	3280	2978.04	1.3874	1.1505	2.5379	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1297	sealed-S	conditional	small	yes	S	360m	노트북	np0	in	doc	40	40	2048	12	28	1680	3472	2291200	189600	1600	1647.09	0.3103	1.1505	1.4608	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1298	sealed-S	conditional	small	yes	S	360m	노트북	oracle-ctx	in	obs	40	40	2048	0	28	0	1120	313600	44800	0	236.01	0	0.3354	0.3354	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1299	sealed-S	conditional	small	yes	S	360m	노트북	oracle-ctx	in	doc	40	40	2048	0	28	0	1120	336000	44800	0	250.95	0	0.336	0.336	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1300	sealed-S	conditional	small	yes	S	360m	노트북	base	near	na	40	0	0	0	19	0	760	152000	30400	0	119.95	0	0.2259	0.2259	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1301	sealed-S	conditional	small	yes	S	360m	노트북	ctx-full	near	obs	40	0	6963	184	47	0	1880	13466440	75200	0	14487.28	0.0	0.9224	0.9224	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1302	sealed-S	conditional	small	yes	S	360m	노트북	ctx-full	near	doc	40	0	6963	38	47	0	1880	13466440	75200	0	14487.28	0.0	0.9224	0.9224	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1303	sealed-S	conditional	small	yes	S	360m	노트북	ctx-compact	near	obs	40	0	6963	184	47	120	1880	1428600	124400	0	1057.24	0.3512	0.5802	0.9314	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1304	sealed-S	conditional	small	yes	S	360m	노트북	ctx-compact	near	doc	40	0	6963	38	47	120	1880	1428600	124400	0	1057.24	0.3512	0.5802	0.9314	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1305	sealed-S	conditional	small	yes	S	360m	노트북	rag	near	obs	40	0	6963	184	47	0	1880	947520	75200	7080	682.44	0.0289	0.5851	0.614	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1306	sealed-S	conditional	small	yes	S	360m	노트북	rag	near	doc	40	0	6963	38	47	0	1880	3158400	75200	2920	2375.63	0.0058	0.6465	0.6523	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1307	sealed-S	conditional	small	yes	S	360m	노트북	agent	near	obs	40	0	6963	184	47	240	11280	32740600	1198980	0	27395.47	0.5127	8.883	9.3957	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1308	sealed-S	conditional	small	yes	S	360m	노트북	agent	near	doc	40	0	6963	38	47	240	11280	32740600	1198980	0	27395.47	0.5127	8.883	9.3957	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1309	sealed-S	conditional	small	yes	S	360m	노트북	np0	near	obs	40	0	6963	184	47	18200	5828	8882000	669800	7080	6292.42	3.34	1.9312	5.2712	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1310	sealed-S	conditional	small	yes	S	360m	노트북	np0	near	doc	40	0	6963	38	47	3640	5828	4155200	337000	2920	2980.33	0.6722	1.9312	2.6034	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1311	sealed-S	conditional	small	yes	S	360m	노트북	oracle-ctx	near	obs	40	0	6963	0	19	0	760	212800	30400	0	160.15	0	0.2276	0.2276	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1312	sealed-S	conditional	small	yes	S	360m	노트북	oracle-ctx	near	doc	40	0	6963	0	19	0	760	228000	30400	0	170.29	0	0.228	0.228	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1313	sealed-S	conditional	small	yes	S	360m	노트북	base	over2	na	40	0	0	0	19	0	760	152000	30400	0	119.95	0	0.2259	0.2259	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1314	sealed-S	conditional	small	yes	S	360m	노트북	ctx-full	over2	obs	40	0	16384	432	66	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1315	sealed-S	conditional	small	yes	S	360m	노트북	ctx-full	over2	doc	40	0	16384	89	66	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1316	sealed-S	conditional	small	yes	S	360m	노트북	ctx-compact	over2	obs	40	0	16384	432	66	200	2640	2129240	187600	0	1582.46	0.5866	0.8147	1.4014	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1317	sealed-S	conditional	small	yes	S	360m	노트북	ctx-compact	over2	doc	40	0	16384	89	66	200	2640	2129240	187600	0	1582.46	0.5866	0.8147	1.4014	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1318	sealed-S	conditional	small	yes	S	360m	노트북	rag	over2	obs	40	0	16384	432	66	0	2640	1330560	105600	12560	958.32	0.0551	0.8216	0.8767	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1319	sealed-S	conditional	small	yes	S	360m	노트북	rag	over2	doc	40	0	16384	89	66	0	2640	4435200	105600	4680	3335.99	0.0113	0.9079	0.9192	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1320	sealed-S	conditional	small	yes	S	360m	노트북	agent	over2	obs	40	0	16384	432	66	400	15840	46180840	1717052	0	38669.4	0.9583	12.474	13.4323	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1321	sealed-S	conditional	small	yes	S	360m	노트북	agent	over2	doc	40	0	16384	89	66	400	15840	46180840	1717052	0	38669.4	0.9583	12.474	13.4323	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1322	sealed-S	conditional	small	yes	S	360m	노트북	np0	over2	obs	40	0	16384	432	66	34720	8184	15543360	1150000	12560	10987.64	6.3717	2.7119	9.0835	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1323	sealed-S	conditional	small	yes	S	360m	노트북	np0	over2	doc	40	0	16384	89	66	7140	8184	6600000	519600	4680	4718.55	1.3186	2.7119	4.0305	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1324	sealed-S	conditional	small	yes	S	360m	노트북	oracle-ctx	over2	obs	40	0	16384	0	19	0	760	212800	30400	0	160.15	0	0.2276	0.2276	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1325	sealed-S	conditional	small	yes	S	360m	노트북	oracle-ctx	over2	doc	40	0	16384	0	19	0	760	228000	30400	0	170.29	0	0.228	0.228	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1326	sealed-S	conditional	std	yes	S	360m	노트북	base	over4	na	40	0	0	0	19	0	760	152000	30400	0	119.95	0	0.2259	0.2259	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1327	sealed-S	conditional	std	yes	S	360m	노트북	ctx-full	over4	obs	40	0	32768	863	85	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1328	sealed-S	conditional	std	yes	S	360m	노트북	ctx-full	over4	doc	40	0	32768	178	85	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1329	sealed-S	conditional	std	yes	S	360m	노트북	ctx-compact	over4	obs	40	0	32768	863	85	320	3400	2956560	267200	0	2211.38	0.9401	1.0493	1.9893	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1330	sealed-S	conditional	std	yes	S	360m	노트북	ctx-compact	over4	doc	40	0	32768	178	85	320	3400	2956560	267200	0	2211.38	0.9401	1.0493	1.9893	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1331	sealed-S	conditional	std	yes	S	360m	노트북	rag	over4	obs	40	0	32768	863	85	0	3400	1713600	136000	20640	1234.2	0.0958	1.0582	1.1539	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1332	sealed-S	conditional	std	yes	S	360m	노트북	rag	over4	doc	40	0	32768	178	85	0	3400	5712000	136000	6960	4296.35	0.0198	1.1692	1.189	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1333	sealed-S	conditional	std	yes	S	360m	노트북	agent	over4	obs	40	0	32768	863	85	640	20400	59851360	2268608	0	50159.05	1.644	16.065	17.709	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1334	sealed-S	conditional	std	yes	S	360m	노트북	agent	over4	doc	40	0	32768	178	85	640	20400	59851360	2268608	0	50159.05	1.644	16.065	17.709	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1335	sealed-S	conditional	std	yes	S	360m	노트북	np0	over4	obs	40	0	32768	863	85	60340	10540	25254520	1838200	20640	17820.04	11.0733	3.4926	14.5659	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1336	sealed-S	conditional	std	yes	S	360m	노트북	np0	over4	doc	40	0	32768	178	85	12460	10540	9731200	743800	6960	6935.55	2.3011	3.4926	5.7937	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1337	sealed-S	conditional	std	yes	S	360m	노트북	oracle-ctx	over4	obs	40	0	32768	0	19	0	760	212800	30400	0	160.15	0	0.2276	0.2276	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1338	sealed-S	conditional	std	yes	S	360m	노트북	oracle-ctx	over4	doc	40	0	32768	0	19	0	760	228000	30400	0	170.29	0	0.228	0.228	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1339	sealed-S	conditional	large	yes	S	360m	노트북	base	over8	na	40	0	0	0	19	0	760	152000	30400	0	119.95	0	0.2259	0.2259	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1340	sealed-S	conditional	large	yes	S	360m	노트북	ctx-full	over8	obs	40	0	65536	1725	104	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1341	sealed-S	conditional	large	yes	S	360m	노트북	ctx-full	over8	doc	40	0	65536	355	104	0	0	0	0	0	0	0.0	0.0	0.0	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). 한도 초과(D + 질문 + 답 > W). 호출하지 않고 불가로 기록한다
+P0-R1342	sealed-S	conditional	large	yes	S	360m	노트북	ctx-compact	over8	obs	40	0	65536	1725	104	640	4160	4302720	428800	0	3278.59	1.8801	1.2838	3.164	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1343	sealed-S	conditional	large	yes	S	360m	노트북	ctx-compact	over8	doc	40	0	65536	355	104	640	4160	4302720	428800	0	3278.59	1.8801	1.2838	3.164	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1344	sealed-S	conditional	large	yes	S	360m	노트북	rag	over8	obs	40	0	65536	1725	104	0	4160	2096640	166400	38640	1510.08	0.1916	1.2947	1.4862	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1345	sealed-S	conditional	large	yes	S	360m	노트북	rag	over8	doc	40	0	65536	355	104	0	4160	6988800	166400	11240	5256.71	0.0393	1.4306	1.4699	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1346	sealed-S	conditional	large	yes	S	360m	노트북	agent	over8	obs	40	0	65536	1725	104	1280	24960	74558720	2953216	0	62583.53	3.288	19.656	22.944	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1347	sealed-S	conditional	large	yes	S	360m	노트북	agent	over8	doc	40	0	65536	355	104	1280	24960	74558720	2953216	0	62583.53	3.288	19.656	22.944	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2). agent는 기반 선택 spike(BS-6)에서 도구 loop가 성립할 때만 연다. 아니면 해당 없음
+P0-R1348	sealed-S	conditional	large	yes	S	360m	노트북	np0	over8	obs	40	0	65536	1725	104	120680	12896	46601840	3320000	38640	32806.92	22.1467	4.2732	26.4199	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1349	sealed-S	conditional	large	yes	S	360m	노트북	np0	over8	doc	40	0	65536	355	104	24780	12896	15502400	1128000	11240	10994.31	4.5764	4.2732	8.8497	§8.3 층 S	360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1350	sealed-S	conditional	large	yes	S	360m	노트북	oracle-ctx	over8	obs	40	0	65536	0	19	0	760	212800	30400	0	160.15	0	0.2276	0.2276	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1351	sealed-S	conditional	large	yes	S	360m	노트북	oracle-ctx	over8	doc	40	0	65536	0	19	0	760	228000	30400	0	170.29	0	0.228	0.228	§8.3 층 S	신규 문항만(이전 칸의 문항은 앞 칸 행에 있다). 360M은 D-55가 병행을 정할 때만(절삭 순서 2).
+P0-R1352	gate-R	core	small	no	R	claude	구독(host에서 호출)	base	near	doc	1	1	6963	38	12	0	12	42300	1800	0		0.0	0.0275	0.0275	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1353	gate-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	near	doc	1	1	6963	38	12	0	12	125856	1800	0		0.0	0.0275	0.0275	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1354	gate-R	core	small	no	R	claude	구독(host에서 호출)	ctx-compact	near	doc	1	1	6963	38	12	4	12	59613	3440	0		0.0089	0.0275	0.0364	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1355	gate-R	core	small	no	R	claude	구독(host에서 호출)	rag	near	doc	1	1	6963	38	12	0	12	157740	1800	0		0.0	0.0275	0.0275	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1356	gate-R	core	small	no	R	claude	구독(host에서 호출)	agent	near	doc	1	1	6963	38	12	0	96	1845434	14400	0		0.0	0.3208	0.3208	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1357	gate-R	core	small	no	R	codex	구독(host에서 호출)	base	near	doc	1	1	6963	38	12	0	12	371700	1800	0		0.0	0.06	0.06	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1358	gate-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	near	doc	1	1	6963	38	12	0	12	455256	1800	0		0.0	0.06	0.06	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1359	gate-R	core	small	no	R	codex	구독(host에서 호출)	ctx-compact	near	doc	1	1	6963	38	12	4	12	498813	3440	0		0.0167	0.06	0.0767	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1360	gate-R	core	small	no	R	codex	구독(host에서 호출)	rag	near	doc	1	1	6963	38	12	0	12	487140	1800	0		0.0	0.06	0.06	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1361	gate-R	core	small	no	R	codex	구독(host에서 호출)	agent	near	doc	1	1	6963	38	12	0	96	3112634	14400	0		0.0	0.5433	0.5433	§8.3 층 R	세계 1개 x 칸 near x 문서 렌더링. 제품 e2e가 끝까지 도는지의 확인(효용 판정 아님)
+P0-R1362	readout-R	core	small	no	R	claude	구독(host에서 호출)	base	na	na	4	4	0	0	12	0	48	169200	7200	0		0.0	0.11	0.11	§8.3 층 R	D 없음. 칸과 렌더링에 무관하므로 세계당 1세션
+P0-R1363	readout-R	core	small	no	R	claude	구독(host에서 호출)	base-agent	in	obs	4	4	2048	54	12	0	96	1587600	14400	0		0.0	0.3233	0.3233	§8.3 층 R	agent 격리·바닥 확인: 도구를 켜고 빈 작업 폴더에서 같은 문항을 묻는다
+P0-R1364	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	in	obs	4	4	2048	54	12	0	48	267504	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1365	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	in	doc	4	4	2048	12	12	0	48	267504	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1366	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	near	obs	4	4	6963	184	12	0	48	503424	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1367	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	near	doc	4	4	6963	38	12	0	48	503424	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1368	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	over2	obs	4	4	16384	432	12	0	48	955632	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1369	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	over2	doc	4	4	16384	89	12	0	48	955632	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1370	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-compact	in	obs	4	4	2048	54	12	4	48	201272	8840	0		0.0089	0.11	0.1189	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1371	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-compact	in	doc	4	4	2048	12	12	4	48	201272	8840	0		0.0089	0.11	0.1189	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1372	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-compact	near	obs	4	4	6963	184	12	16	48	238452	13760	0		0.0356	0.11	0.1456	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1373	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-compact	near	doc	4	4	6963	38	12	16	48	238452	13760	0		0.0356	0.11	0.1456	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1374	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-compact	over2	obs	4	4	16384	432	12	32	48	299496	20320	0		0.0711	0.11	0.1811	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1375	readout-R	core	small	no	R	claude	구독(host에서 호출)	ctx-compact	over2	doc	4	4	16384	89	12	32	48	299496	20320	0		0.0711	0.11	0.1811	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1376	readout-R	core	small	no	R	claude	구독(host에서 호출)	rag	in	obs	4	4	2048	54	12	0	48	264048	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1377	readout-R	core	small	no	R	claude	구독(host에서 호출)	rag	in	doc	4	4	2048	12	12	0	48	630960	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1378	readout-R	core	small	no	R	claude	구독(host에서 호출)	rag	near	obs	4	4	6963	184	12	0	48	264048	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1379	readout-R	core	small	no	R	claude	구독(host에서 호출)	rag	near	doc	4	4	6963	38	12	0	48	630960	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1380	readout-R	core	small	no	R	claude	구독(host에서 호출)	rag	over2	obs	4	4	16384	432	12	0	48	264048	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1381	readout-R	core	small	no	R	claude	구독(host에서 호출)	rag	over2	doc	4	4	16384	89	12	0	48	630960	7200	0		0.0	0.11	0.11	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1382	readout-R	core	small	no	R	claude	구독(host에서 호출)	agent	in	obs	4	4	2048	54	12	0	384	7134019	57600	0		0.0	1.2833	1.2833	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1383	readout-R	core	small	no	R	claude	구독(host에서 호출)	agent	in	doc	4	4	2048	12	12	0	384	7134019	57600	0		0.0	1.2833	1.2833	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1384	readout-R	core	small	no	R	claude	구독(host에서 호출)	agent	near	obs	4	4	6963	184	12	0	384	7381735	57600	0		0.0	1.2833	1.2833	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1385	readout-R	core	small	no	R	claude	구독(host에서 호출)	agent	near	doc	4	4	6963	38	12	0	384	7381735	57600	0		0.0	1.2833	1.2833	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1386	readout-R	core	small	no	R	claude	구독(host에서 호출)	agent	over2	obs	4	4	16384	432	12	0	384	7856554	57600	0		0.0	1.2833	1.2833	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1387	readout-R	core	small	no	R	claude	구독(host에서 호출)	agent	over2	doc	4	4	16384	89	12	0	384	7856554	57600	0		0.0	1.2833	1.2833	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1388	readout-R	core	small	no	R	codex	구독(host에서 호출)	base	na	na	4	4	0	0	12	0	48	1486800	7200	0		0.0	0.24	0.24	§8.3 층 R	D 없음. 칸과 렌더링에 무관하므로 세계당 1세션
+P0-R1389	readout-R	core	small	no	R	codex	구독(host에서 호출)	base-agent	in	obs	4	4	2048	54	12	0	96	2854800	14400	0		0.0	0.5733	0.5733	§8.3 층 R	agent 격리·바닥 확인: 도구를 켜고 빈 작업 폴더에서 같은 문항을 묻는다
+P0-R1390	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	in	obs	4	4	2048	54	12	0	48	1585104	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1391	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	in	doc	4	4	2048	12	12	0	48	1585104	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1392	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	near	obs	4	4	6963	184	12	0	48	1821024	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1393	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	near	doc	4	4	6963	38	12	0	48	1821024	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1394	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	over2	obs	4	4	16384	432	12	0	48	2273232	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1395	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	over2	doc	4	4	16384	89	12	0	48	2273232	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1396	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-compact	in	obs	4	4	2048	54	12	4	48	1628672	8840	0		0.0167	0.24	0.2567	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1397	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-compact	in	doc	4	4	2048	12	12	4	48	1628672	8840	0		0.0167	0.24	0.2567	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1398	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-compact	near	obs	4	4	6963	184	12	16	48	1995252	13760	0		0.0667	0.24	0.3067	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1399	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-compact	near	doc	4	4	6963	38	12	16	48	1995252	13760	0		0.0667	0.24	0.3067	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1400	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-compact	over2	obs	4	4	16384	432	12	32	48	2495496	20320	0		0.1333	0.24	0.3733	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1401	readout-R	core	small	no	R	codex	구독(host에서 호출)	ctx-compact	over2	doc	4	4	16384	89	12	32	48	2495496	20320	0		0.1333	0.24	0.3733	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1402	readout-R	core	small	no	R	codex	구독(host에서 호출)	rag	in	obs	4	4	2048	54	12	0	48	1581648	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1403	readout-R	core	small	no	R	codex	구독(host에서 호출)	rag	in	doc	4	4	2048	12	12	0	48	1948560	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1404	readout-R	core	small	no	R	codex	구독(host에서 호출)	rag	near	obs	4	4	6963	184	12	0	48	1581648	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1405	readout-R	core	small	no	R	codex	구독(host에서 호출)	rag	near	doc	4	4	6963	38	12	0	48	1948560	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1406	readout-R	core	small	no	R	codex	구독(host에서 호출)	rag	over2	obs	4	4	16384	432	12	0	48	1581648	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1407	readout-R	core	small	no	R	codex	구독(host에서 호출)	rag	over2	doc	4	4	16384	89	12	0	48	1948560	7200	0		0.0	0.24	0.24	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1408	readout-R	core	small	no	R	codex	구독(host에서 호출)	agent	in	obs	4	4	2048	54	12	0	384	12202819	57600	0		0.0	2.1733	2.1733	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1409	readout-R	core	small	no	R	codex	구독(host에서 호출)	agent	in	doc	4	4	2048	12	12	0	384	12202819	57600	0		0.0	2.1733	2.1733	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1410	readout-R	core	small	no	R	codex	구독(host에서 호출)	agent	near	obs	4	4	6963	184	12	0	384	12450535	57600	0		0.0	2.1733	2.1733	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1411	readout-R	core	small	no	R	codex	구독(host에서 호출)	agent	near	doc	4	4	6963	38	12	0	384	12450535	57600	0		0.0	2.1733	2.1733	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1412	readout-R	core	small	no	R	codex	구독(host에서 호출)	agent	over2	obs	4	4	16384	432	12	0	384	12925354	57600	0		0.0	2.1733	2.1733	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1413	readout-R	core	small	no	R	codex	구독(host에서 호출)	agent	over2	doc	4	4	16384	89	12	0	384	12925354	57600	0		0.0	2.1733	2.1733	§8.3 층 R	세션 1개 = 문항 12개를 차례로
+P0-R1414	noise-R	core	small	no	R	claude	구독(host에서 호출)	base	na	na	2	4	0	0	12	0	48	169200	7200	0		0.0	0.11	0.11	§8.3 층 R	반복 잡음(base는 D가 없다). 세계 2개를 추가로 2번 더
+P0-R1415	noise-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	near	obs	2	4	6963	184	12	0	48	503424	7200	0		0.0	0.11	0.11	§8.3 층 R	반복 잡음: 같은 세계 2개를 추가로 2번 더(첫 번째 값은 readout에 있다)
+P0-R1416	noise-R	core	small	no	R	claude	구독(host에서 호출)	ctx-compact	near	obs	2	4	6963	184	12	16	48	238452	13760	0		0.0356	0.11	0.1456	§8.3 층 R	반복 잡음: 같은 세계 2개를 추가로 2번 더(첫 번째 값은 readout에 있다)
+P0-R1417	noise-R	core	small	no	R	claude	구독(host에서 호출)	rag	near	obs	2	4	6963	184	12	0	48	264048	7200	0		0.0	0.11	0.11	§8.3 층 R	반복 잡음: 같은 세계 2개를 추가로 2번 더(첫 번째 값은 readout에 있다)
+P0-R1418	noise-R	core	small	no	R	claude	구독(host에서 호출)	agent	near	obs	1	2	6963	184	12	0	192	3690868	28800	0		0.0	0.6417	0.6417	§8.3 층 R	반복 잡음: 같은 세계 1개를 추가로 2번 더(첫 번째 값은 readout에 있다)
+P0-R1419	noise-R	core	small	no	R	claude	구독(host에서 호출)	base	in	obs	1	2	2048	54	12	0	24	84600	3600	0		0.0	0.055	0.055	§8.3 층 R	canary: readout 시작 전과 끝난 뒤 한 번씩. 서버 쪽 변화 감시
+P0-R1420	noise-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	in	obs	1	2	2048	54	12	0	24	133752	3600	0		0.0	0.055	0.055	§8.3 층 R	canary: readout 시작 전과 끝난 뒤 한 번씩. 서버 쪽 변화 감시
+P0-R1421	noise-R	core	small	no	R	claude	구독(host에서 호출)	ctx-full	near	obs	1	1	6963	184	12	0	12	96156	1800	0		0.0	0.0367	0.0367	§8.3 층 R	문항을 묻는 방식의 차이: 세션 대신 문항마다 새 프로세스(문항 12개). 세션 값과 비교
+P0-R1422	noise-R	core	small	no	R	claude	구독(host에서 호출)	rag	near	obs	1	1	6963	184	12	0	12	16248	1800	0		0.0	0.0367	0.0367	§8.3 층 R	문항을 묻는 방식의 차이: 세션 대신 문항마다 새 프로세스(문항 12개). 세션 값과 비교
+P0-R1423	noise-R	core	small	no	R	codex	구독(host에서 호출)	base	na	na	2	4	0	0	12	0	48	1486800	7200	0		0.0	0.24	0.24	§8.3 층 R	반복 잡음(base는 D가 없다). 세계 2개를 추가로 2번 더
+P0-R1424	noise-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	near	obs	2	4	6963	184	12	0	48	1821024	7200	0		0.0	0.24	0.24	§8.3 층 R	반복 잡음: 같은 세계 2개를 추가로 2번 더(첫 번째 값은 readout에 있다)
+P0-R1425	noise-R	core	small	no	R	codex	구독(host에서 호출)	ctx-compact	near	obs	2	4	6963	184	12	16	48	1995252	13760	0		0.0667	0.24	0.3067	§8.3 층 R	반복 잡음: 같은 세계 2개를 추가로 2번 더(첫 번째 값은 readout에 있다)
+P0-R1426	noise-R	core	small	no	R	codex	구독(host에서 호출)	rag	near	obs	2	4	6963	184	12	0	48	1581648	7200	0		0.0	0.24	0.24	§8.3 층 R	반복 잡음: 같은 세계 2개를 추가로 2번 더(첫 번째 값은 readout에 있다)
+P0-R1427	noise-R	core	small	no	R	codex	구독(host에서 호출)	agent	near	obs	1	2	6963	184	12	0	192	6225268	28800	0		0.0	1.0867	1.0867	§8.3 층 R	반복 잡음: 같은 세계 1개를 추가로 2번 더(첫 번째 값은 readout에 있다)
+P0-R1428	noise-R	core	small	no	R	codex	구독(host에서 호출)	base	in	obs	1	2	2048	54	12	0	24	743400	3600	0		0.0	0.12	0.12	§8.3 층 R	canary: readout 시작 전과 끝난 뒤 한 번씩. 서버 쪽 변화 감시
+P0-R1429	noise-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	in	obs	1	2	2048	54	12	0	24	792552	3600	0		0.0	0.12	0.12	§8.3 층 R	canary: readout 시작 전과 끝난 뒤 한 번씩. 서버 쪽 변화 감시
+P0-R1430	noise-R	core	small	no	R	codex	구독(host에서 호출)	ctx-full	near	obs	1	1	6963	184	12	0	12	425556	1800	0		0.0	0.06	0.06	§8.3 층 R	문항을 묻는 방식의 차이: 세션 대신 문항마다 새 프로세스(문항 12개). 세션 값과 비교
+P0-R1431	noise-R	core	small	no	R	codex	구독(host에서 호출)	rag	near	obs	1	1	6963	184	12	0	12	345648	1800	0		0.0	0.06	0.06	§8.3 층 R	문항을 묻는 방식의 차이: 세션 대신 문항마다 새 프로세스(문항 12개). 세션 값과 비교
+P0-R1432	agy-R	conditional	small	no	R	agy	사람이 직접 실행	base	na	na	1	1	0	0	12	0	12	42300	1800	0		0	0.0275	0.0275	§8.3 층 R	D-80 기본안: 사람이 직접 도는 소수 run. token은 Claude Code 식으로 어림한 값(Antigravity의 고정 token은 미확인)
+P0-R1433	agy-R	conditional	small	no	R	agy	사람이 직접 실행	ctx-full	near	doc	1	1	6963	38	12	0	12	125856	1800	0		0	0.0275	0.0275	§8.3 층 R	D-80 기본안: 사람이 직접 도는 소수 run. token은 Claude Code 식으로 어림한 값(Antigravity의 고정 token은 미확인)
+P0-R1434	agy-R	conditional	small	no	R	agy	사람이 직접 실행	agent	near	doc	1	1	6963	38	12	0	96	1845434	14400	0		0	0.3208	0.3208	§8.3 층 R	D-80 기본안: 사람이 직접 도는 소수 run. token은 Claude Code 식으로 어림한 값(Antigravity의 고정 token은 미확인)
+P0-R1435	scaleL-R	optional	small	no	R	claude	구독(host에서 호출)	base	na	na	4	4	0	0	12	0	48	169200	7200	0		0.0	0.11	0.11	§8.3 층 R	D 없음. 세계당 1세션
+P0-R1436	scaleL-R	optional	small	no	R	claude	구독(host에서 호출)	ctx-full	L085	doc	4	4	170000	919	12	0	48	8329200	7200	0		0.0	0.11	0.11	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1437	scaleL-R	optional	small	no	R	claude	구독(host에서 호출)	ctx-compact	L085	doc	4	4	170000	919	12	36	48	1047000	79200	0		0.08	0.11	0.19	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1438	scaleL-R	optional	small	no	R	claude	구독(host에서 호출)	rag	L085	doc	4	4	170000	919	12	0	48	630960	7200	0		0.0	0.11	0.11	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1439	scaleL-R	optional	small	no	R	claude	구독(host에서 호출)	agent	L085	doc	4	4	170000	919	12	0	384	15598800	57600	0		0.0	1.2833	1.2833	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1440	scaleL-R	optional	small	no	R	claude	구독(host에서 호출)	ctx-full	L200	doc	4	0	400000	2163	12	0	0	0	0	0		0.0	0.0	0.0	§8.3 층 R	불가: 인위로 줄인 제품 창을 넘는다. 호출하지 않고 불가로 기록한다.
+P0-R1441	scaleL-R	optional	small	no	R	claude	구독(host에서 호출)	ctx-compact	L200	doc	4	4	400000	2163	12	80	48	2101200	167200	0		0.1778	0.11	0.2878	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1442	scaleL-R	optional	small	no	R	claude	구독(host에서 호출)	rag	L200	doc	4	4	400000	2163	12	0	48	630960	7200	0		0.0	0.11	0.11	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1443	scaleL-R	optional	small	no	R	claude	구독(host에서 호출)	agent	L200	doc	4	4	400000	2163	12	0	384	27190800	57600	0		0.0	1.2833	1.2833	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1444	scaleL-R	optional	small	no	R	codex	구독(host에서 호출)	base	na	na	4	4	0	0	12	0	48	1486800	7200	0		0.0	0.24	0.24	§8.3 층 R	D 없음. 세계당 1세션
+P0-R1445	scaleL-R	optional	small	no	R	codex	구독(host에서 호출)	ctx-full	L085	doc	4	4	170000	919	12	0	48	9646800	7200	0		0.0	0.24	0.24	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1446	scaleL-R	optional	small	no	R	codex	구독(host에서 호출)	ctx-compact	L085	doc	4	4	170000	919	12	36	48	3352800	79200	0		0.15	0.24	0.39	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1447	scaleL-R	optional	small	no	R	codex	구독(host에서 호출)	rag	L085	doc	4	4	170000	919	12	0	48	1948560	7200	0		0.0	0.24	0.24	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1448	scaleL-R	optional	small	no	R	codex	구독(host에서 호출)	agent	L085	doc	4	4	170000	919	12	0	384	20667600	57600	0		0.0	2.1733	2.1733	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1449	scaleL-R	optional	small	no	R	codex	구독(host에서 호출)	ctx-full	L200	doc	4	0	400000	2163	12	0	0	0	0	0		0.0	0.0	0.0	§8.3 층 R	불가: 인위로 줄인 제품 창을 넘는다. 호출하지 않고 불가로 기록한다.
+P0-R1450	scaleL-R	optional	small	no	R	codex	구독(host에서 호출)	ctx-compact	L200	doc	4	4	400000	2163	12	80	48	5614800	167200	0		0.3333	0.24	0.5733	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1451	scaleL-R	optional	small	no	R	codex	구독(host에서 호출)	rag	L200	doc	4	4	400000	2163	12	0	48	1948560	7200	0		0.0	0.24	0.24	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1452	scaleL-R	optional	small	no	R	codex	구독(host에서 호출)	agent	L200	doc	4	4	400000	2163	12	0	384	32259600	57600	0		0.0	2.1733	2.1733	§8.3 층 R	제품 창을 200,000 token으로 인위 축소(가정). ctx-compact 묶음 20,000, 요약 상한 2,000
+P0-R1453	noise-S	core	small	no	S	135m	host	base	in	obs	1	2	2048	54	14	0	28	5600	1120	0	1.54	0.0	0.0139	0.0139	§8.3 층 S	same: 같은 manifest로 2회 실행(잡음 바닥 ν)
+P0-R1454	noise-S	core	small	no	S	135m	host	ctx-full	in	obs	1	2	2048	54	14	0	28	62944	1120	0	18.65	0.0	0.0245	0.0245	§8.3 층 S	same: 같은 manifest로 2회 실행(잡음 바닥 ν)
+P0-R1455	noise-S	core	small	no	S	135m	host	rag	in	obs	1	2	2048	54	14	0	28	14112	1120	28	3.57	0.0	0.0161	0.0161	§8.3 층 S	same: 같은 manifest로 2회 실행(잡음 바닥 ν)
+P0-R1456	noise-S	core	small	no	S	135m	host	base	in	obs	1	2	2048	54	14	0	28	5600	1120	0	1.54	0.0	0.0139	0.0139	§8.3 층 S	threads: 스레드 수 8과 16 비교
+P0-R1457	noise-S	core	small	no	S	135m	host	ctx-full	in	obs	1	2	2048	54	14	0	28	62944	1120	0	18.65	0.0	0.0245	0.0245	§8.3 층 S	threads: 스레드 수 8과 16 비교
+P0-R1458	noise-S	core	small	no	S	135m	host	rag	in	obs	1	2	2048	54	14	0	28	14112	1120	28	3.57	0.0	0.0161	0.0161	§8.3 층 S	threads: 스레드 수 8과 16 비교
+P0-R1459	noise-S	core	small	no	S	135m	host+노트북	base	in	obs	1	2	2048	54	14	0	28	5600	1120	0	1.54	0.0	0.0139	0.0139	§8.3 층 S	device: host CPU와 노트북 GPU에서 같은 입력의 로그우도 차이
+P0-R1460	noise-S	core	small	no	S	135m	host+노트북	ctx-full	in	obs	1	2	2048	54	14	0	28	62944	1120	0	18.65	0.0	0.0245	0.0245	§8.3 층 S	device: host CPU와 노트북 GPU에서 같은 입력의 로그우도 차이
+P0-R1461	noise-S	core	small	no	S	135m	host+노트북	rag	in	obs	1	2	2048	54	14	0	28	14112	1120	28	3.57	0.0	0.0161	0.0161	§8.3 층 S	device: host CPU와 노트북 GPU에서 같은 입력의 로그우도 차이

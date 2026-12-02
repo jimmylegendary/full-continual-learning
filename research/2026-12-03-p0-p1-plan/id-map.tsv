@@ -1,0 +1,65 @@
+provisional	final	definition	note
+NEW-RA-01	S210	references/catalog.tsv	Coding Agents are Effective Long-Context Processors
+NEW-RA-02	S173	references/catalog.tsv	이미 있던 항목
+NEW-RA-03	S211	references/catalog.tsv	χ-Bench: Can AI Agents Automate End-to-End, Long-Horizon, Policy-Rich Healthcare Workflows?
+NEW-RA-04	S212	references/catalog.tsv	Benchmarks as Software: Terminal-Bench and the Case for Continuous Benchmarks
+NEW-RA-05	S213	references/catalog.tsv	Terminal-Bench: Benchmarking Agents on Hard, Realistic Tasks in Command Line Interfaces
+NEW-RD-01	S214	references/catalog.tsv	CLUTRR: A Diagnostic Benchmark for Inductive Reasoning from Text
+NEW-RD-02	A89	references/catalog.tsv	SmolLM2: When Smol Goes Big
+NEW-RD-03	S215	references/catalog.tsv	Answer Matching Outperforms Multiple Choice for Language Model Evaluation
+NEW-RD-04	S216	references/catalog.tsv	Surface Form Competition: Why the Highest Probability Answer Isn't Always Right
+NEW-RD-05	S217	references/catalog.tsv	Calibrate Before Use: Improving Few-Shot Performance of Language Models
+NEW-RE-01	A90	references/catalog.tsv	Reducing Activation Recomputation in Large Transformer Models
+NEW-RE-02	S218	references/catalog.tsv	Computationally Budgeted Continual Learning: What Does Matter?
+NEW-RE-03	S219	references/catalog.tsv	Fine-Tuning Pretrained Language Models: Weight Initializations, Data Orders, and Early Stopping
+NEW-RE-04	A47	references/catalog.tsv	이미 있던 항목
+NEW-RE-05	A89	references/catalog.tsv	NEW-RD-02와 같은 출처라 한 행으로 합쳤다
+NEW-RE-06	A91	references/catalog.tsv	PyTorch Reproducibility notes
+NEW-RE-07	A92	references/catalog.tsv	Granite-4.0-350M(+Base) 모델 카드
+NEW-RE-08	A93	references/catalog.tsv	Qwen3.5-0.8B(+Base) 모델 카드
+NEW-RE-09	A94	references/catalog.tsv	LFM2-350M 모델 카드
+NEW-RE-10	A95	references/catalog.tsv	OLMo-2-0425-1B 모델 카드
+NEW-RE-11	A96	references/catalog.tsv	SmolLM2·Qwen3 모델 카드와 config (10개 저장소)
+NEW-RE-12	S220	references/catalog.tsv	Benchmarking llama.cpp on legacy hardware
+NEW-RE-13	S221	references/catalog.tsv	geerlingguy/ai-benchmarks
+NEW-RE-14	A97	references/catalog.tsv	WSL2 idle 종료·keepalive 관련 이슈 모음
+NEW-RB-01	A02	references/catalog.tsv	이미 있던 항목
+NEW-RB-02	A98	references/catalog.tsv	sarahpannn/titans-pytorch의 overhaul, debug_evals 분기
+NEW-RB-03	A96	references/catalog.tsv	NEW-RE-11와 같은 출처라 한 행으로 합쳤다
+NEW-RB-04	A99	references/catalog.tsv	On-Policy Distillation of Language Models: Learning from Self-Generated Mistakes (GKD)
+NEW-RB-05	A100	references/catalog.tsv	Beyond Human Data: Scaling Self-Training for Problem-Solving with Language Models (ReST^EM)
+NEW-RC-01	A101	references/catalog.tsv	Doc-to-LoRA: Learning to Instantly Internalize Contexts
+NEW-RC-02	A102	references/catalog.tsv	Understanding LoRA as Knowledge Memory: An Empirical Analysis
+NEW-RC-03	A103	references/catalog.tsv	Locas: Your Models are Principled Initializers of Locally-Supported Parametric Memories
+NEW-RC-04	A104	references/catalog.tsv	Doc-to-LoRA Analysis: Query Conditioning, Wrong Facts, and Distractor Interference
+NEW-RC-05	A105	references/catalog.tsv	The Override Gap: A Magnitude Account of Knowledge Conflict Failure in Hypernetwork-Based Instant LLM Adaptation
+NEW-RC-06	A106	references/catalog.tsv	Context Distillation as Latent Memory Management
+NEW-RC-07	A107	references/catalog.tsv	Latent Merger: Latent-Space Composition of Hypernetwork-Generated LoRAs
+NEW-RC-08	A108	references/catalog.tsv	With Greater Text Comes Greater Necessity: Inference-Time Training Helps Long Text Generation
+NEW-RC-09	A109	references/catalog.tsv	Parametric Retrieval Augmented Generation
+NEW-RC-10	S222	references/catalog.tsv	In-Place Test-Time Training
+NEW-RC-11	S223	references/catalog.tsv	Select-TTT: Query-Conditioned Selective Fast Weight Updates for In-Place Test-Time Training
+NEW-RC-12	A110	references/catalog.tsv	MEMOIR: Lifelong Model Editing with Minimal Overwrite and Informed Retention for LLMs
+NEW-RC-13	A111	references/catalog.tsv	Improving Sparse Memory Finetuning
+NEW-RC-14	S224	references/catalog.tsv	Error Correction in Trained TTT Layers
+NEW-RC-15	S225	references/catalog.tsv	Linear Transformers Are Secretly Fast Weight Programmers
+NEW-RC-16	A112	references/catalog.tsv	Engram Neuron Inspired Adaptive Memorization for Lifelong Learning
+NEW-RC-17	A113	references/catalog.tsv	Physics of Language Models: Part 3.1, Knowledge Storage and Extraction
+NEW-RC-18	A114	references/catalog.tsv	Test-Time Training on Nearest Neighbors for Large Language Models
+NEW-RC-19	A115	references/catalog.tsv	Generative Adapter: Contextualizing Language Models in Parameters with A Single Forward Pass
+NEW-RC-20	A116	references/catalog.tsv	Fast Model Editing at Scale
+NEW-RC-21	A117	references/catalog.tsv	Towards Modular LLMs by Building and Reusing a Library of LoRAs
+NEW-RC-22	A118	references/catalog.tsv	Is Fine-tuning Needed? Pre-trained Language Models Are Near Perfect for Out-of-Domain Detection
+NEW-RC-23	A119	references/catalog.tsv	Prompt-Based Abstention Fails Under Misleading Context: A Controlled Study of Small Frozen RAG Models
+NEW-RC-24	A120	references/catalog.tsv	Second Guess: Detecting Uncertainty Through Abstention and Answer Stability in Small Language Models
+NEW-RC-25	A121	references/catalog.tsv	Clarify, Abstain or Answer? Strategising in Conversation with Belief-Augmented Generation
+NEW-RC-26	A122	references/catalog.tsv	LayerSkip: Enabling Early Exit Inference and Self-Speculative Decoding
+NEW-RC-27	A123	references/catalog.tsv	ReCoLoRA: Spectrum-Aware Recursive Consolidation for Continual LLM Fine-Tuning
+NEW-RC-28	A124	references/catalog.tsv	LAMOL: LAnguage MOdeling for Lifelong Language Learning
+NEW-RC-29	A125	references/catalog.tsv	ReLoRA: High-Rank Training Through Low-Rank Updates
+NEW-RC-30	A126	references/catalog.tsv	Locating and Editing Factual Associations in GPT
+NEW-RC-31	A127	references/catalog.tsv	Knowledge Neurons in Pretrained Transformers
+NEW-RC-32	S226	references/catalog.tsv	A Survey of Adaptive Resonance Theory Neural Network Models for Engineering Applications
+NEW-RC-33	N40	references/catalog.tsv	What Learning Systems do Intelligent Agents Need? Complementary Learning Systems Theory Updated
+NEW-RC-34	N41	references/catalog.tsv	How schema and novelty augment memory formation
+NEW-RC-35	N42	references/catalog.tsv	Prediction Error and Memory Reactivation: How Incomplete Reminders Drive Reconsolidation

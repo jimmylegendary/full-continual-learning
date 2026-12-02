@@ -2,7 +2,7 @@
 
 **2026-11-22 보완 (PROPOSAL / NOT RUN):** 사용자의 Ali 미팅 후속 제안 중 C Bias/Discovery를 [A/B/C 연구 설계 §6](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md#6-c-bias--discovery)에 연결했다. 이 문서의 시간캡슐 기반·W/P stream·입력 tier·ET 단계와 역사적 최종 목표를 유지한다. 추가한 것은 세 모델 비교, 같은 trajectory와 능동 정보 획득의 구분, 중간 가설의 감독량 표시, held-out 예측·개입을 이용한 객관 판정의 보완이다. DiscoverPhysics는 작은 반사실 발견 실험의 참고이며 ET-4를 대체하지 않는다. 기존 시간캡슐 후보 모델의 가중치·corpus를 새로 감사한 것은 아니다.
 
-**상태 라벨:** 이 문서는 **PROPOSAL**과 **OPEN**이며 **NOT RUN**이다. 사용자가 한 말(**USER**)은 §2.1의 원문과 위치뿐이고, 운영 정의·사다리·stream 설계·rubric·통과 기준의 형식·실행 절차는 모두 제안이다. 구현, 모델 실행, 학습, 유료 API, 클라우드 GPU 사용, 가중치 내려받기를 하지 않았다. 계획용 규모는 **ESTIMATE**(low / base / high)이고 통과 기준의 값은 [값]으로 비워 두었다. 문헌과 보도는 확인한 만큼만 확인 수준을 적었다(**LITERATURE**). 미결정은 **OPEN**(§13의 결정 후보. 번호는 docs/09 §10의 D-번호)이다. 작성: 2026-11-18. 2026-12-02 개정(phase 대응과 대조군 표기만. §아래 「무엇을, 왜 바꿨나」). 「가정(D-nn 추천안)」은 아직 사용자가 정하지 않은 결정의 추천안을 가정으로 두고 쓴 문장이다.
+**상태 라벨:** 이 문서는 **PROPOSAL**과 **OPEN**이며 **NOT RUN**이다. 사용자가 한 말(**USER**)은 §2.1의 원문과 위치뿐이고, 운영 정의·사다리·stream 설계·rubric·통과 기준의 형식·실행 절차는 모두 제안이다. 구현, 모델 실행, 학습, 유료 API, 클라우드 GPU 사용, 가중치 내려받기를 하지 않았다. 계획용 규모는 **ESTIMATE**(low / base / high)이고 통과 기준의 값은 [값]으로 비워 두었다. 문헌과 보도는 확인한 만큼만 확인 수준을 적었다(**LITERATURE**). 미결정은 **OPEN**(§13의 결정 후보. 번호는 docs/09 §10의 D-번호)이다. 작성: 2026-11-18. 2026-12-02 개정(phase 대응과 대조군 표기만. §아래 「무엇을, 왜 바꿨나」). 2026-12-03에 대량 readout 장치 표기 한 곳을 P0·P1의 상세 계획에 맞췄다. 「가정(D-nn 추천안)」은 아직 사용자가 정하지 않은 결정의 추천안을 가정으로 두고 쓴 문장이다.
 
 ## 무엇을, 왜 바꿨나 (2026-12-02)
 
@@ -187,7 +187,7 @@ flowchart LR
 
 ## 3. 사다리 ET-0 ~ ET-4와 단별 등급 상한
 
-**PROPOSAL (MD-1118-A·B):** ET는 마지막 phase에만 두지 않는다. P1의 도구 준비(ET-0)부터 가장 얇은 형태로 넣고 phase가 지날수록 해상도를 올린다. 단(ET-0~ET-4와 ET-3p)은 phase가 아니라 시험의 해상도다. 아래 phase 대응은 2026-12-02의 마스터 재편안(MD-1202-K)이고 가정(D-48 추천안: TR-1이 각 phase의 주 판정이며 ET는 TR-1의 판정이 선 뒤에 판정 대상이 되고 그 전에는 도구 준비와 탐색이다)에 기댄다. D-48이 다르게 정해지면 이 표와 §3.2의 ET-0·ET-1·ET-2 칸이 달라진다(§13의 가정 표). 이 대응은 기본안이며 phase 정의의 소유는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)다. 둘이 어긋나면 docs/09를 따르고 이 표를 고친다.
+**PROPOSAL (MD-1118-A·B):** ET는 마지막 phase에만 두지 않는다. P1의 도구 준비(ET-0)부터 가장 얇은 형태로 넣고 phase가 지날수록 해상도를 올린다. 단(ET-0~ET-4와 ET-3p)은 phase가 아니라 시험의 해상도다. 아래 phase 대응은 2026-12-02의 설계 재편안(MD-1202-K)이고 가정(D-48 추천안: TR-1이 각 phase의 주 판정이며 ET는 TR-1의 판정이 선 뒤에 판정 대상이 되고 그 전에는 도구 준비와 탐색이다)에 기댄다. D-48이 다르게 정해지면 이 표와 §3.2의 ET-0·ET-1·ET-2 칸이 달라진다(§13의 가정 표). 이 대응은 기본안이며 phase 정의의 소유는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)다. 둘이 어긋나면 docs/09를 따르고 이 표를 고친다.
 
 ### 3.1 사다리
 
@@ -821,7 +821,7 @@ MD-1118-H 잠정안(§5.1)에서 달라진 점은 다음과 같다.
 |---|---|
 | 봉인 manifest | stream, probe 은행, rubric, 누설 어휘 사전, 분석 계획, 핵심 입력 집합 K의 해시 봉인(§11.4) |
 | fresh locked cohort | ET-0은 봉인 뒤에 만든 세계, ET-1은 봉인 뒤에 만든 재분장, ET-4는 봉인 주력 대상 묶음 |
-| 같은 계산·쓰기 예산의 고정·무구조·항상-갱신 대조 | 같은 기반, 같은 token·호출·저장 예산의 기억 없음, 평면 기억, 항상 쓰기 arm(MD-1118-F. 대응하는 arm은 `base`, `mel-nostore`, `mel-alwayswrite` 등, [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1) |
+| 같은 계산·쓰기 예산의 고정·무구조·항상-갱신 대조 | 같은 기반, 같은 token·호출·저장 예산의 기억 없음, 평면 기억, 항상 쓰기 arm(MD-1118-F. 대응하는 arm은 `base`, `mel-nostore`, `mel-alwayswrite` 등, [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1. 2026-12-03: P1에서 등급 3을 시도하는 세 대조는 고정 = `mel-randdelta`·`mel-randjudge`, 무구조 = `mel-nostore-cap`·`mel-nostore`, 항상-갱신 = `mel-alwayswrite`이다. [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §2.4) |
 | 2종 이상 구조 family(lure 포함) | ET-0은 세계 구조 family 2종 이상. ET-4는 구조가 다른 대상이나 구성요소 2종 이상, lure는 같은 시기 비발견자 stream(CS2)과 표면이 비슷한 사례 |
 | 사전 명세 충분 seed | seed 수는 dev pilot의 분산으로 봉인 전에 정한다 |
 | 독립 검토 | 구현자와 다른 검토자(§6.5). 없으면 등급 3을 쓰지 않는다 |
@@ -908,7 +908,7 @@ sequenceDiagram
 | 8 판정 | `et verdict` | 판정 보고서 | 없음(탐색. 가정(D-48 추천안)) | 없음(계약 판정, §10.3) | 봉인 대상 판정(§10.1), 등급 3 이하 |
 
 - ET-0 도구 준비는 합성 미시 발견 세계의 생성기와 프로그램 채점기를 갖추고 탐색 run을 한 번 도는 것이다([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §11.1). 결과는 등급 2 이하의 탐색이며 phase의 종료 gate가 판정하는 주장이 아니다(가정(D-48 추천안)).
-- ET-3p run은 P0(시험대)의 `np0` arm(학습 없음)이 위 단계 1~6을 끝까지 통과하는지만 본다. host에서 재현하는 규모는 줄일 수 있으나 단계는 하나도 줄이지 않는다. 같은 비교 안의 arm은 같은 장치에서 돈다. runcrate는 대량 readout 전용이다([15-compute-plan.md](/home/jimmy/repos/full-continual-learning/docs/15-compute-plan.md) §5.1). 시스템 쪽 규칙은 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §11.4다.
+- ET-3p run은 P0(시험대)의 `np0` arm(학습 없음)이 위 단계 1~6을 끝까지 통과하는지만 본다. host에서 재현하는 규모는 줄일 수 있으나 단계는 하나도 줄이지 않는다. 같은 비교 안의 arm은 같은 장치에서 돈다. runcrate는 대량 readout 전용이다([15-compute-plan.md](/home/jimmy/repos/full-continual-learning/docs/15-compute-plan.md) §5.1). 2026-12-03: P0와 P1의 기본 계획에서는 대량 readout도 노트북이 맡고 클라우드를 쓰지 않는다([15-compute-plan.md](/home/jimmy/repos/full-continual-learning/docs/15-compute-plan.md) 한눈에 보기). 시스템 쪽 규칙은 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §11.4다.
 - UJ6은 앞 phase의 ET 단계(ET-0 도구 run과 ET-3p run)를 회귀로 다시 통과한다. P6은 이 절차를 평가에서 끝내지 않고 제품의 넓이와 깊이(더 긴 stream, 여러 대상, System ONE의 retrofit과 Sleep·외부화 위에서의 발견)를 같은 CLI에서 올린 상태로 돈다. 평가만 하는 phase가 아니다.
 
 ### 11.4 dev/test 분리와 봉인
@@ -1014,4 +1014,4 @@ sequenceDiagram
 
 ---
 
-**조사 기록:** 초안 끝의 색인(정의 위치와 초안의 가칭), 새 참고문헌, 조사 출처는 [doc17-appendices.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design/doc17-appendices.md)에 있다. 작업 방법, 마스터 결정, 사용자 결정 대기, NOT RUN 선언은 [2026-11-18-blueprint-et-design.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design.md)에 있다.
+**조사 기록:** 초안 끝의 색인(정의 위치와 초안의 가칭), 새 참고문헌, 조사 출처는 [doc17-appendices.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design/doc17-appendices.md)에 있다. 작업 방법, 설계 결정, 사용자 결정 대기, NOT RUN 선언은 [2026-11-18-blueprint-et-design.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design.md)에 있다.

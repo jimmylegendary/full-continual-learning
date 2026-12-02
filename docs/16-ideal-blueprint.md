@@ -1,11 +1,11 @@
 # 16. 이상 청사진: System ONE이 갖출 feature와 동작 flow
 
-**상태 라벨:** 이 문서 전체는 **PROPOSAL**이다. feature·flow·이름·phase별 해상도는 사용자가 승인한 값이 아니며 구현·학습·실험 실행(**NOT RUN**)을 뜻하지 않는다. 사용자 원문(**USER**)은 위치를 달아 인용했고 문헌(**LITERATURE**)·과거 기록(**ARCHIVE**)은 이번에 새로 실행하거나 재검증한 것이 아니다. 미결정은 **OPEN**이다. 작성: 2026-11-18, 2026-12-02 개정. **P0(시험대)는 학습이 없는 대조군 단계이며 이 문서의 feature를 구현한 모델이 아니다**(§1.2). 가정(D-nn 추천안)이라고 표시한 문장은 아직 사용자가 정하지 않은 결정의 추천안을 가정으로 두고 쓴 것이다(docs/09 §10-2).
+**상태 라벨:** 이 문서 전체는 **PROPOSAL**이다. feature·flow·이름·phase별 해상도는 사용자가 승인한 값이 아니며 구현·학습·실험 실행(**NOT RUN**)을 뜻하지 않는다. 사용자 원문(**USER**)은 위치를 달아 인용했고 문헌(**LITERATURE**)·과거 기록(**ARCHIVE**)은 이번에 새로 실행하거나 재검증한 것이 아니다. 미결정은 **OPEN**이다. 작성: 2026-11-18, 2026-12-02 개정. 2026-12-03에 P0와 P1의 상세 계획에 맞춰 표기를 맞춘 곳이 있다(「2026-12-03」을 붙인 곳). **P0(시험대)는 학습이 없는 대조군 단계이며 이 문서의 feature를 구현한 모델이 아니다**(§1.2). 가정(D-nn 추천안)이라고 표시한 문장은 아직 사용자가 정하지 않은 결정의 추천안을 가정으로 두고 쓴 것이다(docs/09 §10-2).
 
 ## 무엇을, 왜 바꿨나 (2026-12-02)
 
 - **왜.** 사용자가 2026-12-02에 Melete의 「변할 수 없는 핵심」을 밝혔고(CORE-1~6, 정리는 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §2, 원문은 [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)) 같은 날 세 가지를 정했다(USER). 로드맵을 핵심에 맞춰 다시 쓴다(D-54). 무학습 단계 P0는 추론 시점 비교(TR-1B)의 시험대와 Transformer 방식 대조군을 완성하는 단계다(D-49). 「HOPE에서 시작」은 pretrained 소형 모델에 HOPE의 기제와 Sleep을 얹는 것을 주 경로로 한다(D-50). 이 문서의 2026-11-18판은 P0(NP)를 「모든 feature의 비모수 대역」으로 두고 「모든 phase에 모든 feature가 NP 대역 또는 학습 모듈로 있다」고 썼다. 그 원칙이 위 결정과 어긋나서 §4와 §6의 phase 쪽 열을 다시 썼다.
-- **무엇을.** (1) feature ID(BF-A1~H4 32개), flow FL-1~FL-6, 경로·CRUD 판정·발견 수준의 정의는 **바꾸지 않았다.** (2) §4의 feature × phase 해상도 표와 「칸 읽는 법」을 새 phase 정의([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §1.4, 마스터 재편안 MD-1202-E)로 다시 썼다. P0(시험대) 열은 Transformer 방식 대조군에 있는 대응이고, P1부터의 열은 HOPE(Sleep) 군에 있는 것과 Melete 군이 더하는 것이다. (3) §1.2와 §6의 표 8개의 「P0 비모수 대역」 열을 「무학습 대조군에서의 대응」으로 고쳤다. 「대역 교체 원칙」(MD-1118-O)은 MD-1202-I(비교의 규칙)로 대신했다. (4) §8.3을 docs/09 §4의 새 행 이름 24개에 맞췄다. (5) 용어를 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §3에 맞췄다. 동화(assimilation) = 찾은 schema를 그대로 쓴다, 조절(accommodation) = 찾은 schema를 online update한다, 형성(schema formation) = 찾지 못했을 때의 경로다. 이름은 2026-12-02의 앞선 개정에서 이미 고쳤고(BF-E1 = 조절, BF-E2 = 형성) 이번에는 바꾸지 않았다. (6) §7·§9의 P0(NP) 표기와 D-21·D-27 행을 새 phase 정의에 맞췄다.
+- **무엇을.** (1) feature ID(BF-A1~H4 32개), flow FL-1~FL-6, 경로·CRUD 판정·발견 수준의 정의는 **바꾸지 않았다.** (2) §4의 feature × phase 해상도 표와 「칸 읽는 법」을 새 phase 정의([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §1.4, 설계 재편안 MD-1202-E)로 다시 썼다. P0(시험대) 열은 Transformer 방식 대조군에 있는 대응이고, P1부터의 열은 HOPE(Sleep) 군에 있는 것과 Melete 군이 더하는 것이다. (3) §1.2와 §6의 표 8개의 「P0 비모수 대역」 열을 「무학습 대조군에서의 대응」으로 고쳤다. 「대역 교체 원칙」(MD-1118-O)은 MD-1202-I(비교의 규칙)로 대신했다. (4) §8.3을 docs/09 §4의 새 행 이름 24개에 맞췄다. (5) 용어를 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §3에 맞췄다. 동화(assimilation) = 찾은 schema를 그대로 쓴다, 조절(accommodation) = 찾은 schema를 online update한다, 형성(schema formation) = 찾지 못했을 때의 경로다. 이름은 2026-12-02의 앞선 개정에서 이미 고쳤고(BF-E1 = 조절, BF-E2 = 형성) 이번에는 바꾸지 않았다. (6) §7·§9의 P0(NP) 표기와 D-21·D-27 행을 새 phase 정의에 맞췄다.
 - **이전 판.** 2026-11-18판(커밋 d8f5ccd) 전체는 고정 주소 [16-ideal-blueprint.md (d8f5ccd)](https://github.com/jimmylegendary/full-continual-learning/blob/d8f5ccd26804f7bdebb8077f531d19a3c36cc21b/docs/16-ideal-blueprint.md)에 있다. 이전 판의 문장을 본문에 겹쳐 남기지 않았다. 대응과 기록은 아래 두 표다.
 
 | 이전 판(2026-11-18) | 이번 판(2026-12-02) |
@@ -94,7 +94,7 @@ flowchart TD
 
 **P0(시험대)는 학습이 없는 phase이고, 이 문서의 feature를 구현한 모델이 아니다.** 사용자는 모델 학습 없이 non parameter 기반의 무언가로 POC 검증을 먼저 해보자고 했고(USER, §7.1), 2026-12-02에 무학습 단계 P0는 추론 시점 비교(TR-1B)의 시험대와 Transformer 방식 대조군(다 쓰기, compaction, agent)을 완성하는 단계라고 정했다(USER, D-49). 비모수 schema 기억을 그 대조군의 가장 강한 형태로 넣는 것은 PROPOSAL이다. 그래서 P0(시험대)는 frozen 공개 가중치 LLM과 외부 기억으로 실제 `fcl` CLI에서 끝까지 돈다. 정의와 상세는 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)가, phase 정의는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)가 소유한다.
 
-- **비교의 규칙(MD-1202-I, PROPOSAL).** 이 문서의 feature를 갖춘 것은 모델 군(HOPE(Sleep), Melete)이다. Melete의 이득은 (i) 같은 기반의 HOPE(Sleep), (ii) 같은 기반의 Transformer 방식(그 기반에서 되는 arm)과 비교해 주장한다. (iii) P0의 강한 frozen LLM 기준선은 참고선이다. 다른 기반끼리의 비교를 통제된 architecture 비교라고 쓰지 않는다.
+- **비교의 규칙(MD-1202-I, PROPOSAL).** 이 문서의 feature를 갖춘 것은 모델 군(HOPE(Sleep), Melete)이다. Melete의 이득은 (i) 같은 기반의 HOPE(Sleep), (ii) 같은 기반의 Transformer 방식(그 기반에서 되는 arm)과 비교해 주장한다. (iii) P0의 층 R(구독 agent 제품)의 값은 날짜와 버전이 붙은 참고선이다(2026-12-03, [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §7.4). 다른 기반끼리의 비교를 통제된 architecture 비교라고 쓰지 않는다.
 - **비모수 schema 기억(`np0`)은 대역이 아니라 대조군이다.** Transformer 방식 대조군의 가장 강한 형태이고, 같은 기반에서 되는 만큼 P1 이후에도 같은 시험대에서 다시 돈다. 2026-11-18판의 「모든 phase에 모든 feature가 NP 대역 또는 학습 모듈로 있다」는 원칙(MD-1118-O의 대역 교체 원칙)은 없앴다.
 - 가중치 수준의 schema 형성, 간섭 해소, 통합 모델의 내부 depth 효율, HOPE·Melete의 어떤 효과도 P0로 주장하지 않는다. 「schema가 형성됐다」는 조작적·인과 증거(B Schema)가 생기기 전에는 쓰지 않는다.
 - P0(시험대)는 mock이나 조사 단계가 아니다. 실제 LLM·실제 저장·실제 CLI로 도는 완결 제품이다.
@@ -154,7 +154,7 @@ ESTIMATE(계획용 규모와 비용)는 쓰지 않는다. 수치는 docs/15가 �
 | hold | 답과 쓰기를 확정하지 않고 보류한다. 추가 관측·질문을 요청하거나 긴장 원장(BF-F1)에 기록한다 | 있음 | 없음(긴장 항목만 기록) | 최소 | 근거가 부족하거나 모호함이 높거나 입력이 너무 멀다 |
 
 - **docs/05 §4 경로 A/B/C와의 대응(OPEN):** [05-integrated-architecture.md](/home/jimmy/repos/full-continual-learning/docs/05-integrated-architecture.md) §4의 낯선 입력 처리 경로 A(빠른 쓰기 뒤 같은 입력 재읽기)는 learn, B(쓰기 없이 가장 가까운 기존 schema의 잠정 답)는 fast의 한 변형, C(보류하고 추가 관측 요청)는 hold에 대응한다고 읽는다. 세 경로 비교는 docs/05 §4가 정한 대로 F04·F19 family에서 같은 관측·쓰기 예산으로 한다. 이 대응은 이름 정리이며 사용자가 확인한 것이 아니다.
-- **deep의 정의 차이:** [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1의 system 1/2 v0는 경우별 loop 수·depth를 규칙으로 달리하고(r ∈ {1,2}) 형성에서 가장 깊다. 이 표의 deep은 이상형 정의라서 쓰기는 필요할 때만 따르고 깊이는 반복 중 재선택(BF-D3)과 halting(BF-C3)이 정한다. P1의 정의는 docs/09가 기준이다.
+- **deep의 정의 차이:** [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1의 system 1/2 v0는 경우별 loop 수·depth를 규칙으로 달리하고(r ∈ {1,2}) 형성에서 가장 깊다. 이 표의 deep은 이상형 정의라서 쓰기는 필요할 때만 따르고 깊이는 반복 중 재선택(BF-D3)과 halting(BF-C3)이 정한다. P1의 정의는 docs/09가 기준이다. 2026-12-03: P1 상세 계획([21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §3.6)의 system 1/2 v0는 깊이를 줄이지 않고 어려운 경우에 계산을 더하며(D-84), r ∈ {1,2}의 loop는 형성 경로의 감쇠 loop 창을 SPK-4가 통과시킬 때만 쓰는 선택이다.
 - **hold(되묻기)는 P1의 context switch v0에 있다.** D-21은 CORE-5로 방향이 정해졌다(되묻기를 P1에 둔다. 사용자가 번호를 들어 확정한 것은 아니므로 확인 대기). P0(시험대)의 `np0`도 hold 경로를 가지므로(docs/18 §4.3) 경로 집합은 같지만, `np0`의 hold는 무학습 대응일 뿐 되묻기 뒤 새 schema를 만드는 형성 경로가 아니다.
 - 신호가 하나의 임계값으로 합쳐지지 않는다는 원칙은 유지한다. 익숙함·관심·학습 가능성·surprise를 한 값으로 합치지 않는다([01-intent-and-charter.md](/home/jimmy/repos/full-continual-learning/docs/01-intent-and-charter.md) §3 4층, [04-rhythms-and-orchestration.md](/home/jimmy/repos/full-continual-learning/docs/04-rhythms-and-orchestration.md) §3).
 
@@ -176,7 +176,7 @@ CRUD 판정은 **schema 상태에 대한 결정**이다. 한 요청에서 경로
 
 ### 2.3 발견 수준 L0–L5와 가설 H-DISCOVER
 
-아래 두 문장은 작업 기록 [2026-11-18-blueprint-et-design.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design.md)에 적힌 2026-11-18 마스터 결정 MD-1118-N의 문장을 글자 그대로 쓴 것이다. 모든 문서가 같은 문장을 쓴다. 대상별 세부 rubric과 채점은 [17-einstein-test.md](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md)가 정한다.
+아래 두 문장은 작업 기록 [2026-11-18-blueprint-et-design.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design.md)에 적힌 2026-11-18 설계 결정 MD-1118-N의 문장을 글자 그대로 쓴 것이다. 모든 문서가 같은 문장을 쓴다. 대상별 세부 rubric과 채점은 [17-einstein-test.md](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md)가 정한다.
 
 > **발견 수준 (PROPOSAL):** L0 없음 / L1 긴장 인식(기존 설명이 안 맞는 지점을 스스로 짚는다) / L2 재구성 가설(핵심 가정의 수정이나 새 개념을 질적으로 제안한다) / L3 원리 진술과 핵심 관계의 유도(정량) / L4 원리에서 새 예측을 도출한다(역사적 발견의 예측과 일치) / L5 논문 수준의 체계화.
 
@@ -196,7 +196,7 @@ H-DISCOVER는 [01-intent-and-charter.md](/home/jimmy/repos/full-continual-learni
 
 ### 2.4 시계
 
-token position·experience/root·recursion index·optimizer step·CMS level clock·wall time은 서로 다른 시계다([07-state-and-storage.md](/home/jimmy/repos/full-continual-learning/docs/07-state-and-storage.md) §1). 이 청사진은 시계를 섞지 않는다. 특히 FL-3의 반복 계산은 recursion index만 올리고 token position과 경험 수를 올리지 않으며, FL-4의 Sleep 재생은 새 경험이 아니다. P0(시험대)의 대조군에는 모델의 recursion이 없으므로 loop(step) 수·생성 token·LLM 호출 수를 장부에만 적는다. 모델 군의 구조적 recursion은 P1의 system 1/2 v0(r ∈ {1,2})에서 처음 들어오고 격자는 P2부터다.
+token position·experience/root·recursion index·optimizer step·CMS level clock·wall time은 서로 다른 시계다([07-state-and-storage.md](/home/jimmy/repos/full-continual-learning/docs/07-state-and-storage.md) §1). 이 청사진은 시계를 섞지 않는다. 특히 FL-3의 반복 계산은 recursion index만 올리고 token position과 경험 수를 올리지 않으며, FL-4의 Sleep 재생은 새 경험이 아니다. P0(시험대)의 대조군에는 모델의 recursion이 없으므로 loop(step) 수·생성 token·LLM 호출 수를 장부에만 적는다. 2026-12-03: 모델 군의 구조적 recursion은 P1에서 형성 경로의 감쇠 loop 창(선택)으로만 들어올 수 있고 system 1/2 v0는 깊이를 줄이지 않는다(D-84). 격자는 P2부터다.
 
 ### 2.5 이름과 ID 규칙
 
@@ -289,7 +289,7 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 | phase | 제품 한 줄 |
 |---|---|
 | P0(시험대) | 학습 없음. frozen 공개 가중치 LLM과 Transformer 방식 대조군(`base`, `ctx-full`, `ctx-compact`, `rag`, `agent`, `np0`)이 TR-1B를 실제 CLI에서 끝까지 돈다. 모델 군이 없고 Melete에 관한 주장도 없다 |
-| P1 | Melete MVP: 소형 pretrained 모델에 HOPE의 기제(자기 수정 기억 NMM, CMS level)와 Sleep을 얹은 HOPE(Sleep) 군과, 그 위에 세 기제(schema store, context switch, system 1/2 통합 추론) v0를 얹은 Melete 군이 같은 CLI·같은 시험대에서 돈다 |
+| P1 | Melete MVP: 소형 pretrained 모델에 HOPE의 기제(전 층 FFN down-projection의 빠른 low-rank 가지. 자기 수정 기억 NMM과 중간 수준 CMS 가지는 선택, 2026-12-03, D-85)와 Sleep(증류)을 얹은 HOPE(Sleep) 군과, 그 위에 세 기제(schema store, context switch, system 1/2 통합 추론) v0를 얹은 Melete 군이 같은 CLI·같은 시험대에서 돈다 |
 | P2 | system 1/2의 해상도: 구조 family × loop·depth, 경우(동화·조절·형성)별 계산 배분 |
 | P3 | context switch의 해상도: 학습된 판정, 선택적 조절, 형성과 되묻기 |
 | P4 | schema store의 해상도: 규모, DRAM offload, Sleep에 의한 정리, 세션 간, 외부화 v0 |
@@ -300,7 +300,7 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 
 - **P0(시험대) 열.** 「대조군: …」은 P0의 Transformer 방식 arm([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §4) 가운데 그 feature와 가장 가까운 연산을 하는 arm의 이름이다. 대응일 뿐 feature의 구현이 아니며 모델 군이 갖춘 것이 아니다. 대응이 없으면 「없음」이고 이유를 적었다. 「뼈대: …」는 docs/09 §2의 결정론 구성요소로 P0부터 실제 구현이다.
 - **P1~P6 열.** 그 phase 종료 시점에 모델 군에 있는 해상도다. 「HOPE: …」는 HOPE(Sleep) 군에 있고 Melete 군도 갖는 것, 「Melete: …」는 Melete 군이 더하는 것, 「모델: …」은 군을 가르지 않는 것이다. 한 칸에 둘이 함께 있으면 `/`로 나눴다. 「새 모듈 없음」은 그 phase에서 앞 칸에 더해지는 것이 없다는 뜻이고 「유지」는 앞 칸의 해상도가 그대로라는 뜻이다. 이 두 말은 docs/09 §4의 「유지」와 「없음(미약속)」과 같은 읽기다.
-- **대조군은 모든 열에서 같은 시험대에 다시 돈다.** P1 이후 칸에는 쓰지 않았지만 P0의 Transformer 방식 arm은 그 phase의 기반에서 되는 만큼 같은 CLI·같은 시험대에 다시 들어가고, 되지 않는 arm은 「해당 없음」과 이유를 적는다. Melete의 이득은 같은 기반의 HOPE(Sleep)와 같은 기반의 Transformer 방식과 비교해 주장한다. P0의 강한 frozen LLM 기준선은 참고선이며 다른 기반끼리의 비교를 통제된 비교라고 쓰지 않는다(§1.2).
+- **대조군은 모든 열에서 같은 시험대에 다시 돈다.** P1 이후 칸에는 쓰지 않았지만 P0의 Transformer 방식 arm은 그 phase의 기반에서 되는 만큼 같은 CLI·같은 시험대에 다시 들어가고, 되지 않는 arm은 「해당 없음」과 이유를 적는다. Melete의 이득은 같은 기반의 HOPE(Sleep)와 같은 기반의 Transformer 방식과 비교해 주장한다. P0의 층 R(구독 agent 제품)의 값은 날짜와 버전이 붙은 참고선이며(2026-12-03) 다른 기반끼리의 비교를 통제된 비교라고 쓰지 않는다(§1.2).
 - **어느 phase도 기제 하나만 가진 제품이 아니다.** P1에서 세 기제와 Sleep이 가장 얇게 모두 들어오고 P2·P3·P4가 기제 하나씩(system 1/2, context switch, schema store)의 해상도를 올린다. 칸이 「새 모듈 없음」이어도 feature는 앞 phase의 형태로 존재한다.
 - **HOPE 기제의 재현 수준.** HOPE(Nested Learning)와 Sleep의 공식 코드와 가중치는 2026-12-02의 검색 요약 수준 조회에서 찾지 못했다([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §6.1). P1의 「HOPE:」 칸은 어디까지 옮겼는지(재현 수준)를 결과마다 표시한다는 전제의 설계이며 원본의 재현이라고 쓰지 않는다. 일부가 재현되지 않으면 그 칸은 「없음」으로 남는다.
 - P6 열은 목표 수준이다. P6에서 새로 생기는 모듈은 약속하지 않는다(정직한 상한). P6의 작업 단위는 쓰지 않는다.
@@ -318,8 +318,8 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 
 | BF | P0(시험대) | P1 | P2 | P3 | P4 | P5 | P6(ET) |
 |---|---|---|---|---|---|---|---|
-| BF-B1 | 대조군: 없음(선택 arm `np1`의 hidden-state kNN key–value 결합 기억이 무학습 대응이다. hook이 되는 backend에서만) | HOPE: 자기 수정 기억(Titans식 NMM)을 1–2개 layer에 부분 전환. 재현 수준 표시(P1-T17). 공식 구현을 찾지 못했다(검색 요약 수준) | HOPE: NMM layer 확대(전환마다 원능력 회귀) | 모델: 유지, 적합도·잔차 신호를 context switch에 노출 | 모델: 유지, fast→slow 공고화 경로와 store를 연결 | 모델: layer·모델 확대(시간캡슐 기반 포함) | 모델: 유지(긴 stream의 용량·망각 관찰) |
-| BF-B2 | 대조군: `np0`의 텍스트 schema record, 선택 `np1`의 잠재 artifact, 선택 `np2`의 닫힌 꼴 선형 expert. Melete의 schema(가중치 변화량)가 아니다 | HOPE: CMS level 1~2개 분기(B_j=0 초기화, 원 FFN이 느린 기반) / Melete: context마다 빠른 level이 바뀐 양을 low-rank 변화량으로 떼어 schema로 저장. 가정(D-51 추천안 (i)) | HOPE: CMS level 확대, 조작적 증거 2종 / Melete: 단위 크기(rank)와 품질·저장의 관계 측정 | 모델: level별 write 허용·보호를 context switch가 조정, 3종째 증거(표현 제거·교체), 선택적 조절이 그 schema만 바꾸는지 검사 | 모델: slow level로의 공고화(Sleep)와 store의 정리·병합. 원 FFN 제거는 증류로만. 단위 정의의 후보 비교는 D-51의 결과에 따른다 | 모델: 전환 범위 확대(all-FFN은 근거가 있을 때만), 자연어 도메인, 다른 기반에서 재측정 | 모델: 유지(장기 stream에서 schema 군의 재구조화) |
+| BF-B1 | 대조군: 없음(선택 arm `np1`의 hidden-state kNN key–value 결합 기억이 무학습 대응이다. hook이 되는 backend에서만) | HOPE: 기본 구성에는 신경 기억 모듈(NMM)이 없고 확인 실험(SPK-6) 뒤 선택으로 넣는다(2026-12-03, D-85 (a)). 넣으면 Titans식 NMM을 1–2개 layer에 부분 전환한다. 재현 수준 표시(P1-T17). 공식 구현을 찾지 못했다(검색 요약 수준) | HOPE: NMM layer 확대(전환마다 원능력 회귀) | 모델: 유지, 적합도·잔차 신호를 context switch에 노출 | 모델: 유지, fast→slow 공고화 경로와 store를 연결 | 모델: layer·모델 확대(시간캡슐 기반 포함) | 모델: 유지(긴 stream의 용량·망각 관찰) |
+| BF-B2 | 대조군: `np0`의 텍스트 schema record, 선택 `np1`의 잠재 artifact, 선택 `np2`의 닫힌 꼴 선형 expert. Melete의 schema(가중치 변화량)가 아니다 | HOPE: 전 층 FFN down-projection의 빠른 low-rank 가지 하나(B = 0 초기화, 원 FFN이 느린 기반. 2026-12-03, [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §3.3). CMS level 1~2개 분기는 중간 수준 가지(선택) / Melete: context마다 빠른 level이 바뀐 양을 low-rank 변화량으로 떼어 schema로 저장. 가정(D-51 추천안 (i)) | HOPE: CMS level 확대, 조작적 증거 2종 / Melete: 단위 크기(rank)와 품질·저장의 관계 측정 | 모델: level별 write 허용·보호를 context switch가 조정, 3종째 증거(표현 제거·교체), 선택적 조절이 그 schema만 바꾸는지 검사 | 모델: slow level로의 공고화(Sleep)와 store의 정리·병합. 원 FFN 제거는 증류로만. 단위 정의의 후보 비교는 D-51의 결과에 따른다 | 모델: 전환 범위 확대(all-FFN은 근거가 있을 때만), 자연어 도메인, 다른 기반에서 재측정 | 모델: 유지(장기 stream에서 schema 군의 재구조화) |
 | BF-B3 | 대조군: `rag`의 색인 검색, `agent`의 노트 검색, `np0`의 CRP식 사전과 정합도 우도(조건별 record) | Melete: store의 색인 key 조회 → 올리기(규칙형 선택, 동화·조절의 입구). 읽기 gate와 쓰기 gate는 분리하지 않는다 | Melete: 진단용 선택(oracle·random·규칙 key. F23 후보) | Melete: 학습된 문맥 head q^-(전환·조합·보류), 읽기와 쓰기 gate 분리 | Melete: 유지, 큰 store에서 내린 schema의 재적재 read | Melete: 외부 색인 retrieval·migration, 자연어 도메인 | Melete: 유지(큰 schema 군의 오선택 진단) |
 | BF-B4 | 대조군: `np0`의 CRP식 생명주기 판정(read·update·branch·create·hold). eviction은 없다(저장 증가를 장부에 적는다) | Melete: read(동화)·update(조절)·create(되묻기 뒤 새 schema. 가정(D-57 추천안)). 정정은 국소 갱신. branch·evict는 없다 | Melete: update 확대(write 예산 u 격자, 어디 = layer·level) | Melete: 형성 판정의 학습 모듈(새 구조 대 미세 조정), branch(가장 비슷한 schema에서 가르기, D-25), 선택적 조절 | Melete: evict 정책 첫 학습 모듈(offload·정리·병합), 언제 = 공고화 시점 | Melete: 압축·폐기(등급 상한 4) | Melete: 유지 |
 | BF-B5 | 뼈대: state store의 version 이력(arm의 외부 기억 항목·bytes·version) | 뼈대: bundle manifest v0, 원자적 commit 단위 version, store 항목(세 층 위치)과 Sleep 전후 version | 뼈대: 다중 session, branch rollback | 뼈대: 판정 상태도 bundle에 포함 | 뼈대: schema 단위 version lineage, migration 거부 규칙 | 뼈대: migration, multi-user 격리 | 뼈대: version 이력을 발견 보고의 근거 계보로 연결 |
@@ -328,8 +328,8 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 
 | BF | P0(시험대) | P1 | P2 | P3 | P4 | P5 | P6(ET) |
 |---|---|---|---|---|---|---|---|
-| BF-C1 | 대조군: `np0`의 정합도 우도(후보 schema 아래에서 조각이 나올 로그우도), 선택 `np1`의 kNN 거리 | HOPE: NMM surprise·CMS 잔차 두 신호(Melete의 context switch v0가 이 둘로 판정한다) | 모델: 유지, depth별 신호 기록 | 모델: 다중 신호(익숙함·적합도·모호함)를 학습된 context switch가 입력으로 사용 | 모델: 유지, Sleep 전후 보정 | 모델: 자연어·긴 이력에서 false update·과잉 확신 보정 | 모델: 유지 |
-| BF-C2 | 대조군: `np0`의 규칙형 경로 선택(fast·learn·deep·hold, 두 임계 규칙). 모델의 context switch가 아니다 | Melete: context switch v0 = 규칙형. 정합도·오차 두 신호의 임계값으로 동화·조절·형성(되묻기)을 판정하고 결정 trace를 남긴다. 임계값은 dev에서 봉인. hold(되묻기)를 P1에 둔다(D-21은 CORE-5로 방향이 정해짐, 확인 대기) | 모델: 유지(고정 depth 측정 때는 판정 결과만 기록) | Melete: 학습된 context switch(문맥 head·실행 head) | Melete: 유지, deep 경로가 얕아지는지(deep-to-shallow) | Melete: 확대된 모델에서 재검증(비용 포함) | Melete: 유지 |
+| BF-C1 | 대조군: `np0`의 정합도 우도(후보 schema 아래에서 조각이 나올 로그우도), 선택 `np1`의 kNN 거리 | Melete: 정합·설명 이득·잔여 놀람 세 신호를 기반 손실에서 얻어 context switch v0가 판정한다(2026-12-03, [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §3.5. NMM surprise는 NMM을 넣을 때만 있다) | 모델: 유지, depth별 신호 기록 | 모델: 다중 신호(익숙함·적합도·모호함)를 학습된 context switch가 입력으로 사용 | 모델: 유지, Sleep 전후 보정 | 모델: 자연어·긴 이력에서 false update·과잉 확신 보정 | 모델: 유지 |
+| BF-C2 | 대조군: `np0`의 규칙형 경로 선택(fast·learn·deep·hold, 두 임계 규칙). 모델의 context switch가 아니다 | Melete: context switch v0 = 규칙형. 정합·설명 이득·잔여 놀람의 임계값 셋(2026-12-03, [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §3.5)으로 단계식 검증 뒤 동화·조절·형성(되묻기)을 판정하고 결정 trace를 남긴다. 임계값은 dev에서 봉인. hold(되묻기)를 P1에 둔다(D-21은 CORE-5로 방향이 정해짐, 확인 대기) | 모델: 유지(고정 depth 측정 때는 판정 결과만 기록) | Melete: 학습된 context switch(문맥 head·실행 head) | Melete: 유지, deep 경로가 얕아지는지(deep-to-shallow) | Melete: 확대된 모델에서 재검증(비용 포함) | Melete: 유지 |
 | BF-C3 | 뼈대: budget meter(LLM 호출 수·호출별 context 길이·총 token·도구 호출·e2e 시간의 두 구간·저장·색인). e2e 시간의 두 구간은 가정(D-53 추천안) | 뼈대: write 수·optimizer step·forward/backward·FLOPs 추정·경우별 계산량 / Melete: system 1/2 v0(경우별 loop·depth 규칙, 동화 < 조절 < 형성) | 뼈대: depth별 FLOPs·p50/p95·메모리 / Melete: loop × depth 격자와 경우별 계산 배분의 quality–compute 곡선 | 뼈대 + Melete: 학습된 halting, router 비용 포함 total cost | 뼈대: Sleep·offload·warmup 비용 포함 amortized total | 뼈대: 운영 지연·residency | 뼈대: ET run의 전 비용 기록 |
 
 ### 4.4 D 사고(계산)
@@ -337,7 +337,7 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 | BF | P0(시험대) | P1 | P2 | P3 | P4 | P5 | P6(ET) |
 |---|---|---|---|---|---|---|---|
 | BF-D1 | 대조군: `ctx-full`·`rag`·`agent`·`np0`는 읽은 내용을 prompt에 텍스트로 넣는다(텍스트 prefix 경로). 선택 `np1`은 vector를 주입한다 | Melete: 올린 schema(CMS 분기 위의 low-rank 변화량)가 retrofit 모델의 hidden 계산에 직접 적용된다. 텍스트 prefix는 강한 대조 경로로 유지 | 모델: 유지(구조 family 3종) | 모델: 읽은 schema를 계산에 잇는 interface 학습, wrong-schema swap 확대 | 모델: 유지, 다시 올린 schema의 해석 | 모델: 자연어 도메인·다른 모델 | 모델: 유지 |
-| BF-D2 | 대조군: `agent`의 loop(step 수)와 호출 수·생성 token이 계산량을 대신한다(모델의 recursion이 아니라 장부에만 적는다) | Melete: system 1/2 v0 = 경우별 r ∈ {1,2}(deep = retrofit 블록 1회 추가 적용), 동화 < 조절 < 형성. 측정만 | Melete: 고정 depth 격자 r ∈ {1,2,4,…}(retrofitted recurrence), 경우별 계산 배분 | Melete: 적응 깊이(token·block 계산 mask) | Melete: deep-to-shallow distillation | Melete: 확대된 retrofit·모델에서 재검증 | Melete: 유지 |
+| BF-D2 | 대조군: `agent`의 loop(step 수)와 호출 수·생성 token이 계산량을 대신한다(모델의 recursion이 아니라 장부에만 적는다) | Melete: system 1/2 v0 = 깊이를 줄이지 않고 어려운 경우에 계산(검증 forward, 쓰기 step)을 더해 동화 < 조절 < 형성의 순서를 만든다(2026-12-03, D-84, [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §3.6). 측정만 | Melete: 고정 depth 격자 r ∈ {1,2,4,…}(retrofitted recurrence), 경우별 계산 배분 | Melete: 적응 깊이(token·block 계산 mask) | Melete: deep-to-shallow distillation | Melete: 확대된 retrofit·모델에서 재검증 | Melete: 유지 |
 | BF-D3 | 대조군: `agent`의 step 사이 판단(도구 결과를 보고 다음 step을 정한다)이 가장 가까운 대응이다 | 모델: 새 모듈 없음(경우 판정 시점에 한 번) | 모델: 새 모듈 없음(고정 depth 측정은 context switch 우회) | Melete: 학습된 재선택(loop 중 전환·조합·보류, F15) | 모델: 유지 | 모델: 확대 재검증 | 모델: 유지 |
 | BF-D4 | 대조군: 모든 arm의 응답 범주(답·보류·불가)와 `np0`의 보류 응답(모름 표시, 가장 비슷한 schema에 근거한 추정) | Melete: 되묻기 응답(잘 모른다는 표시, 가장 비슷한 schema에 근거한 추정, 확인 질문)과 경로 trace 표시. 확신도 보정은 측정만 | 모델: 새 모듈 없음 | Melete: 보류·질문 응답과 확신도 보정(F09), 되묻기의 정확도와 빈도 평가 | 모델: 유지 | 모델: 자연어 도메인 | 모델: 유지(발견 보고는 BF-F5) |
 
@@ -345,7 +345,7 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 
 | BF | P0(시험대) | P1 | P2 | P3 | P4 | P5 | P6(ET) |
 |---|---|---|---|---|---|---|---|
-| BF-E1 | 대조군: `np0`의 update 판정(record 갱신)과 `agent`의 노트 수정. gradient 0회 | HOPE: Titans식 surprise write, CMS fast level 갱신 / Melete: 올린 그 schema만 online update(조절), 정정은 국소 갱신 | 모델: write 예산 u 격자, 어디 = layer·level | Melete: fit 결합 선택적 조절(확신 있게 맞은 곳은 보호), 무엇·어디·얼마나·언제 분해 | Melete: 언제 = 공고화 시점·replay 예산 | 모델: 자연어·긴 이력에서 false update 보정 | 모델: 유지 |
+| BF-E1 | 대조군: `np0`의 update 판정(record 갱신)과 `agent`의 노트 수정. gradient 0회 | HOPE: 조각마다 언어모델 손실의 gradient로 빠른 가지를 갱신(공통 쓰기 규칙. 2026-12-03, [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) LD-6. Titans식 surprise write는 NMM을 넣을 때만) / Melete: 올린 그 schema만 online update(조절), 정정은 국소 갱신 | 모델: write 예산 u 격자, 어디 = layer·level | Melete: fit 결합 선택적 조절(확신 있게 맞은 곳은 보호), 무엇·어디·얼마나·언제 분해 | Melete: 언제 = 공고화 시점·replay 예산 | 모델: 자연어·긴 이력에서 false update 보정 | 모델: 유지 |
 | BF-E2 | 대조군: `np0`의 branch·create 판정. 경로의 이름일 뿐 schema가 형성됐다는 증거가 아니다 | Melete: 되묻기 뒤 사용자의 답이나 추가 경험으로 새 schema를 store에 더한다(create). 가정(D-57 추천안). 반례는 국소 갱신으로 처리 | 모델: 새 모듈 없음(예외·ABA family 확대, 보호 영역 대조) | Melete: 학습된 형성 판정(새 구조 대 미세 조정, 예외 분리 저장), branch(D-25), create 트리거 해석 비교(N-4) | Melete: 세션을 넘는 정정(Sleep 이후 수정, savings), Sleep 뒤 형성된 schema의 안정성 | 모델: 오염(F07)·지연 피드백(F08)·자연어 반례 | 모델: 유지 |
 | BF-E3 | 대조군: 없음(무학습 Sleep-NP는 이월 설계, docs/18 §11.5) | HOPE: Sleep v0 = 단기 기억을 장기 parameter로 옮기는 단계 한 번(`fcl sleep`). 재현 수준 표시(P1-T17·T18). 같은 호출·계산 예산의 `replay-only` 대조 | 모델: 새 모듈 없음(SE 대 SES 곡선의 축으로 유지) | 모델: 새 모듈 없음(replay 후보 신호만 기록) | Melete: store의 정리·병합과 결합한 Sleep, replay 예산 대조(novelty × familiarity 대 고정), 공고화 시점 | 모델: 다세션·외부화와 결합한 Sleep 확대 | 모델: 유지(발견용 재조합 단계 연결) |
 | BF-E4 | 뼈대: 시계 기록(experience·token·wall). 모델의 갱신 일정은 없다 | 모델: 시계 분리 기록(sleep 시계 추가)과 고정 CMS = 실험 A | 모델: CMS level 2개 이상, depth 시계 분리 검사 | 모델: frequency-adaptive(B)·event/readiness(C) 조율을 A와 대조 | 모델: Sleep·level 통합 시계(공고화 준비도) | 모델: 유지 | 모델: 유지(위상 조율 D는 D-13 결정 대기) |
@@ -377,7 +377,7 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 |---|---|---|---|---|---|---|---|
 | BF-H1 | 뼈대: `fcl` CLI(`--group transformer`), session 프로토콜, runtime 프로세스 경계 | 뼈대: UJ1 명령 전부(`--group hope`·`melete`, `fcl store`, `fcl sleep`), 응답마다 결정 trace | 뼈대: `--loops`·`--depth` 격자, 배치 `fcl eval` | 뼈대: 학습된 결정 trace 필드 | 뼈대: `export`/`import`, 세션 간 store | 뼈대: 외부 consumer가 같은 프로토콜 사용 | 뼈대: 기반 모델 지정·stream 투입·checkpoint probe·발견 곡선 보고(docs/17, docs/09) |
 | BF-H2 | 뼈대: 증거 원장(run ID·hash·환경·실제 비용) | 뼈대: 실패·취소 포함 기록, 세 군 arm manifest hash | 뼈대: 후보 archive(self-evolution v1) | 뼈대: 학습된 결정 trace 기록 | 뼈대: Sleep 비용 기록 | 뼈대: 운영 지표 | 뼈대: 봉인 대상 판정 원장 |
-| BF-H3 | 뼈대: 별도 evaluator + 대조군: `base`(무기억), 같은 정보의 `ctx-full`·`ctx-compact`·`rag`·`agent`·`np0`, 정보 수정·삭제 뒤 재평가 | 모델: arm `mel-full`, 절제 `mel-nostore`·`mel-noswitch`·`mel-alwayswrite`·`mel-fixdepth`·`mel-nosleep`·`mel-untrained`, HOPE `hope`·`hope-nosleep`, 같은 기반에서 되는 Transformer 방식 arm(`base`·`ctx-full`·`ctx-compact`·`rag`·`agent`·`np0`), 2×2, 망각 평가, wrong-schema swap, oracle schema(진단 상한) | 모델: 구조 family 3종, 고정 depth 대조(`mel-fixdepth`), random 배분 | 모델: 표현 제거·교체 개입, 학습된 context switch 대 규칙형·oracle 대조 | 모델: replay-only·teacher 대조 | 모델: 두 번째 모델·자연어 도메인, 같은 기반의 agent 대조 | 모델: 봉인 주력 대상 readout(docs/17) |
+| BF-H3 | 뼈대: 별도 evaluator + 대조군: `base`(무기억), 같은 정보의 `ctx-full`·`ctx-compact`·`rag`·`agent`·`np0`, 정보 수정·삭제 뒤 재평가 | 모델: arm `mel-full`, 절제 `mel-nostore`·`mel-noswitch`·`mel-alwayswrite`·`mel-fixdepth`·`mel-nosleep`·`mel-untrained`, HOPE `hope`·`hope-nosleep`, 같은 기반에서 되는 Transformer 방식 arm(`base`·`ctx-full`·`ctx-compact`·`rag`·`agent`·`np0`)과 2026-12-03에 더한 같은 노출을 받은 적응 arm(`ctx-full-adapt`·`rag-adapt`, 주 비교)과 대조 arm(`mel-nostore-cap`·`mel-lexroute`·`mel-revalloc`·`mel-randalloc`·`mel-randjudge`·`mel-randdelta`, [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §6.4), 2×2, 망각 평가, wrong-schema swap, oracle schema(진단 상한) | 모델: 구조 family 3종, 고정 depth 대조(`mel-fixdepth`), random 배분 | 모델: 표현 제거·교체 개입, 학습된 context switch 대 규칙형·oracle 대조 | 모델: replay-only·teacher 대조 | 모델: 두 번째 모델·자연어 도메인, 같은 기반의 agent 대조 | 모델: 봉인 주력 대상 readout(docs/17) |
 | BF-H4 | 없음(미약속). CLI 사용자만 consumer | 없음(미약속) | 없음(미약속) | 없음(미약속) | 없음(미약속. 방식·시점은 D-11) | 뼈대: codex·prime agent의 실제 연결(진입 조건은 docs/09 §7) | 뼈대: 유지 |
 
 **BF-H4의 P0~P4 「없음(미약속)」 (OPEN):** [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §4는 외부 consumer·agent 연결을 P1–P4에서 「없음(미약속)」으로 둔다(P0(시험대)의 `agent` arm은 대조군의 정보 사용 방식이지 외부 consumer 연결이 아니다). 외부 agent 연결은 모델 제품의 소비자를 넓히는 넓이 확장이고 진입 조건이 핵심 대조의 등급 3 PASS이므로(docs/09 §7) 이 표는 BF-H4의 P0~P4를 「없음(미약속)」으로 둔다. 2026-11-18판은 이것을 「모든 phase에 모든 feature가 있다」는 원칙의 유일한 예외로 적었으나 그 원칙을 없앴으므로(§1.2) 예외 표시도 없앴다. P0~P4에서는 `fcl` CLI와 같은 session 프로토콜의 사용자(사람과 evaluator)가 consumer다. P0부터 얇은 접점을 둘지는 D-11이다.
@@ -389,7 +389,7 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 | phase | 처음 들어오거나 깊어지는 모듈 | feature |
 |---|---|---|
 | P0(시험대) | 모델 쪽 모듈 없음. 뼈대(시험대·evaluator·장부·저장)와 Transformer 방식 대조군 arm이 돈다 | 뼈대 feature(BF-A1, B5, C3, E4, G1~G3, H1~H3)와 대조군 대응(BF-A2, A3, B1~B4, C1, C2, D1~D4, E1, E2) |
-| P1 | HOPE: NMM 1–2 layer, CMS level 1~2개, surprise write, Sleep v0 한 번 / Melete: schema store v0(low-rank 변화량 단위(가정: D-51 추천안), 세 층, 내리기·올리기), context switch v0(규칙형 세 경우, 되묻기, 그 뒤의 새 schema(가정: D-57 추천안)), system 1/2 v0(r ∈ {1,2}), NMM surprise·CMS 잔차 신호 | BF-B1, B2, B3, B4, C1, C2, C3, D1, D2, D4, E1, E2, E3, G2 |
+| P1 | HOPE: 전 층 FFN down-projection의 빠른 low-rank 가지, Sleep v0 한 번(증류만). NMM과 중간 수준 가지는 선택(2026-12-03, D-85) / Melete: schema store v0(low-rank 변화량 단위(가정: D-51 추천안), 세 층, 내리기·올리기), context switch v0(규칙형 세 경우, 되묻기, 그 뒤의 새 schema(가정: D-57 추천안)), system 1/2 v0(깊이를 줄이지 않고 어려운 경우에 계산을 더함, D-84), 정합·설명 이득·잔여 놀람 신호 | BF-B1, B2, B3, B4, C1, C2, C3, D1, D2, D4, E1, E2, E3, G2 |
 | P2 | system 1/2의 해상도: 고정 depth 격자, 경우별 계산 배분. CMS level 확대, write 예산 u 격자, 진단용 선택 | BF-D2, C3, B2, E1, B3 |
 | P3 | context switch의 해상도: 학습된 판정(문맥 head·실행 head·halting), admission head, branch, 선택적 조절, 학습된 재선택, 보류·질문 응답, 조율 B·C 대조, 발견 feature 첫 학습 모듈(제안) | BF-C2, C3, A2, B3, B4, E1, E2, D3, D4, E4, F1~F4 |
 | P4 | schema store의 해상도: 규모, DRAM offload 실측, 세션 간, 외부화 v0, store 정리·병합과 결합한 Sleep, evict 정책, deep-to-shallow, Sleep 안의 재조합·긴장 재방문(제안) | BF-B2, B4, G2, G4, E3, D2, F1~F4 |
@@ -476,7 +476,7 @@ flowchart TD
 
 ### FL-3 깊이: 반복 계산과 halting
 
-같은 관측에 대한 내부 계산을 반복하고 언제 멈출지를 정하는 흐름이다. 반복은 recursion 시계만 올린다. P0(시험대)의 대조군에서는 모델의 recursion이 없고 loop(step) 수·생성 token·LLM 호출 수로 계산량을 잰다. 구조적 recursion은 P1의 system 1/2 v0(r ∈ {1,2})에서 처음 들어오고 격자는 P2부터다.
+같은 관측에 대한 내부 계산을 반복하고 언제 멈출지를 정하는 흐름이다. 반복은 recursion 시계만 올린다. P0(시험대)의 대조군에서는 모델의 recursion이 없고 loop(step) 수·생성 token·LLM 호출 수로 계산량을 잰다. 2026-12-03: P1의 system 1/2 v0는 깊이를 줄이지 않고 어려운 경우에 계산을 더한다(D-84). 구조적 recursion은 P1에서 형성 경로의 감쇠 loop 창(선택)으로만 들어올 수 있고 격자는 P2부터다.
 
 ```mermaid
 flowchart TD
@@ -897,7 +897,7 @@ docs/09 §4에 행이 없는 feature는 BF-A2, BF-A3다. 2026-11-18판의 17개 
 
 | 번호 | 내용 | 관련 | 지금 취급 |
 |---|---|---|---|
-| OP16-1 | P0(시험대)가 docs/05 §3의 「별도 fast model을 최종 제품으로 전제하지 않는다」와 겉으로 어긋난다. P0는 외부 frozen LLM과 외부 기억을 쓰는 Transformer 방식 대조군 단계이고 사용자가 요청한 POC다. 모델 제품이 아니며 가중치 수준의 schema 형성·간섭 해소·통합 모델의 내부 depth 효율은 P0로 주장하지 않는다 | §1.2, docs/05 §3, docs/01 §2(U05)와 §5 | 대조군 단계로 표시하고 모델 군은 P1부터 들어온다. D-15는 D-49(USER 2026-12-02)로 정리됐고 「POC를 phase로 세우는 해석」은 마스터의 읽기(PROPOSAL)라서 사용자 확인이 남는다(docs/09 §10-3) |
+| OP16-1 | P0(시험대)가 docs/05 §3의 「별도 fast model을 최종 제품으로 전제하지 않는다」와 겉으로 어긋난다. P0는 외부 frozen LLM과 외부 기억을 쓰는 Transformer 방식 대조군 단계이고 사용자가 요청한 POC다. 모델 제품이 아니며 가중치 수준의 schema 형성·간섭 해소·통합 모델의 내부 depth 효율은 P0로 주장하지 않는다 | §1.2, docs/05 §3, docs/01 §2(U05)와 §5 | 대조군 단계로 표시하고 모델 군은 P1부터 들어온다. D-15는 D-49(USER 2026-12-02)로 정리됐고 「POC를 phase로 세우는 해석」은 작성자의 읽기(PROPOSAL)라서 사용자 확인이 남는다(docs/09 §10-3) |
 | OP16-2 | schema의 보관 단위(low-rank expert / CMS level / 잠재 artifact)와 한 schema가 여러 layer에 걸치는 방식을 정하지 않았다 | BF-B2, docs/11 §2, docs/05 §5, docs/14 §2 | schema artifact(φ,B,C,D,Q)로 추상화해 쓰고 단위는 후보로만 둔다. low-rank expert를 기본 후보로 올릴지는 N-4의 둘째 질문 |
 | OP16-3 | 발견 feature(BF-F1~F5)에는 직접 근거 문헌을 확인하지 못했다. 긴장 원장·재조합·통찰 사건의 효용은 NOT RUN이고 평면 기억이나 단순 사례 기억보다 낫다는 보장이 없다. Melete에서도 단순 대조군(사례 기억)이 강했다(ARCHIVE, docs/09 §1.1) | §6.6, H-DISCOVER | 구조는 PROPOSAL로 두고 효용은 ET-0의 결과 뒤(P1~P2의 탐색. 가정(D-48 추천안))에 판정한다. 대조군은 평면·무기억(이월 설계, docs/18 §11.6) |
 | OP16-4 | 긴장 원장·통찰 사건 로그·발견 보고를 bundle manifest의 어느 필드에 둘지 docs/07 §5에 없다. 별도 원장으로 둘지 schema artifact의 필드로 둘지 정하지 않았다 | BF-F1, BF-F4, BF-F5, BF-G2 | 별도 append-only 원장으로 쓰되 bundle에 포함하는 안을 기본 후보로 둔다(PROPOSAL) |
@@ -956,4 +956,4 @@ D-52(TR-1A의 범위)는 이 문서의 칸에 직접 쓰이지 않는다(TR-1A�
 
 ---
 
-**조사 기록:** 초안 끝의 색인(정의 위치와 초안의 가칭), 새 참고문헌, 조사 출처는 [doc16-appendices.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design/doc16-appendices.md)에 있다. 작업 방법, 마스터 결정, 사용자 결정 대기, NOT RUN 선언은 [2026-11-18-blueprint-et-design.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design.md)에 있다.
+**조사 기록:** 초안 끝의 색인(정의 위치와 초안의 가칭), 새 참고문헌, 조사 출처는 [doc16-appendices.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design/doc16-appendices.md)에 있다. 작업 방법, 설계 결정, 사용자 결정 대기, NOT RUN 선언은 [2026-11-18-blueprint-et-design.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design.md)에 있다.

@@ -280,6 +280,20 @@
       "source": "User reply typed in a Claude Code session on 2026-12-02 (Asia/Seoul) to five numbered questions",
       "evidence": "Verbatim reply: approve roadmap restructuring (D-54), redefinition of the no-training phase (D-49) and the HOPE starting path (D-50) as recommended; chosen reading of the goal sentence (CORE-2); keep absolute-path local links. All 1,186 relative local Markdown links restored to absolute paths under /home/jimmy/repos/full-continual-learning/; validator maps that prefix onto the repository root and reports relative local links as errors",
       "caveat": "Absolute-path links are a user decision and are not to be rewritten as repository-relative links by later sync runs; they do not navigate on the GitHub web UI (accepted). Roadmap, compute plan and paper plan rewrites follow in later commits; no implementation, training, experiment or spending"
+    },
+    {
+      "id": "user-request-2026-12-03",
+      "status": "user_request_verbatim_claude_code_session",
+      "path": "sources/sync/2026-12-03-discussion.md",
+      "related_paths": [
+        "docs/18-poc-nonparametric.md",
+        "docs/21-p1-melete-mvp.md",
+        "docs/09-roadmap.md",
+        "docs/15-compute-plan.md"
+      ],
+      "source": "User message typed in a Claude Code session on 2026-12-03 (Asia/Seoul) after the roadmap restructuring report",
+      "evidence": "Summary of the user text (the verbatim Korean text is in the path file): it seems the mechanism should be proven by going through P0 and P1 first; question about the cost of the no-training phase and a suggestion (phrased as a question) to use the agents already in use (codex, claude, agy); request to research and prepare detailed plans for P0 and P1 (data, experimental process, environment control, training recipe, model structure), leaving the choice of what to prepare to the assistant",
+      "caveat": "The definition of what counts as proof of the mechanism, the use of agent products as a baseline layer and all plan contents are assistant proposals; the agent-product sentence is a question, not a recorded decision. Research and planning documents only; no implementation, training, experiment or spending (two minimal format-check calls to subscription agents, no additional monetary cost)"
     }
   ],
   "source_excerpts": "sources/sync/2026-11-16-discussion.md",

@@ -160,3 +160,7 @@ depth attention
 ## U-T18 — 2026-12-02 결정: 로드맵 재편, 무학습 단계의 역할, HOPE 출발의 뜻, 목표 문장의 읽기, 절대 경로 링크
 
 원문은 [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)의 「사용자 원문: 결정」 블록에 있다. 결정 번호로는 D-54, D-49, D-50이고, 목표 문장(CORE-2)의 읽기와 로컬 링크 표기가 함께 정해졌다. 위치만 적는다.
+
+## U-T19 — P0·P1로 메커니즘을 증명한다, P0의 비용과 agent 제품의 사용, 상세 계획의 준비 (2026-12-03)
+
+원문은 [2026-12-03-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-03-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 진술이며 위치만 적는다. agent 제품에 관한 문장은 물음의 형태이고 확정 결정이 아니다.
