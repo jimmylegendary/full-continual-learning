@@ -861,6 +861,7 @@ ET-3p의 host 소형판은 R04(시간캡슐 1.7B급, CPU)이고 벽시계 P50 �
 | OPEN-22 | 4장 이상 노드를 여러 개 묶는 다중 노드 사전학습이 runcrate에서 가능한지(공개 문서 미확인). 오늘 H100은 4장 VM만 있고 8장은 없다. A100 80GB 8장 VM이 대안이다 |
 | OPEN-23 | 시간캡슐 기반 모델의 라이선스(TypewriterLM 미명시 등)와 Ranke-4B의 공개 여부는 조사 기록이 다룬다. 비용이 아니라 사용 가능 여부가 ET-3·4의 선결이다 |
 | OPEN-24 | 이 절의 계산 스크립트(w6_1118.py 등)와 TSV를 저장소에 둘지(OPEN-16과 같은 결정) |
+| OPEN-25 | (2026-12-02) 사용자의 핵심 재진술에 따른 계산은 추정하지 않았다: HOPE(Sleep) 기준선의 재현, Transformer / HOPE(Sleep) / Melete 세 군 비교, 배포 전 학습 비교(TR-1A), agent 방식 대조군(TR-1B). 로드맵 재편안([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §7, D-54)이 승인되면 이 문서의 방법으로 다시 계산한다 |
 
 ## 12. 변경 기록
 

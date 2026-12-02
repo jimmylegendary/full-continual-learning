@@ -4,6 +4,8 @@
 
 아래 조합은 연구 제안이다. 기존 논문 하나가 이 전체를 구현하거나 검증한 것은 아니다. 핵심 문헌은 [A01–A18](../references/README.md).
 
+**2026-12-02 보충 (USER 핵심 재진술):** 사용자가 Melete의 핵심 기제를 schema store, context switch, system 1/2 통합 추론의 셋으로 밝혔고, Sleep을 포함한 HOPE에서 시작하자고 제안했다([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md)). 이 문서의 구성과 재료는 그와 같다. 다르게 읽을 곳은 둘이다. (1) §4의 문맥 수준 head가 하는 일은 context switch의 세 경우다. 맞는 schema를 찾았고 더할 정보가 없으면 동화, 찾았고 더할 정보가 있으면 조절(그 schema의 online update), 찾지 못하면 형성이며 이때 모른다고 밝히고 가장 비슷한 schema로 추론해 되묻고 학습할 기회를 사용자에게 요구한다. 빠르기는 동화가 가장 빠르고 조절이 그다음이며 형성이 가장 느리다. (2) §2의 「schema를 담는 weights」는 추론 때 활성화되는 weight를 모은 것으로 정의하고, 늘어나는 schema를 외부 DRAM에 내렸다가 올린다. 정의의 후보와 HOPE 위의 대응은 같은 문서 §6에 있다(PROPOSAL / OPEN).
+
 ## 1. 각 재료의 역할
 
 | 재료 | 제공하는 것 | 제공한다고 가정하면 안 되는 것 |

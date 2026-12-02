@@ -282,3 +282,9 @@ Dev는 상세 실패를 제공, selection은 사용 횟수와 feedback 제한, c
 ### 10.3 공유 기억과 조건부 Read 대조 (2026-11-24; PROPOSAL / OPEN / NOT RUN)
 
 [Chorus v2 보충 검토](../research/2026-11-24-shared-schema-read-control.md)에서 착안해 같은 expert 내용의 depth별 저장 vs 공유 고정 read vs 공유 조건부 read를 비교 후보로 둔다. 별도 저장·read parameter·optimizer·offload/traffic·online/Sleep FLOPs를 분리하고, Ali B에서는 어휘 교체와 관계 반전으로 lexical 회상과 구조 전이를 구분한다. 기존 CRUD 실험과 수치 gate를 대체하지 않는다.
+
+## 11. 2026-12-02 보충: 시험의 두 track (USER 핵심 재진술)
+
+**USER ([2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)):** 시험은 두 track이다. 먼저 쉬운 시험으로, 정해진 분량의 정보를 가지고 모델 학습 자체의 한계를 넓힐 수 있는지를 잰다. 배포 전 학습에서의 Transformer와 Melete의 차이, 그리고 추론 시점에서 Transformer의 세 방식(그대로 다 쓰기, compaction, agent로 file·RAG 등에 효율적으로 나눠 쓰기)과 Melete(시간축으로 계속 넣고 마지막에 과제)의 비교다. 추론 시점 비교에서 재는 값은 LLM 호출 수, 호출마다의 context 길이, e2e 시간, 총 사용 token, 과제 달성 정도다. 그 뒤에 inductive bias를 평가하는 시험(Einstein test류)을 한다.
+
+**PROPOSAL:** 이 문서의 family, 비교군, 지표, 통계는 그대로 쓴다. 두 track의 이름(TR-1, TR-2)과 시험 초안은 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5에 있고, 세 군(Transformer / HOPE(Sleep) / Melete) 비교의 장부와 계약은 [2026-11-22-ali-abc-evaluation.md](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md) §3–§4를 따른다. §4 비교군에 없는 것은 agent 방식의 대조군과 호출마다의 context 길이, e2e 시간이다. e2e 시간을 정보 투입 구간과 과제 구간으로 나눠 재자는 것은 작성자의 추가다(D-53). 값과 임계는 정하지 않았다(NOT RUN).

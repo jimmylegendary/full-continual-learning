@@ -250,6 +250,21 @@
       "source": "2026-11-23 Sleep-time weekly report title recovered from targeted conversation search summary; direct latest-result retrieval returned 404 in this run; no new direct USER correction recovered",
       "evidence": "Chorus v1 2026-11-17 v2 2026-11-19; arXiv metadata, abstract and selected HTML sections checked 2026-11-24; S170; shared conditional read and budget control proposal",
       "caveat": "Not verbatim report recovery; no full-text audit or code execution; hardware-only and diffusion-only entries not migrated; no architecture decision or model experiment"
+    },
+    {
+      "id": "user-core-restatement-2026-12-02",
+      "status": "user_request_verbatim_claude_code_session",
+      "path": "sources/sync/2026-12-02-discussion.md",
+      "related_paths": [
+        "docs/20-melete-core.md",
+        "research/2026-12-02-core-conformance.md",
+        "docs/01-intent-and-charter.md",
+        "docs/16-ideal-blueprint.md",
+        "docs/09-roadmap.md"
+      ],
+      "source": "User statement typed in a Claude Code session on 2026-12-02 (Asia/Seoul); not visible to the hourly sync automation",
+      "evidence": "Verbatim user text restating the invariant core of Melete (schema-based learning with assimilation/accommodation, inductive-bias goal, two test tracks, schema store / context switch / unified system 1-2 inference, start from HOPE with Sleep); conformance check of existing design documents and dated annotations",
+      "caveat": "Design-document conformance and terminology alignment only; itemization (CORE-n, TR-n) and the roadmap restructuring are assistant proposals pending user decisions D-48 to D-54; no implementation, training, experiment or spending"
     }
   ],
   "source_excerpts": "sources/sync/2026-11-16-discussion.md",

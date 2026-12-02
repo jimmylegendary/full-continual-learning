@@ -148,3 +148,11 @@ depth attention
 ## U-T15 — 이상 청사진·비모수 POC·단계별 구현과 논문·runcrate 실험 계획·아인슈타인 테스트 (2026-11-18)
 
 원문은 [2026-11-18-discussion.md](../sources/sync/2026-11-18-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 요청이며 위치만 적는다.
+
+## U-T16 — Ali의 지적과 A/B/C 비교 실험 (2026-11-22 동기화 블록)
+
+원문은 [2026-11-22-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-11-22-discussion.md)의 「사용자 원문」 블록에 있다. 동기화 작업이 직접 확보한 블록이며 위치만 적는다. 이 번호는 2026-12-02에 붙였다.
+
+## U-T17 — Melete의 변할 수 없는 핵심, 두 track의 시험, HOPE 출발 (2026-12-02)
+
+원문은 [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 진술이며 위치만 적는다. 사용자가 「변할 수 없는 핵심」이라고 밝힌 내용이므로 설계 문서가 어긋나면 이 원문을 따른다. 항목별 정리는 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md)다.

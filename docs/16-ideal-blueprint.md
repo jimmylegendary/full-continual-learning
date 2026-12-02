@@ -2,6 +2,8 @@
 
 **상태 라벨:** 이 문서 전체는 **PROPOSAL**이다. feature·flow·이름·phase별 해상도는 사용자가 승인한 값이 아니며 구현·학습·실험 실행(**NOT RUN**)을 뜻하지 않는다. 사용자 원문(**USER**)은 위치를 달아 인용했고 문헌(**LITERATURE**)·과거 기록(**ARCHIVE**)은 이번에 새로 실행하거나 재검증한 것이 아니다. 미결정은 **OPEN**이다. 작성: 2026-11-18. **P0(NP)는 사용자가 요청한 POC 대역이며 최종형이 아니다**(§1.2).
 
+> **2026-12-02 개정:** 사용자의 핵심 재진술([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md))에 맞춰 이름 둘을 고쳤다. BF-E1은 조절(accommodation), BF-E2는 schema formation(형성)이다. 세 기제 묶음과 context switch의 세 경우는 §2.6에 있다. feature ID, flow, phase 해상도 표의 내용은 바꾸지 않았다.
+
 ## 한눈에 보기
 
 **정의.** 이상형 System ONE은 경험에서 재사용 가능한 schema를 형성하고 조건별로 분해해 version으로 보존하며(BF-B), 현재 문맥에 맞는 schema를 context gating으로 가져다 쓰고(Read) 익숙함·불일치·모호함에 따라 fast / learn / deep / hold 경로로 답한다(BF-C, BF-D). 한 경험에서 즉시 배우되 반례로 고치고 새 구조가 필요하면 분기하거나 만들며(BF-E1, BF-E2), Sleep에서 통합·재조합·정리한다(BF-E3). 설명되지 않는 불일치를 버리지 않고 보존했다가 재조합·재구조화해 새 원리에 이른다(BF-F). 이 모두가 하나의 모델 안에서 일어난다. 출발점은 헌장 [01-intent-and-charter.md](../docs/01-intent-and-charter.md) §1의 한 문장이다: 「경험에서 재사용 가능한 연속적인 schema를 형성하고, 그 schema가 현재 입력의 해석과 계산 경로, 필요한 학습을 제어하며, 깊은 사고의 성과가 미래의 빠른 판단으로 전환되는 하나의 System ONE.」
@@ -51,7 +53,7 @@ flowchart TD
 | 경로와 CRUD 판정의 이름, 발견 수준 L0–L5, H-DISCOVER | §2 |
 | feature 32개의 이름과 한 줄 정의 | §3 |
 | phase마다 feature가 어떤 형태인가(NP 대역 / 학습 모듈) | §4 |
-| 입력 1건 처리, 불일치와 조절, 깊이, Sleep, 발견, 상태의 흐름 | §5 |
+| 입력 1건 처리, 불일치와 조절·형성, 깊이, Sleep, 발견, 상태의 흐름 | §5 |
 | feature마다 목적·입출력·상태·메커니즘 후보·근거·docs/05 대응·P0 대역 | §6 |
 | 사용자가 말한 것이 어디에 있나 | §7 |
 | 기존 문서와의 관계, 미결정, 결정 후보 | §8, §9 |
@@ -189,6 +191,27 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 
 「tier」는 뜻이 셋이므로 언제나 NP 단·입력 tier·자원 tier로 한정해 쓴다. 이 저장소에는 이미 다른 「P0」·「P6」이 있다. 2026-11-03 계획의 이름은 언제나 「옛(11-03) P0」처럼 쓰고, 이 문서의 P0(NP)는 experiments/phase0의 「Phase-0」, research/2026-11-09의 추적 우선순위 「P0–P2」와 무관하다. 이 문서에서 처음 나오는 곳에서는 P0(NP)·P6(ET)로 쓰고 이후에는 P0·P6으로 줄인다.
 
+### 2.6 2026-12-02 보충: 세 기제 묶음과 context switch의 세 경우
+
+**USER ([2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)):** 사용자가 Melete의 변할 수 없는 핵심을 다시 밝혔다. 핵심 기제는 schema store, context switch, system 1/2 통합 추론의 셋이다. 항목별 정리와 이 문서와의 대조는 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md)에 있다. 아래는 이 문서의 이름과의 대응이며 feature ID는 바꾸지 않았다.
+
+| 사용자의 기제 | 이 문서의 feature | 사용자 정의에서 이 문서에 더해지는 것 |
+|---|---|---|
+| schema store | BF-B1, BF-B2, BF-B5, BF-G2, BF-G4 | schema는 추론 때 활성화되는 weight를 모은 것이다(모으는 방식은 미정). schema는 시간에 따라 단조 증가한다. 외부 DRAM에 내렸다가 가져다 쓴다 |
+| context switch | BF-B3, BF-B4, BF-C1, BF-C2, BF-D4 | 아래 세 경우가 정식 정의다. 찾지 못했을 때의 되묻기가 핵심에 들어간다 |
+| system 1/2 통합 추론 | BF-C3, BF-D2, BF-D3 | 빠르기의 순서가 동화, 조절, 형성이다 |
+
+| 경우 | 사용자 용어 | 이 문서의 판정 | 이 문서의 경로 | 행동 |
+|---|---|---|---|---|
+| 맞는 schema를 찾았고 더할 정보가 없다 | 동화(assimilation) | read | fast | schema를 그대로 써서 추론한다. 가장 빠르다 |
+| 맞는 schema를 찾았고 더할 정보가 있다 | 조절(accommodation) | update | learn | 그 schema를 online update한다. 그다음으로 빠르다 |
+| 맞는 schema를 찾지 못했다 | 형성(schema formation) | 먼저 hold(되묻기), 학습 기회를 얻은 뒤 create(가장 비슷한 schema에서 가르면 branch) | deep | 잘 모른다고 밝히고, 가장 비슷한 schema를 바탕으로 추론해 되묻고, 익숙해지고 학습할 기회를 사용자에게 요구한다. 가장 느리다 |
+
+- **이름을 고친 곳.** 이전 판은 accommodation이라는 이름을 BF-E2(분기·create)에 붙였다. 사용자 정의에서 조절(accommodation)은 찾은 schema의 online update이므로 BF-E1이 조절이고, BF-E2는 schema formation(형성)이다. §3·§4·§6·§8의 해당 이름을 고쳤다. flow FL-2의 이름도 「불일치와 조절」에서 「불일치와 조절·형성」으로 바꿨다(이 flow가 update와 create를 함께 다루기 때문이다). 문헌을 인용한 곳의 「assimilation 대 accommodation」은 그 문헌의 용어라서 그대로 두었다.
+- **hold와 BF-D4.** hold의 되묻기와 BF-D4(응답 형성과 불확실성 표현)는 세 번째 경우의 정식 행동이다. 그래서 BF-D4는 핵심의 일부이고(D-24), 규칙형 controller에도 처음부터 이 갈래가 필요하다(D-21). 사용자가 결정 번호를 들어 확정한 것은 아니다.
+- **branch.** 사용자의 세 경우에는 없다. 형성의 한 방식으로 둔다(PROPOSAL, D-25).
+- **셋째 경우의 순서.** 사용자가 말한 것은 못 찾았을 때 모른다고 밝히고 되묻고 학습 기회를 요구한다는 것, 그리고 그 상황이 schema formation이 필요한 가장 느린 판단이라는 것이다. 되묻기 뒤에 create로 잇는 순서와 형성을 create·branch 판정에 대응시킨 것은 이 문서의 제안이다.
+
 ## 3. feature 목록
 
 이상형 System ONE이 갖출 feature 32개다(**PROPOSAL**). ID와 번호는 한 번 정하면 바꾸지 않는다. 다른 문서는 이 ID를 이름으로 가리킨다. 처음 정한 31개(A 3, B 5, C 3, D 3, E 4, F 5, G 4, H 4)에 BF-D4 하나를 더했다. 더한 이유는 BF-C2의 hold 경로와 [08-evaluation.md](../docs/08-evaluation.md) F09(여러 schema가 구별되지 않을 때의 보류·유용한 질문)가 사용자에게 닿는 자리, 곧 응답 쪽 feature가 목록에 없었기 때문이다(D-24).
@@ -210,8 +233,8 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 | BF-D2 | 반복 계산과 깊이 | 같은 관측에 같은 core를 반복 적용해 유효 깊이를 늘린다 | FL-3 |
 | BF-D3 | 사고 중 재선택 | 반복 중에 발견한 불일치로 해석을 유지·수정·전환·조합·보류로 다시 정한다 | FL-3 |
 | BF-D4 | 응답 형성과 불확실성 표현 (추가) | 계산 결과를 응답으로 만들고 확신이 부족하면 보류·질문·복수 가능성으로 답한다 | FL-1, FL-3 |
-| BF-E1 | online rapid learning(in-place update) | 한 경험에서 즉시 배우고 성급한 일반화가 반례로 수정되게 한다 | FL-2 |
-| BF-E2 | accommodation(분기·create) | 기존 구조로 수용되지 않는 규칙성이 확인되면 분기하거나 새 schema를 만들어 구조를 바꾼다 | FL-2 |
+| BF-E1 | 조절(accommodation): online rapid learning(in-place update) | 한 경험에서 즉시 배우고 성급한 일반화가 반례로 수정되게 한다 | FL-2 |
+| BF-E2 | schema formation(형성: 분기·create) | 기존 구조로 수용되지 않는 규칙성이 확인되면 분기하거나 새 schema를 만들어 구조를 바꾼다 | FL-2 |
 | BF-E3 | Sleep 통합 | 오프라인에서 경험을 재생·통합·재조합·정리한다 | FL-4 |
 | BF-E4 | 여러 시계와 리듬 | token / experience / recursion / optimizer / CMS level / wall 시계를 분리하고 상태 의존적으로 조율한다 | FL-3, FL-4 |
 | BF-F1 | 긴장 원장(미해결 불일치 보존) | 설명되지 않는 불일치를 버리지도 억지로 해소하지도 않고 근거와 함께 보존한다 | FL-5 |
@@ -246,7 +269,7 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 | P0(NP) | System ONE-NP: frozen LLM + 비모수 schema 기억, 무학습. 사용자가 요청한 POC 대역이며 최종형이 아니다 |
 | P1 | 소형 retrofit 모델(NMM·CMS 분기)과 규칙형 controller v0, 대조 arm 7개 |
 | P2 | 구조 family × depth 격자 |
-| P3 | 학습된 controller, 선택적 write, accommodation |
+| P3 | 학습된 controller, 선택적 write, schema formation |
 | P4 | Sleep, 세션 간 경험, 외부화 v0 |
 | P5 | 더 큰 모델·시간캡슐 기반 retrofit, 자연어 도메인, 실제 consumer |
 | P6(ET) | 역사 ET 최종(봉인된 주력 대상 묶음) |
@@ -276,7 +299,7 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 | BF-B1 | NP: NP-1 hidden-state kNN 결합 기억 / 학습: 없음 | NP 유지 / 학습: NMM(Titans식) 1–2개 layer 부분 전환 | NP 유지 / 학습: NMM layer 확대(전환마다 원능력 회귀) | NP 유지 / 학습: 유지, 적합도·잔차 신호를 controller에 노출 | NP 유지 / 학습: 유지, fast→slow 공고화 경로 연결 | NP 유지 / 학습: layer·모델 확대(시간캡슐 기반 retrofit 포함) | NP 유지 / 학습: 유지(긴 stream의 용량·망각 관찰) |
 | BF-B2 | NP: NP-0 텍스트 artifact schema, NP-1 잠재 artifact schema, (선택) NP-2 닫힌 꼴 선형 expert / 학습: 없음 | NP 유지 / 학습: CMS fast level 1개 분기(B_j=0 초기화, 원 FFN이 느린 기반) | NP 유지 / 학습: CMS level 2개 이상, 조작적 증거 2종 | NP 유지 / 학습: level별 write 허용·보호를 controller가 조정, 3종째 증거(표현 제거·교체) | NP 유지 / 학습: slow level로의 공고화(Sleep). 원 FFN 제거는 증류로만 | NP 유지 / 학습: 전환 범위 확대(all-FFN은 근거가 있을 때만), 자연어 도메인 | NP 유지 / 학습: 유지(장기 stream에서 schema 군의 재구조화) |
 | BF-B3 | NP: CRP식 사전과 정합도 우도, NP-0 조건별 기록, NP-1 kNN read / 학습: 없음 | NP 유지 / 학습: 없음(선택 없는 읽기, 단일 expert) | NP 유지 / 학습: 없음(진단용 선택: oracle·random·규칙 key. F23 후보) | NP 유지 / 학습: 학습된 문맥 head q^-(전환·조합·보류), 읽기와 쓰기 gate 분리 | NP 유지 / 학습: 유지, offload된 schema의 재적재 read | NP 유지 / 학습: 외부 색인 retrieval·migration, 자연어 도메인 | NP 유지 / 학습: 유지(큰 schema 군의 오선택 진단) |
-| BF-B4 | NP: CRP식 생명주기 판정(read·update·branch·create·hold·evict), 보존 예산 아래 eviction / 학습: 없음 | NP 유지 / 학습: read·update만(learn·deep의 surprise write, 정정은 국소 갱신) | NP 유지 / 학습: update 확대(write 예산 u 격자, 어디 = layer·level) | NP 유지 / 학습: branch·create 첫 학습 모듈(accommodation), 선택적 write | NP 유지 / 학습: evict 정책 첫 학습 모듈(offload·통합), 언제 = 공고화 시점 | NP 유지 / 학습: 압축·폐기(등급 상한 4) | NP 유지 / 학습: 유지 |
+| BF-B4 | NP: CRP식 생명주기 판정(read·update·branch·create·hold·evict), 보존 예산 아래 eviction / 학습: 없음 | NP 유지 / 학습: read·update만(learn·deep의 surprise write, 정정은 국소 갱신) | NP 유지 / 학습: update 확대(write 예산 u 격자, 어디 = layer·level) | NP 유지 / 학습: branch·create 첫 학습 모듈(schema formation), 선택적 write | NP 유지 / 학습: evict 정책 첫 학습 모듈(offload·통합), 언제 = 공고화 시점 | NP 유지 / 학습: 압축·폐기(등급 상한 4) | NP 유지 / 학습: 유지 |
 | BF-B5 | 뼈대: state store의 version 이력 | 뼈대: bundle manifest v0, 원자적 commit 단위 version | 뼈대: 다중 session, branch rollback | 뼈대: 제어 상태도 bundle에 포함 | 뼈대: schema 단위 version lineage, migration 거부 규칙 | 뼈대: migration, multi-user 격리 | 뼈대: version 이력을 발견 보고의 근거 계보로 연결 |
 
 ### 4.3 C 인식·제어
@@ -301,7 +324,7 @@ token position·experience/root·recursion index·optimizer step·CMS level cloc
 | BF | P0(NP) | P1 | P2 | P3 | P4 | P5 | P6(ET) |
 |---|---|---|---|---|---|---|---|
 | BF-E1 | NP: NP-1 결합 기억 쓰기와 NP-0 기록 갱신(CRP식 update 판정, gradient 0회) / 학습: 없음 | NP 유지 / 학습: Titans식 surprise write(learn·deep), CMS fast level 갱신, 정정은 국소 갱신 | NP 유지 / 학습: write 예산 u 격자, 어디 = layer·level | NP 유지 / 학습: fit 결합 선택적 write(확신 있게 맞은 곳은 보호), 무엇·어디·얼마나·언제 분해 | NP 유지 / 학습: 언제 = 공고화 시점·replay 예산 | NP 유지 / 학습: 자연어·긴 이력에서 false update 보정 | NP 유지 / 학습: 유지 |
-| BF-E2 | NP: CRP식 생명주기 판정(branch·create) / 학습: 없음 | NP 유지 / 학습: 없음(반례는 국소 갱신으로만, 수정 메커니즘 없음) | NP 유지 / 학습: 없음(예외·ABA family 확대, 보호 영역 대조) | NP 유지 / 학습: accommodation 첫 학습 모듈(새 구조 대 미세 조정, 예외 분리 저장) | NP 유지 / 학습: 세션을 넘는 정정(Sleep 이후 수정, savings) | NP 유지 / 학습: 오염(F07)·지연 피드백(F08)·자연어 반례 | NP 유지 / 학습: 유지 |
+| BF-E2 | NP: CRP식 생명주기 판정(branch·create) / 학습: 없음 | NP 유지 / 학습: 없음(반례는 국소 갱신으로만, 수정 메커니즘 없음) | NP 유지 / 학습: 없음(예외·ABA family 확대, 보호 영역 대조) | NP 유지 / 학습: schema formation 첫 학습 모듈(새 구조 대 미세 조정, 예외 분리 저장) | NP 유지 / 학습: 세션을 넘는 정정(Sleep 이후 수정, savings) | NP 유지 / 학습: 오염(F07)·지연 피드백(F08)·자연어 반례 | NP 유지 / 학습: 유지 |
 | BF-E3 | NP: Sleep-NP / 학습: 없음 | NP 유지 / 학습: 없음(consolidation_state = none) | NP 유지 / 학습: 없음(replay 가능한 원장만) | NP 유지 / 학습: 없음(replay 후보 신호만 기록) | NP 유지 / 학습: Sleep v0 = fast→slow teacher–student replay, replay 예산 대조 | NP 유지 / 학습: 다세션·외부화와 결합한 Sleep 확대 | NP 유지 / 학습: 유지(발견용 재조합 단계 연결) |
 | BF-E4 | NP: 규칙형 controller의 일정 규칙. 시계 기록은 뼈대 / 학습: 없음 | NP 유지 / 학습: 없음(시계 분리 기록과 고정 CMS = 실험 A) | NP 유지 / 학습: 없음(CMS level 2개 이상, depth 시계 분리 검사) | NP 유지 / 학습: frequency-adaptive(B)·event/readiness(C) 조율을 A와 대조 | NP 유지 / 학습: Sleep·level 통합 시계(공고화 준비도) | NP 유지 / 학습: 유지 | NP 유지 / 학습: 유지(위상 조율 D는 D-13 결정 대기) |
 
@@ -394,7 +417,7 @@ flowchart TD
 
 ③의 admit 뒤에 오는 reflect·assimilate·restructure는 ⑥ 이후의 경로와 FL-2의 판정으로 구현된다. admission의 선택지 구분은 Melete v0.2의 기록(ARCHIVE, [04-rhythms-and-orchestration.md](../docs/04-rhythms-and-orchestration.md) §3)에서 가져왔고 검증된 규칙이 아니다. 「학습 대상에서 빼거나 보류한다」는 풀이는 사용자 확인 대기다(11-12 감사 §5 #10, 아래 §7).
 
-### FL-2 불일치와 조절
+### FL-2 불일치와 조절·형성
 
 예측과 결과가 어긋날 때 schema 상태를 어떻게 바꿀지(update / branch / create / hold)를 정하고, 바꾼 뒤 최초 질의로 돌아가 다시 읽는 흐름이다. 사용자의 CRUD 중 Update와 Create가 여기서 판정된다. 「못 찾으면 create」의 트리거 해석은 N-4가 결정 대기이므로 이 flow는 create의 트리거를 검색 실패와 구조적 새로움으로 나눠 기록하고 어느 것을 기본으로 삼을지는 정하지 않는다.
 
@@ -626,14 +649,14 @@ flowchart TD
 | ID | 목적 | 입력 → 출력 | 유지하는 상태 | 이상형 메커니즘 후보 |
 |---|---|---|---|---|
 | BF-E1 | 한 경험에서 즉시 배우되 성급한 일반화가 반례로 수정되게 한다. 적합한 schema의 국소 in-place update | 증거(관측·정정) + update 판정 → 갱신된 fast·slow 상태(request-local, commit 전) | fast state, eligibility trace, optimizer moment, 쓰기 예산 | Titans식 surprise 쓰기, 학습된 선택적 write gate, 확신 있게 맞은 위치의 보호, 감쇠·momentum을 쓰기 gate에 포함해 격리 범위를 명시 |
-| BF-E2 | 기존 구조로 수용되지 않는 규칙성이 확인되면 분기하거나 새 schema를 만들어 구조를 바꾼다(assimilation과 구별) | 누적된 불일치·긴장 항목 → 분기 또는 create된 schema, 기존 보호 | 불일치 누적 통계, 생성 예산, 분기 계보 | 오류 크기·구조적 새로움·검색 실패 트리거의 대조(N-4), B=0으로 초기화한 분기 추가(생성 순간의 함수 보존), 예외의 분리 저장 |
+| BF-E2 | 기존 구조로 수용되지 않는 규칙성이 확인되면 분기하거나 새 schema를 만들어 구조를 바꾼다(동화·조절과 구별되는 형성) | 누적된 불일치·긴장 항목 → 분기 또는 create된 schema, 기존 보호 | 불일치 누적 통계, 생성 예산, 분기 계보 | 오류 크기·구조적 새로움·검색 실패 트리거의 대조(N-4), B=0으로 초기화한 분기 추가(생성 순간의 함수 보존), 예외의 분리 저장 |
 | BF-E3 | 오프라인에서 경험을 재생해 fast에서 slow로 통합하고 조건·관계를 재조합하며 정리한다 | 재생 후보(원장·fast state·긴장 항목) → 통합된 schema version, 정리된 저장 | replay 큐, 통합 준비도, level clock, replay 예산 | teacher–student replay, novelty×familiarity replay 배분, Knowledge Seeding·Dreaming, deep-to-shallow distillation, adaptation-after-replay |
 | BF-E4 | token·experience·recursion·optimizer·CMS level·wall 시계를 분리해 기록하고 읽기·계산·결합·쓰기·전환·통합·보호의 시간적 조율을 상태 의존적으로 한다 | 상태 신호(준비도, eligibility) → 동작 일정, 시계 기록 | 시계들, eligibility trace, level schedule | 고정 CMS(A) → frequency-adaptive(B) → event/readiness(C) → 위상 조율(D, C 뒤). Hz를 token 간격에 직접 대응시키지 않는다 |
 
 | ID | 근거 | docs/05 구성요소와의 대응 | P0 비모수 대역(이름만) | phase별 해상도(§4.5) |
 |---|---|---|---|---|
 | BF-E1 | docs/06 §3, docs/07 §2·§4, 재구성 M-B08-01·M-B08-02(§7), A01, S33, S14, N04·N07(조건부 수정) | docs/05 §4 실행 head의 write gate, §5 CMS 분기, docs/04 §3의 Write | NP-1 결합 기억 쓰기와 NP-0 기록 갱신(CRP식 update 판정) | P0 무학습 → P1 surprise write → P2 u 격자 → P3 선택적 write → P4 공고화 시점 |
-| BF-E2 | S17, docs/14 §3, docs/05 §4(STRUCTK25·SPECTRUM26: 정성 규칙은 있으나 데이터·알고리즘 없음), docs/09 §4-1 | docs/05 §4 「수정/분화」 출력(문헌에 구현된 기제가 없는 설계 공백), §5 | CRP식 생명주기 판정 | P0 CRP식 → P1·P2 없음(미약속) → P3 accommodation → P4 세션 간 정정 |
+| BF-E2 | S17, docs/14 §3, docs/05 §4(STRUCTK25·SPECTRUM26: 정성 규칙은 있으나 데이터·알고리즘 없음), docs/09 §4-1 | docs/05 §4 「수정/분화」 출력(문헌에 구현된 기제가 없는 설계 공백), §5 | CRP식 생명주기 판정 | P0 CRP식 → P1·P2 없음(미약속) → P3 schema formation → P4 세션 간 정정 |
 | BF-E3 | docs/05 §11, A03, S31, S32, S36·S39(외부 memory 재조직은 Sleep과 별도 비교 정책), N10 | docs/05 §1 Sleep 행, §11 | Sleep-NP | P0 Sleep-NP → P1~P3 없음(NP 유지) → P4 Sleep v0 → P5 확대 |
 | BF-E4 | docs/04 전체, docs/07 §1, A02, R01~R11(가설의 영감이며 Hz→token 직접 대응 금지) | docs/05 §1 Rhythm-inspired control·Nested Learning/HOPE 행 | 규칙형 controller의 일정 규칙(시계 기록은 뼈대) | P0 일정 규칙 → P1 고정 CMS(A) → P3 B·C 대조 → P4 통합 시계 |
 
@@ -821,7 +844,7 @@ phase·capability의 정의는 [09-roadmap.md](../docs/09-roadmap.md) §4가 소
 | retrofit 범위: FFN→CMS | BF-B2 |
 | schema/binding 상태와 관찰 | BF-B2, BF-B3, BF-H3(diff, wrong-schema swap) |
 | 빠른 쓰기 gate | BF-E1, BF-C2 |
-| 정정·accommodation | BF-E1, BF-E2 |
+| 정정(조절)·schema formation | BF-E1, BF-E2 |
 | 깊이·recursion·controller | BF-C2, BF-D2, BF-D3, BF-C3 |
 | Sleep·공고화 | BF-E3 |
 | 대조군 | BF-H3 |

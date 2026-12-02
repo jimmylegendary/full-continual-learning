@@ -6,6 +6,8 @@
 
 **무엇인가.** 사용자 요청의 한 부분에 대한 계획이다(**USER**, 위치는 [2026-11-18-discussion.md](../sources/sync/2026-11-18-discussion.md)의 「사용자 원문」 블록): 「각 단계별(최초 poc포함)논문을 쓴다면 어떤 주장을 할것이고 논문 제목, 초록을 어떻게 할지」. phase 하나가 끝날 때마다 그 phase의 전체 제품(실제 `fcl` CLI에서 끝까지 도는 제품)을 보고하는 논문을 한 편씩 쓴다. P0(NP)부터 P6(ET)까지 PAPER-0~6이고, 절차·benchmark를 따로 내는 선택 논문 PAPER-0b가 있다. 모든 논문은 같은 제품의 해상도가 올라가는 보고이며 한 계층만 보이는 논문, mock만 쓰는 논문, 조사만 하는 논문은 없다.
 
+> **2026-12-02 개정:** 사용자의 핵심 재진술([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md))에 맞춰 이 문서의 「accommodation」(분기·create의 뜻으로 쓴 것)을 모두 「schema formation」으로 바꿨다. 사용자 정의에서 조절(accommodation)은 찾은 schema의 online update다. PAPER-3의 제목도 그에 따라 바뀌었다. C3-3이 schema formation과 맞세우는 「보류」는 쓰기를 미루기만 하는 대조 조건이며, 사용자 정의의 셋째 경우에서 형성에 앞서는 되묻기와는 다른 것이다. 시험의 두 track(TR-1 먼저, TR-2 뒤)과 HOPE 출발이 논문의 순서와 주장에 주는 영향은 로드맵 재편(D-54)이 정해진 뒤에 반영한다. 이 문서의 주장 번호와 실험 설계는 바꾸지 않았다.
+
 **읽는 법 세 가지.**
 
 - 초록은 「필요한 결과 등급을 채워 PASS한 경우」의 문장이다. 등급에 못 미치면 그 주장은 pilot 문구로 바꾸고, FAIL이면 negative-result판(논문마다 제목과 주장을 준비했다)으로 낸다. 문구 규칙은 [09-roadmap.md](../docs/09-roadmap.md) §3과 [17-einstein-test.md](../docs/17-einstein-test.md) §3.2의 단별 문구 표를 따른다.
@@ -18,7 +20,7 @@
 | PAPER-0b (선택) | P0(NP) 직후 | The Experience-Conditioned Discovery Test: An Operational Protocol and Benchmark for Einstein-Style Discovery | C0b-1 ~ C0b-7 | 절차 1, ET-1 2, ET-0 3 시도 | 자세히 |
 | PAPER-1 | P1 | Retrofitting a Small Pretrained Language Model with Titans-Style Memory and CMS Branches: Structure Transfer, Forgetting, and a Rule-Based Familiarity Controller | C1-1 ~ C1-7 | 「schema 이득」은 3이 필요한데 상한 2. 두 안(§5-6) | 자세히 |
 | PAPER-2 | P2 | Depth After Experience: Quality–Compute Curves over Structure Families in a Retrofitted Language Model | C2-1 ~ C2-5 | 3 대 3 | 중간 |
-| PAPER-3 | P3 | Learning When to Read, Write, and Think: A Learned Controller for Selective Writes and Accommodation | C3-1 ~ C3-5 | 3 대 3 | 중간 |
+| PAPER-3 | P3 | Learning When to Read, Write, and Think: A Learned Controller for Selective Writes and Schema Formation | C3-1 ~ C3-5 | 3 대 3 | 중간 |
 | PAPER-4 | P4 | Schemas Across Sessions: Sleep Consolidation and Externalization | C4-1 ~ C4-4 | 3 대 3(삭제 보장 없음) | 뼈대 |
 | PAPER-5 | P5 | Scaling the Unified Model: Retrofit on Larger and Time-Capsule Bases with a Real Consumer | C5-1 ~ C5-4 | 4(운용 5) 대 4(운용 5). ET-3 주장은 2 | 뼈대 |
 | PAPER-6 | P6(ET) | Experience-Conditioned Discovery on Sealed Historical Targets | C6-1 ~ C6-4 | 3 대 P6 상한 제안 3(4는 OPEN) | 뼈대 |
@@ -54,7 +56,7 @@
 | P0(NP) 직후 | PAPER-0b | ET의 운영 절차와 ET-0·1 benchmark가 끝까지 돌고 arm·대조 stream을 구분하며 누수를 잡는다. ET-3p는 절차 완주만(C0b-1 ~ C0b-7) | H-DISCOVER(절차) | ET-0·ET-1, ET-3p(탐색) | 「PAPER-0b 묶음표」 |
 | P1 | PAPER-1 | 소형 retrofit 모델이 같은 예산의 고정·무구조·항상-갱신 대조와 P0의 NP arm보다 구조 전이·망각 보호에서 낫다(C1-1 ~ C1-7) | H-SAMPLE(H-COMPUTE는 시험하지 않음) | ET-0(학습 arm 대 NP arm), ET-3p 회귀 | 「PAPER-1 묶음표」 |
 | P2 | PAPER-2 | 구조 family 3종에서 경험 뒤 같은 품질에 필요한 깊이·계산이 줄고 깊이의 효용이 schema 가용성과 상호작용한다(C2-1 ~ C2-5) | H-COMPUTE(경험 효과), H-SAMPLE | ET-0 깊이 곡선, ET-1 탐색 | 「PAPER-2 묶음표」 |
-| P3 | PAPER-3 | 학습된 controller가 규칙형 v0·항상-쓰기·novelty-only보다 같은 예산에서 선택적 write와 accommodation을 잘한다(C3-1 ~ C3-5) | H-COMPUTE, H-SAMPLE | ET-1 판정(조건부 3), ET-2 탐색 | 「PAPER-3 묶음표」 |
+| P3 | PAPER-3 | 학습된 controller가 규칙형 v0·항상-쓰기·novelty-only보다 같은 예산에서 선택적 write와 schema formation을 잘한다(C3-1 ~ C3-5) | H-COMPUTE, H-SAMPLE | ET-1 판정(조건부 3), ET-2 탐색 | 「PAPER-3 묶음표」 |
 | P4 | PAPER-4 | Sleep 통합과 외부화(offload·reload·version)가 세션을 넘어 이득과 호환을 보인다(C4-1 ~ C4-4) | H-COMPUTE(SE 대 SES), H-SAMPLE | ET-1 잠복 효과, ET-2 판정, ET-3 pilot 대상 탐색 | 「PAPER-4 묶음표」 |
 | P5 | PAPER-5 | 더 큰·시간캡슐 기반 retrofit과 실제 consumer에서 학습 모듈이 같은 예산의 NP arm보다 나은지(C5-1 ~ C5-4) | H-SAMPLE·H-COMPUTE(복제) | ET-3 판정(pilot 대상, 상한 2) | 「PAPER-5 묶음표」 |
 | P6(ET) | PAPER-6 | 봉인 주력 대상에서 stream 특이적 발견 곡선이 사전 명세 판정을 통과하는지(C6-1 ~ C6-4) | H-DISCOVER | ET-4 판정 | 「PAPER-6 묶음표」 |
@@ -407,17 +409,17 @@ P2의 제품은 같은 CLI에서 구조 family를 3종으로 넓히고 고정 de
 - **투고 후보(미확정).** ML 학회의 다음 회차와 TMLR(W2b §6). 모델 구조·계산 효율 성격이라 표현학습·구조 계열 트랙이 맞는지는 공지 후 확인한다.
 - **앞 논문에 대한 의존.** PAPER-1의 retrofit 모델·UJ1 회귀·NP arm(같은 base)·평가 harness. PAPER-0b의 ET 절차를 ET-0 깊이 곡선과 ET-1 탐색에 재사용한다.
 
-## 7. PAPER-3 (P3: 학습된 controller·선택적 write·accommodation) — 중간
+## 7. PAPER-3 (P3: 학습된 controller·선택적 write·schema formation) — 중간
 
-P3의 제품은 P1의 규칙형 controller v0를 학습된 controller로 바꿔 모델이 문맥·경험에 따라 스스로 고르게 하는 제품이다. 문맥 수준(어떤 구조를 적용·전환·조합·수정할지)과 실행 수준(어느 token·block·depth source, write 횟수·강도, 종료)의 controller, fit·친숙도와 결합한 선택적 write, accommodation을 넣는다(UJ3, [09-roadmap.md](../docs/09-roadmap.md) §5 P3).
+P3의 제품은 P1의 규칙형 controller v0를 학습된 controller로 바꿔 모델이 문맥·경험에 따라 스스로 고르게 하는 제품이다. 문맥 수준(어떤 구조를 적용·전환·조합·수정할지)과 실행 수준(어느 token·block·depth source, write 횟수·강도, 종료)의 controller, fit·친숙도와 결합한 선택적 write, schema formation을 넣는다(UJ3, [09-roadmap.md](../docs/09-roadmap.md) §5 P3).
 
 ### 7-1. 제목과 논지
 
 | 구분 | 내용 |
 |---|---|
-| 영어 제목 | Learning When to Read, Write, and Think: A Learned Controller for Selective Writes and Accommodation in a Unified Model |
-| 한국어 제목 | 언제 읽고 쓰고 생각할지 배우기: 통합 모델 안의 선택적 write와 accommodation을 위한 학습된 controller |
-| 한 문장 논지 | 한 모델 안에서 학습된 controller가 읽기·쓰기·깊이를 함께 정할 때, 규칙형 v0·항상-쓰기·novelty-only·P0의 NP controller보다 같은 품질·같은 예산(controller 비용 포함)에서 선택적 write와 accommodation(분기·create)을 더 잘하는가를 시험한다 |
+| 영어 제목 | Learning When to Read, Write, and Think: A Learned Controller for Selective Writes and Schema Formation in a Unified Model |
+| 한국어 제목 | 언제 읽고 쓰고 생각할지 배우기: 통합 모델 안의 선택적 write와 schema formation을 위한 학습된 controller |
+| 한 문장 논지 | 한 모델 안에서 학습된 controller가 읽기·쓰기·깊이를 함께 정할 때, 규칙형 v0·항상-쓰기·novelty-only·P0의 NP controller보다 같은 품질·같은 예산(controller 비용 포함)에서 선택적 write와 schema formation(분기·create)을 더 잘하는가를 시험한다 |
 
 ### 7-2. 주장
 
@@ -425,9 +427,9 @@ P3의 제품은 P1의 규칙형 controller v0를 학습된 controller로 바꿔 
 |---|---|---|---|---|---|
 | C3-1 | 학습된 controller는 고정 depth·novelty-only·learned early exit·random gate보다 같은 품질에서 controller 비용을 포함한 총 호출·계산이 적다. 쉬운 사례만 골라 평균 depth를 줄인 결과는 인정하지 않는다 | UJ3의 경로 trace와 예산, 난이도 층화 | cost-to-quality 곡선(층별), 결정 trace | D | 3 |
 | C3-2 | fit·친숙도를 결합한 선택적 write gate는 항상-쓰기·surprise-only보다 같은 쓰기 예산에서 새 학습과 기존 보존의 쌍을 더 높인다. 무엇·어디·얼마나·언제로 분해한 ablation이 기여를 가른다 | write 정책 접점의 ablation | 새 학습 곡선과 기존 보존의 쌍, 쓰기 수 | A + B | 3 |
-| C3-3 | 구조가 어긋난 사례(F04)에서 accommodation(분기·create)은 덮어쓰기·보류보다 기존 조건 보존과 새 구조 학습을 함께 높이고, 설명 불가·모호한 입력은 보류한다(F09) | 새 구조·불확실성 family | 판정 혼동행렬, 보존·학습의 쌍, 보류 정확도 | A + B | 3 |
+| C3-3 | 구조가 어긋난 사례(F04)에서 schema formation(분기·create)은 덮어쓰기·보류보다 기존 조건 보존과 새 구조 학습을 함께 높이고, 설명 불가·모호한 입력은 보류한다(F09) | 새 구조·불확실성 family | 판정 혼동행렬, 보존·학습의 쌍, 보류 정확도 | A + B | 3 |
 | C3-4 | 학습된 controller는 P1의 규칙형 v0와 P0의 규칙형·CRP식 NP controller보다 낫다. 같거나 못하면 학습 모듈의 필요성을 주장하지 않는다(MD-1118-D) | 같은 base의 NP arm 재실행 | NP·v0 대비 C3-1~C3-3 지표 | A | 3 |
-| C3-5 | 재분장 사례(ET-1)에서 학습 controller + accommodation은 NP arm·평면 기억보다 발견 수준이 높다(오염 probe 수치 병기). ET-2(컷오프 이후 실제 사례)는 탐색이다 | suite S-C, ET-2 소수 사례 | 발견 수준 곡선, 오염 probe | A + B | ET-1 조건부 3(재분장 family 2종 이상), ET-2 2 이하 |
+| C3-5 | 재분장 사례(ET-1)에서 학습 controller + schema formation은 NP arm·평면 기억보다 발견 수준이 높다(오염 probe 수치 병기). ET-2(컷오프 이후 실제 사례)는 탐색이다 | suite S-C, ET-2 소수 사례 | 발견 수준 곡선, 오염 probe | A + B | ET-1 조건부 3(재분장 family 2종 이상), ET-2 2 이하 |
 
 **문구.** controller는 구성 요소이며 정답 oracle이 아니다. 동기 실행에서 단순 stage ID와 같은 효과이면 새 원리라고 부르지 않는다. 보호 family가 퇴행하면 자동으로 멈춘다.
 
@@ -435,26 +437,26 @@ P3의 제품은 P1의 규칙형 controller v0를 학습된 controller로 바꿔 
 
 초록은 필요 등급(위 주장 표)을 채워 PASS한 경우의 문장이다. 등급에 못 미치는 주장은 「이 pilot 범위에서 관측했다」로, FAIL이면 §7-5의 negative-result판 문장으로 바꾼다.
 
-**English abstract.** Most memory systems for language models decide what to store and when to retrieve with fixed rules or with an external module, and the cost of the controller itself is often left out of the accounting. We replace the rule-based controller of an earlier stage with a learned controller inside the same model. It operates at two levels: the context level, which decides which structure to apply, switch, combine, or revise, and the execution level, which decides which positions and blocks to use, how many writes of what strength to make, and when to stop. Writes are gated by fit and familiarity, and a structural mismatch triggers accommodation, branching or creating a new unit rather than overwriting, or a hold when the input cannot be explained. We compare against the rule-based controller, against always-write and novelty-only writing, against a learned early-exit baseline and a random gate, and against the non-parametric controller from the first stage, at the same quality and the same total budget including controller cost, with difficulty stratification so that easy cases cannot lower the average. A protection family stops training automatically when preserved behavior regresses. [Result placeholder: total-cost comparison at equal quality.] [Result placeholder: selective-write comparison at equal write budget.] [Result placeholder: accommodation outcome.] Re-skinned historical archetypes provide an exploratory discovery readout with contamination probes reported. The controller is a component, not an oracle.
+**English abstract.** Most memory systems for language models decide what to store and when to retrieve with fixed rules or with an external module, and the cost of the controller itself is often left out of the accounting. We replace the rule-based controller of an earlier stage with a learned controller inside the same model. It operates at two levels: the context level, which decides which structure to apply, switch, combine, or revise, and the execution level, which decides which positions and blocks to use, how many writes of what strength to make, and when to stop. Writes are gated by fit and familiarity, and a structural mismatch triggers schema formation, branching or creating a new unit rather than overwriting, or a hold when the input cannot be explained. We compare against the rule-based controller, against always-write and novelty-only writing, against a learned early-exit baseline and a random gate, and against the non-parametric controller from the first stage, at the same quality and the same total budget including controller cost, with difficulty stratification so that easy cases cannot lower the average. A protection family stops training automatically when preserved behavior regresses. [Result placeholder: total-cost comparison at equal quality.] [Result placeholder: selective-write comparison at equal write budget.] [Result placeholder: schema formation outcome.] Re-skinned historical archetypes provide an exploratory discovery readout with contamination probes reported. The controller is a component, not an oracle.
 
-**한국어 초록.** 언어모델의 기억 시스템은 대개 무엇을 저장하고 언제 꺼낼지를 고정 규칙이나 외부 모듈로 정하며 controller 자체의 비용은 계산에서 빠지는 경우가 많다. 앞 단계의 규칙형 controller를 같은 모델 안의 학습된 controller로 바꾼다. 문맥 수준은 어떤 구조를 적용·전환·조합·수정할지를, 실행 수준은 어느 위치·block을 쓰고 어떤 강도로 몇 번 쓰며 언제 멈출지를 정한다. write는 fit과 친숙도로 gate하고 구조가 어긋나면 덮어쓰지 않고 분기하거나 새 단위를 만들며 설명할 수 없는 입력은 보류한다. 규칙형 controller, 항상-쓰기와 novelty-only, 학습된 early exit와 무작위 gate, 앞 단계의 비모수 controller를 같은 품질과 controller 비용을 포함한 같은 총 예산에서 비교하고, 쉬운 사례가 평균을 낮추지 못하게 난이도를 층화한다. 보존된 동작이 퇴행하면 보호 family가 학습을 자동으로 멈춘다. [결과 자리표시자: 같은 품질에서 총 비용 비교.] [결과 자리표시자: 같은 쓰기 예산에서 선택적 write 비교.] [결과 자리표시자: accommodation 결과.] 재분장한 역사 원형은 오염 probe를 병기한 탐색적 발견 readout을 준다. controller는 정답 oracle이 아니라 구성 요소다.
+**한국어 초록.** 언어모델의 기억 시스템은 대개 무엇을 저장하고 언제 꺼낼지를 고정 규칙이나 외부 모듈로 정하며 controller 자체의 비용은 계산에서 빠지는 경우가 많다. 앞 단계의 규칙형 controller를 같은 모델 안의 학습된 controller로 바꾼다. 문맥 수준은 어떤 구조를 적용·전환·조합·수정할지를, 실행 수준은 어느 위치·block을 쓰고 어떤 강도로 몇 번 쓰며 언제 멈출지를 정한다. write는 fit과 친숙도로 gate하고 구조가 어긋나면 덮어쓰지 않고 분기하거나 새 단위를 만들며 설명할 수 없는 입력은 보류한다. 규칙형 controller, 항상-쓰기와 novelty-only, 학습된 early exit와 무작위 gate, 앞 단계의 비모수 controller를 같은 품질과 controller 비용을 포함한 같은 총 예산에서 비교하고, 쉬운 사례가 평균을 낮추지 못하게 난이도를 층화한다. 보존된 동작이 퇴행하면 보호 family가 학습을 자동으로 멈춘다. [결과 자리표시자: 같은 품질에서 총 비용 비교.] [결과 자리표시자: 같은 쓰기 예산에서 선택적 write 비교.] [결과 자리표시자: schema formation 결과.] 재분장한 역사 원형은 오염 probe를 병기한 탐색적 발견 readout을 준다. controller는 정답 oracle이 아니라 구성 요소다.
 
 ### 7-4. 실험 설계
 
 | 항목 | 계획(PROPOSAL) |
 |---|---|
 | 실험 환경 (HW / SW / 모델 고정) | HW: P1·P2와 같은 규칙(종료 gate는 host·노트북, 학습·readout은 runcrate의 같은 장치 묶음, 「PAPER-3 묶음표」). SW: 결정이 관측 가능한 state에만 근거하는 router(아직 생성되지 않은 token을 참조하지 않음), controller·router 비용을 계산량에 포함하는 원장, 보호 family 자동 중단. 모델: P1·P2와 같은 base 한 종 |
-| 학습 data | controller·write gate·accommodation을 학습하는 train world(구조 family 3종, 새 구조·불확실성·지연 피드백 일부(F04·F09·F08)). 평가 세계와 분리 |
+| 학습 data | controller·write gate·schema formation을 학습하는 train world(구조 family 3종, 새 구조·불확실성·지연 피드백 일부(F04·F09·F08)). 평가 세계와 분리 |
 | test data | fresh sealed cohort, 난이도 층화(쉬운 사례 층 분리), lure 확대. ET-1 재분장(오염 probe 병기)과 ET-2 소수 사례(탐색) |
 | 비교 대조 | baseline: 규칙형 v0, 고정 depth, novelty-only, learned early exit, random gate, 항상-쓰기, P0의 NP controller. CMS 조율 계열 대조(고정 주기·frequency-adaptive·event/readiness; 위상 조율은 P3에서 다루지 않음). ablation: write gate를 무엇·어디·얼마나·언제로 분해, halting. 인과 개입: wrong-schema swap, 표현 제거·교체(조작적 증거 3종째) |
 | 객관 증명 | 사전 명세·봉인·fresh cohort·독립 evaluator, 같은 품질에서의 사전 명세 비교(난이도 층별로도 방향 일치), 시도 수 기록, controller 비용 포함 total cost, 결정 trace 재현(저장·복원 뒤 같은 결정), 원장·manifest·harness 공개 |
 
 ### 7-5. 선행 연구, 위협, negative-result판, 투고·의존
 
-- **선행 연구와 차별점.** W2b 조사 §1-5를 따른다. 외부 텍스트 기억의 갱신 판정(Janus `A57`, Memory-R1 `S87`, MINDSET `S53`)과 사용 방식 router(OMCE `S88`, Self-RAG `S89`, MemRL `S90`)가 가장 가깝다. 이 논문이 다르게 주장하는 것은 모델 내부 state의 write와 읽기·깊이를 같은 모델이 학습한다는 점(U05)이다. 비모수 Bayesian expert 증설(CN-DPM `A58`)과 편집·codebook 계열(GRACE `A59`)은 accommodation의 비교 대상이다.
-- **그림·표 계획.** Fig 1 controller의 두 수준과 신호·출력, Fig 2 경로 trace와 cost-to-quality 곡선(층별) [자리표시자], Fig 3 write gate 분해 ablation [자리표시자], Fig 4 accommodation 판정 혼동행렬 [자리표시자], Fig 5 ET-1 곡선 [자리표시자], Tab 1 controller 입력·출력과 비용 원장, Tab 2 보호 family와 자동 중단 기록.
-- **타당성 위협.** (i) 학습된 controller가 규칙 v0를 같은 예산에서 이기지 못할 수 있다(MD-1118-D). (ii) 쉬운 사례 선택과 평균 depth 감소의 혼동(난이도 층화로 통제). (iii) controller 자체 비용 누락. (iv) accommodation이 단순 stage ID와 같은 효과일 수 있다. (v) 모델 1종·합성 family.
-- **negative-result판.** 영어 제목 A Learned Controller Does Not Beat a Rule at Equal Budget: Negative Results for Selective Writing and Accommodation / 한국어 제목 같은 예산에서 학습된 controller가 규칙을 이기지 못했다: 선택적 write와 accommodation의 음성 결과. 주장: C3-1~C3-4에서 학습 controller가 규칙형 v0·NP controller와 구분되지 않았고, 따라서 학습 모듈은 이 범위에서 필요하다고 주장하지 않는다.
+- **선행 연구와 차별점.** W2b 조사 §1-5를 따른다. 외부 텍스트 기억의 갱신 판정(Janus `A57`, Memory-R1 `S87`, MINDSET `S53`)과 사용 방식 router(OMCE `S88`, Self-RAG `S89`, MemRL `S90`)가 가장 가깝다. 이 논문이 다르게 주장하는 것은 모델 내부 state의 write와 읽기·깊이를 같은 모델이 학습한다는 점(U05)이다. 비모수 Bayesian expert 증설(CN-DPM `A58`)과 편집·codebook 계열(GRACE `A59`)은 schema formation의 비교 대상이다.
+- **그림·표 계획.** Fig 1 controller의 두 수준과 신호·출력, Fig 2 경로 trace와 cost-to-quality 곡선(층별) [자리표시자], Fig 3 write gate 분해 ablation [자리표시자], Fig 4 schema formation 판정 혼동행렬 [자리표시자], Fig 5 ET-1 곡선 [자리표시자], Tab 1 controller 입력·출력과 비용 원장, Tab 2 보호 family와 자동 중단 기록.
+- **타당성 위협.** (i) 학습된 controller가 규칙 v0를 같은 예산에서 이기지 못할 수 있다(MD-1118-D). (ii) 쉬운 사례 선택과 평균 depth 감소의 혼동(난이도 층화로 통제). (iii) controller 자체 비용 누락. (iv) schema formation이 단순 stage ID와 같은 효과일 수 있다. (v) 모델 1종·합성 family.
+- **negative-result판.** 영어 제목 A Learned Controller Does Not Beat a Rule at Equal Budget: Negative Results for Selective Writing and Schema Formation / 한국어 제목 같은 예산에서 학습된 controller가 규칙을 이기지 못했다: 선택적 write와 schema formation의 음성 결과. 주장: C3-1~C3-4에서 학습 controller가 규칙형 v0·NP controller와 구분되지 않았고, 따라서 학습 모듈은 이 범위에서 필요하다고 주장하지 않는다.
 - **투고 후보(미확정).** ML 학회의 다음 회차, TMLR, 평생 학습 계열(W2b §6; 2027 공지 미확인). Ali 공동논문(docs/14)과의 관계는 §11과 N-6.
 - **앞 논문에 대한 의존.** PAPER-1·PAPER-2의 retrofit 모델·depth 격자·평가 harness, PAPER-0의 NP controller(대조), PAPER-0b의 ET 절차.
 
@@ -613,8 +615,8 @@ P6의 제품은 사용자가 CLI에서 기반 모델을 지정하고 인물 stre
 | docs/14 §7 항목 | 내용 | 이 계획의 대응(논문·주장) | 해상도와 상한 |
 |---|---|---|---|
 | 1. 문제 | 간섭·보존 비용·접근 비용을 동시에 해결해야 하는 장기 경험 학습 | PAPER-0의 C0-2(간섭)·C0-5(보존)·C0-3(접근)의 NP판, PAPER-3·PAPER-4에서 학습 모듈로 | 등급 3 이하. 이 세 비용의 분리는 설계 후보 |
-| 2. 공통 단위 | task별 adapter가 아니라 여러 과제에 재사용할 low-rank schema expert | 단위의 형태는 P1에서 NMM·CMS(PAPER-1)로 시작하고, 새 용량 할당은 accommodation(PAPER-3 C3-3), version 단위는 외부화(PAPER-4 C4-2)에서 만난다 | docs/14의 점검에 따라 「가설(low-rank expert, schema 후보)」이며 재사용·기능적 역할·학습 효용이 확인되기 전에는 schema라 부르지 않는다 |
-| 3a. 선택적 쓰기·용량 할당 | 정책 1 | PAPER-3 C3-2(선택적 write)·C3-3(accommodation), PAPER-0 C0-4(NP 생명주기) | 등급 3 이하 |
+| 2. 공통 단위 | task별 adapter가 아니라 여러 과제에 재사용할 low-rank schema expert | 단위의 형태는 P1에서 NMM·CMS(PAPER-1)로 시작하고, 새 용량 할당은 schema formation(PAPER-3 C3-3), version 단위는 외부화(PAPER-4 C4-2)에서 만난다 | docs/14의 점검에 따라 「가설(low-rank expert, schema 후보)」이며 재사용·기능적 역할·학습 효용이 확인되기 전에는 schema라 부르지 않는다 |
+| 3a. 선택적 쓰기·용량 할당 | 정책 1 | PAPER-3 C3-2(선택적 write)·C3-3(schema formation), PAPER-0 C0-4(NP 생명주기) | 등급 3 이하 |
 | 3b. 기능 손실 기반 retention | 정책 2 | PAPER-0 C0-5의 eviction(F22는 사용자 결정 N-5 대기), PAPER-4 C4-1·C4-3 | 추정기가 미검증이므로 설계 후보. 폐기·삭제 보장 없음 |
 | 3c. 문맥 기반 addressing/activation | 정책 3 | PAPER-0 C0-3(context gating·wrong-schema swap), PAPER-1 C1-4, PAPER-3 | 등급 3 이하 |
 | 4. 선행연구 접점 | Nested Learning의 다중 학습 수준과 MIRAS의 retention 관점 | PAPER-1의 선행 연구 절(A02, A31: catalog) | MIRAS의 retention은 순환 memory 갱신의 gate이며 schema·artifact 단위의 보존 예산이 아니다. 「관점을 연결한다」는 가설로만 쓴다 |
@@ -644,7 +646,7 @@ Ali가 관심 있다고 전해진 loop transformer·MoD·MoR·depth attention �
 | PAPER-0b | 해당 없음(ET 절차는 schema 가설의 시험이 아니다) | — | — | — | — |
 | PAPER-1 | 공유 상태와 분리 상태의 얇은 비교(`always`·`flat` 대 `full`) | 합성 world의 상대 효과 | 2(두 안 (a)면 3) | 「이 pilot 범위에서 관측했다」 | 공유 파라미터를 갱신하는 arm(`ftall`)과 task별 oracle adapter(`adapters`)가 arm 표에 없어 docs/13 실험 A·C의 핵심 비교는 하지 못한다(새 arm은 N-5 결정 대기) |
 | PAPER-2 | 중첩·관계 충돌·공유 파라미터 변경의 독립 조작(docs/13 실험 A), 계산 효율(실험 E) | 인과 분리 실험(공유 표현·선택적 update·분리 표현·oracle gate·학습 gate·무작위 분할) | 3 | 「이 합성 family·이 모델에서 공유 표현·선택적 변경이 보호한다(또는 단순 격리와 같다)」 | LLM 사전학습 단계의 중첩, post-training의 효과 |
-| PAPER-3 | 선택·변경 경계를 경험에서 학습한다는 최종 명제(docs/13 §11)의 학습 controller판 | 학습 controller와 accommodation의 같은 예산 비교 | 3 | 「학습된 경계가 규칙형보다 나았다(또는 아니었다)」 | 경계 학습이 LLM의 중첩과 같은 현상이라는 해석 |
+| PAPER-3 | 선택·변경 경계를 경험에서 학습한다는 최종 명제(docs/13 §11)의 학습 controller판 | 학습 controller와 schema formation의 같은 예산 비교 | 3 | 「학습된 경계가 규칙형보다 나았다(또는 아니었다)」 | 경계 학습이 LLM의 중첩과 같은 현상이라는 해석 |
 | PAPER-4 | artifact 재사용·기능 보존·offload/reload(docs/13 실험 D), 용량·지속학습 일부(실험 C) | 외부화 계약과 세션 간 보존 | 3 | 「reload 뒤 판단이 일관되었다」 | 망각을 없앤다는 주장(유한 용량의 한계, docs/13 §7.5), 개별 source 삭제 보장 |
 | PAPER-5 | Base와 post-training의 비교(docs/13 실험 B)는 P5 이후이며 docs/09 P5의 「미루는 것」과 충돌해 사용자 결정(N-5). 두 번째 base에서 앞 결과의 복제 | 두 base 복제 | 4 | 「확장한 범위에서도 유지」 | post-training이 schema를 분화했다는 가설(실험 B 없이는 시험하지 않음) |
 | PAPER-6 | 해당 없음(ET-4는 H-DISCOVER를 시험하며 schema 가설의 시험이 아니다) | — | — | — | — |

@@ -11,6 +11,8 @@
 - **영구 대조군이다.** P0의 NP arm은 이후 모든 phase의 대조군이다. 학습 모듈은 같은 예산의 NP보다 나을 때만 필요하다고 주장한다(§8).
 - **상한.** 결과 등급은 주장 단위로 최대 3이다. 등급 3은 봉인 manifest, fresh locked cohort, 같은 예산의 대조, 구조 family 2종 이상, 사전 명세 seed, 독립 검토를 모두 채운 합성 suite의 주장만 시도한다. ET-1과 ET-3p는 탐색이다(발견·확증 문구 금지).
 
+**2026-12-02 보충 (USER 핵심 재진술).** 사용자가 밝힌 쉬운 시험의 추론 시점 비교([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5.2)는 Transformer가 정보를 쓰는 세 방식을 대조군으로 둔다. 이 문서의 대조군과는 이렇게 대응한다. 그대로 다 쓰기는 `ctx`, compaction은 `summ`, agent로 file·RAG 등에 효율적으로 나눠 쓰기는 `rag`가 그 일부다. 이 문서에 없는 것은 셋이다. 도구를 가진 agent 방식의 대조군, 호출마다의 context 길이와 e2e 시간, 그리고 정보를 다 넣은 뒤 마지막에 과제를 주는 형식이다. 비모수 schema 기억(`np0`, `np1`)은 frozen Transformer가 외부 기억을 쓰는 방식이므로 그 대조군 계열의 가장 강한 형태로 읽을 수 있다. P0(NP)를 이 시험대를 완성하는 단계로 다시 정의할지는 결정 대기다(D-49). 이 문서의 「accommodation」 관련 이름은 [16-ideal-blueprint.md](/home/jimmy/repos/full-continual-learning/docs/16-ideal-blueprint.md) §2.6의 정렬을 따른다. 이 문서의 V0 목록, 실행 행렬, 작업 표는 바꾸지 않았다.
+
 | 이 문서가 정하는 것 | 위치 | 규모 |
 |---|---|---|
 | 전체 여정 UJ0, 구조, 저장과 프로세스 경계, CLI 명령(가칭), NP 단 | §2 | UJ0 14단계(UJ1의 ① ~ ⑩을 포함) |
@@ -106,7 +108,7 @@ UJ0은 UJ1(① ~ ⑩, [09-roadmap.md](../docs/09-roadmap.md) §5 P1)의 상위 �
 | ⑬ ET-3p run | `fcl et init --timecapsule --model <시간캡슐 모델>`에 이어 같은 `et` 명령들 | 같은 절차를 공개 시간캡슐 모델 위에서 한 번 끝까지 돈다. 시스템 안의 모든 생성·판정·검색이 그 모델만 쓴다(§6). 발견 여부는 주장하지 않는다 | 새 단계 | 호출 원장 allowlist 검사, 누수 감사 요약 |
 | ⑭ 보고서 | `fcl report` | 결과 상태와 결과 등급 필드가 필수로 찍히고, 등급에 허용되지 않은 문구는 검사기가 막는다 | UJ1 ⑩의 보고 | 등급 보고서 |
 
-각 단계가 따르는 flow(FL-1 입력 1건 처리, FL-2 불일치와 조절, FL-3 깊이, FL-4 Sleep, FL-5 발견, FL-6 상태)는 [16-ideal-blueprint.md](../docs/16-ideal-blueprint.md)가 소유한다. UJ0의 대응은 ②와 ④가 FL-1, ⑤가 FL-2, ④의 deep 경로가 FL-3, ⑪이 FL-4, ⑫와 ⑬이 FL-5, ⑧과 ⑨가 FL-6이다.
+각 단계가 따르는 flow(FL-1 입력 1건 처리, FL-2 불일치와 조절·형성, FL-3 깊이, FL-4 Sleep, FL-5 발견, FL-6 상태)는 [16-ideal-blueprint.md](../docs/16-ideal-blueprint.md)가 소유한다. UJ0의 대응은 ②와 ④가 FL-1, ⑤가 FL-2, ④의 deep 경로가 FL-3, ⑪이 FL-4, ⑫와 ⑬이 FL-5, ⑧과 ⑨가 FL-6이다.
 
 **두 가지를 함께 밝힌다.** (1) P0는 사용자가 요청한 POC의 대역(stand-in)이며 외부 frozen LLM을 쓰므로 최종형이 아니다. 헌장 U05와 [05-integrated-architecture.md](../docs/05-integrated-architecture.md) §3, [09-roadmap.md](../docs/09-roadmap.md) §1.3이 외부 frozen LLM 경로를 최종 제품이 아니라 대조군으로 두므로 이 문장은 그것과 충돌하지 않는다. P0의 NP arm이 하는 일은 이후 phase가 학습 모듈로 바꿀 자리를 같은 계약으로 먼저 채우고, 학습 모듈의 영구 대조군이 되는 것이다. (2) 그러나 P0는 mock이나 조사 단계가 아니다. 위 ① ~ ⑭가 실제 LLM 가중치, 실제 디스크 state, 실제 runtime 프로세스 재시작, 실제 CLI에서 끝까지 돈다. mock·fake는 진단용이며 종료 gate의 증거가 아니다.
 
@@ -229,8 +231,8 @@ NP state의 저장 단위(가칭)는 아래와 같다. 항목의 정의와 manif
 | BF-D2 | 반복 계산과 깊이 | 규칙형 | NP에서는 숙의 반복 수, 생성 token, 호출 수로 깊이를 잰다. 구조적 recursion은 P2부터다 | 공통 | 공통 | [09-roadmap.md](../docs/09-roadmap.md) §5 P2 |
 | BF-D3 | 사고 중 재선택 | 규칙형·생성형 | deep 경로에서 정합 우도를 다시 계산해 schema를 다시 고른다(첫 선택 고정 대조와 비교, F15) | 공통 | 공통 | [08-evaluation.md](../docs/08-evaluation.md) §2-1 F15 |
 | BF-D4 | 응답 형성과 불확실성 표현 | 생성형·규칙형 | frozen LLM이 응답을 만들고, hold 경로에서는 규칙형 응답(보류, 추가 관측 요청, 복수 가능성 제시)을 낸다. 응답에 생성물 표지를 붙인다 | 공통 | 공통 | [08-evaluation.md](../docs/08-evaluation.md) F09·F19. BF-D4는 docs/16이 뼈대 31개에 더한 feature다 |
-| BF-E1 | online rapid learning(in-place update) | 생성형·잠재형 | record 갱신(증거 추가, 예외 추가, 조건 정제)으로 version 증가 | vector 재추출·병합, kNN 삽입 | Delta·RLS 한 걸음 | Melete conditional.py(ARCHIVE) |
-| BF-E2 | accommodation(분기·create) | 규칙형 | branch / create 판정 | 공통 | 새 expert 할당 | [14-schema-lifecycle-crud-and-joint-paper.md](../docs/14-schema-lifecycle-crud-and-joint-paper.md) §3. N-4 |
+| BF-E1 | 조절(accommodation): online rapid learning(in-place update) | 생성형·잠재형 | record 갱신(증거 추가, 예외 추가, 조건 정제)으로 version 증가 | vector 재추출·병합, kNN 삽입 | Delta·RLS 한 걸음 | Melete conditional.py(ARCHIVE) |
+| BF-E2 | schema formation(형성: 분기·create) | 규칙형 | branch / create 판정 | 공통 | 새 expert 할당 | [14-schema-lifecycle-crud-and-joint-paper.md](../docs/14-schema-lifecycle-crud-and-joint-paper.md) §3. N-4 |
 | BF-E3 | Sleep 통합 | 생성형 | Sleep-NP: 군집·병합·추상화, 재조합 후보 생성, 저장된 근거에 비춘 자가 검사, 정리 | vector 군집·병합, kNN 정리 | 가중 ridge의 느린 보정 | [05-integrated-architecture.md](../docs/05-integrated-architecture.md) Sleep, A03(catalog). Melete rehearsal.py(ARCHIVE) |
 | BF-E4 | 여러 시계와 리듬 | 규칙형 | 시계 분리 기록(경험, token, 호출, wall). Sleep 시점은 호출·경험 수 임계 또는 `fcl sleep`. 리듬 조율은 없다 | 공통 | 공통 | [07-state-and-storage.md](../docs/07-state-and-storage.md) §1, [04-rhythms-and-orchestration.md](../docs/04-rhythms-and-orchestration.md) |
 | BF-F1 | 긴장 원장(미해결 불일치 보존) | 규칙형·생성형 | 정합 우도가 낮은 입력과 schema의 충돌을 항목으로 등록하고 반복과 해소를 추적한다. 설명 문장은 LLM 생성물 | 잔차·거리가 큰 항목을 등록 | 잔차로 등록 | [11-research-agenda.md](../docs/11-research-agenda.md) §4. 새 family F25 |

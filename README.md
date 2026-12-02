@@ -41,6 +41,7 @@
 | [17-einstein-test.md](docs/17-einstein-test.md) | 경험 조건부 발견 시험(ET, 아인슈타인 테스트의 운영 정의): ET-0~ET-4(+ET-3p), 입력 stream과 입력 tier, 누수·사후 편향 통제, 발견 곡선, 단별 결과 등급 상한(PROPOSAL / NOT RUN) |
 | [18-poc-nonparametric.md](docs/18-poc-nonparametric.md) | P0(NP) 비모수 POC 설계·검증 계획: gradient 학습 0회의 System ONE-NP, 검증 V0 목록, suite S-A~S-D, 실행 행렬(ESTIMATE / NOT RUN) |
 | [19-paper-plan.md](docs/19-paper-plan.md) | 단계별 논문 계획(PAPER-0~6와 0b): 주장·제목·초록 초안(결과는 자리표시자)과 논문별 실험 설계 |
+| [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) | Melete의 변할 수 없는 핵심(USER 2026-12-02): 학습 방식, 목표, 시험 2 track, 세 기제(schema store, context switch, system 1/2 통합 추론). 기존 설계와의 정합 대조, 용어 정렬, HOPE(Sleep) 출발의 재편안(PROPOSAL / NOT RUN) |
 | [2026-11-18-blueprint-et-design.md](research/2026-11-18-blueprint-et-design.md) | 2026-11-18 설계 작업 기록: 방법, 조사 출처와 확인 수준, 마스터 결정, 가칭 대응표, 사용자 결정 대기, NOT RUN 선언 |
 | [주간 SBL 조사 기록](research/2026-11-09-sbl-tracking.md) | 대화에서 보고된 최신 연구와 수치의 출처 상태 |
 | [2026-11-11-sbl-fulltext-review.md](research/2026-11-11-sbl-fulltext-review.md) | 신경망 SBL 구현 11편 원문 검토: 외부 요약 정정, 공통 공백, FCL 설계의 시작점 |
@@ -122,6 +123,11 @@
 ## 이상 청사진·비모수 POC·단계별 계획·아인슈타인 테스트 설계 — 2026-11-18
 
 사용자 요청(원문과 이번 작업의 경계는 [2026-11-18-discussion.md](sources/sync/2026-11-18-discussion.md))에 따라 이상 청사진, 학습 없는 비모수 POC(P0(NP)), 단계별 구현·논문 계획, runcrate 실험 계획, 아인슈타인 테스트(경험 조건부 발견 시험) 설계를 문서로 썼다. 위 읽는 순서 표의 docs/16–19와 조사 기록, 개정한 [09-roadmap.md](docs/09-roadmap.md)·[15-compute-plan.md](docs/15-compute-plan.md)가 그 결과다. 이번 작업은 문서와 계획의 변경이다. 구현, 모델 학습, GPU 실행, 클라우드 인스턴스 생성, 비용 지출, 백서 재생성, 외부 발송은 0회다. 새 설계 문장은 PROPOSAL·OPEN이고 수치는 ESTIMATE / NOT RUN이다. 백서는 갱신하지 않았으므로 2026-11-12 기준이다.
+
+
+## Melete의 변할 수 없는 핵심 — 2026-12-02
+
+사용자가 Melete의 핵심을 다시 밝혔다(원문 [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)). schema based learning을 동화와 조절로 하고, 목표는 inductive bias의 극대화이며, 시험은 쉬운 시험(정해진 분량의 정보로 학습 한계의 확장을 잰다)을 먼저 하고 inductive bias 시험을 그 뒤에 하는 두 track이며, 핵심 기제는 schema store, context switch, system 1/2 통합 추론이다. 출발점으로는 Sleep을 포함한 HOPE를 제안했다. 항목별 정리, 기존 설계와의 대조, 고친 이름, 로드맵 재편안은 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md)에, 대조 방법과 고친 곳의 목록은 [2026-12-02-core-conformance.md](/home/jimmy/repos/full-continual-learning/research/2026-12-02-core-conformance.md)에 있다. 이번 작업은 문서의 대조와 수정이며 구현, 학습, 실험, 비용 지출은 없다. phase 정의는 사용자 결정(D-48~D-54) 전이라 바꾸지 않았다.
 
 
 ## 2026-11-23 독립 SBL / Sleep-time 보고의 FCL 관련 항목

@@ -33,6 +33,21 @@
 
 **OPEN (2026-11-17 검토):** 위 U01–U12에는 2026-11-16 사용자 원문의 지속학습 목적, 곧 「무한한 시간동안 경험하는것을 재앙적 망각 없이 학습 하는 것」([2026-11-16-discussion.md](../sources/sync/2026-11-16-discussion.md))이 별도 항목으로 없다. [13-schema-decomposition-and-interference.md](13-schema-decomposition-and-interference.md) §1·§11과 [14-schema-lifecycle-crud-and-joint-paper.md](14-schema-lifecycle-crud-and-joint-paper.md)가 이 목적을 쓰지만 헌장 표와 [09-roadmap.md](09-roadmap.md) §1.2의 U01–U12 경로에는 연결돼 있지 않다. 헌장에 U13으로 올릴지 기존 U03·U10과 보호 family에 묶을지는 사용자 확인이 필요하다(결정 대기).
 
+## 2-1. 변할 수 없는 핵심 (USER 2026-12-02)
+
+**USER:** 사용자가 2026-12-02에 Melete의 핵심을 다시 밝히고 「변할 수 없는 핵심」이라고 했다. 원문은 [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)에 있고, 항목별 정리와 설계 대조는 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md)에 있다. 위 U01–U12와 아래 여섯 층위는 그대로 유효하다. 어긋나는 곳은 이 핵심을 따른다.
+
+| 핵심 | 요지 | 가까운 기존 항목 (PROPOSAL) |
+|---|---|---|
+| CORE-1 학습 방식 | schema based learning. 동화(assimilation)와 조절(accommodation)로 schema를 쓰고 고친다 | U01·U02·U03 |
+| CORE-2 목표 | inductive bias를 극대화해 평균 추론 함수로는 닿지 못하는 극단의 방향과 경험을 배운다. 직관(매우 강한 주관)을 요구하는 시험의 통과가 목표이고, 필요한 것은 inductive bias로 인과를 가지고 형성된 schema다 | 4층 「경험은 유용한 편향을 만든다」, U04 |
+| CORE-3 시험 2 track | 쉬운 시험(정해진 분량의 정보로 학습 한계의 확장을 잰다)을 먼저, inductive bias 시험(Einstein test류)을 그 뒤에 | §4의 H-SAMPLE·H-COMPUTE, §6 |
+| CORE-4 schema store | 추론 때 활성화되는 weight를 모아 schema로 정의하고, 늘어나는 schema를 외부 DRAM에 내렸다가 가져다 쓴다 | U10 |
+| CORE-5 context switch | context에 맞는 schema를 찾는다. 찾았고 더할 정보가 없으면 동화로 추론하고, 찾았고 더할 정보가 있으면 조절로 그 schema를 online update한다. 못 찾으면 모른다고 밝히고 가장 비슷한 schema로 추론해 되묻고 학습할 기회를 사용자에게 요구한다 | U09 |
+| CORE-6 system 1/2 통합 추론 | loop 수와 depth를 경우에 따라 바꾼다. 동화가 가장 빠르고, 조절이 그다음이며, schema formation이 필요한 상황이 가장 느리다 | U05·U08 |
+
+**PROPOSAL:** 4층의 「유용한 편향」은 이번 진술로 목표의 자리에 올라갔다. 편향이 조건부 prior이고 반례가 오면 바뀔 수 있어야 한다는 4층의 설명은 그대로다. 사용자의 출발점 제안(Sleep을 포함한 HOPE에서 시작해 그 위에 기제를 얹는다)은 U06·U07과 재료가 같고 순서가 다르다. 순서의 재편은 결정 대기다([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §7, D-54).
+
 ## 3. 여섯 층위의 의도
 
 1–3층은 명시적 요구의 재구성, 4–6층은 대화에서 도출한 해석이다. 사람의 내면을 확정 진단한 것이 아니다.

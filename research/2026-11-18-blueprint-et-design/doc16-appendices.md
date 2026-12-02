@@ -19,7 +19,7 @@
 | 종류 | ID |
 |---|---|
 | feature 32개 | BF-A1 BF-A2 BF-A3 / BF-B1 BF-B2 BF-B3 BF-B4 BF-B5 / BF-C1 BF-C2 BF-C3 / BF-D1 BF-D2 BF-D3 BF-D4(추가) / BF-E1 BF-E2 BF-E3 BF-E4 / BF-F1 BF-F2 BF-F3 BF-F4 BF-F5 / BF-G1 BF-G2 BF-G3 BF-G4 / BF-H1 BF-H2 BF-H3 BF-H4 |
-| flow 6개 | FL-1 입력 1건 처리(각성), FL-2 불일치와 조절, FL-3 깊이, FL-4 Sleep, FL-5 발견, FL-6 상태 |
+| flow 6개 | FL-1 입력 1건 처리(각성), FL-2 불일치와 조절·형성, FL-3 깊이, FL-4 Sleep, FL-5 발견, FL-6 상태 |
 | 경로 4개 | fast, learn, deep, hold |
 | CRUD 판정 6개 | read, update, branch, create, hold, evict |
 | 이 문서 안의 OPEN | OP16-1 ~ OP16-9 |
