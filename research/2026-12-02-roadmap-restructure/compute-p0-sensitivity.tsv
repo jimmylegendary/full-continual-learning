@@ -1,0 +1,7 @@
+variant	runcrate_billed_h_p10	runcrate_billed_h_p50	runcrate_billed_h_p90	usd_p10	usd_p50	usd_p90
+기본 가정: HF eager, 동시 sequence 3/8/16(KV cache 한도 적용)	112.8	347.2	1116	138.7	427.1	1372
+서버형 continuous batching: 동시 sequence x4, 호출 지연 x0.5	61.4	178.0	470.8	75.5	219.0	579.1
+순차에 가까운 harness: 동시 sequence x0.5	167.3	553.6	1805	205.8	680.9	2220
+서버형 + prefix 캐시(`ctx-full`·`agent` 행의 입력 token을 30%로)	48.9	147.7	416.4	60.2	181.6	512.1
+층 (i)을 4B급으로 낮춤(8B 행의 모델 크기만 반으로, 호출·token 수는 그대로)	70.3	205.6	623.6	86.4	252.9	767.1
+층 (ii)에서 1.7B급 sealed를 뺌(D-55 이후, 절삭 순서 2)	100.5	329.2	1100	123.6	404.9	1353

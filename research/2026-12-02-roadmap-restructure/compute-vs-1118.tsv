@@ -1,0 +1,17 @@
+item	usd_or_h_1118_p10	usd_or_h_1118_p50	usd_or_h_1118_p90	usd_or_h_1202_p10	usd_or_h_1202_p50	usd_or_h_1202_p90	why
+P0 host 종료 gate 벽시계(h)	11.8	19.2	31.5	17.2	28.6	54.4	행렬이 다시 짜였다(6 arm x 분량 3단계 x 과제 4종 x 모델 세 종). 층 (i) 8B는 served W 8,192, 층 (ii)에 1.7B급과 135M급이 들어왔고 NP-1·발견 run·ET-3p가 gate에서 빠졌다. 긴 context의 attention 보정이 더해졌다
+P0 runcrate 비용(USD)	394.8	864.5	2059	138.7	427.1	1372	발견 세계 suite S-B의 dev·sealed(R07·R10, 2026-11-18판 합계의 약 절반)와 절제·개입 arm(R06·R09, 약 20%), suite S-C·ET-3p가 P0에서 빠져 줄었고, 층 (ii)의 1.7B급 행과 dev 반복 배수가 더해져 늘었다
+P0 runcrate 과금 시간(h)	320.9	702.8	1674	112.8	347.2	1116	위와 같다
+PAPER-1 묶음(USD), P1~P4 기반 135M급	20.6	37.5	78.5	34.5	81.1	206.9	2026-11-12판 P1은 retrofit 2층·run 20개(약 7억 token)였다. 지금은 HOPE 기제 retrofit 약 30 run(약 45억 token)에 Sleep, 세 기제 v0, 세 군 readout(분량 3단계의 세션 단위), TR-1A, B Schema가 들어왔다
+PAPER-1 묶음(USD), P1~P4 기반 1.7B급	20.6	37.5	78.5	142.5	369.0	995.1	2026-11-12판 P1은 retrofit 2층·run 20개(약 7억 token)였다. 지금은 HOPE 기제 retrofit 약 30 run(약 45억 token)에 Sleep, 세 기제 v0, 세 군 readout(분량 3단계의 세션 단위), TR-1A, B Schema가 들어왔다
+PAPER-2 묶음(USD), P1~P4 기반 135M급	44.9	105.9	288.5	131.5	378.3	1240	readout이 요청 단위가 아니라 세션 단위(정보 투입 + 질문 + Sleep)로 바뀌었고 격자 셀 수와 family x seed가 곱해진다
+PAPER-2 묶음(USD), P1~P4 기반 1.7B급	44.9	105.9	288.5	511.4	1436	4157	readout이 요청 단위가 아니라 세션 단위(정보 투입 + 질문 + Sleep)로 바뀌었고 격자 셀 수와 family x seed가 곱해진다
+PAPER-3 묶음(USD), P1~P4 기반 135M급	13.1	30.1	84.0	46.8	148.2	521.7	같은 이유(세션 단위 readout). 판정 teacher rollout과 공동 미세조정은 2026-11-18판과 같은 식
+PAPER-3 묶음(USD), P1~P4 기반 1.7B급	13.1	30.1	84.0	213.8	604.2	1895	같은 이유(세션 단위 readout). 판정 teacher rollout과 공동 미세조정은 2026-11-18판과 같은 식
+PAPER-4 묶음(USD), P1~P4 기반 135M급	18.0	56.7	191.3	108.5	334.3	1085	Sleep v1의 갱신 범위를 가정(p4_full_frac)으로 나누고 세션 간 유지 readout이 세션 수에 비례한다. ET-3p 1회가 이 phase로 왔다
+PAPER-4 묶음(USD), P1~P4 기반 1.7B급	18.0	56.7	191.3	404.5	1360	4449	Sleep v1의 갱신 범위를 가정(p4_full_frac)으로 나누고 세션 간 유지 readout이 세션 수에 비례한다. ET-3p 1회가 이 phase로 왔다
+PAPER-5 묶음(USD), P1~P4 기반 135M급	786.7	2593	10583	1136	4129	16610	둘째 기반(같은 기반 agent 대조가 되는 크기)의 재학습·복제 readout·Transformer 군 재실행이 더해졌다. 시간캡슐 기반 retrofit은 학습 메모리가 80GB를 넘어 H200 가격으로 다시 셌다
+PAPER-5 묶음(USD), P1~P4 기반 1.7B급	786.7	2593	10583	1834	6123	21913	둘째 기반(같은 기반 agent 대조가 되는 크기)의 재학습·복제 readout·Transformer 군 재실행이 더해졌다. 시간캡슐 기반 retrofit은 학습 메모리가 80GB를 넘어 H200 가격으로 다시 셌다
+PAPER-6 묶음(USD), P1~P4 기반 135M급	230.1	1010	3661	297.3	1239	4704	시간캡슐 retrofit이 H200 가격으로 올랐고 ET run에 Sleep 배수(et_sleep_x)가 더해졌다
+PAPER-6 묶음(USD), P1~P4 기반 1.7B급	230.1	1010	3661	297.3	1239	4704	시간캡슐 retrofit이 H200 가격으로 올랐고 ET run에 Sleep 배수(et_sleep_x)가 더해졌다
+PAPER-0b 대안(D-69 (e))의 묶음(USD)	10.0	33.2	124.3	161.5	495.4	1570	2026-11-18판은 PAPER-0과 겹치는 run을 뺀 추가분이었다. suite S-B가 P0에서 빠졌으므로 2026-12-02 값은 이월 설계를 P0 직후에 따로 돌릴 때의 실행분 전체(S-B dev·sealed, S-C, ET-3p 1개)다. 가정(D-69 (b))에서는 ET 탐색이 P1~P4의 계산에 들어 있어 추가가 없다

@@ -1,0 +1,73 @@
+provisional	final	definition	note
+NEW-WR-01	A76	references/catalog.tsv	Do Language Models Need Sleep? Offline Recurrence for Improved Online Inference
+NEW-WR-02	A77	references/catalog.tsv	The Sleep framework: a new way for LLMs to retain knowledge in continual learning (Google Research blog)
+NEW-WR-03	A78	references/catalog.tsv	Introducing Nested Learning: A new ML paradigm for continual learning (Google Research blog)
+NEW-WR-04	A79	references/catalog.tsv	kmccleary3301/nested_learning (A Reproduction of GDM's Nested Learning Paper; PyPI nested-learning)
+NEW-WR-05	A80	references/catalog.tsv	smallhours19/nested-learning-hope (HOPE: Nested Learning in PyTorch)
+NEW-WR-06	A81	references/catalog.tsv	obekt/HOPE-nested-learning (from-scratch HOPE implementation and HOPE Marathon experiment)
+NEW-WR-07	A82	references/catalog.tsv	Ray0907/Hope (HOPE: Hierarchical Optimization with Persistent Experience)
+NEW-WR-08	A83	references/catalog.tsv	DewashishCodes/Nested-Learning (PyTorch notebooks of Nested Learning and HOPE)
+NEW-WR-09	A84	references/catalog.tsv	aryateja2106/nested-learning (Nested Learning: Implementation from Scratch)
+NEW-WR-10	A85	references/catalog.tsv	PSRben/VisionHOPE (VisionHOPE: Visual Backbones as Self-Modifying Learning Systems)
+NEW-WR-11	S171	references/catalog.tsv	Beyond the Context Window: A Cost-Performance Analysis of Fact-Based Memory vs. Long-Context LLMs for Persistent Agents
+NEW-WR-12	S172	references/catalog.tsv	Exploring Cross-Scenario Generality of Agentic Memory Systems: Diagnostics and a Strong Baseline
+NEW-WR-13	S173	references/catalog.tsv	LongMemEval-V2: Evaluating Long-Term Agent Memory Toward Experienced Colleagues
+NEW-WR-14	S174	references/catalog.tsv	Benchmarks Are Surprisingly Compaction-Friendly
+NEW-WR-15	S175	references/catalog.tsv	CompAct-Bench: A Benchmark for Working-Context Compaction in Long-Horizon Agent Tasks
+NEW-WR-16	S176	references/catalog.tsv	ACON: Optimizing Context Compression for Long-horizon LLM Agents
+NEW-WR-17	S177	references/catalog.tsv	Convomem Benchmark: Why Your First 150 Conversations Don't Need RAG
+NEW-WR-18	S178	references/catalog.tsv	Can Agent Memory Systems Track Evolving State?
+NEW-WR-19	S179	references/catalog.tsv	Evaluating Very Long-Term Conversational Memory of LLM Agents (LoCoMo)
+NEW-WR-20	S180	references/catalog.tsv	Long Context vs. RAG for LLMs: An Evaluation and Revisits
+NEW-WR-21	S181	references/catalog.tsv	Retrieval Augmented Generation or Long-Context LLMs? A Comprehensive Study and Hybrid Approach
+NEW-WR-22	S182	references/catalog.tsv	HELMET: How to Evaluate Long-Context Language Models Effectively and Thoroughly
+NEW-WR-23	S183	references/catalog.tsv	Beyond a Million Tokens: Benchmarking and Enhancing Long-Term Memory in LLMs (BEAM)
+NEW-WR-24	S184	references/catalog.tsv	RULER: What's the Real Context Size of Your Long-Context Language Models?
+NEW-WR-25	S185	references/catalog.tsv	A Simple Yet Strong Baseline for Long-Term Conversational Memory of LLM Agents (EMem)
+NEW-WR-26	S186	references/catalog.tsv	Leto: Utility-Centric Agent Memory
+NEW-WR-27	S187	references/catalog.tsv	Benchmarking Long-Horizon Agent Context Compaction with CompactionBench
+NEW-WR-28	S188	references/catalog.tsv	Parallel Context Compaction for Long-Horizon LLM Agent Serving
+NEW-WR-29	S189	references/catalog.tsv	Benchmarking AI Agent Memory (Letta blog; 정확한 글 제목은 페이지에서 확인하지 못해 주소 기준으로 적음)
+NEW-WR-30	S190	references/catalog.tsv	BABILong: Testing the Limits of LLMs with Long Context Reasoning-in-a-Haystack
+NEW-WR-31	S191	references/catalog.tsv	InfiniteBench: Extending Long Context Evaluation Beyond 100K Tokens
+NEW-WR-32	S192	references/catalog.tsv	FictionalQA: A Dataset for Studying Memorization and Knowledge Acquisition
+NEW-WR-33	S193	references/catalog.tsv	How Do Large Language Models Acquire Factual Knowledge During Pretraining? (fictional knowledge dataset)
+NEW-WR-34	S194	references/catalog.tsv	TOFU: A Task of Fictitious Unlearning for LLMs
+NEW-WR-35	S195	references/catalog.tsv	continual-internalization/benchmark (world-news, code-changelogs, personalization)
+NEW-WR-36	S196	references/catalog.tsv	RAG or Learning? Understanding the Limits of LLM Adaptation under Continuous Knowledge Drift in the Real World
+NEW-WR-37	S197	references/catalog.tsv	Memorization vs. Reasoning: Updating LLMs with New Knowledge (KUP)
+NEW-WR-38	S198	references/catalog.tsv	LLMLagBench: Identifying Temporal Training Boundaries in Large Language Models
+NEW-WR-39	S199	references/catalog.tsv	AntiLeakBench: Preventing Data Contamination by Automatically Constructing Benchmarks with Updated Real-World Knowledge
+NEW-WR-40	S200	references/catalog.tsv	StreamingQA: A Benchmark for Adaptation to New Knowledge over Time in Question Answering Models
+NEW-WR-41	S201	references/catalog.tsv	TemporalWiki: A Lifelong Benchmark for Training and Evaluating Ever-Evolving Language Models
+NEW-WR-42	S202	references/catalog.tsv	FreshStack: Building Realistic Benchmarks for Evaluating Retrieval on Technical Documents
+NEW-WR-43	S203	references/catalog.tsv	WikiBigEdit: Understanding the Limits of Lifelong Knowledge Editing in LLMs
+NEW-WR-44	S204	references/catalog.tsv	MQuAKE: Assessing Knowledge Editing in Language Models via Multi-Hop Questions
+NEW-WR-45	S205	references/catalog.tsv	CodeUpdateArena: Benchmarking Knowledge Editing on API Updates
+NEW-WR-46	S206	references/catalog.tsv	Continual Learning Mechanisms Compose for Long-Horizon Memorization
+NEW-WR-47	S207	references/catalog.tsv	Fine-Tuning or Retrieval? Comparing Knowledge Injection in LLMs
+NEW-WR-48	A86	references/catalog.tsv	Synthetic continued pretraining
+NEW-WR-49	S208	references/catalog.tsv	Does Fine-Tuning LLMs on New Knowledge Encourage Hallucinations?
+NEW-WR-50	S209	references/catalog.tsv	The Mirage of Model Editing: Revisiting Evaluation in the Wild
+NEW-WR-51	A87	references/catalog.tsv	Mass-Editing Memory in a Transformer (MEMIT)
+NEW-WR-52	A88	references/catalog.tsv	rlaope/HOPE-tensorflow (A TensorFlow implementation of Nested Learning)
+DC-WA-01	D-58	docs/09-roadmap.md §10-5	「HOPE(Sleep) 군」 이름을 쓸 최소 재현 기준
+DC-WA-02	D-59	docs/09-roadmap.md §10-5	schema store의 세 층을 GPU 없는 host gate에서 실현하는 방식
+DC-WA-03	D-60	docs/09-roadmap.md §10-5	되묻기의 사용자 답을 대본 입력으로 공급하는 것을 E2E 증거로 인정할지
+DC-WA-04	D-61	docs/09-roadmap.md §10-5	Transformer에 Sleep만 적용한 대조 조건
+DC-WA-05	D-62	docs/09-roadmap.md §10-5	Sleep이 P1에 들어온 뒤의 source 삭제 보장 범위
+DC-WB-01	D-63	docs/09-roadmap.md §10-5	층 (ii)의 1.7B급 모델. 실행 행렬 TSV의 표기도 D-63으로 바꿨다
+DC-WB-02	D-64	docs/09-roadmap.md §10-5	host 종료 gate에서 층 (i)의 served context 한도
+DC-WB-03	D-65	docs/09-roadmap.md §10-5	보류·되묻기 응답의 채점
+DC-WB-04	D-66	docs/09-roadmap.md §10-5	agent arm의 충실도
+DC-WB-05	D-67	docs/09-roadmap.md §10-5	분량 단계의 기준
+DC-WC-01	D-68	docs/09-roadmap.md §10-5	TR-1B의 과제 recall에 대응하는 평가 family
+DC-WD-01	D-69	docs/09-roadmap.md §10-5	PAPER-0b의 시점과 범위
+DC-WD-02	D-70	docs/09-roadmap.md §10-5	논문 제목·초록에서 모델 이름을 Melete로 쓸지
+DC-WD-03	D-71	docs/09-roadmap.md §10-5	HOPE(Sleep) 재구현의 공개 단위와 보고
+DC-WD-04	D-72	docs/09-roadmap.md §10-5	TR-1A의 보고 단위
+DC-WE-01	D-73	docs/09-roadmap.md §10-5	회귀에서 UJ0의 범위와 host 시간
+DC-WE-02	D-74	docs/09-roadmap.md §10-5	평가 harness의 병렬·배치 실행과 동등성 시험
+DC-WE-03	D-69	docs/09-roadmap.md §10-5	새 번호를 주지 않고 D-69에 합쳤다(선택지 (e)와 비용)
+DC-WE-04	D-75	docs/09-roadmap.md §10-5	시간캡슐 기반 retrofit의 학습 메모리 80GB 초과
+DC-WE-05	D-76	docs/09-roadmap.md §10-5	P0-T25와 P1-T04 microbenchmark를 한 번에 승인할지

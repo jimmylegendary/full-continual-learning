@@ -1,0 +1,11 @@
+item	usd_135m_p10	usd_135m_p50	usd_135m_p90	usd_17b_p10	usd_17b_p50	usd_17b_p90	ratio_p50	mem_gb_135m_p50	mem_gb_17b_p50
+P1-T04 microbenchmark: 기반 후보 둘의 forward·write·학습 step(클라우드 2종, 승인 시)	6.77	10.1	16.0	6.77	10.1	16.0	1.00	5.20	17.4
+P1-T05·T17 spike의 클라우드분(1.7B급이 기반일 때만: 노트북 12GB로는 학습 spike가 안 된다)	0.00	0.00	0.00	7.79	15.4	30.7			
+P1-T09 HOPE 기제 retrofit 학습(checkpoint 묶음 x seed)	5.84	22.7	99.5	35.5	162.5	726.5	7.14	8.64	29.8
+P1-T21 system 1/2 v0의 deep(r=2) 짧은 적응 학습(mel-full x seed)	0.56	1.27	3.96	1.58	5.74	22.6	4.54	9.50	32.9
+P1-T12·T23 dev 평가: HOPE(Sleep) 군과 Melete 군 9 arm(반복 포함)	1.42	4.33	17.3	3.11	10.8	41.2	2.48		
+P1-T15 sealed readout: 9 arm x seed x world x 분량 3단계	5.39	20.0	73.3	14.6	52.9	188.7	2.64		
+P1-T23 같은 기반 Transformer 군을 새 cohort로 다시 돌림(P0의 층 (ii) 행 기준)	1.37	4.15	14.2	7.43	22.5	62.9	5.42		
+P1-T24 TR-1A: ft-full·ft-lora·ft-replay의 dev와 sealed	2.81	8.13	28.7	10.5	34.3	110.6	4.21	13.3	61.0
+P1-T25 B Schema B1·B2 탐색(hope와 mel-full, 관련·무관 이력)	0.52	0.97	2.02	0.85	1.60	3.56	1.65		
+P1-T26 ET-0 도구 시험 run(탐색, 2026-11-18판 suite S-B dev 묶음의 일부)	0.44	0.84	1.70	0.81	1.85	5.47	2.21		

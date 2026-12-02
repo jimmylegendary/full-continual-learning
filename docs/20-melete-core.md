@@ -1,6 +1,6 @@
 # 20. Melete의 변할 수 없는 핵심과 설계 정합
 
-**상태 라벨:** §2의 핵심 항목의 내용은 **USER**다(원문과 위치: [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)). 사용자가 「변할 수 없는 핵심」이라고 밝힌 내용이다. 항목으로 나누고 번호를 붙인 것은 작성자의 정리다. 그 밖의 용어 대응, 정합 판정, 시험 설계 초안, HOPE 위의 구현 대응, 로드맵 영향은 **PROPOSAL**과 **OPEN**이다. 구현·학습·실험은 **NOT RUN**이고 비용은 계산하지 않았다. 문헌 사실은 확인한 수준을 적었다(**LITERATURE**). 작성: 2026-12-02.
+**상태 라벨:** §2의 핵심 항목의 내용은 **USER**다(원문과 위치: [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)). 사용자가 「변할 수 없는 핵심」이라고 밝힌 내용이다. 항목으로 나누고 번호를 붙인 것은 작성자의 정리다. 그 밖의 용어 대응, 정합 판정, 시험 설계 초안, HOPE 위의 구현 대응, 로드맵 영향은 **PROPOSAL**과 **OPEN**이다. 구현·학습·실험은 **NOT RUN**이다. 비용은 이 문서가 다루지 않는다(계산 계획이 가진다). 문헌 사실은 확인한 수준을 적었다(**LITERATURE**). 작성: 2026-12-02.
 
 ## 한눈에 보기
 
@@ -16,11 +16,13 @@
 | CORE-4 schema store | 추론 때 활성화되는 weight를 모아 schema로 정의하고, 늘어나는 schema를 외부 DRAM에 내렸다가 가져다 쓴다 | offload·version·재적재는 있었다. weight로 정의한다는 점과 DRAM 계층은 없었다 |
 | CORE-5 context switch | context에 맞는 schema를 찾는다. 찾으면 동화 또는 조절, 못 찾으면 모른다고 밝히고 되묻는다 | 경로와 판정은 있었다. 못 찾았을 때 되묻는 행동은 흩어져 있었다 |
 | CORE-6 system 1/2 통합 추론 | 빠른 판단과 깊은 판단을 한 모델에. loop 수와 depth를 동화·조절·형성에 따라 바꾼다 | 빠르기의 순서는 맞는다. 동화에서 loop와 depth를 줄이는 것은 첫 학습 단계의 설계에 없다 |
-| 출발점 (USER 제안) | HOPE(Sleep 포함)에서 시작해 위 기제를 얹는다 | 지금 로드맵은 Sleep과 schema 외부화를 뒤 단계에 둔다. 재편안을 §7에 썼다(결정 대기) |
+| 출발점 (USER 제안) | HOPE(Sleep 포함)에서 시작해 위 기제를 얹는다 | 대조 당시의 로드맵은 Sleep과 schema 외부화를 뒤 단계에 두었다. §7의 재편안이 같은 날 승인돼(D-54) 로드맵을 다시 썼다 |
 
 이 문서는 두 track을 TR-1(쉬운 시험), TR-2(inductive bias 시험)로 부른다(§5).
 
-**2026-12-02에 정해진 것 (USER).** 로드맵을 §7의 재편안으로 다시 쓴다(D-54). 무학습 단계 P0(NP)는 추론 시점 비교의 시험대와 Transformer 방식 대조군을 완성하는 단계로 다시 정의한다(D-49). 「HOPE에서 시작」은 pretrained 소형 모델에 HOPE의 기제와 Sleep을 얹는 것을 주 경로로 한다(D-50). CORE-2의 읽기와 로컬 링크의 절대 경로 표기도 정해졌다. 남은 결정은 §8에 있다.
+**이 표의 기준 시점.** 「지금까지의 설계와의 관계」 칸과 §4의 대조표는 재편 전의 설계(커밋 d8f5ccd)를 대조한 결과다. 그 뒤의 재편은 [2026-12-02-roadmap-restructure.md](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure.md)에 기록했고, 지금의 phase 정의는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)가 가진다.
+
+**2026-12-02에 정해진 것 (USER).** 로드맵을 §7의 재편안으로 다시 쓴다(D-54). 무학습 단계 P0(2026-11-18판의 P0(NP))는 추론 시점 비교의 시험대와 Transformer 방식 대조군을 완성하는 단계로 다시 정의한다(D-49). 「HOPE에서 시작」은 pretrained 소형 모델에 HOPE의 기제와 Sleep을 얹는 것을 주 경로로 한다(D-50). CORE-2의 읽기와 로컬 링크의 절대 경로 표기도 정해졌다. 남은 결정은 §8에 있다.
 
 ## 1. 지위와 근거 표기
 
@@ -28,7 +30,7 @@
 - **PROPOSAL:** §3 이후의 대응, 판정, 설계 초안, 재편안. 사용자가 확정한 것이 아니다.
 - **LITERATURE:** HOPE, Sleep, MoR, MoD에 관한 서술. 근거는 [catalog.tsv](/home/jimmy/repos/full-continual-learning/references/catalog.tsv)의 A01·A02·A03·A08·A09와 기존 문서의 정리이고, 2026-12-02의 공개 구현 조회는 검색 요약 수준이다(§6.1).
 - **이전 사용자 진술과의 관계:** 헌장 [01-intent-and-charter.md](/home/jimmy/repos/full-continual-learning/docs/01-intent-and-charter.md)의 U01–U12, U-T07(익숙하면 바로 답, 덜 익숙하면 rapid learning 뒤 답, 더 낯설면 더 깊은 loop), 2026-11-16의 CRUD 진술, 2026-11-22의 Ali 지적과 A/B/C 실험 제안은 그대로 유효하다. 이번 핵심은 그것들을 묶는 고정점이다.
-- **이 문서가 하지 않는 것:** phase 정의와 비용을 바꾸지 않는다. 그것은 §7의 재편안이 승인된 뒤의 일이다.
+- **이 문서가 하지 않는 것:** phase 정의와 비용을 정하지 않는다. phase 정의는 로드맵이, 비용은 계산 계획이 가진다. §7의 재편안은 2026-12-02에 승인돼 그 두 문서에 반영됐다.
 
 ## 2. 핵심 항목 (USER 2026-12-02)
 
@@ -124,7 +126,7 @@ track 이름은 TR-1(학습 한계의 확장), TR-2(inductive bias)로 쓴다. �
 - **분량의 축.** D의 크기를 여러 단계로 둔다(context 한도 안, 한도 근처, 한도 초과). 어느 분량에서 어느 방식이 무너지는지가 결과다. 무너지는 지점은 결과이지 실험 종료 기준이 아니다(2026-11-22 기록 A3).
 - **과제의 종류.** 단순 회수, 여러 조각의 결합, 나중 정보가 앞 정보를 고친 경우, 구조가 같은 새 사례. 한 점수로 섞지 않는다.
 - **같은 기반.** Transformer 군의 모델과 Melete의 기반은 같은 checkpoint로 맞춘다. HOPE(Sleep) 군은 Melete와 같은 절차(시간순 투입 뒤 과제)로 돈다.
-- **무학습 단계와의 관계.** (a)(b)(c)는 학습이 필요 없다. docs/18의 P0(NP)에 이미 전체 이력 arm(= a), 요약 기억 arm(= b), dense RAG arm(c의 일부)이 있다. 빠진 것은 agent 방식 arm, 호출마다의 context 길이와 e2e 시간 지표, 「마지막에 과제」 형식이다. P0(NP)의 비모수 schema 기억 arm은 frozen Transformer가 외부 기억을 쓰는 방식이므로 (c) 계열의 가장 강한 대조군으로 읽을 수 있다. P0(NP)를 이 시험대를 완성하는 단계로 다시 정의할지는 D-49다.
+- **무학습 단계와의 관계.** (a)(b)(c)는 학습이 필요 없다. 대조 당시 docs/18의 P0(NP)에는 전체 이력 arm(= a), 요약 기억 arm(= b), dense RAG arm(c의 일부)이 있었고, agent 방식 arm, 호출마다의 context 길이와 e2e 시간 지표, 「마지막에 과제」 형식이 빠져 있었다. 비모수 schema 기억 arm은 frozen Transformer가 외부 기억을 쓰는 방식이므로 (c) 계열의 가장 강한 대조군으로 읽을 수 있다. 사용자가 D-49를 정한 뒤 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)를 이 시험대를 완성하는 단계(P0(시험대))로 다시 썼다. 이 절의 초안보다 그 문서의 정의가 우선한다.
 
 ### 5.3 TR-1A 배포 전 시험 (CORE-3b)
 
@@ -193,29 +195,29 @@ track 이름은 TR-1(학습 한계의 확장), TR-2(inductive bias)로 쓴다. �
 | 신호 | context의 서명과 store key의 정합도(익숙함), 올린 뒤의 예측 오차(불일치), 후보가 갈리는 정도(모호함) |
 | (a) 동화 | 정합도가 높고 오차가 낮다. schema를 올려 그대로 쓴다. 쓰기는 없다 |
 | (b) 조절 | 정합도가 높고 오차가 있다. 올린 그 schema만 online update한다. 다른 schema는 건드리지 않는다 |
-| (c) 형성 | 정합도가 낮다. 가장 가까운 schema를 임시로 올려 추론하고, 응답에 「잘 모른다는 표시, 가장 비슷한 schema에 근거한 추정, 확인 질문」을 담는다(여기까지가 USER). 사용자의 답과 추가 경험을 학습 기회로 삼아 새 schema를 만들어 store에 더한다(제안) |
+| (c) 형성 | 정합도가 낮다. 가장 비슷한 schema를 바탕으로 추론하고, 응답에 「잘 모른다는 표시, 가장 비슷한 schema에 근거한 추정, 확인 질문」을 담는다(여기까지가 USER의 내용이다. 그 schema를 임시로 올린다는 것은 구현 쪽 표현이다). 사용자의 답과 추가 경험을 학습 기회로 삼아 새 schema를 만들어 store에 더한다(제안) |
 | 열린 것 | 임계값, 형성 때의 forward pass, 형성에 필요한 경험의 양, 되묻기가 잦을 때의 사용자 부담 |
 
 ### 6.5 DRAM offload
 
 상주(GPU), 내린 것(host DRAM), 보관(디스크)의 세 층으로 둔다. 재는 값은 적재 지연, 상주 용량 대비 store 크기, context switch의 빈도, 잘못 올린 비율이다. docs/07의 residency 정책과 같은 틀이다. 측정은 하지 않았다(NOT RUN).
 
-## 7. 로드맵에 주는 영향 (PROPOSAL, 결정 전에는 로드맵을 바꾸지 않는다)
+## 7. 로드맵에 주는 영향 (재편안. 2026-12-02 사용자 결정 D-54로 로드맵에 반영됨)
 
 ### 7.1 세 군의 사다리
 
 Transformer(기반) → HOPE(Sleep)(기반에 다중 시간척도 기억과 Sleep을 더한 것) → Melete(그 위에 세 기제를 더한 것). 각 단은 다음 단의 대조군이다. 2026-11-22의 세 군 비교가 그대로 구현 순서가 된다.
 
-### 7.2 지금 로드맵과 다른 점
+### 7.2 재편 전의 로드맵과 다른 점
 
-| 항목 | 지금 ([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)) | 핵심에 맞춘 재편안 |
+| 항목 | 재편 전 (2026-11-18판 로드맵) | 핵심에 맞춘 재편안 |
 |---|---|---|
 | 첫 학습 단계의 기반 | 소형 pretrained 모델에 Titans식 기억과 CMS 분기를 얹는다. Sleep은 없다 | HOPE(Sleep)를 먼저 세운다. 그 위에 세 기제를 가장 얇게 얹는다 |
 | Sleep | P4 | 첫 학습 단계부터. HOPE(Sleep) 기준선의 일부다 |
 | schema store | P4의 외부화 v0 | 첫 학습 단계부터 얇게. schema 단위의 저장, 내리기, 올리기 |
 | context switch | P1은 규칙형 fast / learn / deep, P3에서 학습 | P1부터 세 경우(동화, 조절, 형성과 되묻기)를 규칙형으로 |
 | 주 판정 시험 | suite S-A와 ET-0 | TR-1. TR-1B를 먼저, TR-1A는 학습이 되는 단계부터. TR-2는 그 뒤 |
-| 무학습 단계 P0(NP) | 비모수 대역 전체와 ET-0·ET-1·ET-3p | TR-1B의 시험대와 Transformer 방식 3종 대조군을 여기서 완성한다 |
+| 무학습 단계 | P0(NP): 비모수 대역 전체와 ET-0·ET-1·ET-3p | TR-1B의 시험대와 Transformer 쪽 세 방식((a) 다 쓰기, (b) compaction, (c) agent)의 대조군을 여기서 완성한다(재편 뒤의 arm은 여섯이다. docs/18 §4) |
 
 ### 7.3 점진적 해상도 규칙과의 관계
 
@@ -223,7 +225,7 @@ Transformer(기반) → HOPE(Sleep)(기반에 다중 시간척도 기억과 Slee
 
 ### 7.4 계산과 비용
 
-HOPE(Sleep)의 재현, 세 군 비교, TR-1A의 배포 전 학습은 [15-compute-plan.md](/home/jimmy/repos/full-continual-learning/docs/15-compute-plan.md)에 아직 없다. 계산하지 않았다. 재편안이 승인되면 그때 다시 추정한다.
+이 재편안을 쓸 때는 HOPE(Sleep)의 재현, 세 군 비교, TR-1A의 배포 전 학습을 계산하지 않았다. 승인 뒤 [15-compute-plan.md](/home/jimmy/repos/full-continual-learning/docs/15-compute-plan.md)의 2026-12-02 개정이 새 phase 정의로 다시 추정했다(ESTIMATE).
 
 ## 8. 사용자 결정
 
@@ -232,7 +234,7 @@ HOPE(Sleep)의 재현, 세 군 비교, TR-1A의 배포 전 학습은 [15-compute
 | ID | 결정 | 선택지 | 추천 |
 |---|---|---|---|
 | D-48 | 두 track의 순서와 ET를 판정 대상으로 두는 시점 | (a) TR-1을 각 단계의 주 판정으로 하고 ET는 TR-1 통과 뒤에 판정 대상으로 올린다. 그 전에는 도구 준비와 탐색 (b) 지금처럼 P0부터 ET-0를 판정 대상으로 나란히 둔다 | (a). 원문의 순서(쉬운 시험 다음에 inductive bias 시험)를 따른다. 「통과 뒤」라는 조건과 「각 단계의 주 판정」은 작성자의 해석이다 |
-| D-49 | 무학습 단계 P0(NP)의 역할 | (a) TR-1B의 시험대와 Transformer 방식 대조군(다 쓰기, compaction, agent, 그리고 가장 강한 형태로 비모수 schema 기억)을 완성하는 단계로 다시 정의 (b) 지금 정의를 유지하고 TR-1B를 더한다 (c) P0를 없애고 시험대를 첫 학습 단계의 앞쪽 작업으로 | (a). 학습 없이 만들 수 있고, 뒤 단계 전부가 쓰는 대조군이다 |
+| D-49 | 무학습 단계 P0(2026-11-18판의 P0(NP))의 역할 | (a) TR-1B의 시험대와 Transformer 방식 대조군(다 쓰기, compaction, agent, 그리고 가장 강한 형태로 비모수 schema 기억)을 완성하는 단계로 다시 정의 (b) 지금 정의를 유지하고 TR-1B를 더한다 (c) P0를 없애고 시험대를 첫 학습 단계의 앞쪽 작업으로 | (a). 학습 없이 만들 수 있고, 뒤 단계 전부가 쓰는 대조군이다 |
 | D-50 | 「HOPE에서 시작」의 뜻과 Sleep의 시점 | (a) pretrained 소형 모델에 HOPE의 기제와 Sleep을 얹는다 (b) HOPE 구조를 작은 규모로 처음부터 학습한다 (c) 둘 다 | (a)를 주 경로로. (b)는 TR-1A에 필요한 범위만. 공식 구현이 없어 재현 수준을 밝혀야 한다 |
 | D-51 | schema를 weight로 정의하는 첫 방식 | (i) context별 변화량 (ii) 활성 기여도로 고른 부분집합 (iii) 선택되는 expert 블록 | (i) |
 | D-52 | TR-1A의 범위 | (a) 공통 checkpoint 위의 추가 학습 비교만 (b) 작은 규모의 처음부터 학습 비교를 포함 | (a)부터 |
@@ -243,13 +245,13 @@ HOPE(Sleep)의 재현, 세 군 비교, TR-1A의 배포 전 학습은 [15-compute
 
 | 항목 | 결정 | 뒤따르는 일 |
 |---|---|---|
-| D-54 로드맵 재편 | (a) 다시 쓴다 | 로드맵, 계산 계획, 논문 계획과 그에 딸린 문서를 다시 쓴다 |
-| D-49 무학습 단계 P0(NP)의 역할 | (a) 추론 시점 비교(TR-1B)의 시험대와 Transformer 방식 대조군을 완성하는 단계 | POC 문서를 다시 쓴다 |
-| D-50 「HOPE에서 시작」의 뜻 | (a) pretrained 소형 모델에 HOPE의 기제와 Sleep을 얹는 것이 주 경로. 처음부터 학습하는 방식은 TR-1A에 필요한 범위만 | 첫 학습 단계의 정의를 바꾼다 |
+| D-54 로드맵 재편 | (a) 다시 쓴다 | 로드맵, 계산 계획, 논문 계획과 그에 딸린 문서를 다시 썼다([2026-12-02-roadmap-restructure.md](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure.md)) |
+| D-49 무학습 단계 P0의 역할 | (a) 추론 시점 비교(TR-1B)의 시험대와 Transformer 방식 대조군을 완성하는 단계 | POC 문서를 P0(시험대)로 다시 썼다 |
+| D-50 「HOPE에서 시작」의 뜻 | (a) pretrained 소형 모델에 HOPE의 기제와 Sleep을 얹는 것이 주 경로. 처음부터 학습하는 방식은 TR-1A에 필요한 범위만 | 첫 학습 단계(P1)를 Melete MVP로 다시 정의했다 |
 | CORE-2의 읽기 | 「그 주관이 인과를 가지고 형성된 schema를 시험이 요구한다」 | §2와 헌장, 아인슈타인 테스트 문서의 문장을 맞췄다 |
 | 로컬 링크 표기 | 절대 경로 유지 | 저장소 전체의 로컬 링크를 절대 경로로 되돌리고 [SYNC_POLICY.md](/home/jimmy/repos/full-continual-learning/SYNC_POLICY.md)에 규칙을 적었다 |
 
-아직 정해지지 않은 것은 D-48, D-51, D-52, D-53과, 찾지 못했을 때 되묻기 뒤에 create로 잇는 순서다. 로드맵 재편은 이 넷의 추천안을 가정으로 두고 쓰며, 가정이라는 표시를 붙인다.
+아직 정해지지 않은 것은 D-48, D-51, D-52, D-53과, 찾지 못했을 때 되묻기 뒤에 create로 잇는 순서(재편에서 D-57로 번호를 붙였다)다. 재편은 이 다섯의 추천안을 가정으로 두고 썼고 가정이라는 표시를 붙였다. 재편에서 새로 생긴 결정은 D-55(P1의 기반 크기와 같은 기반 agent 비교의 시점), D-56(「정해진 분량의 정보」의 선택), D-57과 그 밖의 후보들이며 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10에 있다.
 
 이번 진술로 방향이 정해진 기존 결정은 다음과 같다. 사용자가 번호를 들어 확정한 것은 아니므로 확인을 받는다.
 
@@ -267,6 +269,7 @@ HOPE(Sleep)의 재현, 세 군 비교, TR-1A의 배포 전 학습은 [15-compute
 
 - CORE-2의 「평균 추론 함수」와 「극단의 방향」을 수치로 옮기는 정의가 없다(§5.4의 이탈 지표는 후보일 뿐이다). 「주관이 인과를 가지고 형성됐다」를 어떻게 확인할지도 정하지 않았다(대조 stream과 핵심 입력 제거가 후보다).
 - schema를 weight로 모으는 방식, 형성 때의 forward pass, 되묻기의 형식은 사용자도 열어 둔 항목이다.
-- 「정해진 분량의 정보」로 무엇을 쓸지(자료의 종류, 분량의 단계, 과제 묶음)는 정하지 않았다.
+- CORE-4의 「단조 증가」를 이 문서는 지우지 않고 내린다는 뜻으로 읽는다(§6.3). 뒤 phase의 Sleep에 의한 정리·병합과 압축·통합·폐기가 그 읽기와 어떻게 맞는지는 정해지지 않았다.
+- 「정해진 분량의 정보」로 무엇을 쓸지는 정해지지 않았다. 재편에서 선택지와 추천을 냈다(D-56, docs/18 §3·§12).
 - HOPE와 Sleep의 공식 구현 여부는 검색 요약으로만 확인했다. 논문 원문을 다시 읽지 않았다.
 - 이 문서는 설계의 대조와 정리다. 어떤 기제도 구현하거나 측정하지 않았다.

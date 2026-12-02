@@ -1,0 +1,25 @@
+model	item	mem_gb_p50	mem_gb_p90
+SmolLM2-135M	추론(가중치 bf16 + 1.5GB)	1.77	1.77
+SmolLM2-135M	HOPE 기제 retrofit 학습(P1, 16k token/step)	8.66	10.6
+SmolLM2-135M	Sleep 학습 step(4k token/step)	3.62	4.12
+SmolLM2-135M	TR-1A 전체 미세조정(16k token/step)	13.3	13.3
+SmolLM2-135M	P2 loop·depth 적응(평균 r 배수 반영)	10.5	13.2
+SmolLM2-135M	P5 넓은 retrofit(L/4~전 층)	9.19	11.3
+Qwen3-1.7B(1.7B급 대표)	추론(가중치 bf16 + 1.5GB)	4.94	4.94
+Qwen3-1.7B(1.7B급 대표)	HOPE 기제 retrofit 학습(P1, 16k token/step)	29.9	36.3
+Qwen3-1.7B(1.7B급 대표)	Sleep 학습 step(4k token/step)	12.8	15.0
+Qwen3-1.7B(1.7B급 대표)	TR-1A 전체 미세조정(16k token/step)	61.0	61.0
+Qwen3-1.7B(1.7B급 대표)	P2 loop·depth 적응(평균 r 배수 반영)	37.8	47.2
+Qwen3-1.7B(1.7B급 대표)	P5 넓은 retrofit(L/4~전 층)	35.8	45.7
+Qwen3-4B	추론(가중치 bf16 + 1.5GB)	9.54	9.54
+Qwen3-4B	HOPE 기제 retrofit 학습(P1, 16k token/step)	49.6	58.6
+Qwen3-4B	Sleep 학습 step(4k token/step)	22.0	25.3
+Qwen3-4B	TR-1A 전체 미세조정(16k token/step)	117.2	117.2
+Qwen3-4B	P2 loop·depth 적응(평균 r 배수 반영)	60.3	72.6
+Qwen3-4B	P5 넓은 retrofit(L/4~전 층)	62.3	80.7
+TypewriterLM(7.24B)	추론(가중치 bf16 + 1.5GB)	15.7	15.7
+TypewriterLM(7.24B)	HOPE 기제 retrofit 학습(P1, 16k token/step)	69.1	80.9
+TypewriterLM(7.24B)	Sleep 학습 step(4k token/step)	35.0	42.0
+TypewriterLM(7.24B)	TR-1A 전체 미세조정(16k token/step)	188.3	188.3
+TypewriterLM(7.24B)	P2 loop·depth 적응(평균 r 배수 반영)	88.5	105.4
+TypewriterLM(7.24B)	P5 넓은 retrofit(L/4~전 층)	95.9	135.0

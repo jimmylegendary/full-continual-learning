@@ -1,0 +1,4 @@
+item	where	hours_p10	hours_p50	hours_p90	usd_p10	usd_p50	usd_p90
+선택 arm 5개(`np1`, `np2`, `insight`, `concept`, `ctx-trunc`)의 runcrate 비용(dev pilot의 층 (i) 묶음에만 있다)	runcrate				24.5	116.7	624.4
+dev pilot 반복 배수를 1로 고정했을 때의 runcrate 합계	runcrate	75.1	230.5	640.8	92.4	283.5	788.2
+dev pilot 반복 배수를 4로 고정했을 때의 runcrate 합계	runcrate	149.1	454.1	1467	183.4	558.6	1805

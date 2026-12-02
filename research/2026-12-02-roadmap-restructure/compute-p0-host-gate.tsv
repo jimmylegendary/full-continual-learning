@@ -1,0 +1,9 @@
+model_layer	assumption_set	wall_h_p10	wall_h_p50	wall_h_p90	wall_h_all_median
+i-8b	docs/18 §8.4 처리량 가정 + 호출 고정 지연	6.74	12.3	29.3	9.63
+i-8b	위 + 긴 context의 attention 보정	6.89	12.6	30.4	9.88
+ii-135m	docs/18 §8.4 처리량 가정 + 호출 고정 지연	0.41	0.84	1.97	0.55
+ii-135m	위 + 긴 context의 attention 보정	0.42	0.87	2.09	0.58
+ii-1.7b	docs/18 §8.4 처리량 가정 + 호출 고정 지연	5.86	11.8	30.0	8.59
+ii-1.7b	위 + 긴 context의 attention 보정	5.98	12.0	30.9	8.77
+합계(세 층 직렬)	docs/18 §8.4 처리량 가정 + 호출 고정 지연	16.8	28.0	52.5	18.8
+합계(세 층 직렬)	위 + 긴 context의 attention 보정	17.2	28.6	54.4	19.2

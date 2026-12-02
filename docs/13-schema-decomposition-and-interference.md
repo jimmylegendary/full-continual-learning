@@ -303,7 +303,7 @@ $$g_s^{\mathrm{read}}\ne g_s^{\mathrm{write}}.$$
 
 모든 실험은 **NOT RUN / PROPOSAL**이다. 현행 phase·전체 사용자 여정과 독립 평가 정책 안에서 배치한다.
 
-**OPEN (2026-11-17 검토):** A–E의 phase 배치 제안은 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §6-1에 있다. A·E는 UJ2, C는 UJ1·UJ2, D는 UJ1·UJ4의 판독으로 얇게 시작하고, B는 P5 '미루는 것'과 충돌해 사용자 결정이 필요하다. A·C의 핵심 비교(공유 파라미터를 갱신하는 arm, task별 adapter)는 현재 arm 표에 없다. 이 배치는 구현·실행을 뜻하지 않는다.
+**OPEN (2026-11-17 검토):** A–E의 phase 배치 제안은 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §6-1에 있다. A·E는 UJ2, C는 UJ1·UJ2, D는 UJ1·UJ4의 판독으로 얇게 시작하고, B는 P5 '미루는 것'과 충돌해 사용자 결정이 필요하다. A·C의 핵심 비교(공유 파라미터를 갱신하는 arm, task별 adapter)는 현재 arm 표에 없다. 이 배치는 구현·실행을 뜻하지 않는다. **2026-12-02 보충:** 로드맵 개정으로 배치가 바뀌었다. A·C·D·E는 모두 P1(UJ1)에서 가장 얇은 형태로 시작하고, B는 배포 전 학습 비교(TR-1A)의 얇은 형태가 첫 자리다. 기준은 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §6-1의 표다.
 
 ### A. 중첩과 간섭의 인과적 분리
 

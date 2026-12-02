@@ -2,6 +2,8 @@
 
 **2026-11-22 보완 (PROPOSAL / NOT RUN):** Ali 미팅에서 사용자가 제시한 Transformer / HOPE(Sleep) / Melete의 A Basic·B Schema·C Bias 비교를 [A/B/C 연구 설계](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md)에 구체화했다. 같은 원천 경험·총 계산·저장 장부, 목표 품질까지의 N*·C*, turn 및 생애 비용, 공통 horizon의 유지, 인출과 구조 전이의 구분, 기존 ET와의 연결을 담는다. 아래 H-SAMPLE/H-COMPUTE와 기존 gate의 수치·승인 상태를 바꾸거나 모델 실행 결과를 추가한 것은 아니다. 직접 확보한 [사용자 원문](/home/jimmy/repos/full-continual-learning/sources/sync/2026-11-22-discussion.md)과 [문헌 확인 범위](/home/jimmy/repos/full-continual-learning/references/abc-evaluation-2026-11-22.md)를 따로 보존한다.
 
+**2026-12-02 개정 (PROPOSAL / NOT RUN):** §11(시험의 두 track)만 다시 썼다. 사용자의 핵심 재진술과 결정(D-49 무학습 단계는 추론 시점 비교의 시험대와 Transformer 방식 대조군을 완성하는 단계, D-54 로드맵을 핵심에 맞춰 다시 쓴다)에 맞춰, TR-1A·TR-1B·B Schema·TR-2가 이 문서의 family·비교군·지표와 어떻게 대응하는지의 표와 세 군(Transformer / HOPE(Sleep) / Melete)의 비교 규칙을 §11에 모았다. §1~§10의 family, 비교군, 지표, 통계, 결과 상태는 바꾸지 않았다. 이전 판은 고정 주소 [08-evaluation.md (d8f5ccd)](https://github.com/jimmylegendary/full-continual-learning/blob/d8f5ccd26804f7bdebb8077f531d19a3c36cc21b/docs/08-evaluation.md)에 있다.
+
 ## 1. 세 종류의 성공을 분리
 
 **Contract:** 인과적 입력, state, 재생, 누수 방지, budget, source 계보가 맞는가.
@@ -283,8 +285,36 @@ Dev는 상세 실패를 제공, selection은 사용 횟수와 feedback 제한, c
 
 [Chorus v2 보충 검토](/home/jimmy/repos/full-continual-learning/research/2026-11-24-shared-schema-read-control.md)에서 착안해 같은 expert 내용의 depth별 저장 vs 공유 고정 read vs 공유 조건부 read를 비교 후보로 둔다. 별도 저장·read parameter·optimizer·offload/traffic·online/Sleep FLOPs를 분리하고, Ali B에서는 어휘 교체와 관계 반전으로 lexical 회상과 구조 전이를 구분한다. 기존 CRUD 실험과 수치 gate를 대체하지 않는다.
 
-## 11. 2026-12-02 보충: 시험의 두 track (USER 핵심 재진술)
+## 11. 2026-12-02 보충: 시험의 두 track과 세 군의 비교 규칙 (USER 핵심 재진술)
+
+**무엇을, 왜 바꿨나 (2026-12-02).** 이전 판의 §11은 두 track의 이름과 「§4에 없는 것」 한 줄만 적은 한 단락이었다. 같은 날 정해진 결정(D-49, D-54)과 로드맵·무학습 단계 문서의 개정이 끝나서, 이번에는 (1) 시험 넷이 이 문서의 family와 어떻게 이어지는지의 표, (2) 세 군의 비교 규칙(MD-1202-I), (3) 재는 값과 장부의 위치를 적는다. 시험의 정의는 이 문서가 소유하지 않는다. TR-1B의 시험대는 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)가, phase 배정과 군 비교는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)가, 초안은 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5가 가진다. 이전 판의 고정 주소는 위 머리 주석에 있다.
 
 **USER ([2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)):** 시험은 두 track이다. 먼저 쉬운 시험으로, 정해진 분량의 정보를 가지고 모델 학습 자체의 한계를 넓힐 수 있는지를 잰다. 배포 전 학습에서의 Transformer와 Melete의 차이, 그리고 추론 시점에서 Transformer의 세 방식(그대로 다 쓰기, compaction, agent로 file·RAG 등에 효율적으로 나눠 쓰기)과 Melete(시간축으로 계속 넣고 마지막에 과제)의 비교다. 추론 시점 비교에서 재는 값은 LLM 호출 수, 호출마다의 context 길이, e2e 시간, 총 사용 token, 과제 달성 정도다. 그 뒤에 inductive bias를 평가하는 시험(Einstein test류)을 한다.
 
-**PROPOSAL:** 이 문서의 family, 비교군, 지표, 통계는 그대로 쓴다. 두 track의 이름(TR-1, TR-2)과 시험 초안은 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5에 있고, 세 군(Transformer / HOPE(Sleep) / Melete) 비교의 장부와 계약은 [2026-11-22-ali-abc-evaluation.md](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md) §3–§4를 따른다. §4 비교군에 없는 것은 agent 방식의 대조군과 호출마다의 context 길이, e2e 시간이다. e2e 시간을 정보 투입 구간과 과제 구간으로 나눠 재자는 것은 작성자의 추가다(D-53). 값과 임계는 정하지 않았다(NOT RUN).
+### 11.1 시험 넷과 이 문서의 family·비교군·지표의 대응 (PROPOSAL)
+
+이 문서의 family(§2, §2-1, §2-2), 비교군(§4), 인과적 개입(§5), 지표(§6), 통계(§7)는 그대로 쓴다. 두 track의 이름(TR-1, TR-2)과 시험 초안은 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5에 있다. 아래 대응은 작성자의 제안이며 family 번호가 맞지 않는 곳은 그렇게 적었다. 새 family 번호는 이 개정에서 등록하지 않았다(D-68).
+
+| 시험 | 무엇을 재나 | 정의와 상세의 소유 | 이 문서의 family와 지표 | 이 문서의 비교군(§4)과 대응하는 arm | phase에서의 자리 |
+|---|---|---|---|---|---|
+| TR-1B 추론 시점 | 정해진 분량의 정보 D를 시간순으로 주고 마지막에 과제 Q를 줬을 때의 달성 정도와 비용(LLM 호출 수, 호출마다의 context 길이, e2e 시간, 총 token) | 시험대·arm·장부는 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md), 군 비교는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1, 초안은 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5.2 | 과제 4종. 단순 회수(`recall`)는 대응하는 family가 없다(B1 인출과 같은 질문). 여러 조각의 결합(`combine`)은 F13, 나중 정보가 앞 정보를 고친 경우(`revise`)는 F05(국소 수정)와 F07의 일부(stale 비율), 구조가 같은 새 사례(`transfer`)는 F01·F02(lure). 지표는 §6의 학습·판단 항목과 TR-1B의 다섯 값. 같은 정보에서의 성능과 turn 비용, 붕괴 뒤의 유지는 2026-11-22 기록 A1~A3 | raw history를 준 consumer는 `ctx-full`, strong RAG·structured text memory는 `rag`·`agent`·`np0`. compaction(`ctx-compact`)과 agent 방식의 대조군은 §4에 없었고 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §4가 정의한다. 같은 예산의 고정·무구조·항상-갱신 대조는 `mel-` 절제 arm([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1) | P0(시험대)가 시험대와 Transformer 방식 arm의 기준선을 완성. P1부터 세 군을 같은 기반에서 비교(소규모). P2~P4가 해상도를 올림. 가정(D-48 추천안: TR-1이 각 phase의 주 판정) |
+| TR-1A 배포 전 | 같은 정보 D를 배포 전에 학습시켰을 때의 달성 정도, 기존 능력의 변화(간섭), 학습 노출량과 계산 | 초안은 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5.3, P1의 작업은 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1(P1-T24) | F10(consolidation), F05·F06(보존), F11(계산 효율), 수정·보존 지표(§6: correction latency, false update, ABA recovery, backward/forward transfer) | Transformer의 전체 미세조정·low-rank 적응·replay(`ft-full`, `ft-lora`, `ft-replay`), replay-only, same update budget | P1에서 공통 checkpoint 위의 추가 학습 비교로 얇게. 가정(D-52 추천안 (a)). 작은 규모의 처음부터 학습은 D-52 (b)를 택할 때만 |
+| B Schema (B0~B5) | TR-1에서 이득이 났을 때 그 원인이 schema인지 가른다. B0 환경과 지식의 조작적 구분, B1 인출, B2 구조 전이, B3 조합 전이, B4 부적합 감지, B5 복귀(A→B→A) | 2026-11-22 기록 §5([2026-11-22-ali-abc-evaluation.md](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md)), 정의의 상세는 그 기록 | B1: 대응하는 family 없음. B2: F01(+F03의 N* 곡선). B3: F13·F14. B4: F02·F04·F09. B5: F06. 인과 확인은 §5의 개입(wrong-schema swap, 표현 제거·교체, 쓰기 차단)과 무관 상태 교란 대조 | §4의 고정·무구조 대조, 같은 구조의 새 세계·표면만 유사한 다른 구조·같은 구성요소의 새 조합 | P1에서 B1·B2 탐색, P2에서 B1·B2·B4 판정, P3에서 B3·B5 판정([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §4의 B Schema 행) |
+| TR-2 inductive bias | 경험 조건부 발견 시험(ET)의 사다리 ET-0~ET-4. 조작적 정의는 발견 수준 L0~L5 | 설계는 [17-einstein-test.md](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md), 초안은 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5.4, C Bias의 연결은 2026-11-22 기록 §6 | [17-einstein-test.md](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md) §8.7이 기존 F04·F09·F13~F17·F20·F21을 재사용하고 새 후보 F25~F30을 제안했다. 이 문서에는 등록하지 않았다 | 대조 stream CS0~CS4와 같은 기반의 대조 arm([17-einstein-test.md](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md) §7.6, §3.3) | TR-1의 판정이 선 뒤에 판정 대상. ET-0는 P1~P2의 도구 준비와 탐색, ET-3는 P5, ET-4는 P6. 가정(D-48 추천안) |
+
+### 11.2 세 군과 비교의 규칙 (PROPOSAL, MD-1202-A·I)
+
+- **세 군.** Transformer / HOPE(Sleep) / Melete. Melete는 HOPE(Sleep)에 세 기제(schema store, context switch, system 1/2 통합 추론)를 더한 것이다. 각 군은 다음 군의 대조군이다. HOPE(Sleep)는 Melete의 출발 기반이자 중간 대조군이다([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5.1). Sleep은 HOPE 전용이 아니고 Transformer에 적용한 조건이 Sleep 논문의 표에 있다고 2026-11-22 기록 §2가 정리했다.
+- **Melete의 이득은 두 대조와 비교해 주장한다.** (i) 같은 기반의 HOPE(Sleep), (ii) 같은 기반의 Transformer 방식(그 기반에서 되는 arm). (iii) P0(시험대)의 강한 frozen LLM 기준선은 참고선이다. 다른 기반끼리의 비교를 통제된 architecture 비교라고 쓰지 않는다(2026-11-22 기록 §2). 같은 기반에서 되지 않는 arm(예: 소형 기반의 `agent`)은 「해당 없음」과 이유를 적는다.
+- **비모수 schema 기억(`np0`)은 대조군이다.** 제품의 대역이 아니고, 「모든 phase에 모든 feature가 비모수 대역 또는 학습 모듈로 있다」는 2026-11-18의 원칙(대역 교체 원칙)은 없앴다. 이 문서의 §4가 말하는 「단순한 쪽이 더 좋으면 복잡한 구조의 필요성을 주장하지 않는다」는 규칙은 그대로이며, 단순한 쪽에 `ctx-full`·`rag`·`agent`·`np0`가 들어간다.
+- **같은 정보, 같은 계산·저장 예산의 장부.** 2026-11-22 기록 §3의 계약(외부 고유 경험 수, 외부 자료 크기, 학습 노출량, 추가 감독, 내부 생성, 계산, 저장을 따로 적는다)을 모든 군에 같은 단위로 쓴다. 같은 N 비교와 같은 총 계산 비교를 모두 둔다. 예산이 어긋난 실행은 INVALID로 거부한다.
+- **재는 값(USER)과 이 문서의 지표.** TR-1B의 다섯 값(LLM 호출 수, 호출마다의 context 길이, e2e 시간, 총 사용 token, 과제 달성 정도)의 정확한 정의는 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §5가 소유한다. e2e 시간을 정보 투입 구간과 과제 구간으로 나눠 따로 재는 것은 작성자의 추가이며 가정(D-53 추천안)이다. 이 문서의 §6 지표(목표 품질까지 관측 수 N\*, 같은 품질에서의 계산 C\*, correction latency 등)와 겹치는 것은 같은 정의를 쓴다.
+- **정직한 상한.** P0(시험대)에는 가중치 갱신이 없고 주장은 Transformer 방식 대조군 사이의 비교다. HOPE(Sleep) 군은 공식 구현을 찾지 못해 어디까지 옮겼는지(재현 수준)를 결과마다 표시하고 원본의 재현이라고 쓰지 않는다. 「schema가 형성됐다」는 조작적·인과 증거(B Schema)가 생기기 전에는 쓰지 않는다. 등급·문구 규칙은 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §3이다. 값과 임계는 정하지 않았다(NOT RUN).
+
+### 11.3 이 개정이 남긴 질문과 결정 후보
+
+| 번호 | 내용 | 취급 |
+|---|---|---|
+| D-68 | TR-1B의 과제 `recall`(단순 회수)에 대응하는 family가 이 문서에 없다. B1(인출)과 같은 질문이다 | 새 family를 등록할지, B1·F03에 흡수할지. 이 개정에서는 등록하지 않았다. 결정 표의 행은 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10-5에 있다 |
+| (기존) D-53 | e2e 시간의 경계 | 가정(D-53 추천안)으로 두 구간을 따로 잰다 |
+| (기존) D-52 | TR-1A의 범위 | 가정(D-52 추천안 (a))으로 공통 checkpoint 위의 추가 학습부터 |

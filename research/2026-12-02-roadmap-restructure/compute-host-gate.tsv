@@ -1,0 +1,6 @@
+gate	scope	wall_h_p10	wall_h_p50	wall_h_p90	wall_h_all_median
+UJ0 종료 gate 1회	세 모델 층 직렬(P0)	17.2	28.6	54.4	19.2
+UJ1 종료 gate 1회	HOPE(Sleep)·Melete 9 arm, 135M급 기반(host CPU)	0.63	1.67	5.36	0.97
+P1 종료 gate의 host 시간(UJ0 회귀 + UJ1)	135M급 기반	19.1	31.2	56.8	20.2
+UJ1 종료 gate 1회	HOPE(Sleep)·Melete 9 arm, 1.7B급 기반(host CPU)	6.48	18.9	68.6	11.5
+P1 종료 gate의 host 시간(UJ0 회귀 + UJ1)	1.7B급 기반	27.5	50.2	115.6	30.7

@@ -1,33 +1,89 @@
 # 15. 계산 계획: runcrate 클라우드 GPU를 과하지도 모자라지도 않게 쓰는 방법
 
-**상태 라벨:** 이 문서는 **PROPOSAL**과 **ESTIMATE**(계산 추정, **NOT RUN**)다. 사용자가 승인한 비용·사양·일정이 아니며, 어떤 인스턴스도 만들지 않았고 GPU·유료 API·가중치 다운로드도 쓰지 않았다. 사용자가 한 말(**USER**)은 §1에 날짜와 함께 따로 적었다. 과거 기록(**ARCHIVE**)은 이번에 재확인하지 않았다. 미해결은 **OPEN**이다. 작성: 2026-11-17.
+**상태 라벨:** 이 문서는 **PROPOSAL**과 **ESTIMATE**(계산 추정, **NOT RUN**)다. 사용자가 승인한 비용·사양·일정이 아니며, 어떤 인스턴스도 만들지 않았고 GPU·유료 API·가중치 다운로드도 쓰지 않았다. 사용자가 한 말(**USER**)은 §1에 날짜와 함께 따로 적었다. 과거 기록(**ARCHIVE**)은 이번에 재확인하지 않았다. 미해결은 **OPEN**이다. 「가정(D-nn 추천안)」이라고 표시한 문장은 아직 사용자가 정하지 않은 결정의 추천안을 가정으로 둔 것이다(§3.2). 최초 작성 2026-11-17, 2026-11-18 갱신을 거쳐 **2026-12-02 개정**(마지막 개정: 2026-12-02).
 
-**무엇인가.** [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)의 P1–P5에 계산 자원을 붙이는 **횡단 문서**다. 별도의 "인프라 phase"를 만들지 않으며, 기존 phase의 데모 시나리오(UJ1–UJ5)·넓이/깊이 변화·성립하는 보장과 상한·종료 gate·미루는 것을 바꾸지 않는다. 어떤 자원을 쓰든 phase 종료 gate의 E2E는 실제 `fcl` CLI·실제 pretrained 가중치로 돌아야 하고(규칙), 이 문서는 그 일을 어디서 얼마에 돌릴지만 정한다.
+**무엇인가.** [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)의 phase(P0(시험대), P1~P5, P6(ET))에 계산 자원을 붙이는 **횡단 문서**다. 별도의 「인프라 phase」를 만들지 않으며, phase의 데모 시나리오(UJ0~UJ6)·넓이/깊이 변화·성립하는 보장과 상한·종료 gate·미루는 것을 바꾸지 않는다. 어떤 자원을 쓰든 phase 종료 gate의 E2E는 실제 `fcl` CLI·실제 pretrained 가중치로 돌아야 하고(규칙), 이 문서는 그 일을 어디서 얼마에 돌릴지만 정한다. phase 정의는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md), P0(시험대)의 실행 행렬은 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)와 [p0-exec-matrix.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/p0-exec-matrix.tsv), stream 규모와 ET 단은 [17-einstein-test.md](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md)가 소유하고 이 문서는 그 값을 입력으로 받아 token·GPU-시간·비용을 계산한다. 논문별 비용은 [19-paper-plan.md](/home/jimmy/repos/full-continual-learning/docs/19-paper-plan.md)가 이 문서의 「PAPER-k 묶음표」(§6.10)를 가리킨다.
 
-**가격.** 모든 가격은 **2026-11-17 조회 시점이며 변동 가능하다.** 아래 표의 "시간당 가격"은 그날의 상품 목록 값이고 생성 시점에 마스터가 다시 확인한다.
+**가격.** 모든 가격은 **2026-11-18 스냅샷**(상품 목록과 인스턴스 건수만 읽었다)이며 변동 가능하다. 상품은 날마다 바뀌므로 이 문서는 상품을 고정하지 않고 선정 기준을 적는다(§4.2). 계획 문장의 「시간당 가격」은 그날의 상품 목록 값이고, 생성 시점에 마스터가 다시 확인한다. 금액은 달러 기호 대신 「USD」로 쓴다(달러 기호 한 쌍 사이의 글을 수식으로 그리는 markdown 뷰어에서 문장과 표가 깨지기 때문이다).
 
-**결정은 사용자 몫이다.** 비용은 사용자 결정 gate이며 §9(계정·예산)와 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10의 D-04가 그 자리다. 이 문서는 결정을 대신하지 않는다.
+**결정은 사용자 몫이다.** 비용은 사용자 결정 gate이며 §9(계정·예산)와 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10의 D-04·N-11이 그 자리다. 이 문서는 결정을 대신하지 않는다.
 
-**2026-11-18 갱신.** 이 문서는 2026-11-17의 수치와 표를 그대로 두고, 2026-11-18의 새 로드맵(P0(NP)–P6(ET)과 논문 PAPER-0~6)에 맞춰 계산을 더했다. 더한 것은 「2026-11-18 갱신」 표기의 문장·표·절이다: 오늘 스냅샷(§4.7), P0·P6의 자원 배정(§5.4), P0의 frozen LLM serving과 실행 행렬 비용(§6.7), 시간캡슐 기반 확보 3안(§6.8), 시간캡슐 기반 retrofit과 ET run(§6.9), P1–P5의 ET 단·NP arm 추가분과 P1 base 비교(§6.10), **PAPER-k 묶음표**(§6.11), 결정 후보(§10-1). 모든 새 수치는 ESTIMATE이고 NOT RUN이다. phase 정의는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md), P0 실행 행렬은 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md), stream 규모와 ET 단은 [17-einstein-test.md](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md)가 소유한다. 이 문서는 그 값을 입력으로 받아 token·GPU-시간·비용을 계산하고, [19-paper-plan.md](/home/jimmy/repos/full-continual-learning/docs/19-paper-plan.md)는 PAPER-k 묶음표로 이 문서를 가리킨다. 계산 자원은 여전히 별도의 인프라 phase가 아니라 phase에 붙는 횡단 자원이다.
+## 무엇을, 왜 바꿨나 (2026-12-02)
 
+- **왜.** 사용자가 2026-12-02에 로드맵을 Melete의 「변할 수 없는 핵심」에 맞춰 다시 쓰기로 정했고(D-54), 무학습 단계 P0를 추론 시점 비교(TR-1B)의 시험대와 Transformer 방식 대조군을 완성하는 단계로(D-49), 「HOPE에서 시작」을 pretrained 소형 모델에 HOPE의 기제와 Sleep을 얹는 것으로(D-50) 정했다(정리는 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §8, 원문은 [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)). 2026-11-18판의 계산은 P0를 「비모수 대역으로 전체 flow를 도는 phase」(Sleep-NP·발견 run·ET-3p·suite S-B~S-D 포함)로, P1을 「retrofit 2층·20 run」으로 전제했으므로 새 정의와 맞지 않았다. 2026-11-18판은 마지막 OPEN(OPEN-25)에 「재편안이 승인되면 이 문서의 방법으로 다시 계산한다」고 남겼고 이번 개정이 그 계산이다.
+- **무엇을.** (1) **P0(시험대)**는 [p0-exec-matrix.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/p0-exec-matrix.tsv)(885행, 27열)에서 다시 계산했다. runcrate 비용은 dev pilot과 sealed readout을 합쳐 USD 139 / 427 / 1,372(P10 / P50 / P90)이고 host의 종료 gate 1회는 벽시계 17.2 / 28.6 / 54.4시간이다(§6.4). (2) **P1**은 새로 계산했다. HOPE 기제 retrofit 학습, Sleep, 세 기제 v0, 세 군의 TR-1B(정보를 시간순으로 넣는 세션 단위), 같은 기반 Transformer 군의 재실행, TR-1A, B Schema, ET-0 도구를 항목으로 두었고 기반이 135M급이면 USD 44 / 92 / 219, 1.7B급이면 USD 171 / 399 / 1,025다(D-55, §6.5). (3) **P2~P6(ET)**는 변화분을 새 phase 정의로 다시 계산했다(§6.6). (4) **PAPER-k 묶음**은 「phase k의 실행 행렬과 종료 gate의 readout에 드는 계산」으로 다시 정의했다(§6.10). (5) 서빙·측정 모델을 세 곳 고쳤다: 긴 context의 attention 비용과 KV cache 한도(§6.4), 80GB를 넘는 학습 메모리의 H200 계산(§6.6, §6.8), 세션 단위 평가 지연(§6.3). (6) 가격 기준을 2026-11-18 스냅샷으로 통일하고 GPU 선정 표를 그 가격으로 다시 만들었다(§4). (7) 금액 표기를 「USD」·「mUSD」로 바꿨다. (8) 이전 판이 가리키던 「docs/18 §10.5」는 지금 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §8.4이고, 실행 행 R01~R16은 R17~R901의 새 묶음으로 바뀌었다(대응은 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §8.5).
+- **이전 판의 문장을 겹쳐 남기지 않았다.** 이전 판(커밋 d8f5ccd의 고정 주소): [15-compute-plan.md](https://github.com/jimmylegendary/full-continual-learning/blob/d8f5ccd26804f7bdebb8077f531d19a3c36cc21b/docs/15-compute-plan.md). 대응은 아래 표, §3.3의 「2026-11-18판과 달라진 것」, 변경 기록(§12)에 있다.
+
+| 이번 개정에서 | 무엇 |
+|---|---|
+| 그대로 옮겨 온 것 | 판단 기준(유효 실험 1건의 총비용, §2), 자원 tier 4종과 상품 선정 기준·운영 사실(§4), gate는 사용자 환경에서·학습과 대량 readout은 싼 곳에서(§5.1), 공식과 분위 함수와 표본(§6.1, §6.7, §6.8), 시간캡슐 기반 확보 3안(§6.9), 운영 절차·승인 gate·정지 규칙·비교 환경 고정(§7), 보정 절차(§8), 계정·예산 결정 대기(§9), OPEN-1~24 |
+| 다시 계산한 것 | P0(시험대)의 실행 행렬 비용, P1~P6(ET)의 모든 항목, PAPER-k 묶음표, phase별 자원 배정표, 메모리 표, 개정 추천 요약의 숫자 |
+| 뜻을 바꾼 것 | 「PAPER-k 묶음」의 정의, P0의 위치(host gate·노트북·runcrate 배정), 「NP arm 재실행」→「같은 기반 Transformer 군 재실행」, 「ET 단 추가분」→ 이월 설계 행의 재계산(탐색) |
+| 없앤 것 | 2026-11-18판 P0(NP)의 실행 행 R01~R16 비용(발견 run, ET-3p gate, suite S-B·S-C·S-D, NP-1 hook 행), 2026-11-17판의 P1~P5 모델별 표(135M·360M·0.6B·1.7B), P1 base 크기 비교표(새 §6.5가 대신한다), 「NP arm」을 phase마다 더하는 방식 |
+
+## 한눈에 보기
+
+**ESTIMATE / NOT RUN.** 모든 수치는 계획용 추정이며 P10 / P50 / P90으로 쓴다(§6.1). 금액은 USD, 가격은 2026-11-18 스냅샷이다. 가정은 §3.2(가정 다섯)와 §6.1·§6.3의 표에 있고 근거 없는 어림은 그렇게 밝혔다.
+
+1. **학습이 없는 P0(시험대)도 클라우드 비용이 든다.** 층 (i) 8B급 frozen LLM 호출이 대부분이고 dev pilot과 sealed를 합쳐 runcrate USD 139 / 427 / 1,372(과금 113 / 347 / 1,116시간)이다. 서버형 continuous batching(USD 219)과 prefix 캐시(USD 182, 둘 다 P50)로 줄 수 있으나 근거 없는 어림이고 「같은 CLI·session 프로토콜」 동등성(OPEN-11)을 먼저 보여야 한다. host의 종료 gate는 1회에 벽시계 17.2 / 28.6 / 54.4시간이다(2026-11-18판은 11.8 / 19.2 / 31.5시간).
+2. **P1의 비용은 기반 크기(D-55)가 가른다.** 135M급 USD 44 / 92 / 219, 1.7B급 USD 171 / 399 / 1,025(P50의 약 4.4배). 가장 큰 차이는 HOPE 기제 retrofit 학습(P50 USD 23 대 162)이고 1.7B급은 학습 메모리가 P50 약 30GB라 노트북에 안 들어간다. P1 비용은 근거 없는 어림 하나(학습 token)에 가장 민감하다(§3.4).
+3. **P2~P4의 비용은 세션 단위 readout이 지배한다.** 정보를 시간순으로 넣고 Sleep을 거쳐 묻는 TR-1B 세션이 요청 단위 평가보다 크다. P1~P4 합계는 135M급 경로 USD 382 / 986 / 2,988, 1.7B급 경로 USD 1,624 / 4,080 / 11,178이고 가장 불확실한 부분이다(질문 배치와 batch=1 지연이 레버, §3.4).
+4. **P5·P6(ET)는 시간캡슐 기반 retrofit이 지배한다.** 7.24B급 retrofit은 학습 메모리가 P50 약 96GB라 80GB 카드에 안 들어가 H200 가격으로 다시 셌다(2026-11-18판은 이를 반영하지 않았다). P5 USD 1,136 / 4,129 / 16,610(135M급 경로)·1,834 / 6,123 / 21,913(1.7B급 경로), P6(ET) USD 297 / 1,239 / 4,704.
+5. **GPU 종류별 비용/FLOP은 여전히 거의 평평하다**(§4.3, 2026-11-18 가격). tier는 시간당 가격이 아니라 메모리 헤드룸·vCPU/RAM·VM·벽시계로 고른다. 주력은 48GB급 1장 VM이고 대형 tier(A100 80GB·H100·H200)는 48GB를 넘는 학습, 연산 지배 대형 run, 8B급 참고선에만 쓴다.
+6. **병목은 host 시간이다.** phase마다 앞 phase의 gate를 모두 다시 돈다. P1 종료 gate의 host 시간(UJ0 회귀 + UJ1)은 135M급 기반 19.1 / 31.2 / 56.8시간, 1.7B급 기반 27.5 / 50.2 / 116시간이다. 회귀 범위는 새 결정 후보 D-73이다(§10-1).
+7. **D-04 개정 제안은 유지한다**(§10). 「클라우드는 P5 전까지 보류」는 근거가 약하다. 135M급 P1은 노트북으로 시작할 수 있지만(학습 P50 약 55.0시간) P0의 층 (i) readout부터 클라우드가 필요하다. T04·P0-T25의 microbenchmark를 지금 승인 요청하고(P50 USD 10 + 4.6) phase별 상한은 phase 시작 때 따로 승인받자는 제안이다. 결정은 사용자다.
+
+**phase별 비용 (P10 / P50 / P90, USD).** P1~P4의 기반이 135M급인 경로와 1.7B급인 경로를 나란히 둔다(D-55는 아직 정해지지 않았다). P5의 둘째 기반은 각각 1.7B급·4B급이다. 합계는 spike·microbenchmark를 포함한 phase 전체이고, 같은 표본 안에서 더한 값이라 P50의 합과 다를 수 있다.
+
+| phase | 제품 한 줄 | 비용, P1~P4 기반 135M급 | 비용, P1~P4 기반 1.7B급 | 과금 시간 P50 h (135M급 / 1.7B급) |
+|---|---|---|---|---|
+| P0(시험대) | TR-1B 시험대와 Transformer 방식 대조군 | 139 / 427 / 1,372 (host gate 28.6시간) | 같음 | 347 |
+| P1 | Melete MVP: HOPE(Sleep) 군과 Melete 군 | 44 / 92 / 219 | 171 / 399 / 1,025 | 55.3 / 213 |
+| P2 | system 1/2의 해상도 | 138 / 385 / 1,246 | 516 / 1,441 / 4,162 | 313 / 1,135 |
+| P3 | context switch의 해상도 | 47 / 148 / 522 | 214 / 604 / 1,895 | 120 / 491 |
+| P4 | schema store의 해상도 | 108 / 334 / 1,085 | 404 / 1,360 / 4,449 | 263 / 988 |
+| P5 | 규모(같은 기반 agent 대조, 시간캡슐 기반, consumer) | 1,136 / 4,129 / 16,610 | 1,834 / 6,123 / 21,913 | 1,642 / 2,760 |
+| P6(ET) | 시간캡슐 기반 위 Melete의 ET-4 | 297 / 1,239 / 4,704 | 같음 | 459 |
+| P1~P4 합계 |  | 382 / 986 / 2,988 | 1,624 / 4,080 / 11,178 |  |
+| P0~P6(ET) 합계 |  | 2,979 / 7,638 / 23,726 | 5,575 / 13,595 / 35,206 |  |
+
+읽는 법. (1) 노트북·host의 시간은 비용에 넣지 않았다. P0의 노트북 시간은 층 (ii) 135M급의 dev·sealed 벽시계 1.10 / 3.54 / 10.4시간이다. (2) 이 합계는 「그 기반을 골랐을 때의 가상 경로」이며 선택된 계획이 아니다. (3) D-55의 (b)(두 기반을 P1에서 병행)는 두 경로의 P1을 더한 USD 215 / 485 / 1,225이다.
 
 ## 0. 이번에 한 것과 하지 않은 것
 
-| 구분 | 내용 |
-|---|---|
-| 읽음 | docs/05·06·07·08·09·10·13·14, 2026-11-12 설계 감사의 D-번호 근거 노트, runcrate 상품 스냅샷(2026-11-17, 별도 세션이 읽기 전용으로 조회한 결과. 인스턴스 0개), runcrate 공개 웹 문서(키 없이), 공식 모델 카드·`config.json`, NVIDIA 공식 제품 페이지·datasheet·whitepaper, Melete 기록 2건(ARCHIVE) |
-| 계산함 | 작업량·메모리·시간·비용 추정(§6), tier별 유효 실험 비용(§4.5) |
-| 하지 않음 | runcrate API 호출, 인스턴스 생성·종료, GPU 사용, 모델 가중치·대용량 다운로드, 유료 API, 패키지 설치. 이 문서의 모든 수치는 **NOT RUN**이다 |
-| ARCHIVE(재확인 안 함) | 같은 날 다른 세션이 남긴 운영 사실: 경로에 인스턴스 이름을 넣으면 401이라 항상 id를 쓴다, '중지'는 terminate뿐이라 로컬 디스크가 지워진다, VM에서 Ubuntu 22.04·driver 570.148.08(CUDA 12.8)·Docker `--gpus`·HF 16GB 다운로드 17초를 실측했다 |
-
-
-**2026-11-18 갱신: 이번에 한 것과 하지 않은 것.**
+**2026-12-02 개정.**
 
 | 구분 | 내용 |
 |---|---|
-| 읽음 | P0 실행 행렬 16행(docs/18의 입력표)과 ET 단 stream 규모(docs/17의 입력표), runcrate 상품 스냅샷 2026-11-18(상품 목록과 인스턴스 건수만 읽음, 인스턴스 0개), 공개 모델 카드와 `config.json`(시간캡슐 모델 4종과 Qwen3-4B), 2026-11-17의 공개 입력표 |
-| 계산함 | 2026-11-17 작업량 모델을 같은 가정 분포와 같은 표본(seed)으로 재현했고 공개 입력표 7개와 줄 단위로 일치했다. 오늘 가격으로 다시 계산했고, P0·시간캡슐·ET·PAPER-k 비용을 더했다 |
-| 하지 않음 | runcrate API 호출, 인스턴스 생성·종료, GPU 사용, 모델 가중치와 corpus 다운로드, 유료 API. 이 문서의 새 수치는 모두 **NOT RUN**이다 |
+| 읽음 | [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §1.4·§5·§6·§10(2026-12-02판), [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §3·§5·§6·§8·§9(2026-12-02판), [p0-exec-matrix.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/p0-exec-matrix.tsv), 2026-11-18판의 입력 표([exec-matrix.tsv](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design/exec-matrix.tsv)와 [stream-scale.tsv](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design/stream-scale.tsv)), runcrate 상품 스냅샷 2026-11-18(상품 목록과 인스턴스 건수만 읽음. 인스턴스 0개), 2026-11-17·11-18의 공개 모델 카드·`config.json` 값(이번에 다시 읽지 않음) |
+| 계산함 | 2026-11-17·11-18의 작업량 모델(분위 함수, 같은 표본 seed, 공식)을 그대로 다시 돌려 2026-11-18판의 PAPER-k 묶음표와 P0 합계가 재현되는 것을 확인한 뒤, 새 phase 정의의 항목(P0 행렬, P1~P6 항목, PAPER-k 묶음)을 더해 계산했다 |
+| 하지 않음 | runcrate API 호출, 키 파일 읽기, 인스턴스 생성·종료, GPU 사용, 모델 가중치·corpus 다운로드, 유료 API, 패키지 설치. HOPE·Sleep 논문의 학습 규모를 이 계획의 값으로 옮겨 쓰지 않았다(확인 수준은 초록·공개 페이지 수준). 이 문서의 모든 수치는 **NOT RUN**이다 |
+| 확인하지 못한 것 | Qwen3-8B의 층 수·KV head 수(긴 context의 KV cache 계산에 쓴 값은 가정), 1.7B급 후보 모델의 실제 구조(Qwen3-1.7B의 공개 config로 대표), host CPU의 135M급 처리량(근거 없는 어림), HOPE 기제의 재현 수준(P1-T17이 정한다) |
+
+| ARCHIVE(재확인 안 함) | 내용 |
+|---|---|
+| 운영 사실 | 같은 날 다른 세션이 남긴 사실이다: 경로에 인스턴스 이름을 넣으면 401이라 항상 id를 쓴다, '중지'는 terminate뿐이라 로컬 디스크가 지워진다, VM에서 Ubuntu 22.04·driver 570.148.08(CUDA 12.8)·Docker `--gpus`·HF 16GB 다운로드 17초를 실측했다 |
+
+**이번 개정이 두는 TSV**(`research/2026-12-02-roadmap-restructure/`, 공개 열만. 상품 id·잔액·키·계정·달러 기호 없음):
+
+| 파일 | 내용 |
+|---|---|
+| [compute-assumptions.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-assumptions.tsv) | 새 가정 전체(낙관 / 중앙 / 비관, 근거 수준 G·E, 근거) |
+| [compute-p0-totals.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p0-totals.tsv) | P0 위치별 시간·비용 합계 |
+| [compute-p0-by-arm.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p0-by-arm.tsv) | P0 단계 × 모델 층 × arm별 벽시계·비용 |
+| [compute-p0-host-gate.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p0-host-gate.tsv) | host 종료 gate 벽시계(모델 층별, 가정 묶음별) |
+| [compute-p0-sensitivity.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p0-sensitivity.tsv) | P0 서빙 방식·모델 크기·절삭 민감도 |
+| [compute-p0-extra.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p0-extra.tsv) | P0-T25 runcrate 실측(선택)의 비용 |
+| [compute-p0-extra2.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p0-extra2.tsv) | 선택 arm 5개의 비용, dev 반복 배수 고정 시 합계 |
+| [compute-host-gate.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-host-gate.tsv) | UJ0·UJ1 종료 gate의 host 벽시계 |
+| [compute-phase-items.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-phase-items.tsv) | P1~P6 항목별 시간·비용(두 경로) |
+| [compute-p1-base-compare.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p1-base-compare.tsv) | P1 항목별 135M급 대 1.7B급 비용 |
+| [compute-phase-totals.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-phase-totals.tsv) | phase 합계와 PAPER-k 묶음 합계(두 경로) |
+| [compute-grand-total.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-grand-total.tsv) | P1, P0 + P1, P1~P4, P0~P4, P0~P6의 합계, D-55 (b) |
+| [compute-paper-bundle.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-paper-bundle.tsv) | PAPER-k 묶음표 |
+| [compute-sensitivity.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-sensitivity.tsv) | 가정 하나씩 바꾼 P1·P1~P4 민감도 |
+| [compute-vs-1118.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-vs-1118.tsv) | 2026-11-18판과의 비교 |
+| [compute-memory.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-memory.tsv) | 학습·추론 메모리 표 |
 
 ## 1. 사용자 요구
 
@@ -44,12 +100,15 @@
 | minimum으로 품질·효율을 떨어트리지 않으면서 | 메모리 헤드룸 부족으로 인한 OOM 재실행, 사용자 환경에서 재현 못 하는 gate, seed·arm 축소로 인한 근거 약화는 "최소"의 비용으로 센다 |
 | 비용효율 | 시간당 가격이 아니라 **유효한 실험 1건을 끝내는 총비용**(§2) |
 
-
 **USER (2026-11-18):** 이번 갱신의 직접 근거는 아래 한 줄이다(원문은 [2026-11-18-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-11-18-discussion.md)).
 
 - 「당연히 runcrate사용한 실험계획(필요한 단계에서)도 포함되어야함」
 
-**해석 (PROPOSAL):** 새 phase P0(NP)–P6(ET)와 논문 PAPER-0~6에서 어느 일을 host에서 돌리고 어느 일을 runcrate에서 돌리는지, 그 비용을 이 문서의 같은 방법(§2의 유효 실험 1건의 총비용, §6의 P10 / P50 / P90)으로 계산한다. 계산 자원을 위한 새 phase는 만들지 않는다.
+**해석 (PROPOSAL, 2026-11-18, 유지):** 어느 일을 host에서 돌리고 어느 일을 runcrate에서 돌리는지 그 비용을 이 문서의 같은 방법(§2의 유효 실험 1건의 총비용, §6의 P10 / P50 / P90)으로 계산한다. 계산 자원을 위한 새 phase는 만들지 않는다.
+
+**USER (2026-12-02):** 로드맵을 핵심에 맞춰 다시 쓰는 것(D-54), 무학습 단계 P0를 추론 시점 비교의 시험대와 Transformer 방식 대조군을 완성하는 단계로 다시 정의하는 것(D-49), 「HOPE에서 시작」을 pretrained 소형 모델에 HOPE의 기제와 Sleep을 얹는 것으로 하는 것(D-50)에 사용자가 「추천대로 동의」했다(원문: [2026-12-02-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-02-discussion.md)의 결정 블록, 정리는 [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §8). D-48·D-51·D-52·D-53과 되묻기 뒤 create의 순서(D-57)는 아직 정해지지 않았다.
+
+**해석 (PROPOSAL):** 새 계산의 단위는 셋이다. (a) P0의 **실행 행렬**(호출 수와 token, 장치별 처리량으로 시간과 비용), (b) HOPE(Sleep) 군과 Melete 군의 **세션**(정보 D를 시간순으로 투입 + Sleep + 과제 Q. 지연이 지배한다), (c) **학습 run**(retrofit 학습, Sleep, TR-1A의 추가 학습). 세 군을 같은 기반에서 같은 시험대로 비교하므로([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §1.3, MD-1202-I) 같은 기반의 Transformer 군을 새 cohort로 다시 돌리는 계산도 비용에 넣는다. 정해지지 않은 결정(D-48·D-51·D-52·D-53·D-57)은 추천안을 가정으로 두었고(§3.2), P1의 기반 크기(D-55)는 두 값을 나란히 계산했다.
 
 ## 2. 판단 기준: 유효한 실험 1건을 끝내는 총비용
 
@@ -62,110 +121,161 @@
 - **준비 시간:** 환경 구성·이미지 pull·모델 다운로드·사전 점검. 부팅 자체는 과금되지 않는다(공개 문서, §7.6). 가정 0.2 / 0.35 / 0.6시간(낙관 / 중앙 / 비관).
 - **실패·재시작 배수:** 1.2 / 1.3 / 1.5(ESTIMATE, 이 계획의 가정: 낙관 1.2·중앙 1.3·비관 1.5).
 - **유휴:** 5 / 10 / 25%. 사람의 승인 대기와 감시 공백도 과금되는 시간이다.
-- **상각:** seed 묶음을 한 인스턴스에서 순차로 돌리면 준비 비용이 나뉜다. 135M run 1건(순수 실행 약 6분)은 인스턴스당 1건이면 약 $0.6, 5건 묶음이면 약 $0.3이다(§4.5).
+- **상각:** seed 묶음을 한 인스턴스에서 순차로 돌리면 준비 비용이 나뉜다. HOPE 기제 retrofit 135M급 run 1건(1.5억 token, 4층)은 인스턴스당 1건이면 약 USD 1.19, 5건 묶음이면 약 USD 0.85이다(§4.5).
 
-## 3. 한눈에 보기
+## 3. 비용 요약, 가정, 2026-11-18판과 달라진 것
 
-**ESTIMATE / NOT RUN.** 요약 6줄과 표 하나다. 근거는 이어지는 절에 있다.
+### 3.1 phase별 비용과 시간
 
-1. **연산 비용은 작다.** 135M을 P1 기반으로 고르면 P1 전체의 클라우드 비용은 P50 약 $17(P10–P90 $10–35)이고 같은 일을 노트북에서 하면 무료다. 비용이 커지는 곳은 P2(depth 격자·family 3종·seed)·P4(Sleep teacher)·P5(1–2B 모델)다.
-2. **GPU 종류별 비용/FLOP은 거의 평평하다.** 소형 모델에서 추정한 유효 TFLOP-hour 단가가 GPU 종류에 따라 약 14.5–28.8 m$(중앙값 약 22 대비 −35%~+28%)로 평평하다(§4.3). 그래서 tier는 시간당 가격이 아니라 **메모리 헤드룸·vCPU/RAM·VM(이미지 고정 가능)·벽시계**로 고른다.
-3. **주력은 48GB급 1장 VM**(RTX 6000 Ada 또는 L40S, 시간당 $1.23–1.39, 12 vCPU, 72–80GB RAM)이다. P1–P4 학습과 대량 readout의 기본이다.
-4. **대형 tier**(A100 80GB·H100)는 세 경우에만 쓴다. (i) 학습 메모리가 48GB를 넘는 일(1.7B 전체 student 갱신 약 61GB), (ii) main tier에서 한 run이 세션 상한(6–24시간)을 넘는 연산 지배 대형 run(P5: 1.7B·1B token은 48GB급 약 30시간 대 H100 약 10시간, 비용은 비슷), (iii) 8B teacher·참고선 추론.
-5. **평가(readout)는 GPU가 아니라 지연시간과 vCPU가 지배한다.** batch=1 session 평가는 CPU가 kernel을 구동하므로 GPU를 키워도 빨라지지 않고, 병렬 평가 process 수(vCPU·RAM)가 처리량을 정한다. test-time write가 요청 단위 순차 갱신이라 batch를 키우기 어렵다는 가설이 맞으면 더 그렇다(§6.5).
-6. **D-04는 개정을 제안한다**(§10, OPEN). "클라우드는 P5 전까지 보류"는 근거가 약하다. 노트북 환산(노트북 사양은 AI TOPS에서 유도한 가정)으로 P2 학습만 P50 약 82시간(연속 약 3.4일, P90 약 400시간)이라 P2부터 클라우드가 실질적으로 필요하다. 그래서 (i) T04의 소액 microbenchmark를 지금 승인 요청하고 (ii) 학습·readout용 클라우드는 T04로 보정한 phase별 상한으로 따로 승인받자고 제안한다. 결정은 사용자다.
+**ESTIMATE / NOT RUN.** 「기반」은 P1~P4가 쓰는 기반이다(P5의 둘째 기반은 135M급 경로에서 1.7B급, 1.7B급 경로에서 4B급이다). 「묶음」은 §6.10의 PAPER-k 묶음(spike·microbenchmark를 뺀 실행 행렬과 readout)이다. 항목별 값은 [compute-phase-items.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-phase-items.tsv)에 있다.
 
-**phase별 권장 자원과 비용 범위 (SmolLM2-135M을 P1–P4 기반으로 고르는 경우의 P50, 괄호는 P10–P90).**
-
-| phase | E2E·회귀 gate(사용자 환경) | 학습·대량 readout | 클라우드 과금 시간 h | 클라우드 비용 |
+| phase | 기반 | 과금 시간 h (P10 / P50 / P90) | phase 전체 USD | PAPER-k 묶음 USD |
 |---|---|---|---|---|
-| P1 | host CPU(+노트북) | 노트북 우선, 부족하면 main 1장. T04 microbenchmark는 승인 시 2종 | 11.5 (6.5–25.4) | $17 ($10–$35) |
-| P2 | host CPU | main 1장 | 63.2 (21.7–208) | $78 ($27–$255) |
-| P3 | host CPU | main 1장 | 22.5 (8.7–66.2) | $28 ($11–$81) |
-| P4 | host CPU | main 1장. 전체 student 1.7B·8B teacher는 large | 40.0 (11.5–127) | $54 ($15–$188) |
-| P5 | host CPU + 노트북 | 두 번째·큰 모델 학습은 large, readout·서빙은 main | 69.7 (25.6–160) | $130 ($44–$395) |
-| P1–P4 합계 | | | 152 (65.5–394) | $198 ($86–$516) |
-| P1–P5 합계 | | | 241 (118–510) | $374 ($178–$810) |
+| P0(시험대) | (층 (i) 8B급, 층 (ii) 두 모델) | 113 / 347 / 1,116 | 139 / 427 / 1,372 | 139 / 427 / 1,372 |
+| P1 | 135M급 | 26.8 / 55.3 / 132 | 44 / 92 / 219 | 34 / 81 / 207 |
+| P2 | 135M급 | 112 / 313 / 1,013 | 138 / 385 / 1,246 | 132 / 378 / 1,240 |
+| P3 | 135M급 | 38.0 / 120 / 424 | 47 / 148 / 522 | 47 / 148 / 522 |
+| P4 | 135M급 | 83.8 / 263 / 850 | 108 / 334 / 1,085 | 108 / 334 / 1,085 |
+| P5 | 135M급 | 544 / 1,642 / 5,294 | 1,136 / 4,129 / 16,610 | 1,136 / 4,129 / 16,610 |
+| P6(ET) | (기반 무관) | 114 / 459 / 1,669 | 297 / 1,239 / 4,704 | 297 / 1,239 / 4,704 |
+| P1 | 1.7B급 | 98.2 / 213 / 471 | 171 / 399 / 1,025 | 142 / 369 / 995 |
+| P2 | 1.7B급 | 406 / 1,135 / 3,293 | 516 / 1,441 / 4,162 | 511 / 1,436 / 4,157 |
+| P3 | 1.7B급 | 174 / 491 / 1,541 | 214 / 604 / 1,895 | 214 / 604 / 1,895 |
+| P4 | 1.7B급 | 284 / 988 / 3,465 | 404 / 1,360 / 4,449 | 404 / 1,360 / 4,449 |
+| P5 | 1.7B급 | 957 / 2,760 / 8,258 | 1,834 / 6,123 / 21,913 | 1,834 / 6,123 / 21,913 |
 
-P5에 1.7B를 두 번째 모델로 쓰면 P5는 $141–2,537(P50 $548), 360M이면 $66–791(P50 $205)이다(표 §6.4). 노트북·host 시간은 비용에 넣지 않았다. 위 합계는 "그 모델을 골랐을 때의 가상 경로"이며 선택된 계획이 아니다.
+### 3.2 가정 다섯: 바뀌면 이 문서에서 달라지는 곳 (MD-1202-J)
 
+**PROPOSAL.** 아래 다섯은 사용자가 아직 정하지 않은 결정의 추천안이다. 이 문서는 추천안을 가정으로 두었고 가정에 기대는 주요 자리에 「가정(D-nn 추천안)」을 표시했다(모든 문장에 붙인 것은 아니다). D-55(P1의 기반 크기)는 가정이 아니라 두 값을 나란히 계산했다.
 
-**2026-11-18 갱신: 한눈에 보기.** ESTIMATE / NOT RUN. 위 11-17 요약 6줄과 표는 그날 기준으로 그대로 두고, 아래가 새 로드맵에서 더해진 것이다. 근거는 §4.7과 §6.7~§6.11에 있다.
+| 가정 | 내용 | 바뀌면 이 문서에서 달라지는 곳 |
+|---|---|---|
+| D-48 (a) | TR-1이 각 phase의 주 판정이고 ET는 TR-1의 판정이 선 뒤에 판정 대상이 된다 | §6.5의 P1-T26(ET-0 도구), §6.6의 ET 항목(P2의 ET-0, P3의 ET-1, P4의 ET-1·ET-2·ET-3p, P5의 ET-3), §6.10의 ET 단 열과 PAPER-0b, §5.2의 ET 배정. ET가 더 일찍 판정 대상이 되면 봉인·sealed readout 비용이 그 phase에 더해진다 |
+| D-51 (i) | schema는 context별 low-rank 변화량이다 | §6.3의 내리기·올리기 횟수와 지연(`swaps`, `swap_s`), 판정 고정 지연(`mel_ctl_ms`), §6.6 P4의 store 정리 비용(store 상주 용량의 메모리는 §6.8에 넣지 않았다). 다른 정의면 store 크기와 적재 지연이 바뀐다 |
+| D-52 (a) | TR-1A는 공통 checkpoint 위의 추가 학습 비교부터 한다 | §6.5의 P1-T24 행(world 비율, 반복, 방법 3종)과 §6.8의 전체 미세조정 메모리. (b)(작은 규모 처음부터 학습)를 택하면 처음부터 학습 run이 더해지며 이 문서는 그것을 추정하지 않았다(OPEN-27) |
+| D-53 (a) | e2e 시간은 정보 투입 구간과 과제 구간을 따로 잰다 | 비용에는 영향이 없다. §6.4와 §6.5의 시간은 두 구간의 합이다. 달라지면 표를 구간별로 나눠야 한다 |
+| D-57 (되묻기 뒤 create) | 찾지 못했을 때 되묻기 뒤 사용자의 답이나 추가 경험이 오면 새 schema를 만든다 | §6.3의 형성 경우의 loop·depth 배수(`mel_depth_x`)와 내리기·올리기 횟수. UJ1 ⑨의 사용자 답은 사전에 쓴 대본으로 공급하므로([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1 종료 gate) 사람 시간과 추가 호출은 비용에 넣지 않았다 |
 
-1. **오늘 스냅샷은 목록이 바뀌었고 가격은 거의 그대로다.** 상품 192개 → 177개(추가 31, 삭제 46, 공통 146 중 가격이 바뀐 것은 1개). 주력(48GB급 1장 VM, 시간당 $1.23)과 A100 80GB 1장 VM($1.73)은 그대로이고 H100 1장 VM의 하한만 $3.91 → $4.72로 올랐다. 어제 표를 오늘 가격으로 다시 계산해도 phase 합계(P50)의 변화는 −0.0% ~ +0.3%다(§4.7).
-2. **P0는 학습이 없는데도 클라우드 비용이 P1–P4보다 크다.** frozen 8B급 LLM의 호출이 약 3.03M건, 입력 약 1.98B token, 출력 약 178M token이라서다. runcrate 비용은 P50 $864(P10–P90 $395–$2,059), 서빙 방식과 모델 크기가 레버다(서버형 $389, 4B급 $468, 둘 다 $210, §6.7). UJ0 종료 gate는 host에서 도는 것이 원칙이고 벽시계로 P50 약 19.2시간(P10–P90 11.8–31.5)이다.
-3. **시간캡슐 기반은 공개 모델을 쓰는 안이 가장 싸다.** 확보 3안의 P50은 공개 모델 사용 약 $7, 소형 자체 사전학습 약 $3천, 중형 자체 사전학습 약 $4만이며 중형은 한 노드로 약 2.5개월이 걸린다(§6.8).
-4. **시간캡슐 기반 retrofit(P5 식)은 기반 크기에 따라 P50 $0.8천–$3.5천이다.** ET run 자체(ET-3, ET-4)는 P50 $28–$224로 작다(§6.9).
-5. **P1 base를 1.7B로 올리면 P1이 P50 약 $22 늘고 4B면 약 $56 늘지만 4B는 48GB에 안 들어간다**(§6.10). 기본은 135M 유지다.
+### 3.3 2026-11-18판과 달라진 것
 
-**PAPER-k 묶음표 요약 (P10 / P50 / P90).** 상세와 가정은 §6.11이다.
+**ESTIMATE.** 2026-11-18판의 값은 그 판의 표([paper-bundle.tsv](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design/paper-bundle.tsv), [p0-totals.tsv](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design/p0-totals.tsv))에서 가져왔다. 단위는 항목 이름에 적었다. 행 전체는 [compute-vs-1118.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-vs-1118.tsv)에 있다.
 
-| 논문 | phase | 비용 USD | 과금 시간 h |
+| 항목 | 2026-11-18판 P10 / P50 / P90 | 2026-12-02판 P10 / P50 / P90 | 왜 달라졌나 |
 |---|---|---|---|
-| PAPER-0 | P0(NP) | $395 / $864 / $2,059 | 321 / 703 / 1,674 |
-| PAPER-0b | P0 직후(선택) | $10 / $33 / $124 | 8.1 / 27.0 / 101 |
-| PAPER-1 | P1 | $21 / $38 / $78 | 14.4 / 27.9 / 61.5 |
-| PAPER-2 | P2 | $45 / $106 / $288 | 36.5 / 86.1 / 234 |
-| PAPER-3 | P3 | $13 / $30 / $84 | 10.7 / 24.5 / 68.3 |
-| PAPER-4 | P4 | $18 / $57 / $191 | 13.6 / 42.1 / 128 |
-| PAPER-5 | P5 | $787 / $2,593 / $10,583 | 401 / 1,145 / 3,692 |
-| PAPER-6 | P6(ET) | $230 / $1,010 / $3,661 | 100 / 444 / 1,515 |
+| P0 host 종료 gate 벽시계(h) | 12 / 19 / 32 | 17 / 29 / 54 | 행렬이 다시 짜였다(6 arm x 분량 3단계 x 과제 4종 x 모델 세 종). 층 (i) 8B는 served W 8,192, 층 (ii)에 1.7B급과 135M급이 들어왔고 NP-1·발견 run·ET-3p가 gate에서 빠졌다. 긴 context의 attention 보정이 더해졌다 |
+| P0 runcrate 비용(USD) | 395 / 864 / 2,059 | 139 / 427 / 1,372 | 발견 세계 suite S-B의 dev·sealed(R07·R10, 2026-11-18판 합계의 약 절반)와 절제·개입 arm(R06·R09, 약 20%), suite S-C·ET-3p가 P0에서 빠져 줄었고, 층 (ii)의 1.7B급 행과 dev 반복 배수가 더해져 늘었다 |
+| P0 runcrate 과금 시간(h) | 321 / 703 / 1,674 | 113 / 347 / 1,116 | 위와 같다 |
+| PAPER-1 묶음(USD) | 21 / 38 / 78 | 135M급: 34 / 81 / 207; 1.7B급: 142 / 369 / 995 | 2026-11-12판 P1은 retrofit 2층·run 20개(약 7억 token)였다. 지금은 HOPE 기제 retrofit 약 30 run(약 45억 token)에 Sleep, 세 기제 v0, 세 군 readout(분량 3단계의 세션 단위), TR-1A, B Schema가 들어왔다 |
+| PAPER-2 묶음(USD) | 45 / 106 / 288 | 135M급: 132 / 378 / 1,240; 1.7B급: 511 / 1,436 / 4,157 | readout이 요청 단위가 아니라 세션 단위(정보 투입 + 질문 + Sleep)로 바뀌었고 격자 셀 수와 family x seed가 곱해진다 |
+| PAPER-3 묶음(USD) | 13 / 30 / 84 | 135M급: 47 / 148 / 522; 1.7B급: 214 / 604 / 1,895 | 같은 이유(세션 단위 readout). 판정 teacher rollout과 공동 미세조정은 2026-11-18판과 같은 식 |
+| PAPER-4 묶음(USD) | 18 / 57 / 191 | 135M급: 108 / 334 / 1,085; 1.7B급: 404 / 1,360 / 4,449 | Sleep v1의 갱신 범위를 가정(p4_full_frac)으로 나누고 세션 간 유지 readout이 세션 수에 비례한다. ET-3p 1회가 이 phase로 왔다 |
+| PAPER-5 묶음(USD) | 787 / 2,593 / 10,583 | 135M급: 1,136 / 4,129 / 16,610; 1.7B급: 1,834 / 6,123 / 21,913 | 둘째 기반(같은 기반 agent 대조가 되는 크기)의 재학습·복제 readout·Transformer 군 재실행이 더해졌다. 시간캡슐 기반 retrofit은 학습 메모리가 80GB를 넘어 H200 가격으로 다시 셌다 |
+| PAPER-6 묶음(USD) | 230 / 1,010 / 3,661 | 135M급: 297 / 1,239 / 4,704; 1.7B급: 297 / 1,239 / 4,704 | 시간캡슐 retrofit이 H200 가격으로 올랐고 ET run에 Sleep 배수(et_sleep_x)가 더해졌다 |
+| PAPER-0b 묶음(USD) | 10 / 33 / 124 | 가정(D-69 (b)): 추가 없음. 대안(D-69 (e)): 162 / 495 / 1,570 | 2026-11-18판은 PAPER-0과 겹치는 run을 뺀 추가분이었다. suite S-B가 P0에서 빠졌으므로 가정에서는 ET 탐색이 P1~P4의 계산에 들어 있고, P0 직후에 따로 내는 대안은 이월 설계 실행분 전체(S-B dev·sealed, S-C, ET-3p 1개)다(§6.10) |
 
-## 4. 자원 tier 4종과 고른 상품
+읽는 법. 같은 이름의 phase라도 정의가 달라졌으므로 값을 일대일로 비교하면 안 된다. 2026-11-18판의 PAPER-1~4는 NP arm과 retrofit 2층 중심의 135M급 경로였고, 이번 판은 세션 단위의 readout과 HOPE 기제 retrofit·Sleep·세 기제 v0를 계산했다. 가격 기준은 둘 다 같다(주력 48GB급 1장 VM USD 1.23/h).
+
+### 3.4 가장 큰 가정과 근거 수준
+
+**ESTIMATE.** 아래는 한 가정만 바꿔 다시 계산한 P50이다(나머지는 그대로, 같은 표본). 근거 수준: **G** = 근거 없는 어림(실측 대상), **E** = 2026-11-17·11-18판의 가정을 그대로, **P** = 문서의 계획값. 행 전체는 [compute-sensitivity.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-sensitivity.tsv)와 [compute-p0-sensitivity.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p0-sensitivity.tsv)에 있다.
+
+| 가정을 이렇게 바꾸면 | 근거 수준 | 135M급 경로: P1 / P1~P4 (USD, P50) | 1.7B급 경로: P1 / P1~P4 (USD, P50) | 근거와 메모 |
+|---|---|---|---|---|
+| 기본 가정 | - | 92 / 986 | 399 / 4,080 | P1 / P1~P4의 P50 |
+| HOPE 기제 retrofit 학습 token(`p1_tok`, 4천만 / 1.5억 / 6억 token)을 1/4로 | G | 68 / 959 | 246 / 3,835 | HOPE 논문의 학습 규모를 옮겨 쓰지 않았고 초록 수준의 정리(pretrained backbone에 CMS를 얹어 추가 학습)만 있다. 값은 이 계획의 자리표시 어림이다 |
+| 같은 가정을 4배로 | G | 170 / 1,118 | 908 / 4,878 | 위와 같다. P1 비용이 가장 크게 움직이는 가정 |
+| 질문 처리의 유효 배치(`q_batch`)를 1로(순차) | G | 125 / 1,395 | 469 / 5,011 | 질문은 commit된 snapshot에서 request-local로 답하므로 겹칠 수 있다고 가정([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) P1-T08). 순차이면 readout이 늘어난다 |
+| 같은 가정을 12로 | G | 78 / 814 | 364 / 3,647 | 위와 같다 |
+| batch=1 forward 지연(`t_call_ms`)을 8 ms로 | E | 76 / 792 | 366 / 3,570 | 2026-11-17판의 낙관 값(CUDA graph·compile). 실측은 P1-T04 |
+| 병렬 평가 process 수를 2배로 | E | 77 / 710 | 398 / 4,080 | vCPU·RAM이 허용할 때. 1.7B급은 process당 메모리가 커 이미 한도에 가깝다 |
+| Sleep의 RL 기반 단계와 고정 지연을 뺌 | G | 85 / 871 | 382 / 3,589 | Sleep 논문이 RL 기반 단계를 둔다는 초록 수준의 정리뿐이다. P1이 그 단계를 옮기지 않으면 이 값이다 |
+| Sleep replay 반복(`sleep_ep`)을 15로 | G | 94 / 1,087 | 431 / 5,352 | 위와 같다 |
+
+**P0(시험대)의 가정(P50, runcrate USD).** 기본 427. 서빙 방식이 가장 큰 레버다: 서버형 continuous batching(동시 sequence x4, 호출 지연 x0.5) 219, 서버형 + prefix 캐시(`ctx-full`·`agent` 입력 token의 70% 재사용) 182, 순차에 가까운 harness 681, 층 (i)을 4B급으로 낮추면 253(모두 근거 없는 어림이며 「같은 CLI·session 프로토콜·runtime 경로」 동등성(OPEN-11)을 먼저 보여야 쓸 수 있다). dev pilot 반복 배수(`dev_rep`, 1.5 / 2.5 / 4, 근거 G)를 1로 고정하면 284, 4로 고정하면 559이다. 선택 arm 5개(`np1`, `np2`, `insight`, `concept`, `ctx-trunc`)는 dev pilot의 층 (i) 묶음에만 있고 P50 USD 117를 차지한다([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §9.4의 절삭 순서 1).
+
+## 4. 자원 tier 4종과 선정 기준
 
 ### 4.1 tier 개요
 
 | tier | 자원 | 비용 | 쓰는 일 | 못 하는 일 |
 |---|---|---|---|---|
-| 1 | host CPU(16코어, RAM 27GB, GPU 없음, 메모리 압박이 잦음) | 무료 | 계약·자동 테스트, 세계 생성, 소규모 평가, **phase E2E·회귀 gate**(사용자 재현), 체크포인트 검증 | 학습(135M run 1건이 CPU 유효 0.2–0.5 TFLOPS 가정에서 약 10–25시간, ESTIMATE), 대량 readout 직렬 |
-| 2 | 노트북 GPU(RTX 5070 Ti Laptop 12GB, SSH, 간헐적 연결, ARCHIVE) | 무료 | 개발, 짧은 spike, **P1 135M 학습의 1차 후보**(ESTIMATE: 약 20 run에 P50 약 7.7시간, P10–P90 1.7–37시간) | 360M 이상은 step당 token을 줄여야 하고 0.6B 이상은 메모리·시간상 비현실, 연결 단절 |
-| 3 | runcrate 주력: 48GB급 1장 VM | 시간당 $0.8–1.4 | P1–P4의 학습·readout, microbenchmark | 학습 메모리가 48GB를 넘는 일 |
-| 4 | runcrate 대형: A100 80GB·H100(·H200) | 시간당 $1.7–5.3 | 48GB를 넘는 학습, 한 run이 12시간을 넘는 연산 지배 대형 run, 8B teacher·참고선 | 소형 모델 평가의 속도 향상(지연 지배) |
+| 1 | host CPU(16코어, RAM 27GB, GPU 없음, 메모리 압박이 잦음) | 무료 | 계약·자동 테스트, 세계 생성, 소규모 평가, **phase E2E·회귀 gate**(사용자 재현. P0(시험대)의 UJ0 종료 gate 포함), 체크포인트 검증 | 학습(HOPE 기제 retrofit 135M급 run 1건(1.5억 token)이 CPU 유효 0.15–0.5 TFLOPS 가정에서 약 50–160시간, ESTIMATE), 대량 readout 직렬 |
+| 2 | 노트북 GPU(RTX 5070 Ti Laptop 12GB, SSH, 간헐적 연결, ARCHIVE) | 무료 | 개발, 짧은 spike, **P0 층 (ii) 135M급의 dev·sealed**, **P1 135M급 학습·readout의 1차 후보**(ESTIMATE: HOPE 기제 retrofit 약 30 run에 P50 약 55.0시간, §6.5) | 1.7B급 retrofit은 메모리 P50 약 30GB라 불가, 연결 단절 |
+| 3 | runcrate 주력: 48GB급 1장 VM | 시간당 USD 0.8–1.4 | P0·P1~P4의 학습·readout, microbenchmark | 학습 메모리가 48GB를 넘는 일 |
+| 4 | runcrate 대형: A100 80GB·H100·H200 | 시간당 USD 1.7–4.7 | 48GB를 넘는 학습(1.7B급 전체 미세조정 약 61GB, 4B급 retrofit), 한 run이 12시간을 넘는 연산 지배 run, 80GB를 넘는 학습(시간캡슐 7.24B급 retrofit은 H200), 8B teacher·참고선 | 소형 모델 평가의 속도 향상(지연 지배) |
 
-### 4.2 고른 상품 (가격 2026-11-17 조회 시점, 변동 가능)
+### 4.2 고른 상품과 선정 기준 (2026-11-18 스냅샷)
 
-공개 열만 적는다. 같은 tier의 상품은 생성 시점에 가용한 순서로 시도한다(순위 = 표의 순서).
+공개 열만 적는다. 같은 tier의 상품은 생성 시점에 가용한 순서로 시도한다(순위 = 표의 순서). 이 문서는 상품 id를 쓰지 않는다(고른 상품의 id는 비공개 운영 메모에만 둔다). **ESTIMATE / NOT RUN.** 스냅샷 2026-11-18의 상품 목록과 인스턴스 건수만 읽었다(177개 상품: GPU 139·CPU 38, vm 157·container 20, 인스턴스 0개).
 
 | 구분 | tier | GPU x 개수 | region (location) | 형태 | port_mapped | vCPU | RAM GB | 디스크 GB | USD/h |
 |---|---|---|---|---|---|---|---|---|---|
 | 선택 | 3 | RTX 6000 Ada x1 | us/midwest (US Midwest) | vm | false | 12 | 72 | 350 | 1.23 |
-| 대안 | 3 | L40S x1 | kansascity-usa-1 (Kansas City, KS) | vm | false | 12 | 72 | 625 | 1.26 |
-| 대안 | 3 | L40S x1 | desmoines-usa-1 (Des Moines, IA) | vm | false | 12 | 72 | 625 | 1.26 |
-| 대안 | 3 | RTX 6000 Ada x1 | kansascity-usa-1 / desmoines-usa-1 | vm | false | 12 | 80 | 350 | 1.39 |
-| 예산 대안 | 3 | RTX A6000 x1 | desmoines-usa-1 / wichita-usa-1 | vm | false | 12 | 64 | 256 | 0.82 |
+| 대안 | 3 | RTX 6000 Ada x1 | kansascity-usa-1 (Kansas City, KS, United States) | vm | false | 12 | 80 | 350 | 1.39 |
+| 예산 대안 | 3 | RTX A6000 x1 | desmoines-usa-1 (Des Moines, IA, United States) | vm | false | 12 | 64 | 256 | 0.82 |
+| 예산 대안 | 3 | RTX A6000 x1 | wichita-usa-1 (Wichita, KS, United States) | vm | false | 12 | 64 | 256 | 0.82 |
 | vCPU 대안 | 3 | RTX 5090 x1 | pl/1 (Gdańsk, Poland) | vm | false | 48 | 88 | 200 | 1.83 |
-| 선택 | 4 | A100 80GB x1 | kansascity-usa-1 (Kansas City, KS) | vm | false | 16 | 160 | 1000 | 1.73 |
-| 대안 | 4 | A100 80GB x1 | beltsville-usa-1 (Beltsville, MD) | vm | false | 16 | 160 | 1000 | 1.73 |
-| 선택(연산 지배 run) | 4 | H100 x1 | us/aus/1 (Austin, TX) | container | true | 19 | 207 | 164 | 3.14 |
-| 대안(비교 등급) | 4 | H100 x1 | desmoines-usa-1 (Des Moines, IA) | vm | false | 20 | 128 | 1250 | 3.91 |
-| 대안(80GB 초과) | 4 | H200 NVL x1 | gb/bhx · de/fra/2 | vm | false | 15 | 267 | 1000 | 4.67 |
+| 선택(연산 지배 run) | 4 | H100 x1 | us/aus/1 (Austin, TX, United States) | container | true | 19 | 207 | 151 | 3.15 |
+| 대안(비교 등급) | 4 | H100 x1 | paris-france-1 (Paris, France) | vm | false | 24 | 240 | 1000 | 4.72 |
+| 선택(80GB가 필요한 일) | 4 | A100 80GB x1 | montreal-canada-2 (Montreal, Canada) | vm | false | 28 | 120 | 850 | 1.73 |
+| 대안 | 4 | A100 80GB x1 | beltsville-usa-1 (Beltsville, MD, United States) | vm | false | 16 | 160 | 1000 | 1.73 |
+| 대안(80GB 초과) | 4 | H200 x1 | ca/yul/1 (Montreal, Canada) | container | true | 63 | 62 | 270 | 4.28 |
+| 대안(80GB 초과, VM) | 4 | H200 NVL x1 | gb/bhx (Worcester, United Kingdom) | vm | false | 15 | 267 | 1000 | 4.67 |
+
+**선정 기준과 충족 후보 수.** 기준은 VM 우선, 뉴욕 제외, vCPU·RAM·디스크 하한이다. 후보 수는 2026-11-17 대 2026-11-18이다.
+
+| 기준 | 11-17 후보 수 | 11-18 후보 수 | 11-17 하한 USD/h | 11-18 하한 USD/h |
+|---|---|---|---|---|
+| 48GB급 RTX 6000 Ada 1장 VM, vCPU 12 이상, RAM 64GB 이상, 디스크 250GB 이상, 뉴욕 제외 | 4 | 3 | USD 1.23 | USD 1.23 |
+| 48GB급 L40S 1장 VM, 같은 조건 | 4 | 0 | USD 1.26 | 없음 |
+| 48GB급 RTX A6000 1장 VM(예산 대안), 같은 조건 | 6 | 6 | USD 0.82 | USD 0.82 |
+| A100 80GB 1장 VM, vCPU 16 이상, RAM 128GB 이상 | 2 | 1 | USD 1.73 | USD 1.73 |
+| H100 1장(형태 무관) | 14 | 8 | USD 3.14 | USD 3.15 |
+| H100 1장 VM | 6 | 4 | USD 3.91 | USD 4.72 |
+| H100 4장 이상 노드(자체 사전학습용) | 0 | 2 | 없음 | USD 23.4 |
+| A100 80GB 8장 VM(자체 사전학습 대안) | 4 | 5 | USD 13.84 | USD 13.84 |
+| H200 1장(형태 무관) | 10 | 11 | USD 4.67 | USD 4.28 |
+| CPU 인스턴스, vCPU 16 이상, RAM 64GB 이상 | 16 | 16 | USD 0.63 | USD 0.68 |
+
+**시간당 최저가 요약.**
+
+| 항목 | 11-17 | 11-18 | 비고 |
+|---|---|---|---|
+| main(48GB급 VM) 최저가 | USD 1.23 | USD 1.23 | RTX6000Ada |
+| A100 80GB VM 최저가 | USD 1.73 | USD 1.73 |  |
+| H100 1장 최저가(형태 무관) | USD 3.14 | USD 3.15 | container |
+| H100 1장 VM 최저가 | USD 3.91 | USD 4.72 |  |
+| H100 4장 이상 노드 GPU당 최저 |  | USD 5.85 |  |
+| CPU 인스턴스(16 vCPU 이상, RAM 64GB 이상) 최저가 |  | USD 0.68 | 16 vCPU |
 
 **왜 이것들인가 (PROPOSAL).**
 
-- **48GB 1장 VM이 주력인 이유.** 학습 메모리는 step당 16,384 token 기준 P50–P90으로 135M 약 9–13GB, 360M 약 13–20GB, 0.6B 약 16–28GB, 1.7B 약 29–47GB다(§6.6). 24GB 카드는 0.6B의 P2·P4와 1.7B에서 부족하거나 활성 재계산(+약 33% 시간)이 필요하고, 병렬 평가 process 6–10개(각 약 2.5GB)도 여유가 작다. 48GB는 이 모든 일을 재계산 없이 담으면서 유효 TFLOP-hour 단가가 대형 GPU와 비슷하다. 이보다 큰 80GB·H100은 연산 지배 대형 run이나 80GB가 필요한 일에서만 이득이다.
+- **48GB 1장 VM이 주력인 이유.** 학습 메모리는 step당 16,384 token 기준 P50 / P90으로 HOPE 기제 retrofit(P1, §6.8) 135M급 약 8.7 / 10.6GB, 1.7B급 약 29.9 / 36.3GB이고 P2 loop·depth 적응은 1.7B급에서 약 37.8 / 47.2GB다. 24GB 카드는 1.7B급에서 부족하거나 활성 재계산(+약 33% 시간)이 필요하고, 병렬 평가 process 6–10개(각 약 2.5GB)도 여유가 작다. 48GB는 이 모든 일을 재계산 없이 담으면서 유효 TFLOP-hour 단가가 대형 GPU와 비슷하다. 80GB를 넘는 일은 §6.8의 표(1.7B급 전체 미세조정, 4B급 이상의 retrofit)에서만 나온다.
 - **VM을 고른 이유.** 비교 등급 run은 고정 이미지(digest)와 uv lock으로 부팅해야 하고 VM에서 Docker `--gpus`가 동작한다(ARCHIVE, 재확인 안 함). container는 이미지를 우리가 고정할 수 있는지 공개 문서에 없다(OPEN-3).
 - **미국 중서부(Des Moines·Kansas City·US Midwest)를 고른 이유.** 같은 GPU 종류에서 가장 싸다(§4.4). 뉴욕은 제외한다.
-- **H100 container를 '연산 지배 run'에만 쓰는 이유.** 유효 FLOP당 최저가 후보지만(1.7B·1B token run $46 대 VM $57) container·port_mapped라 이미지 digest를 고정할 수 없고 디스크가 약 160–175GB다. 비교 등급(H-COMPUTE) run은 VM을 쓰거나, container라면 한 비교의 모든 run을 같은 상품에서 돌리고 driver·torch 버전을 원장에 기록한다(§7.4).
-- **CPU 전용 인스턴스(대안, OPEN).** 스냅샷에는 CPU 상품 40개가 있다(예: 28 vCPU·RAM 80GB·디스크 1.6TB가 시간당 $0.63, 8 vCPU·RAM 32GB가 $0.18). 135M급 batch=1 평가는 지연·CPU 지배라 후보가 될 수 있으나 CPU 추론이 GPU eager보다 느릴 가능성이 커서(미측정) T04 microbenchmark의 선택 항목으로만 둔다. 같은 비교 안에서는 CPU와 GPU 실행을 섞지 않는다(§7.4).
+- **H100 container를 「연산 지배 run」에만 쓰는 이유.** 유효 FLOP당 최저가 후보지만(1.7B급·10억 token retrofit run 1건 USD 46.27 대 VM USD 69.34) container·port_mapped라 이미지 digest를 고정할 수 없고 디스크가 약 150–175GB다. 비교 등급(H-COMPUTE) run은 VM을 쓰거나, container라면 한 비교의 모든 run을 같은 상품에서 돌리고 driver·torch 버전을 원장에 기록한다(§7.4).
+- **CPU 전용 인스턴스(대안, OPEN).** 스냅샷에는 CPU 상품 38개가 있다(예: 16 vCPU·RAM 64GB 이상이 시간당 USD 0.68). 135M급 batch=1 평가는 지연·CPU 지배라 후보가 될 수 있으나 CPU 추론이 GPU eager보다 느릴 가능성이 커서(미측정) T04 microbenchmark의 선택 항목으로만 둔다. 같은 비교 안에서는 CPU와 GPU 실행을 섞지 않는다(§7.4).
 
 ### 4.3 GPU 사양과 USD/TFLOP-hour
 
-출처는 NVIDIA 공식 문서다. BF16은 Tensor Core **dense**(희소성 미적용)이며 FP32 누적 기준이다. m$ = milli-dollar. "유효"는 §6.5의 roofline 추정(SmolLM2-135M, 중앙 가정)이며 **실측 전에는 결론이 아니다**.
+출처는 NVIDIA 공식 문서다. BF16은 Tensor Core **dense**(희소성 미적용)이며 FP32 누적 기준이다. mUSD = milli-USD(천분의 1 USD). 「유효」는 §6.7의 roofline 추정(SmolLM2-135M, 중앙 가정)이며 **실측 전에는 결론이 아니다**. 가격은 2026-11-18 스냅샷의 GPU 종류별 1장 최저가 listing(뉴욕 제외)이다. L40S는 2026-11-18 스냅샷에 1장 상품이 없어 표에서 뺐다(사양: BF16 362.05, 48GB, 864 GB/s).
 
-| GPU | 최저가 listing | USD/h | BF16 dense TFLOPS | BW GB/s | VRAM | m$ / peak TFLOP-h | 유효 TFLOPS(추정) | m$ / 유효 TFLOP-h(추정) |
+| GPU | 최저가 listing | USD/h | BF16 dense TFLOPS | BW GB/s | VRAM | mUSD / peak TFLOP-h | 유효 TFLOPS(추정) | mUSD / 유효 TFLOP-h(추정) |
 |---|---|---|---|---|---|---|---|---|
-| RTX 6000 Ada | us/midwest vm | 1.23 | 364.2 | 960 | 48GB | 3.38 | 55 | 22.4 |
-| L40S | kansascity vm | 1.26 | 362.05 | 864 | 48GB | 3.48 | 51 | 24.7 |
-| RTX A6000 | us/las container | 0.57 | 154.8 | 768 | 48GB | 3.68 | 34 | 16.8 |
-| RTX 4090 | de/fra/3 container | 0.58 | 165.2 | 1008 | 24GB | 3.51 | 40 | 14.5 |
-| RTX 3090 | de/fra/3 container | 0.41 | 71.2 | 936 | 24GB | 5.76 | 23 | 17.8 |
-| RTX 5090 | us/aus/1 container | 1.15 | 209.5 | 1792 | 32GB | 5.49 | 59 | 19.5 |
-| RTX PRO 6000 | us/sea/1 container | 2.28 | 503.8 | 1792 | 96GB | 4.53 | 92 | 24.8 |
-| A100 80GB | kansascity vm | 1.73 | 312 | 1935 | 80GB | 5.54 | 77 | 22.5 |
-| A100 40GB | calgary vm | 1.99 | 312 | 1555 | 40GB | 6.38 | 69 | 28.8 |
-| H100 | us/aus/1 container | 3.14 | 989.5 | 3350 | 80GB | 3.17 | 174 | 18.1 |
-| H200 | us/blt/1 container | 5.22 | 989.5 | 4800 | 141GB | 5.28 | 215 | 24.3 |
-| B200 | sydney vm | 10.00 | 2250 | 8000 | 180GB | 4.44 | 409 | 24.5 |
+| RTX 6000 Ada | us/midwest vm | 1.23 | 364.2 | 960 | 48GB | 3.38 | 55 | 22.36 |
+| RTX A6000 | us/midwest vm | 0.75 | 154.8 | 768 | 48GB | 4.84 | 34 | 22.06 |
+| RTX 4090 | de/fra/3 container | 0.58 | 165.2 | 1008 | 24GB | 3.51 | 40 | 14.50 |
+| RTX 3090 | de/fra/3 container | 0.42 | 71.2 | 936 | 24GB | 5.90 | 23 | 18.26 |
+| RTX 5090 | us/aus/1 container | 1.15 | 209.5 | 1792 | 32GB | 5.49 | 59 | 19.49 |
+| RTX PRO 6000 | beltsville-usa-1 vm | 3.14 | 503.8 | 1792 | 96GB | 6.23 | 92 | 34.13 |
+| A100 80GB | montreal-canada-2 vm | 1.73 | 312.0 | 1935 | 80GB | 5.54 | 77 | 22.47 |
+| A100 40GB | calgary-canada-1 vm | 1.99 | 312.0 | 1555 | 40GB | 6.38 | 69 | 28.84 |
+| H100 | us/aus/1 container | 3.15 | 989.5 | 3350 | 80GB | 3.18 | 174 | 18.10 |
+| H200 | ca/yul/1 container | 4.28 | 989.5 | 4800 | 141GB | 4.33 | 215 | 19.91 |
+| H200 NVL | gb/bhx vm | 4.67 | 835.5 | 4800 | 141GB | 5.59 | 198 | 23.59 |
+| B200 | au/syd/1 container | 8.73 | 2250.0 | 8000 | 180GB | 3.88 | 409 | 21.34 |
+
+유효 TFLOP-hour 단가는 GPU 종류에 따라 약 14.5–34.1 mUSD(중앙값 약 22)로 평평하다(2026-11-17 스냅샷에서는 14.5–28.8 mUSD). 그래서 tier는 시간당 가격이 아니라 메모리 헤드룸·vCPU/RAM·VM·벽시계로 고른다.
 
 **사양 출처.** (S1) [NVIDIA RTX Blackwell GPU Architecture 백서](https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf) Table 3: RTX 5090 BF16(FP32 누적) 209.5 dense, 32GB GDDR7, 1792 GB/s; RTX 4090 165.2, 24GB, 1008; RTX 3090 71.2, 24GB, 936. (S2) [NVIDIA RTX PRO Blackwell GPU Architecture 백서](https://www.nvidia.com/content/dam/en-zz/Solutions/design-visualization/quadro-product-literature/NVIDIA-RTX-Blackwell-PRO-GPU-Architecture-v1.0.pdf) Table 4: RTX A6000 154.8 / 768 GB/s / 48GB; RTX 6000 Ada 364 / 960 / 48GB; RTX PRO 6000 Blackwell Workstation Edition 503.8, 96GB GDDR7, 1792 GB/s(Max-Q 438.9). (S3) [NVIDIA Ada GPU Architecture(proviz) 백서](https://images.nvidia.com/aem-dam/en-zz/Solutions/technologies/NVIDIA-ADA-GPU-PROVIZ-Architecture-Whitepaper_1.1.pdf) Table 2: RTX 6000 Ada FP16/BF16 Tensor(FP32 누적) 364.2 dense. (S4) [NVIDIA L40S 제품 페이지](https://www.nvidia.com/en-us/data-center/l40s/): BF16 362.05 / 733(sparsity), 48GB GDDR6, 864 GB/s. (S5) [NVIDIA A100 datasheet](https://www.nvidia.com/content/dam/en-zz/Solutions/Data-Center/a100/pdf/nvidia-a100-datasheet-nvidia-us-2188504-web.pdf): BF16 312 / 624(sparsity), 80GB, 1,935(PCIe)·2,039(SXM) GB/s. (S6) NVIDIA [H100](https://www.nvidia.com/en-us/data-center/h100/)·[H200](https://www.nvidia.com/en-us/data-center/h200/) 제품 페이지: BF16 1,979(SXM)·1,671(NVL) **with sparsity**이므로 dense는 그 절반(989.5·835.5)으로 유도했다. H100 3.35 TB/s, H200 141GB·4.8 TB/s. (S7) NVIDIA [HGX](https://www.nvidia.com/en-us/data-center/hgx/)·[DGX B200](https://www.nvidia.com/en-us/data-center/dgx-b200/) 페이지: FP16/BF16 36 PFLOPS(8 GPU, sparsity)·메모리 1,440GB·64 TB/s는 8 GPU 합계라 GPU당 2.25 PFLOPS·180GB·8 TB/s는 **유도치**다.
 
@@ -173,71 +283,68 @@ P5에 1.7B를 두 번째 모델로 쓰면 P5는 $141–2,537(P50 $548), 360M이�
 
 ### 4.4 피할 상품 (스냅샷 수치로 직접 검증)
 
-받은 가설 4개를 스냅샷으로 검증했다. 스냅샷은 192개 상품(GPU 152·CPU 40; vm 164·container 28; host_tier 전부 datacenter; container는 전부 port_mapped)이다.
+받은 가설 4개를 2026-11-18 스냅샷으로 검증했다(상품 177개).
 
 | 가설 | 스냅샷 수치 | 판정 |
 |---|---|---|
-| A100 40GB $2.85가 A100 80GB $1.73보다 비싸다 | A100(40GB) 1장 listing 6개 1.99–4.57 USD/h(중앙 2.85), A100 80GB 15개 1.73–4.70(중앙 2.32). 최저가끼리 1.99 대 1.73, 다수 listing 2.85 대 1.73 | **검증됨.** 같은 BF16 312 TFLOPS에 메모리는 절반인데 비싸다. 40GB를 고를 이유가 없다 |
-| 뉴욕에 프리미엄이 있다 | 같은 GPU의 비-뉴욕 최저 대 뉴욕: A100 1.99 대 4.57(x2.3), A100 80GB 1.73 대 4.70(x2.7), H100 3.14 대 8.57(x2.7), A6000 0.57 대 2.76(x4.8), A4000 0.22 대 1.15(x5.2), V100 0.36 대 3.35(x9.3). 비교 가능한 7종 모두 뉴욕이 비싸다(x2.3–9.3) | **검증됨.** 뉴욕은 후보에서 제외한다 |
-| container는 RAM/vCPU가 적다 | RTX 4090 container vCPU 10–11·RAM 10–20GB, RTX 5090 container 7·15–30GB, RTX 3090 container 8–31·16–31GB, A6000 container 5·23–94GB. 같은 GPU의 VM은 RTX 5090 48·88GB, RTX 4090 12·70GB. 그러나 H100 container는 19·207GB로 VM(16–30·120–268GB)과 같거나 많고 H200 container는 15–47·176–251GB | **부분 검증.** GeForce·A6000 container는 RAM이 병렬 평가 process 수를 막을 만큼 적다. H100·H200 container는 아니다. GPU 종류별로 본다 |
-| multi-GPU 노드는 소형 모델에 이득이 없다 | GPU당 단가: A100 80GB 1장 1.73 대 다장 1.73, RTX 6000 Ada 1.23 대 1.39, H100 3.14 대 3.91, L40S 1.26 대 2.15, A6000 0.57 대 0.82. 다장 할인이 없다 | **부분 검증.** 가격 이득은 없다. 소형 모델은 1장에 들어가 DDP 이득이 없고, 벽시계가 필요하면 독립 run을 GPU별로 병렬로 돌리면 된다. 노드의 RAM·vCPU가 큰 것은 GPU 때문이 아니라 CPU·RAM 때문이다 |
+| A100 40GB 상품이 A100 80GB보다 비싸다 | A100(40GB) 1장 listing 5개 1.99–4.57 USD/h(중앙 2.85), A100 80GB 14개 1.73–4.70(중앙 2.32). 최저가끼리 1.99 대 1.73 | **검증됨.** 같은 BF16 312 TFLOPS에 메모리는 절반인데 비싸다. 40GB를 고를 이유가 없다 |
+| 뉴욕(newyork-usa-1) 지역에 프리미엄이 있다 | 같은 GPU의 비-뉴욕 최저 대 뉴욕: A100 1.99 대 4.57(x2.3), A100 80GB 1.73 대 4.70(x2.7), H100 3.15 대 8.57(x2.7), A6000 0.75 대 2.76(x3.7), A4000 0.22 대 1.15(x5.2), V100 0.36 대 3.35(x9.3). 비교 가능한 7종 모두 뉴욕이 비싸다(x2.3–9.3) | **검증됨.** 뉴욕은 후보에서 제외한다 |
+| container는 RAM/vCPU가 적다 | RTX 4090 container vCPU 10·RAM 10GB, RTX 5090 container 7·15GB, RTX 3090 container 8·16GB, A6000 container 5·23–47GB. 같은 GPU의 VM은 RTX 5090 48·88GB, RTX 4090 12·70GB. 그러나 H100 container는 19·207GB로 VM(16–26·200–268GB)과 같거나 많고 H200 container는 15–63·62–251GB | **부분 검증.** GeForce·A6000 container는 RAM이 병렬 평가 process 수를 막을 만큼 적다. H100·H200 container는 아니다. GPU 종류별로 본다 |
+| multi-GPU 노드는 소형 모델에 이득이 없다 | GPU당 단가: A100 80GB 1장 1.73 대 다장 1.73, RTX 6000 Ada 1.23 대 1.39, H100 3.15 대 5.85, A6000 0.75 대 0.82. 다장 할인이 없다 | **부분 검증.** 가격 이득은 없다. 소형 모델은 1장에 들어가 DDP 이득이 없고, 벽시계가 필요하면 독립 run을 GPU별로 병렬로 돌리면 된다 |
 
 **그 밖에 피하는 것 (이유 포함).**
 
 | 상품 | 이유 |
 |---|---|
-| RTX 4090 / RTX 5090 container(RAM 10–30GB, vCPU 7–11) | 병렬 평가 process(각 약 2–3GB RAM)와 HF 적재에 부족하다. 이미지 digest를 고정할 수 없을 수 있다(OPEN-3). 단 24GB·$0.58로 135M 단발 run의 비용은 가장 싸다($0.16, 5건 묶음). 48GB급($0.27) 대비 절감액이 run당 약 $0.1로 작아 이 계획은 쓰지 않는다 |
+| RTX 4090 / RTX 5090 container(RAM 10–15GB, vCPU 7–10) | 병렬 평가 process(각 약 2–3GB RAM)와 HF 적재에 부족하다. 이미지 digest를 고정할 수 없을 수 있다(OPEN-3). 단 24GB·USD 0.58로 135M급 retrofit run의 비용은 가장 싸다(5건 묶음 USD 0.53). 48GB급(USD 0.85) 대비 절감액이 run당 약 USD 0.32로 작아 이 계획은 쓰지 않는다 |
 | A100 40GB(1.99–4.57) | A100 80GB가 더 싸다 |
 | 뉴욕(newyork-usa-1)의 모든 상품 | 같은 GPU 대비 x2.3–9.3 |
 | 다장 노드(2·4·8장) | GPU당 단가 동일, 소형 모델에 이득 없음 |
-| B200 1장 $10(시드니, listing 1개) | 소형 모델은 활용률이 낮아 이득이 없고 단일 listing이라 가용성 위험 |
-| GH200(Dulles) | 상품 정보에 CPU 아키텍처가 없다. Grace(Arm)이면 wheel·이미지 호환 위험(OPEN) |
+| B200 1장 USD 8.73(시드니, listing 1개) | 소형 모델은 활용률이 낮아 이득이 없고 단일 listing이라 가용성 위험 |
+| GH200 | 상품 정보에 CPU 아키텍처가 없다. Grace(Arm)이면 wheel·이미지 호환 위험(OPEN). 2026-11-18 스냅샷에는 상품이 없다 |
 | V100(BF16 하드웨어 미지원) | bf16 retrofit 학습의 비교 환경으로 부적합하다 |
 
 ### 4.5 유효 실험 1건의 총비용: GPU 종류별 비교 (ESTIMATE, 중앙 가정)
 
-§2의 식으로 계산했다. "run 1건/인스턴스"는 준비 비용을 한 run이 다 지는 경우이고 "5건/인스턴스"는 seed 묶음으로 나눈 경우다. 학습 메모리가 카드 용량의 90%를 넘으면 활성 재계산(+33% 시간)을 넣고, 그래도 안 맞으면 뺐다. 값은 GPU별 최저가 listing(뉴욕 제외)의 시간당 가격 기준이다.
+§2의 식으로 계산했다(2026-11-18 가격). 「run 1건/인스턴스」는 준비 비용을 한 run이 다 지는 경우이고 「5건/인스턴스」는 seed 묶음으로 나눈 경우다. 학습 메모리가 카드 용량의 90%를 넘으면 활성 재계산(+33% 시간)을 넣고, 그래도 안 맞으면 뺐다. 대표 run 3종은 이 문서의 새 phase 항목에서 고른 것이다: 135M급 HOPE 기제 retrofit run(1.5억 token, 4층, P1의 §6.5), 1.7B급 같은 run, 큰 retrofit run(1.7B급, 10억 token, 14층. P5급).
 
-**P1 T09 run 1건 (135M, 40M token, retrofit 2층)**
+**HOPE 기제 retrofit run 1건 (135M급, 1.5억 token, 4층)**
 
-| GPU | 형태 | USD/h | vCPU / RAM | run 1건/인스턴스 | 5건/인스턴스 | run 시간 h | 추정 MFU |
-|---|---|---|---|---|---|---|---|
-| RTX 6000 Ada | vm | 1.23 | 12 / 72GB | $0.61 | $0.27 | 0.10 | 0.15 |
-| L40S | vm | 1.26 | 12 / 72GB | $0.64 | $0.29 | 0.11 | 0.14 |
-| RTX A6000 | vm | 0.75 | 6 / 48GB | $0.44 | $0.23 | 0.17 | 0.22 |
-| RTX 4090 | vm | 0.86 | 12 / 70GB | $0.47 | $0.23 | 0.14 | 0.24 |
-| RTX 5090 | container | 1.15 | 7 / 30GB | $0.56 | $0.24 | 0.10 | 0.28 |
-| A100 80GB | vm | 1.73 | 16 / 160GB | $0.79 | $0.30 | 0.07 | 0.25 |
-| H100 | container | 3.14 | 19 / 207GB | $1.24 | $0.36 | 0.03 | 0.18 |
-| H100 | vm | 3.91 | 20 / 128GB | $1.55 | $0.45 | 0.03 | 0.18 |
-| H200 | container | 5.22 | 15 / 176GB | $2.02 | $0.56 | 0.03 | 0.22 |
+| GPU | 형태 | USD/h | vCPU / RAM | run 1건/인스턴스 | 5건/인스턴스 | run 시간 h | 추정 MFU | 학습 메모리 GB |
+|---|---|---|---|---|---|---|---|---|
+| RTX 6000 Ada | vm | 1.23 | 12 / 72GB | USD 1.19 | USD 0.85 | 0.43 | 0.15 | 8.4 |
+| RTX A6000 | vm | 0.75 | 6 / 48GB | USD 1.01 | USD 0.80 | 0.69 | 0.22 | 8.4 |
+| RTX 4090 | vm | 0.86 | 12 / 70GB | USD 1.02 | USD 0.78 | 0.59 | 0.24 | 8.4 |
+| RTX 5090 | container | 1.15 | 7 / 15GB | USD 1.06 | USD 0.74 | 0.40 | 0.28 | 8.4 |
+| A100 80GB | vm | 1.73 | 16 / 160GB | USD 1.37 | USD 0.88 | 0.31 | 0.25 | 8.4 |
+| H100 | container | 3.15 | 19 / 207GB | USD 1.71 | USD 0.83 | 0.14 | 0.18 | 8.4 |
+| H100 | vm | 4.72 | 24 / 240GB | USD 2.57 | USD 1.24 | 0.14 | 0.18 | 8.4 |
+| H200 | container | 4.28 | 63 / 62GB | USD 2.17 | USD 0.97 | 0.11 | 0.22 | 8.4 |
 
-**P2 depth 격자 run 1건 (360M, 200M token, retrofit 4층; 평균 r 배수 미반영)**
+**HOPE 기제 retrofit run 1건 (1.7B급, 1.5억 token, 4층)**
 
-| GPU | 형태 | USD/h | run 1건/인스턴스 | 5건/인스턴스 | run 시간 h |
-|---|---|---|---|---|---|
-| RTX 6000 Ada | vm | 1.23 | $2.54 | $2.20 | 1.20 |
-| L40S | vm | 1.26 | $2.75 | $2.39 | 1.28 |
-| RTX A6000 | vm | 0.75 | $2.50 | $2.29 | 2.09 |
-| RTX 4090 | vm | 0.86 | $2.52 | $2.28 | 1.81 |
-| A100 80GB | vm | 1.73 | $2.96 | $2.47 | 0.95 |
-| H100 | container | 3.14 | $2.84 | $1.96 | 0.39 |
-| H100 | vm | 3.91 | $3.54 | $2.44 | 0.39 |
+| GPU | 형태 | USD/h | vCPU / RAM | run 1건/인스턴스 | 5건/인스턴스 | run 시간 h | 추정 MFU | 학습 메모리 GB |
+|---|---|---|---|---|---|---|---|---|
+| RTX 6000 Ada | vm | 1.23 | 12 / 72GB | USD 5.56 | USD 5.21 | 2.91 | 0.30 | 29.1 |
+| RTX A6000 | vm | 0.75 | 6 / 48GB | USD 6.36 | USD 6.15 | 5.68 | 0.36 | 29.1 |
+| RTX 4090 | vm | 0.86 | 12 / 70GB | USD 8.63 | USD 8.39 | 6.78 | 0.37 | 14.9(ckpt) |
+| A100 80GB | vm | 1.73 | 16 / 160GB | USD 7.26 | USD 6.77 | 2.69 | 0.38 | 29.1 |
+| H100 | container | 3.15 | 19 / 207GB | USD 5.54 | USD 4.66 | 0.99 | 0.32 | 29.1 |
+| H100 | vm | 4.72 | 24 / 240GB | USD 8.31 | USD 6.98 | 0.99 | 0.32 | 29.1 |
 
-**P5 run 1건 (1.7B, 1B token, retrofit 14층)**
+**큰 retrofit run 1건 (1.7B급, 10억 token, 14층)**
 
-| GPU | 형태 | USD/h | 5건/인스턴스 | run 시간 h | 학습 메모리 GB |
-|---|---|---|---|---|---|
-| RTX 6000 Ada | vm | 1.23 | $53 | 30.21 | 34.5 |
-| L40S | vm | 1.26 | $57 | 31.55 | 34.5 |
-| RTX A6000 | vm | 0.75 | $63 | 58.95 | 34.5 |
-| A100 80GB | vm | 1.73 | $69 | 27.88 | 34.5 |
-| H100 | container | 3.14 | $46 | 10.22 | 34.5 |
-| H100 | vm | 3.91 | $57 | 10.22 | 34.5 |
-| H200 | container | 5.22 | $70 | 9.27 | 34.5 |
-| RTX 5090 | vm | 1.83 | $137 | 52.25 | 20.3(재계산) |
+| GPU | 형태 | USD/h | vCPU / RAM | run 1건/인스턴스 | 5건/인스턴스 | run 시간 h | 추정 MFU | 학습 메모리 GB |
+|---|---|---|---|---|---|---|---|---|
+| RTX 6000 Ada | vm | 1.23 | 12 / 72GB | USD 53.58 | USD 53.23 | 30.21 | 0.30 | 34.5 |
+| RTX A6000 | vm | 0.75 | 6 / 48GB | USD 63.49 | USD 63.28 | 58.95 | 0.36 | 34.5 |
+| A100 80GB | vm | 1.73 | 16 / 160GB | USD 69.58 | USD 69.10 | 27.88 | 0.38 | 34.5 |
+| H100 | container | 3.15 | 19 / 207GB | USD 47.16 | USD 46.27 | 10.22 | 0.32 | 34.5 |
+| H100 | vm | 4.72 | 24 / 240GB | USD 70.66 | USD 69.34 | 10.22 | 0.32 | 34.5 |
+| H200 | container | 4.28 | 63 / 62GB | USD 58.24 | USD 57.04 | 9.27 | 0.36 | 34.5 |
+| RTX 5090 | vm | 1.83 | 48 / 88GB | USD 137.38 | USD 136.87 | 52.25 | 0.40 | 20.3(ckpt) |
 
-**읽는 법.** (1) P1·P2 규모에서는 GPU 종류에 따른 비용 차이가 $0.3–2 수준이라 **tier 선택이 총비용을 좌우하지 않는다.** 좌우하는 것은 준비 시간의 상각(run 1건 $0.61에서 5건 $0.27로 절반 이하)이다. (2) P5 규모에서는 48GB급 VM($53)과 H100 VM($57)의 비용이 같고 벽시계만 3배 차이(30시간 대 10시간)다. 그래서 대형 tier의 이유는 비용이 아니라 **세션 상한·대기 시간**이다. (3) 32GB RTX 5090은 1.7B에서 활성 재계산이 필요해 1.6–2.6배 비싸다(container $86, VM $137 대 48GB급 $53). 소형(135M)에서는 5090이 48GB급과 같다. 5090 VM($1.83)은 vCPU 48·RAM 88GB가 장점이라 병렬 평가 process가 많을 때만 의미가 있다. (4) 이 표는 추정이다. MFU 가정이 틀리면 순위가 바뀔 수 있다(§6.5, §8).
+**읽는 법.** (1) 135M급과 1.7B급의 4층 retrofit run(1.5억 token)에서는 GPU 종류에 따른 비용 차이가 USD 몇 달러 수준이라 **tier 선택이 총비용을 좌우하지 않는다.** 좌우하는 것은 준비 시간의 상각이다(135M급 RTX 6000 Ada VM에서 run 1건 USD 1.19, 5건 묶음 USD 0.85). (2) 큰 run에서는 48GB급 VM(USD 53.23)과 H100 VM의 비용이 비슷하고 벽시계만 3배 차이다(30시간 대 10시간). 그래서 대형 tier의 이유는 비용이 아니라 **세션 상한·대기 시간**이다. H100 container는 가장 싸지만 이미지를 고정할 수 없다. (3) 32GB RTX 5090은 1.7B급 큰 run에서 활성 재계산이 필요해 1.6–2.6배 비싸다. 5090 VM은 vCPU 48·RAM 88GB가 장점이라 병렬 평가 process가 많을 때만 의미가 있다. (4) 이 표는 추정이다. MFU 가정이 틀리면 순위가 바뀔 수 있다(§6.7, §8).
 
 ### 4.6 runcrate 공개 문서에서 확인한 운영 사실
 
@@ -256,83 +363,21 @@ P5에 1.7B를 두 번째 모델로 쓰면 P5는 $141–2,537(P50 $548), 360M이�
 | 월 약정 | 1–12개월 선불, 최대 15% 할인, 취소 불가(스냅샷 1/3/6/12개월 5/8/11/15%) | [pricing](https://www.runcrate.ai/pricing) |
 | 잔액 | 1달러 미만이면 자동 충전 시도 후 메일, 실행 중 인스턴스는 15분 뒤(또는 −10달러에 닿으면 더 일찍) 삭제될 수 있다 | [pricing](https://www.runcrate.ai/pricing) |
 
+### 4.7 스냅샷 갱신 이력: 2026-11-17에서 11-18로
 
-### 4.7 2026-11-18 스냅샷 갱신: 목록은 바뀌었고 가격은 거의 그대로다
-
-**ESTIMATE / NOT RUN.** 스냅샷 2026-11-18의 상품 목록과 인스턴스 건수만 읽었다(잔액은 읽지 않았다). 상품은 날마다 바뀌므로 이 문서는 상품을 고정하지 않고 **선정 기준**을 적는다. 생성 시점에 이 기준을 적용해 그때 가용한 상품을 고른다. 위 §4.2의 표는 11-17 그날의 기록이고 이 문서는 상품 id를 쓰지 않는다(고른 상품의 id는 비공개 운영 메모에만 둔다).
-
-| 항목 | 11-17 | 11-18 |
-|---|---|---|
-| 상품 수 | 192 | 177(GPU 139, CPU 38. vm 157, container 20) |
-| 인스턴스 | 0 | 0 |
-| 이동 | - | 추가 31, 삭제 46, 공통 146(가격이 바뀐 것 1) |
-
-**선정 기준과 충족 후보 수.** 기준은 11-17의 선정 규칙(VM 우선, 뉴욕 제외, vCPU·RAM·디스크 하한)과 같다.
-
-| 기준 | 11-17 후보 수 | 11-18 후보 수 | 11-17 하한 USD/h | 11-18 하한 USD/h |
-|---|---|---|---|---|
-| 48GB급 RTX 6000 Ada 1장 VM, vCPU 12 이상, RAM 64GB 이상, 디스크 250GB 이상, 뉴욕 제외 | 4 | 3 | $1.23 | $1.23 |
-| 48GB급 L40S 1장 VM, 같은 조건 | 4 | 0 | $1.26 | 없음 |
-| 48GB급 RTX A6000 1장 VM(예산 대안), 같은 조건 | 6 | 6 | $0.82 | $0.82 |
-| A100 80GB 1장 VM, vCPU 16 이상, RAM 128GB 이상 | 2 | 1 | $1.73 | $1.73 |
-| H100 1장(형태 무관) | 14 | 8 | $3.14 | $3.15 |
-| H100 1장 VM | 6 | 4 | $3.91 | $4.72 |
-| H100 4장 이상 노드(자체 사전학습용) | 0 | 2 | 없음 | $23.4 |
-| A100 80GB 8장 VM(자체 사전학습 대안) | 4 | 5 | $13.84 | $13.84 |
-| H200 1장(형태 무관) | 10 | 11 | $4.67 | $4.28 |
-| CPU 인스턴스, vCPU 16 이상, RAM 64GB 이상 | 16 | 16 | $0.63 | $0.68 |
-
-**시간당 최저가 요약.**
-
-| 항목 | 11-17 | 11-18 | 비고 |
-|---|---|---|---|
-| main(48GB급 VM) 최저가 | $1.23 | $1.23 | RTX6000Ada |
-| A100 80GB VM 최저가 | $1.73 | $1.73 |  |
-| H100 1장 최저가(형태 무관) | $3.14 | $3.15 | container |
-| H100 1장 VM 최저가 | $3.91 | $4.72 |  |
-| H100 4장 이상 노드 GPU당 최저 |  | $5.85 |  |
-| CPU 인스턴스(16 vCPU 이상, RAM 64GB 이상) 최저가 |  | $0.68 | 16 vCPU |
-
-**오늘 기준을 적용한 결과(공개 열만, 같은 tier의 상품은 생성 시점에 가용한 순서로 시도한다).**
-
-| tier | 역할 | GPU x 개수 | 위치 | 형태 | vCPU | RAM GB | 디스크 GB | USD/h |
-|---|---|---|---|---|---|---|---|---|
-| 3 주력(48GB급 1장 VM) | 기준 충족 후보 1 | RTX6000Ada x1 | US Midwest | vm | 12 | 72 | 350 | $1.23 |
-| 3 주력(48GB급 1장 VM) | 기준 충족 후보 2 | RTX6000Ada x1 | US Midwest | vm | 12 | 72 | 350 | $1.23 |
-| 3 예산 대안 | RTX A6000 VM | A6000 x1 | Des Moines, IA, United States | vm | 12 | 64 | 256 | $0.82 |
-| 3 vCPU 대안 | RTX 5090 VM | RTX5090 x1 | Gdańsk, Poland | vm | 48 | 88 | 200 | $1.83 |
-| 4 대형 | A100 80GB VM | A100_80G x1 | Beltsville, MD, United States | vm | 16 | 160 | 1000 | $1.73 |
-| 4 대형 | H100 최저가(형태 무관) | H100 x1 | Austin, TX, United States | container | 19 | 207 | 151 | $3.15 |
-| 4 대형 | H100 VM | H100 x1 | Paris, France | vm | 24 | 240 | 1000 | $4.72 |
-
-**어제 표와 달라진 것.**
+상품은 날마다 바뀐다. 2026-11-17 스냅샷(192개)에서 2026-11-18(177개)로 추가 31, 삭제 46, 공통 146(가격이 바뀐 것 1)이었다. 이 문서의 가격과 선정은 2026-11-18 기준이며, 아래는 어제와 달라진 상품군의 기록이다.
 
 | 상품군 | 11-17 | 11-18 | 의미 |
 |---|---|---|---|
-| L40S 1장 VM | 4개, 하한 $1.26 | 0개 | 주력 후보 한 종류가 사라졌다. RTX 6000 Ada 1장 VM(6 → 5개, 하한 $1.23)이 남아 주력은 유지된다 |
-| H100 1장 VM | 6개, 하한 $3.91 | 4개, 하한 $4.72 | 11-17의 하한 상품(Des Moines, $3.91)이 사라지고 오늘 하한은 Paris, France의 $4.72다. 비교 등급 VM run의 가격이 약 21% 오른다 |
-| H100 1장 container | 8개, 하한 $3.14 | 4개, 하한 $3.15 | 유일한 가격 변경(+$0.01). 상품 수는 절반 |
-| H100 2장 VM · 4장 VM | 2개 · 0개 | 0개 · 2개 | 4장 VM의 GPU당 가격은 $5.85다 |
-| H200 container | 7개, 하한 $5.22 | 9개, 하한 $4.28 | 하한이 내려갔다 |
-| A100 80GB 8장 VM | 4개, $13.84 | 5개, $13.84 | 자체 사전학습의 대안 노드(GPU당 $1.73) |
-| B200 · GH200 | B200 VM 1개, GH200 VM 1개 | B200 container 1개($8.73), GH200 0개 | 참고만. 이 계획은 쓰지 않는다 |
+| L40S 1장 VM | 4개, 하한 USD 1.26 | 0개 | 주력 후보 한 종류가 사라졌다. RTX 6000 Ada 1장 VM(6 → 5개, 하한 USD 1.23)이 남아 주력은 유지된다 |
+| H100 1장 VM | 6개, 하한 USD 3.91 | 4개, 하한 USD 4.72 | 11-17의 하한 상품(Des Moines, USD 3.91)이 사라지고 오늘 하한은 Paris, France의 USD 4.72다. 비교 등급 VM run의 가격이 약 21% 오른다 |
+| H100 1장 container | 8개, 하한 USD 3.14 | 4개, 하한 USD 3.15 | 유일한 가격 변경(+USD 0.01). 상품 수는 절반 |
+| H100 2장 VM · 4장 VM | 2개 · 0개 | 0개 · 2개 | 4장 VM의 GPU당 가격은 USD 5.85다 |
+| H200 container | 7개, 하한 USD 5.22 | 9개, 하한 USD 4.28 | 하한이 내려갔다 |
+| A100 80GB 8장 VM | 4개, USD 13.84 | 5개, USD 13.84 | 자체 사전학습의 대안 노드(GPU당 USD 1.73) |
+| B200 · GH200 | B200 VM 1개, GH200 VM 1개 | B200 container 1개(USD 8.73), GH200 0개 | 참고만. 이 계획은 쓰지 않는다 |
 
-**어제 표를 오늘 가격으로 다시 계산하면(같은 가정·같은 표본, 가격만 교체, P50).** 어제 표의 모든 phase에서 변화가 −0.0% ~ +0.3%다. 이 문서의 11-17 표는 그대로 두었고 변경은 필요 없다. 전체 표는 조사 기록 부록의 TSV(price-update)에 있다.
-
-| phase | base | 11-17 가격 P50 | 11-18 가격 P50 | 변화 |
-|---|---|---|---|---|
-| P1 | Qwen3-1.7B | $39.8 | $39.9 | +0.1% |
-| P1 | SmolLM2-135M | $17.5 | $17.5 | +0.1% |
-| P2 | Qwen3-1.7B | $304.8 | $304.8 | +0.0% |
-| P2 | SmolLM2-135M | $77.7 | $77.7 | +0.0% |
-| P3 | Qwen3-1.7B | $92.2 | $92.2 | +0.0% |
-| P3 | SmolLM2-135M | $27.6 | $27.6 | +0.0% |
-| P4 | Qwen3-1.7B | $158.6 | $159.0 | +0.3% |
-| P4 | SmolLM2-135M | $53.8 | $53.8 | +0.0% |
-| P5 | Qwen3-1.7B | $548.2 | $549.8 | +0.3% |
-| P5 | SmolLM2-135M | $130.1 | $130.2 | +0.0% |
-
-선택 지렛대는 쓰지 않는다: 스냅샷의 상품 대부분(123 / 177)에 1개월 약정 5% 할인 항목이 있다. 약정은 승인과 환불 조건이 필요한 비용 결정이라 이 계획에 넣지 않았다(OPEN-17과 같은 항목).
+11-17 스냅샷의 가격으로 계산했던 표를 11-18 가격으로 다시 계산했을 때 모든 phase 합계(P50)의 변화는 −0.0% ~ +0.3%였다(2026-11-18판의 확인이며 그 표의 phase 정의는 이번 판과 다르다). 선택 지렛대는 쓰지 않는다: 스냅샷의 상품 대부분(123 / 177)에 1개월 약정 5% 할인 항목이 있다. 약정은 승인과 환불 조건이 필요한 비용 결정이라 이 계획에 넣지 않았다(OPEN-17과 같은 항목).
 
 ## 5. phase별 자원 배정
 
@@ -340,87 +385,94 @@ P5에 1.7B를 두 번째 모델로 쓰면 P5는 $141–2,537(P50 $548), 360M이�
 
 **PROPOSAL.** 두 가지를 구분한다.
 
-1. **E2E·회귀 gate**([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5·§6의 UJ1–UJ5): 사용자가 자기 환경에서 재현할 수 있어야 한다. 그래서 **host CPU(+노트북)** 에서 돈다. 클라우드에서 만든 작은 체크포인트(수십 MB~수 GB)를 host로 가져와 실제 `fcl` CLI·실제 pretrained 가중치·실제 runtime 프로세스 재시작으로 돌린다. 클라우드 GPU에서만 도는 gate는 사용자가 재현할 수 없으므로 gate로 인정하지 않는다.
+1. **E2E·회귀 gate**([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5·§6의 UJ0~UJ6): 사용자가 자기 환경에서 재현할 수 있어야 한다. 그래서 **host CPU(+노트북)** 에서 돈다. 클라우드에서 만든 작은 체크포인트(수십 MB~수 GB)를 host로 가져와 실제 `fcl` CLI·실제 pretrained 가중치·실제 runtime 프로세스 재시작으로 돌린다. 클라우드 GPU에서만 도는 gate는 사용자가 재현할 수 없으므로 gate로 인정하지 않는다.
 2. **학습·대량 readout**: 연산·시간이 많이 드는 일은 가장 싼 적합한 tier에서 돌린다.
 
-**장치가 다르면 숫자가 다르다.** GPU에서 학습한 체크포인트를 CPU에서 재현하면 수치가 조금 달라진다(§7.4의 Melete J1 사례: CPU와 CUDA의 확률 차이가 1e-6 수준이었고 판단 범주는 모두 같았지만 원래의 수치 guard는 충족하지 못했다). 그래서 "재시작 전후 응답이 허용오차 안에서 같다"(P1-T10) 같은 Contract gate의 허용오차는 **장치 종류별로 선언**하고, 같은 장치에서 재시작 전후를 비교한다. OPEN-12.
+**장치가 다르면 숫자가 다르다.** GPU에서 학습한 체크포인트를 CPU에서 재현하면 수치가 조금 달라진다(§7.4의 Melete J1 사례: CPU와 CUDA의 확률 차이가 1e-6 수준이었고 판단 범주는 모두 같았지만 원래의 수치 guard는 충족하지 못했다). 그래서 "재시작 전후 응답이 허용오차 안에서 같다"(P1-T10, P0-T31) 같은 Contract gate의 허용오차는 **장치 종류별로 선언**하고, 같은 장치에서 재시작 전후를 비교한다. OPEN-12.
 
 ### 5.2 배정표: 작으면 생기는 손해, 크면 낭비인 이유
 
-SmolLM2-135M 기준 P50이며 비용은 클라우드 과금만이다. 근거 숫자는 §6.
+**ESTIMATE.** 규모는 P50이며 비용은 클라우드 과금만이다(135M급 경로 / 1.7B급 경로, USD). 근거 숫자는 §6.
 
-| phase | 작업 | 배정 | 이보다 작으면 (품질·효율 손해) | 이보다 크면 (낭비인 이유) | 규모(P50) |
+| phase | 작업 | 배정 | 이보다 작으면 (품질·효율 손해) | 이보다 크면 (낭비인 이유) | 규모 P50 |
 |---|---|---|---|---|---|
-| P1 | T07 뼈대 E2E·T16 UJ1 E2E·회귀 gate(7 arm) | host CPU | 이미 최소(무료). 더 줄이면 단위 테스트뿐이라 규칙(실제 가중치·CLI 경로) 위반 | 클라우드 전용 gate는 사용자가 재현 불가 | host 시간 미측정(T04에서 측정) |
-| P1 | T04 spike | host·노트북 실측 → 승인 시 클라우드 2종 microbenchmark | 클라우드 실측이 없으면 유효 처리율(±2배)·지연 가정이 P2 비용 범위($27–$255)에 그대로 남는다 | 3종 이상 GPU 비교는 비용/FLOP이 평평하다는 가설이 맞으면 정보 가치가 작다 | 2 인스턴스 약 3.7 h, $7.6 ($5.2–$11) |
-| P1 | T09 retrofit 학습(약 20 run: 4 arm x 5 seed) + deep r=2 적응 | 노트북 우선, 부족하면 main 1장 | host CPU는 run 1건 약 10–25시간(추정)이라 20 run 불가. 노트북은 P50 약 7.7시간(P10–P90 1.7–36.8)으로 가능하나 연결 단절·시간 상한·360M(P50 약 19.1시간) 이상이 비현실. 줄이려고 seed·arm을 깎으면 sealed readout이 INCONCLUSIVE가 되기 쉽다 | H100은 run이 수 분에서 더 짧아질 뿐이고 준비 약 $1.1(0.35시간 x $3.14)이 run 비용(약 $0.3)을 넘는다 | main: 3.9 h, $4.9 |
-| P1 | T12 dev eval·T15 sealed readout(약 8만 요청) | main 1장(병렬 process 6–10개) | host 직렬은 요청당 약 1초(CPU forward 약 0.08초 가정, 미측정)로 약 23시간이며 host 메모리 압박 속에서 한 대를 점유한다 | 평가는 지연·CPU 지배라 GPU를 키워도 빨라지지 않는다. vCPU가 많은 상품이 이득이다 | 약 2.2 h, $2.7 |
-| P2 | UJ1·UJ2 회귀·E2E(depth 격자 소수 world) | host CPU | (이미 최소) | 위와 같음 | |
-| P2 | 묶음 A spike + 묶음 D depth 격자 학습(약 25 run) | main 1장 | 노트북은 같은 학습이 P50 약 81.7시간(연속 약 3.4일, P90 약 396시간)이라 시간 상한을 넘고 12GB·단절 위험. seed·arm을 줄이면 등급 3 확증의 검정력이 약해진다 | A100·H100은 135M·360M에서 비용이 ±15% 안이고 벽시계만 줄인다. 대기가 비용보다 비쌀 때만 | 36.9 h, $45 |
-| P2 | UJ2 배치 평가 + Qwen3-8B 참고선 | main 1장 | host llama.cpp 8B는 CPU로 시간~일 단위·host 점유 | 참고선은 약 0.6 h·$0.7라 더 키울 이유가 없다 | 13.8 h, $17 + $0.7 |
-| P3 | teacher rollout·controller 공동 미세조정·UJ3 판정 | main 1장 | 노트북은 단절 위험, 시행착오형 신호의 시도 수가 비용(docs/06 §6) | 비용이 GPU 크기보다 **배치 평가 구현**과 시도 횟수에 좌우된다 | 18.2 h, $22 |
-| P4 | Sleep v0 student 갱신(≤0.6B) | main 1장 | 48GB 미만이면 0.6B 전체 student 갱신(27GB)이 안 맞아 부분 갱신으로 바뀌고 'slow 가중치가 바뀐다'는 시험이 약해진다 | ≤0.6B에 H100은 비용이 같고 준비만 늘린다 | 15.8 h, $23 (135M) |
-| P4 | Sleep(1.7B 전체 갱신 61GB)·8B teacher | large 1장(A100/H100) | 48GB에서는 불가. LoRA로 바꾸면 질문이 달라진다 | H200(141GB)은 필요 없다 | 1.7B: $124 ($24–$594) |
-| P4 | UJ4 SE 대 SES readout·F12 | main 1장 | | 같음 | 15.0 h, $18 |
-| P5 | 두 번째·더 큰 모델 학습(1.7B·약 1B token·retrofit 14층, 약 9 run) | large 1장 H100 | 48GB에서는 비용이 같으나 run당 약 30시간이라 세션 상한(6–24시간)을 넘어 재개가 필요하고 9 run이 직렬이면 약 11일 | H200은 80GB에 들어가는 일에서 비용이 +50% | 156 h, $491 ($91–$2,473) |
-| P5 | 등급 4 readout·UJ5 서빙 soak·UJ1–UJ5 회귀 | main 1장 / 노트북 / host | 서빙 soak는 consumer가 host의 agent라 GPU 끝점 접근 경로(SSH 터널 등)가 필요하다. host CPU는 운용 지연 측정으로 부적합 | 서빙 지연을 H100으로 재면 사용자 환경(노트북·host)의 대표가 아니다 | 2.5 h, $3.1 + soak 27.6 h, $34 |
+| P0 | UJ0 종료 gate(P0-R17~R286: 핵심 6 arm × 분량 3단계 × 과제 4종 × 모델 세 종) | host CPU(층 (i)은 8B 4-bit GGUF, served W 8,192) | 더 줄이면 단계·arm·분량이 빠져 시험대가 전체 제품이 아니게 된다([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §9.4) | 클라우드 전용 gate는 사용자가 재현할 수 없다 | host 28.6시간(1회) |
+| P0 | P0-T25 spike(처리량·prefix 캐시·형식 준수율) | host·노트북 먼저, 승인 시 runcrate 1~2 인스턴스 | 클라우드 실측이 없으면 서빙 처리량 가정(§6.4)이 비용 범위에 그대로 남는다 | 3종 이상 GPU 비교는 비용/FLOP이 평평하면 정보 가치가 작다 | USD 4.6 |
+| P0 | dev pilot(P0-R287~R631) | runcrate 48GB급 1장(층 (i) 8B급, 층 (ii) 1.7B급). 층 (ii) 135M급은 노트북 | host 직렬은 층 (i)에서 긴 context라 며칠 단위이고 메모리 압박 속에서 한 대를 점유한다 | 8B bf16은 약 16GB라 48GB에 맞는다. A100·H100은 decode 지배라 이득이 작다 | USD 202 |
+| P0 | sealed readout(P0-R632~R901, D-18) | 같음 | 같음 | 같음 | USD 142 |
+| P1 | T04 microbenchmark(기반 후보 둘) | host·노트북 실측 → 승인 시 클라우드 2종 | 클라우드 실측이 없으면 유효 처리율(±2배)·지연 가정이 P1~P4 비용 범위에 그대로 남는다 | 3종 이상 비교는 비용/FLOP이 평평하다는 가설이 맞으면 정보 가치가 작다 | 10 / 10 |
+| P1 | T09 HOPE 기제 retrofit 학습(checkpoint 묶음 × seed) | 135M급: 노트북 우선, 부족하면 main 1장. 1.7B급: main 1장(메모리 P50 약 30GB) | host CPU는 run 1건이 약 50–160시간이라 불가. 노트북 12GB는 135M급만 되고 연결 단절·시간 상한이 위험하다. seed·arm을 줄이면 sealed readout이 INCONCLUSIVE가 되기 쉽다 | H100은 135M급 run을 수 분 줄일 뿐이고 준비 비용이 run 비용을 넘는다 | 23 / 162 |
+| P1 | T12·T15 readout(HOPE(Sleep) 군·Melete 군 9 arm)과 T23 같은 기반 Transformer 군 재실행 | main 1장(병렬 process). 135M급은 노트북 대안 | host 직렬은 세션 수만큼 한 대를 점유한다 | readout은 지연·CPU 지배라 GPU를 키워도 빨라지지 않는다. vCPU가 많은 상품이 이득이다 | 28 / 86 |
+| P1 | T24 TR-1A(전체 미세조정·low-rank 적응·replay) | 135M급: main 1장(전체 미세조정 약 13GB). 1.7B급: large 1장(전체 미세조정 약 61GB) | 48GB에서는 1.7B급 전체 미세조정이 안 맞아 부분 갱신으로 바뀌면 「전체 미세조정」 대조가 약해진다 | H200은 필요 없다 | 8.1 / 34 |
+| P1 | UJ0·UJ1 회귀 gate(T16) | host CPU | 이미 최소(무료) | 클라우드 전용 gate는 불인정 | host 31.2 / 50.2시간 |
+| P2 | loop·depth 적응 학습, family × loop·depth 격자 readout | main 1장. 1.7B급은 학습 메모리 P90 약 47GB라 large 가능 | 노트북은 12GB·단절로 불가. seed·arm을 줄이면 등급 3 확증의 검정력이 약해진다 | A100·H100은 비용이 ±15% 안이고 벽시계만 줄인다 | 307 / 1,113 |
+| P3 | 판정 teacher rollout, 학습된 context switch 공동 미세조정, readout | main 1장 | 노트북은 단절 위험. 시행착오형 신호는 시도 수가 비용이다 | 비용이 GPU 크기보다 배치 평가 구현과 시도 횟수에 좌우된다 | 139 / 535 |
+| P4 | Sleep v1(recipe × seed, teacher 증류), 세션 간 readout, ET-3p | main 1장. 1.7B급 전체 갱신·8B teacher는 large | 48GB 미만이면 전체 갱신이 안 맞아 부분 갱신으로 바뀐다 | ≤0.6B에 H100은 비용이 같고 준비만 늘린다 | 279 / 1,170 |
+| P5 | 둘째 기반 재학습·복제 readout·같은 기반 Transformer 군(agent 포함) | main 또는 large(4B급 retrofit 메모리 P50 약 62GB) | 48GB에서는 1.7B급 retrofit이 한계(P90 약 46GB) | H200은 80GB를 넘는 일에서만 | 967 / 2,445 |
+| P5 | 시간캡슐 기반(7.24B급) retrofit 학습·ET-3 run·consumer soak | large: H200 1장(retrofit 메모리 P50 약 96GB). ET run·soak는 main 1장 | 80GB 카드에는 안 들어간다 | 다중 GPU 노드는 소형 모델에 이득이 없다(§4.4) | 2,417 (+ ET-3 85, soak 34) |
+| P6(ET) | 봉인 recipe retrofit 재학습, ET-4 봉인 run | large(H200) + main 1장 | retrofit을 줄이면 ET-4 기반의 질이 약해진다 | ET run은 write·decode 지연 지배라 GPU를 키워도 빨라지지 않는다 | 798 (+ ET-4 151) |
 
 ### 5.3 실험 A–E·결정적 실험의 자리
 
-[13-schema-decomposition-and-interference.md](/home/jimmy/repos/full-continual-learning/docs/13-schema-decomposition-and-interference.md) §10의 실험 A–E와 [14-schema-lifecycle-crud-and-joint-paper.md](/home/jimmy/repos/full-continual-learning/docs/14-schema-lifecycle-crud-and-joint-paper.md) §8의 결정적 실험은 별도 phase가 아니라 기존 phase의 작업이다. 자원 규모를 가늠하는 참고다(NOT RUN).
+[13-schema-decomposition-and-interference.md](/home/jimmy/repos/full-continual-learning/docs/13-schema-decomposition-and-interference.md) §10의 실험 A–E와 [14-schema-lifecycle-crud-and-joint-paper.md](/home/jimmy/repos/full-continual-learning/docs/14-schema-lifecycle-crud-and-joint-paper.md) §8의 결정적 실험은 별도 phase가 아니라 기존 phase의 작업이다([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §6-1이 phase 칸을 정한다). 자원 규모를 가늠하는 참고다(NOT RUN).
 
 | 실험 | 들어갈 phase | 규모 가늠 (ESTIMATE) |
 |---|---|---|
-| A 중첩·간섭 인과 분리(6 비교군) | P2 | arm 6종 x seed. P1 T09의 약 1.5배, main 1장 |
-| B base와 post-training 분기(SFT·RL) | P5 이후 | RL은 시도 횟수가 비용이라 P3 teacher rollout 규모(수백만 rollout)가 최소다. 이 문서는 견적하지 않는다(OPEN) |
-| C 용량과 지속학습 | P2–P4 | 모델 복제·adapter 대조는 같은 저장 예산이므로 학습 run 수가 arm 수에 비례 |
-| D artifact 재사용·기능 보존 | P4 | 평가 위주라 계산은 작고 재색인·offload 비용이 지배 |
-| E System ONE 계산 효율 | P2·P4 | §6의 P2 depth 격자·P4 SE 대 SES readout 자체다 |
-| 14 §8 CU / D / R / Joint | P2–P4 | 정책 비교의 arm 수에 비례, 같은 저장 예산 대조 포함 |
+| A 간섭 분리 | P1(계측·Contract), P2~P4(쓰기 범위·lure·store 규모 아래 간섭) | 새 arm(`ftall`, `adapters`)은 P2에서 더한다. P2 readout 격자에 arm 2~3개를 더하는 규모이고 §6.6의 P2 readout 비용에 비례한다 |
+| B base와 post-training 분기(SFT·RL) | P1의 TR-1A(얇게)가 같은 질문의 첫 형태. 그 밖은 결정 전(P2·P5의 제안) | RL은 시도 횟수가 비용이라 P3 teacher rollout 규모(수백만 rollout)가 최소다. 이 문서는 견적하지 않는다(OPEN) |
+| C 용량(= Joint)과 지속학습 | P1~P5 | 모델 복제·adapter 대조는 같은 저장 예산이므로 학습 run 수가 arm 수에 비례한다 |
+| D artifact 재사용·기능 보존 | P1(왕복 동등)~P4(offload/reload 규모) | 평가 위주라 계산은 작고 재색인·offload 비용(§6.3의 `swaps`, `swap_s`)이 지배한다 |
+| E Melete 계산 효율 | P1(경우별 계측)~P4 | §6.6의 P2 격자와 P4 SE 대 SES readout 자체다 |
+| 14 §8 CU / D / R / Joint | P1~P4 | 정책 비교의 arm 수에 비례하고 같은 저장 예산 대조를 포함한다 |
 
+### 5.4 P0(시험대)와 P6(ET), 시간캡슐 기반, 같은 기반 Transformer 군의 자원 배정
 
-### 5.4 2026-11-18 갱신: P0와 P6, 시간캡슐 기반의 자원 배정
-
-**PROPOSAL.** §5.1의 원칙(gate는 사용자 환경에서, 학습과 대량 readout은 싼 곳에서)과 §7.4(한 비교의 run은 같은 장치·상품)를 그대로 둔다. 새로 생긴 것은 아래다.
+**PROPOSAL.** §5.1의 원칙과 §7.4(한 비교의 run은 같은 장치·상품)를 그대로 둔다.
 
 | phase | E2E·회귀 gate(사용자 환경) | 학습·대량 readout | 이유와 한계 |
 |---|---|---|---|
-| P0(NP) | host CPU. UJ0 종료 gate(실행 행렬 R01–R04)가 host에서 재현돼야 한다. 벽시계 P50 약 19.2시간이며 이 처리량은 가정이다(P0-T04에서 측정). 노트북은 135M급 NP-1 성립 확인(R13, P50 약 0.53시간) | runcrate 48GB급 1장 VM. frozen 8B급 HF bf16 서빙(R05–R12, R14–R16) | 학습이 없어 메모리 부담은 작다(8B bf16 약 16.4GB). 비용은 학습이 아니라 호출 수와 서빙 처리량이 정한다. 한 비교 안의 arm은 같은 장치에서 돈다 |
+| P0(시험대) | host CPU. UJ0 종료 gate(P0-R17~R286)가 host에서 재현돼야 한다. 벽시계 1회 P50 약 28.6시간이며 이 처리량은 가정이다(P0-T25에서 측정). 노트북은 층 (ii) 135M급의 dev·sealed(P0-R452~R541, R722~R811) | runcrate 48GB급 1장 VM. frozen 8B급 HF bf16 서빙(층 (i))과 층 (ii) 1.7B급(P0-R287~R451, R542~R631, R632~R721, R812~R901) | 학습이 없어 메모리 부담은 작다(8B bf16 약 16.4GB). 비용은 학습이 아니라 호출 수와 서빙 처리량이 정한다. 한 비교 안의 arm은 같은 장치에서 돈다. 긴 context 호출은 KV cache가 동시 sequence를 제한한다(§6.4) |
+| P1~P4 | host CPU(UJ0 회귀 + 그 phase의 UJ) | runcrate 48GB급 1장 VM. 1.7B급의 전체 미세조정(TR-1A)과 Sleep v1의 전체 갱신은 large | 같은 기반 Transformer 군은 새 cohort로 그 phase의 기반 크기로 다시 돈다(MD-1202-I). 기반에서 되지 않는 arm은 「해당 없음」이라 비용이 없다 |
+| P5 | host CPU | runcrate: 둘째 기반(1.7B급 또는 4B급)의 학습·readout은 main 또는 large, 시간캡슐 기반 retrofit은 H200 | 시간캡슐 7.24B급 retrofit의 학습 메모리 P50 약 96GB는 80GB 카드를 넘는다. 13B급은 더 크다 |
 | P6(ET) | host CPU. 소형 시간캡슐 기반(GPT-1900급, 1.7B–3.3B)으로 절차 전체를 재현하는 규모를 gate로 한다. 봉인 최종 판정 run은 gate가 아니다 | runcrate 48GB급 1장 VM. 시간캡슐 7B–13B급 retrofit과 ET-4 run | Talkie 13B는 bf16 약 26GB라 host RAM에 맞지 않는다. 4-bit급 변환본은 충실도가 검증되지 않았다 |
-| 시간캡슐 기반 확보 | 해당 없음 | 안 1(공개 모델 사용)은 48GB급 1장. 안 2·3(자체 사전학습)은 4장 이상 노드(오늘 H100 4장 VM 또는 A100 80GB 8장 VM) | 중형 자체 사전학습은 한 노드로 약 2.5–4개월이다. 다중 노드 지원은 미확인(OPEN) |
-| P1–P5의 NP arm·ET 단 | host CPU(회귀) | runcrate 48GB급 1장 VM(P1–P4는 135M 기반이라 작고, P5부터 시간캡슐 기반) | NP arm은 그 phase의 base로 다시 돈다(MD-O). 135M급에서 NP-0이 성립하지 않으면 그 사실을 보고하고 NP-1을 쓴다 |
+| 시간캡슐 기반 확보 | 해당 없음 | 안 1(공개 모델 사용)은 48GB급 1장. 안 2·3(자체 사전학습)은 4장 이상 노드(H100 4장 VM 또는 A100 80GB 8장 VM) | 중형 자체 사전학습은 한 노드로 약 2.5–4개월이다. 다중 노드 지원은 미확인(OPEN-22) |
 
 ## 6. 작업량 추정 (ESTIMATE / NOT RUN)
 
 ### 6.1 공식과 가정
 
-모든 가정은 (낙관, 중앙, 비관) 세 값이며 정수 가정은 반올림한다. **낙관 = 그 가정의 10% 분위, 중앙 = 중앙값, 비관 = 90% 분위(나쁜 쪽 기준)** 로 읽는다. 비관값을 전부 곱하면 비현실적으로 넓어지므로 **각 가정을 이 분위 함수(구간별 보간, 배율형 가정은 로그 척도)로 독립 표본 3,000회를 뽑아 항목·phase 합계의 P10/P50/P90을 범위로 쓴다**(seed 고정, 가정끼리 독립으로 가정). 모든 가정을 중앙값으로 둔 결정론 값도 따로 계산했는데, 불확실한 배율이 여럿 곱해지면 중앙값이 올라가므로 표본 P50이 이 값보다 약 1.2–1.5배 크다.
+모든 가정은 (낙관, 중앙, 비관) 세 값이며 정수 가정은 반올림한다. **낙관 = 그 가정의 10% 분위, 중앙 = 중앙값, 비관 = 90% 분위(나쁜 쪽 기준)** 로 읽는다. 비관값을 전부 곱하면 비현실적으로 넓어지므로 **각 가정을 이 분위 함수(구간별 보간, 배율형 가정은 로그 척도)로 독립 표본 3,000회를 뽑아 항목·phase 합계의 P10/P50/P90을 범위로 쓴다**(seed 고정, 가정끼리 독립으로 가정). 같은 표본 안에서 항목을 더하므로 phase 합계의 P50은 항목 P50의 합과 다르다. 모든 가정을 중앙값으로 둔 결정론 값도 따로 계산했는데, 불확실한 배율이 여럿 곱해지면 중앙값이 올라가므로 표본 P50이 이 값보다 약 1.2–1.5배 크다. P0 실행 행렬은 행의 low / base / high를 같은 분위로 보간한다(단계 × 모델 층의 행 묶음이 하나의 분위 u를 쓴다. world 수와 호출·token이 함께 움직인다).
 
 | 항목 | 공식·가정 |
 |---|---|
-| 전체 학습 | FLOPs ≈ 6·N·T(P4 student 전체 갱신에 쓴다) |
-| frozen base 위 retrofit | 전방 2·N_eff·T + 입력 gradient backward 2·N_eff·T·bwd + 새 모듈 6·N_new·T·omega. N_eff = 본체 + f_logit x lm head. **가정:** 기반은 얼어 있어 weight gradient가 없다. bwd = 0.5 / 1.0 / 1.5(retrofit이 상단이면 통과 층이 적어 작고, 활성 재계산을 넣으면 크다). omega = 1.5 / 2 / 3(새 모듈의 inner-loop write와 그것을 통과하는 outer gradient). f_logit = 0.1 / 0.2 / 0.5(답 token 위주 손실) |
-| 새 모듈 크기 | N_new = n_retro x c x d². c = 6 / 8 / 12(NMM의 qkv·out·기억 MLP + CMS 분기). n_retro = P1 2층(docs/09: 1–2개), P2 4–8층, P5 L/4–전 층 |
-| 추론 | 2·N_eff·T(+write 5%). 평가 **시간**은 FLOPs가 아니라 batch=1 지연(요청 수 x 평균 지연 / 병렬 process)이 지배한다 |
-| test-time write 오버헤드 | **FLOPs 면에서 작다**(기억 MLP의 read 2p + update 6p가 NMM 층에만 걸려 전체 모델의 약 5%). **시간 면에서 크다**: chunk를 순차로 갱신하므로 retrofit layer 1개의 학습 시간을 일반 layer의 kappa = 1.5 / 3 / 6배로 가정한다(가설). 관측 1건의 write 추가 지연 10 / 20 / 40 ms(가설) |
-| r=2 deep 경로 | retrofit 블록 n_blk/L를 한 번 더 적용: n_blk = 2 / 2 / 6층, L = 28–32이라 forward +6–21%. P1에서는 짧은 적응 학습(주 학습 token의 10 / 15 / 25%)만 더한다 |
+| 전체 학습 | FLOPs ≈ 6·N·T (TR-1A의 전체 미세조정, P4 student 전체 갱신에 쓴다) |
+| frozen base 위 retrofit | 전방 2·N_eff·T + 입력 gradient backward 2·N_eff·T·bwd + 새 모듈 6·N_new·T·omega. N_eff = 본체 + f_logit x lm head. **가정:** 기반은 얼어 있어 weight gradient가 없다. bwd = 0.5 / 1.0 / 1.5, omega = 1.5 / 2 / 3, f_logit = 0.1 / 0.2 / 0.5. HOPE 기제 retrofit(NMM·CMS)에 그대로 쓴다. 기반 전체를 갱신하는 학습은 P1의 주 경로가 아니다(D-50) |
+| 새 모듈 크기 | N_new = n_retro x c x d². c = 6 / 8 / 12(NMM의 qkv·out·기억 MLP + CMS 분기). n_retro = P1 2 / 4 / 6층, P2 4–8층, P5 L/4–전 층 |
+| 추론 | 2·N_eff·T(+write 5%). 평가 **시간**은 FLOPs가 아니라 지연(요청 수 x 평균 지연 / 병렬 process)이 지배한다 |
+| test-time write 오버헤드 | FLOPs 면에서 작다(기억 MLP의 read 2p + update 6p가 NMM 층에만 걸려 전체의 약 5%). **시간 면에서 크다**: chunk를 순차로 갱신하므로 retrofit layer 1개의 학습 시간을 일반 layer의 kappa = 1.5 / 3 / 6배로 가정한다(가설). write 1회 추가 지연 10 / 20 / 40 ms(가설) |
+| r=2 deep 경로 | retrofit 블록 n_blk/L를 한 번 더 적용: n_blk = 2 / 2 / 6층. P1에서는 짧은 적응 학습(주 학습 token의 10 / 15 / 25%)만 더한다 |
 | P2 depth | 배수 = 1 + (r̄-1)·(n_core/L). r̄ = 1.75 / 2 / 2.5, n_core = 4 / 6 / 8층 |
-| MFU(소형 모델) | roofline식: MFU = e_gemm / (1 + t_elem/t_gemm) x sw. t_gemm = GEMM FLOPs/(peak x e_gemm), t_elem = non-GEMM HBM 왕복 bytes/대역폭. e_gemm = 0.70 / 0.55 / 0.40, sw = 1.0 / 0.85 / 0.65(eager·optimizer·데이터·로깅). §6.5 |
-| 평가 지연 | forward 1회 8 / 20 / 40 ms(batch=1, HF eager는 CPU가 kernel을 구동), 답 decode 3 / 4 / 6 token, 병렬 평가 process 10 / 6 / 3개(12 vCPU) |
+| MFU(소형 모델) | roofline식: MFU = e_gemm / (1 + t_elem/t_gemm) x sw. e_gemm = 0.70 / 0.55 / 0.40, sw = 1.0 / 0.85 / 0.65. §6.7 |
+| 세션 시간(P1~P5) | 한 세션 = 정보 투입 + 질문 + Sleep(해당 arm). 투입 = (D token / chunk) x (forward + write). 질문 = nq x (질문 prefill 200 token + 답 40 token decode) / q_batch. Melete 군은 투입에 chunk마다 판정 지연과 올린 뒤의 예측 오차 forward 일부를 더하고 내리기·올리기 지연과 loop·depth 배수를 더한다. forward는 max(batch=1 지연, FLOPs / (peak x mfu_inf)) |
+| Sleep 1회 | replay 학습 = D token x 반복(sleep_ep)에 retrofit 학습식 + RL 기반 단계의 rollout(D token x sleep_rl_x, 낮은 효율의 추론) + 고정 지연 |
+| TR-1A run 1건 | ft-full 6·N_eff·T, ft-lora (2 + 2·bwd)·N_eff·T, ft-replay 6·N_eff·2T. T = D token x 반복(ft_ep). 한 run마다 checkpoint 적재·질문·기존 능력 probe. 전체 미세조정 메모리가 44GB를 넘으면 large |
+| P0 호출 서빙(frozen LLM) | prefill 처리율 = MFU_pf x 피크 FLOPS / (2N) / attention 보정, decode 처리율(sequence 1개) = 메모리 효율 x 대역폭 / (2N 바이트) / KV 읽기 보정, 동시 sequence = min(conc, KV cache 한도). attention 보정 = 1 + L·qd·n_avg / N, KV 읽기 보정 = 1 + kvB·n_avg / (2N)(n_avg = 호출의 평균 입력 token). 시간 = 입력 / prefill + 출력 / decode + (호출 수 x 고정 지연 + 임베딩) / 병렬 process. 행 묶음마다 인스턴스를 따로 세워 과금한다(보수적) |
 | 실패·재시작 배수 | 1.2 / 1.3 / 1.5 |
-| 준비 시간 | 인스턴스당 0.2 / 0.35 / 0.6 시간(부팅은 과금 안 됨). 표는 각 작업 항목을 별도 인스턴스로 세므로 같은 phase의 항목을 한 인스턴스에 묶으면 실제 비용은 이보다 작다(보수적) |
+| 준비 시간 | 인스턴스당 0.2 / 0.35 / 0.6 시간(부팅은 과금 안 됨). 표는 작업 묶음마다 인스턴스를 따로 세므로 같은 phase의 항목을 한 인스턴스에 묶으면 실제 비용은 이보다 작다(보수적) |
 | 세션 상한 | 인스턴스 1회 24 / 12 / 6시간(길수록 준비를 상각, 짧을수록 사고 손실이 작다) |
 
 ### 6.2 base 후보와 사양
 
-공식 모델 카드·`config.json`만 확인했다(2026-11-17, 가중치 다운로드 없음). 파라미터 수는 config에서 식으로 계산했다(SmolLM2-135M은 docs/09 §10의 134,515,008과 일치).
+공식 모델 카드·`config.json`만 확인했다(2026-11-17, 가중치 다운로드 없음). 파라미터 수는 config에서 식으로 계산했다(SmolLM2-135M은 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10의 134,515,008과 일치). 이번 개정은 D-55의 두 후보(135M급, 1.7B급)와 P5의 둘째 기반(1.7B급 또는 4B급)만 계산했다. D-01의 다른 선택지(360M, 0.6B)는 아래 표에 사양만 남긴다.
 
 | 후보 | 구조(config) | 파라미터 | 라이선스·언어 | retrofit 적합성 (docs/05 §6의 Titan-Llama pin 기준) |
 |---|---|---|---|---|
 | SmolLM2-135M | `LlamaForCausalLM`, 30층, hidden 576, FFN 1536, GQA 9/3, vocab 49,152, tied | 134.5M | Apache-2.0, 영어 중심, 2T token | 적합 1순위: Llama 블록, P1 영어 세계에 맞음, host CPU 실행 이력(ARCHIVE) |
 | SmolLM2-360M | `LlamaForCausalLM`, 32층, hidden 960, FFN 2560, GQA 15/5, vocab 49,152 | 361.8M | 같은 계열 | 적합. 세계가 floor에 걸릴 때(D-01 (b)) |
 | Qwen3-0.6B | `Qwen3ForCausalLM`, 28층, hidden 1024, FFN 3072, GQA 16/8, head_dim 128, vocab 151,936, QK-norm | 596M(비임베딩 0.44B) | Apache-2.0, 119개 언어(한국어 명시 없음), 36T token. base 카드 `Qwen3-0.6B-Base` 확인 | Llama 블록이 아니다(QK-norm). pin과 호환은 P1-T05 확인 필요. 한국어(D-09)와 묶인 후보 |
-| Qwen3-1.7B(1B급 대표) | `Qwen3ForCausalLM`, 28층, hidden 2048, FFN 6144, GQA 16/8, vocab 151,936 | 약 1.72B | Qwen3 계열(Apache-2.0, 0.6B-Base 카드 기준) | D-01 (d) 1B급의 대표. Llama-3.2-1B는 gated라 config를 읽지 않았다 |
+| Qwen3-1.7B | `Qwen3ForCausalLM`, 28층, hidden 2048, FFN 6144, GQA 16/8, vocab 151,936 | 약 1.72B | Qwen3 계열(Apache-2.0, 0.6B-Base 카드 기준) | **D-55의 1.7B급 후보의 구조 대표**다. 실제 후보는 SmolLM2-1.7B-Instruct 또는 Qwen3-1.7B이고([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §6.2, D-63) 이 문서는 Qwen3-1.7B의 구조 값으로 계산했다. 다른 1.7B급이면 층 수·vocab 차이로 값이 달라진다(OPEN-29). Llama-3.2-1B는 gated라 config를 읽지 않았다 |
+| Qwen3-4B | `Qwen3ForCausalLM`, 36층, hidden 2560, FFN 9728, GQA 32/8, vocab 151,936 | 약 4.02B | Apache-2.0(2026-11-18판이 공개 config로 확인) | 경로 B(P1~P4가 1.7B급)의 P5 둘째 기반 대표. 이번에 다시 읽지 않았다 |
+| Qwen3-8B | 층 36, hidden 4096, GQA 32/8(이 문서의 **가정**. 이번에 읽지 않았다) | 약 8.2B | [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §6.2의 층 (i) 후보 | 층 (i)의 긴 context KV cache 계산에만 쓴다. KV 크기 약 147KB/token은 이 가정에서 나온 값이다(OPEN-31) |
 
 출처(공식 모델 카드·`config.json`, 2026-11-17 확인): [SmolLM2-135M](https://huggingface.co/HuggingFaceTB/SmolLM2-135M), [SmolLM2-360M](https://huggingface.co/HuggingFaceTB/SmolLM2-360M), [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B), [Qwen3-0.6B-Base](https://huggingface.co/Qwen/Qwen3-0.6B-Base), [Qwen3-1.7B](https://huggingface.co/Qwen/Qwen3-1.7B). SmolLM2-135M 카드는 base와 Instruct를 명시 라벨로 구분하지 않고 Instruct가 별도 저장소라 base로 읽었다(추정). Qwen3-1.7B의 라이선스는 이번에 카드를 읽지 않아 같은 계열의 0.6B 카드 기준이다.
 
@@ -435,115 +487,65 @@ SmolLM2-135M 기준 P50이며 비용은 클라우드 과금만이다. 근거 숫
 
 판단: **소형(≤1B) 영어 P1에는 SmolLM2-135M을 바꿀 더 나은 후보를 찾지 못했다.** Granite-4.0-350M-Base는 P5의 한국어·두 번째 모델 후보로 D-12에 올린다(§10).
 
-### 6.3 token 수 T의 도출
+### 6.3 규모 가정: 정보 투입 세션, Sleep, TR-1A, 학습
 
-docs/09 §5 P1은 세계 규모를 수치로 주지 않으므로 근거 있는 범위로 둔다.
+**ESTIMATE.** P0의 token 수는 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §8.3의 계획값(조각 100 token, 질문 200 token, 답 40 token)이다. 아래는 HOPE(Sleep) 군과 Melete 군이 같은 정보 D를 받는 세션의 규모다. 정보 D의 분량 단계는 층 (ii)의 served W = 8,192 기준으로 `in` 2,100 token(조각 21개), `near` 7,000 token(조각 70개), `over` 2W / 4W / 8W(low / base / high, [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §3.3)다. 세션당 질문은 과제 4종 × 6문항 = 24개다.
 
-| 항목 | 값(낙관 / 중앙 / 비관) | 근거 |
-|---|---|---|
-| 관측 1건 token | 25 / 40 / 70 | 자연어로 렌더링한 짧은 사례 문장 가정. T06 renderer로 실측해 교체 |
-| 질의+답 token | 30 / 50 / 80 | 같음 |
-| 학습 episode의 관측 수 | k ∈ {1, 3, 10} 균등(평균 4.67), 평가는 k ∈ {0, 1, 3, 10}(평균 3.5) | docs/09 UJ1 ② |
-| episode token | (관측 x 평균 k + 질의) x padding 1.1 / 1.15 / 1.3 → 중앙 약 274 | |
-| P1 학습 episode 수/run | 32,768 / 131,072 / 524,288 | 중앙은 Melete J1의 2,048 step x batch 64 sample exposure다(ARCHIVE melete@1d95136:docs/implementation/records/2026-10-21-neural-judgment-j1-diagnostics.md §1·§6). 다른 모델 규모의 값이 아니라 **규모 감각의 기준**일 뿐이다 |
-| P1 run token | 중앙 가정 약 36M, 표본 P50 약 39M | |
-| seed | 3 / 5 / 10 | D-05 미정이라 범위. 학습하는 arm은 full·flat·always(+noctl) 3–4개, fixed·ctx·base는 학습하지 않음(docs/09 P1-T09). readout 요청 수는 5개 retrofit arm(fixed 포함) x seed + ctx·base 각 1회로 센다 |
-| sealed readout world 수 | 64 / 128 / 384 | 95% 구간 ±5pp를 목표로 하면 독립 world 약 384(p=0.5). 질의/world 2 / 4 / 8 |
-| P2 학습 token/run | 5천만 / 2억 / 8억 | recurrence 적응 학습. 원논문(Retrofitted Recurrence 등) 규모는 이번에 확인하지 않았고 docs/09 P5의 "원논문 규모 재현"은 미루는 것이다 |
-| P4 replay token/run | 2천만 / 1억 / 4억 | 가정. teacher 크기: 자기 자신(0.35) / 4배 모델(0.45) / 8B급(0.20) 확률의 범주 표본. teacher 출력은 recipe 간 캐시해 seed당 1회만 계산한다고 가정 |
-| P5 학습 token/run | 2억 / 10억 / 40억 | 가정 |
+**조사에서 나온 사실(초록·공개 페이지 수준, 이번에 본문을 읽지 않았다):** HOPE 논문의 지속학습 실험은 pretrained backbone에 CMS를 얹어 추가 학습한다. Sleep은 low-rank expert를 더해 증류하는 단계와 RL 기반 단계로 이뤄진다. 공식 구현과 가중치는 2026-12-02 검색에서 찾지 못했다(검색 요약 수준, [20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §6.1). **논문의 학습 규모를 이 계획의 값으로 옮겨 쓰지 않았다.** 아래 G 열의 값은 모두 이 계획의 자리표시 어림이고 P1-T17(재현 수준 정하기)·P1-T04가 교체한다.
 
-### 6.4 phase x 모델 표 (클라우드 과금 시간 h, USD; P10 / P50 / P90)
-
-각 모델을 D-01에서 골랐을 때 그 모델로 P1–P5를 돌리는 가상 경로다. 노트북·host 시간은 포함하지 않았다.
-
-| phase | SmolLM2-135M | SmolLM2-360M | Qwen3-0.6B | Qwen3-1.7B |
+| 키 | 뜻 | 낙관 / 중앙 / 비관 | 근거 수준 | 근거와 메모 |
 |---|---|---|---|---|
-| P1 | 6.5 / 11.5 / 25.4 h<br>$10 / $17 / $35 | 7.6 / 15.2 / 42.0 h<br>$12 / $22 / $55 | 8.2 / 17.6 / 54.9 h<br>$13 / $25 / $71 | 11.4 / 29.9 / 115 h<br>$17 / $40 / $145 |
-| P2 | 21.7 / 63.2 / 208 h<br>$27 / $78 / $255 | 31.6 / 101 / 367 h<br>$39 / $124 / $452 | 37.9 / 130 / 524 h<br>$47 / $160 / $644 | 55.0 / 215 / 960 h<br>$80 / $305 / $1,381 |
-| P3 | 8.7 / 22.5 / 66.2 h<br>$11 / $28 / $81 | 13.3 / 34.3 / 93.1 h<br>$16 / $42 / $115 | 15.6 / 39.6 / 104 h<br>$19 / $49 / $128 | 29.0 / 74.9 / 206 h<br>$36 / $92 / $253 |
-| P4 | 11.5 / 40.0 / 127 h<br>$15 / $54 / $188 | 16.6 / 59.7 / 199 h<br>$22 / $82 / $284 | 18.1 / 68.5 / 245 h<br>$25 / $95 / $343 | 17.6 / 66.3 / 230 h<br>$39 / $159 / $638 |
-| P5 | 25.6 / 69.7 / 160 h<br>$44 / $130 / $395 | 34.0 / 97.5 / 282 h<br>$66 / $205 / $791 | 38.1 / 114 / 372 h<br>$79 / $259 / $1,079 | 62.3 / 201 / 832 h<br>$141 / $548 / $2,537 |
-| P1–P4 합계 | 65.5 / 152 / 394 h<br>$86 / $198 / $516 | 100 / 247 / 632 h<br>$131 / $319 / $821 | 124 / 310 / 832 h<br>$162 / $400 / $1,065 | 188 / 480 / 1,361 h<br>$299 / $761 / $2,099 |
-| P1–P5 합계 | 118 / 241 / 510 h<br>$178 / $374 / $810 | 181 / 379 / 839 h<br>$272 / $617 / $1,421 | 216 / 473 / 1,088 h<br>$331 / $784 / $1,904 | 337 / 811 / 1,991 h<br>$619 / $1,570 / $4,142 |
+| `chunk` | test-time write 1회가 처리하는 token 수(chunk) | 512 / 256 / 128 | G | Titans·HOPE 계열의 chunk 단위 순차 갱신을 가정. 값은 구현이 정한다(P1-T08) |
+| `q_batch` | 한 세션의 질문을 겹쳐 처리하는 유효 배치 | 12 / 4 / 1 | G | 질문은 commit된 snapshot에서 request-local로 답하므로(docs/09 P1-T08) 겹칠 수 있다고 가정. 비관은 1(순차) |
+| `mel_ctl_ms` | context switch v0의 chunk당 CPU 측 고정 지연(ms) | 3 / 8 / 25 | G | 정합도 계산·key 조회·trace 기록(가정) |
+| `mel_judge_fwd` | 올린 뒤의 예측 오차 신호를 위한 추가 forward 비율(chunk당) | 0.1 / 0.3 / 1.0 | G | docs/09 P1-T20의 두 신호 가운데 하나(가정) |
+| `mel_depth_x` | system 1/2 v0의 경우별 loop·depth 평균 배수(질문 구간) | 1.05 / 1.25 / 1.6 | G | r in {1,2}, 동화가 가장 적고 형성이 가장 많다(docs/09 P1-T21). 비율은 가정 |
+| `swaps` | 세션당 schema 내리기·올리기 횟수 | 1 / 4 / 12 | G | P1은 상주 용량을 작게 잡아 일부러 내리고 올린다(docs/09 P1-T19). 횟수는 가정 |
+| `swap_s` | 내리기·올리기 1회 지연(s) | 0.02 / 0.1 / 0.5 | G | low-rank 변화량 수 MB~수십 MB를 DRAM·디스크에서 적재(가정) |
+| `sleep_ep` | Sleep 1회의 replay 반복(정보 D 위의 epoch) | 2 / 5 / 15 | G | HOPE·Sleep 논문의 학습 규모를 옮겨 쓰지 않았다. 이 계획의 자리표시 어림 |
+| `sleep_rl_x` | Sleep의 RL 기반 단계의 rollout token(D token 대비 배수) | 0.0 / 1.0 / 4.0 | G | Sleep 논문이 RL 기반 단계를 둔다는 초록 수준의 정리만 있다. 낙관 0은 P1이 그 단계를 옮기지 않는 경우 |
+| `sleep_fix_s` | Sleep 1회의 고정 지연(s) | 2 / 5 / 15 | G | optimizer 초기화·state version 기록(가정) |
+| `n_ckpt` | HOPE 기제 retrofit을 따로 학습하는 checkpoint 묶음 수 | 4 / 6 / 8 | G | hope·mel-full·mel-nostore·mel-noswitch·mel-alwayswrite·mel-fixdepth(중앙 6). `-nosleep`은 같은 checkpoint의 Sleep 전 state, `mel-untrained`는 학습하지 않는다 |
+| `p1_tok` | HOPE 기제 retrofit 학습 run당 token | 4천만 / 1.5억 / 6억 | G | 근거 없는 어림. HOPE 논문의 학습 규모를 옮겨 쓰지 않았다(초록 수준 확인). 이 값이 P1 비용의 가장 큰 가정이다 |
+| `p1_nret` | NMM·CMS를 얹는 layer 수 | 2 / 4 / 6 | G | docs/09 P1: 일부 layer의 NMM, CMS level 1~2개. 2026-11-17판은 2층이었다 |
+| `dev_seeds` | dev 평가의 seed 수 | 1 / 2 / 3 | G | 봉인 값은 아니다(D-05) |
+| `tiers_used` | P2 이후 readout에서 쓰는 분량 단계 수 | 2 / 2 / 3 | G | near와 over를 기본으로 두고 비관은 세 단계 전부(docs/18 §3.3) |
+| `tf_rerun` | 같은 기반 Transformer 군을 새 cohort로 다시 돌리는 비율(P0의 층 (ii) dev·sealed 행 대비) | 0.5 / 1.0 / 1.0 | G | 봉인 cohort는 재사용하지 않는다(docs/09 P1-T15). 2026-11-18판의 NP arm 재실행 비율과 같은 폭 |
+| `a_frac` | TR-1A에 쓰는 world 비율(TR-1B의 world 수 대비) | 0.25 / 0.5 / 1.0 | G | P1은 TR-1A를 얇게 한다(D-52 추천안) |
+| `a_seeds` | TR-1A 추가 학습의 seed 수 | 1 / 2 / 3 | G |  |
+| `ft_ep` | TR-1A 추가 학습의 정보 D 반복(epoch) | 3 / 5 / 10 | G | 가정 |
+| `ft_load_s` | TR-1A 한 run의 checkpoint 적재·optimizer 초기화(s, 135M 기준. 파라미터 수의 0.6제곱에 비례) | 2 / 4 / 10 | G | 가정 |
+| `a_probe` | TR-1A 한 run의 기존 능력(간섭) probe 질문 수 | 50 / 100 / 200 | G | 가정 |
+| `bs_worlds` | B Schema B1·B2 탐색의 world 수 | 20 / 40 / 80 | G | docs/09 P1-T25(탐색, 등급 2 이하) |
+| `et_tool_frac` | P1의 ET-0 도구 시험 run이 2026-11-18판 suite S-B dev 묶음(R07)에서 차지하는 비율 | 0.05 / 0.1 / 0.25 | G | 「세 군으로 한 번 돌려 본다」(docs/09 P1-T26) |
+| `spike_x` | T04 microbenchmark가 두 기반 후보를 재면서 늘어나는 시간 배수 | 1.2 / 1.4 / 1.8 | G | 2026-11-17판은 후보가 하나였다 |
+| `spike17_h` | 1.7B급이 P1 기반이면 T05·T17 spike에 더 드는 클라우드 시간(h) | 4 / 8 / 16 | G | 노트북 12GB로는 1.7B의 retrofit 학습 spike가 안 된다(§6.8의 메모리 표) |
+| `dev_over` | P2~P5 readout에서 dev 반복·난이도 조정이 봉인 readout 대비 차지하는 비율 | 0.15 / 0.25 / 0.5 | G | P1은 dev를 따로 계산했다(dev_rep). P2 이후는 비율로 둔다 |
+| `p4_full_frac` | P4 Sleep v1 recipe 가운데 student 전체 갱신 비율 | 0.0 / 0.5 / 1.0 | G | 나머지는 frozen 기반 위의 low-rank·느린 level 갱신(retrofit식) |
+| `p4_sessions` | P4 세션 간 유지 평가의 세션 수 | 3 / 5 / 10 | G | 정보 투입 token과 내리기·올리기가 세션 수에 비례 |
+| `et_sleep_x` | ET run에서 Sleep을 checkpoint마다 도는 데 드는 시간 배수 | 1.05 / 1.15 / 1.4 | G | docs/09 P6: Melete의 Sleep이 stream 위에서 돈다 |
 
-경로 합계(같은 표본 안에서 phase를 더한 값): P1–P4를 135M, P5를 360M으로 하면 $210 / $479 / $1,173(134 / 281 / 612 h), P5를 1.7B로 하면 $299 / $848 / $2,862(174 / 416 / 1,101 h). P2 참고선 Qwen3-8B + raw history는 0.5 / 0.6 / 0.9 h, $0.6 / $0.8 / $1.1이다(bf16 약 16.4GB라 48GB에 적재). 이 표의 "P1"에는 T04 microbenchmark(2 인스턴스, P50 약 3.7시간·$7.6, $5.2–11)가 들어 있다.
+근거 수준: **G** = 근거 없는 어림(실측 대상). 2026-11-17·11-18판의 가정(분위 함수의 `e_gemm`, `sw`, `kappa`, `t_call_ms`, `t_write_ms`, `procs`, 서빙의 `pf_mfu`, `dec_eff`, `conc`, `t_ov`, `par_ov`, host 처리량, ET run의 `t_write`·`probe_out`·`par_et`·`depth_x`, P2~P5의 token·run 수)은 그대로 쓰며 값은 [compute-assumptions.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-assumptions.tsv)(근거 수준 E)와 §6.1·§6.4에 있다. 모든 가정의 전체 표는 같은 TSV에 있다.
 
-**SmolLM2-135M의 항목별(P10 / P50 / P90).**
+### 6.4 P0(시험대): 실행 행렬의 token·시간·비용
 
-| phase | 작업 | 주 자원 | 단위(P50) | 과금 시간 h | USD | 학습 메모리 GB(P50 / P90) |
+**ESTIMATE / NOT RUN.** P0는 gradient 학습이 0회이고 frozen 공개 가중치 LLM으로 TR-1B를 돈다([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)). 비용은 학습 FLOPs가 아니라 **호출 수와 서빙 처리량**이 정한다. 입력은 [p0-exec-matrix.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/p0-exec-matrix.tsv)의 885행(P0-R17~R901)이다. 행의 low / base / high를 이 문서의 P10 / P50 / P90에 대응시켜 같은 분위 함수(§6.1)로 표본을 뽑았다. e2e 시간은 정보 투입 구간과 과제 구간을 따로 재지만(가정(D-53 추천안)) 이 표에서는 합으로 센다. dev pilot은 난이도·prompt 조정 때문에 반복하므로 전체 규모 실행의 환산 횟수(`dev_rep`, 1.5 / 2.5 / 4, 근거 G)를 곱했다.
+
+| 단계 | 모델 층 | 위치 | 행 수 | 호출 low / base / high | 입력 token (base) | 출력 token (base) |
 |---|---|---|---|---|---|---|
-| P1 | T04 spike(microbenchmark. 클라우드 1–2종은 비용 승인 뒤) | main | 2 인스턴스 | 2.5 / 3.7 / 5.6 | $5.2 / $7.6 / $11 | 5.2 / 6.2 |
-| P1 | T09 retrofit 학습(arm x seed) | main | 20 run | 1.0 / 3.4 / 15.1 | $1.2 / $4.2 / $19 | 8.5 / 10.6 |
-| P1 | T09 deep(r=2) 적응 학습(full x seed) | main | 5 run | 0.3 / 0.6 / 1.1 | $0.4 / $0.7 / $1.3 | 8.5 / 10.6 |
-| P1 | T09 retrofit 학습 노트북 12GB 대안(시간만, 비용 0) | 노트북 | 20 run | 1.7 / 7.7 / 36.8 | $0 | 8.5 / 10.6 |
-| P1 | T07·T12 dev eval(7 arm. 지연 지배) | main | 1.8만 요청 | 0.4 / 0.7 / 1.4 | $0.5 / $0.9 / $1.8 |  |
-| P1 | T15 sealed readout(7 arm x seed x world x k) | main | 6.5만 요청 | 0.6 / 1.5 / 5.4 | $0.8 / $1.9 / $6.6 |  |
-| P1 | T16 UJ1 E2E·회귀 gate(host CPU, 사용자 재현) | host CPU | 7 arm x 3 world | 0 | $0 |  |
-| P2 | 묶음 A spike(recurrence retrofit 가능성) | main | 3 run | 2.4 / 4.4 / 8.5 | $3.0 / $5.4 / $10 | 8.7 / 10.8 |
-| P2 | 묶음 D depth 격자 학습(arm x seed. family 3종 혼합) | main | 25 run | 7.0 / 32.5 / 161 | $8.6 / $40 / $198 | 10.5 / 13.2 |
-| P2 | 묶음 D 노트북 12GB 대안(시간만, 비용 0) | 노트북 | 25 run | 17.0 / 81.7 / 396 | $0 | 10.5 / 13.2 |
-| P2 | UJ2 배치 평가(family x depth x arm x seed) | main | 60.7만 요청 | 3.5 / 13.8 / 60.9 | $4.3 / $17 / $75 |  |
-| P3 | controller teacher rollout((r,u) 조합 x 시행) | main | 243만 rollout | 0.6 / 1.6 / 9.4 | $0.7 / $2.0 / $12 |  |
-| P3 | 학습된 controller 공동 미세조정 | main | 10 run | 1.6 / 4.0 / 10.7 | $2.0 / $4.9 / $13 | 8.6 / 10.7 |
-| P3 | UJ3 controller 대 고정 depth·novelty-only·random gate 판정(층화) | main | 58.1만 요청 | 3.2 / 12.7 / 54.4 | $4.0 / $16 / $67 |  |
-| P4 | Sleep v0 replay·teacher distillation(recipe x seed) | main | 27 run | 3.2 / 15.8 / 73.8 | $4.3 / $23 / $122 | 13.3 / 17.0 |
-| P4 | UJ4 SE 대 SES readout·F12 offload/reload(다세션) | main | 65.3만 요청 | 3.9 / 15.0 / 64.8 | $4.8 / $18 / $80 |  |
-| P5 | 더 넓은 retrofit·두 번째/더 큰 모델·자연어 도메인 학습 | large(H100) | 9 run | 4.3 / 22.1 / 109 | $13 / $69 / $341 | 9.2 / 11.3 |
-| P5 | 등급 4 readout(새 fresh cohort, 2 도메인) | main | 13.0만 요청 | 0.9 / 2.6 / 10.4 | $1.1 / $3.3 / $13 |  |
-| P5 | UJ5 실제 consumer 서빙 soak(latency·residency) | main | 1 run | 9.3 / 27.6 / 82.3 | $11 / $34 / $101 |  |
+| TR-1B 종료 gate | (i) 8B급 | host | 90 | 1,388 / 1,388 / 2,787 | 1.27M | 0.07M |
+| TR-1B 종료 gate | (ii) 135M급 | host | 90 | 1,146 / 1,146 / 2,303 | 0.58M | 0.04M |
+| TR-1B 종료 gate | (ii) 1.7B급 | host | 90 | 1,388 / 1,388 / 2,787 | 1.27M | 0.07M |
+| TR-1B dev pilot | (i) 8B급 | runcrate | 165 | 100,347 / 312,524 / 1,072,708 | 198.70M | 17.70M |
+| TR-1B dev pilot | (ii) 135M급 | 노트북 | 90 | 13,927 / 39,494 / 125,548 | 20.76M | 1.25M |
+| TR-1B dev pilot | (ii) 1.7B급 | runcrate | 90 | 18,507 / 48,974 / 145,788 | 47.63M | 2.41M |
+| TR-1B sealed readout | (i) 8B급 | runcrate | 90 | 180,708 / 546,736 / 1,835,312 | 396.02M | 22.83M |
+| TR-1B sealed readout | (ii) 135M급 | 노트북 | 90 | 55,708 / 157,976 / 502,192 | 83.05M | 4.99M |
+| TR-1B sealed readout | (ii) 1.7B급 | runcrate | 90 | 74,028 / 195,896 / 583,152 | 190.53M | 9.65M |
 
-### 6.5 소형 모델의 활용률: 결론이 아니라 가설
+합계(base): 호출 약 1.31M, 입력 약 0.94B token, 출력 약 59M token([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §8.2와 같다). runcrate 행(층 (i)과 층 (ii) 1.7B급의 dev·sealed)은 호출 약 1.10M건이다.
 
-**PROPOSAL / ESTIMATE.** 소형 모델은 활용률(MFU)이 낮다. 이유는 세 가지다.
-
-1. **non-GEMM 연산이 큰 비중을 차지한다.** hidden 576–1024에서 RMSNorm·RoPE·SwiGLU·residual은 HBM을 왕복하는 연산이고 GEMM은 작다. SmolLM2-135M에서 층당 token당 non-GEMM HBM 왕복이 학습 pass 기준 약 144KB(전방 48KB + 역방향 96KB)이고 GEMM이 약 14 MFLOP(전방 + 입력 gradient)이라, 대역폭이 낮은 GDDR6 카드(960 GB/s)에서는 non-GEMM 시간(약 150 ns)이 GEMM 시간(약 70 ns)의 약 2배가 된다. 그래서 추정 MFU가 RTX 6000 Ada에서 0.15, A100에서 0.25, H100에서 0.18, RTX 5090에서 0.28이다. 모델이 커질수록 올라간다(1.7B는 0.30–0.40).
-2. **새 모듈은 순차다.** NMM의 chunk 단위 inner loop는 이전 chunk의 기억 상태를 기다리므로 GPU를 채우기 어렵다. retrofit layer 1개의 시간을 일반 layer의 1.5 / 3 / 6배로 가정했다(가설, 값은 T04에서 잰다).
-3. **batch=1 평가는 launch 지배다.** test-time write는 요청 단위 순차 갱신이라 한 session 안에서 batch를 키울 수 없다. 서로 다른 world·session은 독립이라 병렬 process나 session 배치로 처리량을 얻을 수 있지만, 그러려면 평가 harness가 같은 CLI·session 프로토콜 경로의 동등성을 보인 배치 실행(P1-T12 설계)을 가져야 한다(OPEN-11). 그렇지 못하면 요청 수 x 지연이 시간을 정한다. P1 sealed readout은 중앙 가정(약 5.5만 요청 x 평균 0.24초, 병렬 6개)에서 순수 실행 약 0.6시간이고 준비·재시도를 포함한 과금 시간은 약 1.2시간이다.
-
-MFU 가정의 폭이 크므로(e_gemm 0.4–0.7, sw 0.65–1.0 → 중앙의 약 0.5–1.3배) **GPU 종류 간 순위는 실측 전에는 결론이 아니다.** 같은 이유로 H100이 소형에서 이론 FLOPS만큼 빠르지 않다(135M에서 H100의 추정 유효 TFLOPS 174는 이론 989.5의 18%).
-
-**민감도 (ESTIMATE).** e_gemm·sw만 낙관(0.70·1.0)·비관(0.40·0.65)으로 바꿔 유효 실험 비용(§4.5와 같은 식, 5건/인스턴스)을 RTX 6000 Ada VM 대비 비율로 다시 계산했다. 순서는 거의 바뀌지 않는다. 135M run은 A6000 VM 0.82–0.92배, RTX 4090 container 0.56–0.63배, H100 container 1.24–1.45배, H100 VM 1.54–1.80배다. 360M run은 H100 container 0.88–0.90배, L40S·A100·H100 VM 1.08–1.19배다. 1.7B run은 H100 container 0.86–0.88배, H100 VM 1.07–1.10배, A100 VM 1.24–1.36배다. 즉 MFU 가정이 이 범위 안에서 틀려도 주력(48GB급 VM)을 고른 비용 손해는 대부분 ±15% 안이고, 큰 run에서 H100이 이득인 방향도 유지된다. 다만 MFU가 이 범위 밖이거나 새 모듈의 순차 비용(kappa)이 크면 달라질 수 있어 T04에서 확인한다.
-
-### 6.6 메모리와 GPU 적합성
-
-학습 메모리 = 가중치 2·N_total(bf16) + 새 모듈 16·N_new(fp32 master·grad·Adam) + activation(층 x token x (30d + 6·FFN) x 0.5. 기반이 얼어 weight-gradient용 입력 저장이 필요 없어 0.5를 곱함) + logits(f_logit x token x vocab x 4 x 2) + 1.5GB. step당 16,384 token 기준 P50 / P90이다.
-
-| 모델 | P1 T09 | P2 depth 격자 | P4 Sleep(student 전체 갱신) | P5 넓은 retrofit | 맞는 GPU |
-|---|---|---|---|---|---|
-| SmolLM2-135M | 8.5 / 10.6 | 10.5 / 13.2 | 13.3 / 17.0 | 9.2 / 11.3 | 노트북 12GB: P1 가능(P90 10.6GB, 여유 약 1.4GB), P2는 P90에서 12GB 초과(batch 축소). 24GB 여유 |
-| SmolLM2-360M | 13.3 / 15.8 | 16.4 / 20.1 | 24.4 / 24.4 | 15.2 / 18.4 | 노트북 12GB는 step당 token을 줄여야 함(8k에서 약 9GB). 24GB 가능, 48GB 여유 |
-| Qwen3-0.6B | 16.3 / 21.9 | 20.7 / 27.9 | 27.0 / 27.0 | 18.2 / 24.2 | 24GB는 P1 가능, P2 P90(28GB)·P4(27GB)는 부족. 48GB 권장 |
-| Qwen3-1.7B | 28.8 / 35.2 | 37.8 / 47.2 | 61.0 / 61.0 | 35.8 / 45.7 | 48GB(P1·P5, P90 46GB까지). P2 P90은 47GB로 한계(batch 축소·재계산). P4 전체 갱신 61GB는 80GB. 24GB는 활성 재계산 필수 |
-
-**이 추정이 틀릴 수 있는 곳.** (i) vocab가 큰 Qwen3는 logits 메모리가 커서 f_logit(0.1–0.5)에 민감하다. (ii) 활성 메모리는 attention 구현·재계산 정책에 따라 2배까지 달라진다. (iii) retrofit layer의 위치(통과 층 비율 0.5–1.0). (iv) 이 표는 한 번에 한 process다. 병렬 평가 process 6–10개는 각각 추론 메모리(약 2–5GB)가 더 든다.
-
-
-### 6.7 2026-11-18 갱신: P0의 작업량과 비용 (frozen LLM serving, NP-1 hook, 실행 행렬)
-
-**ESTIMATE / NOT RUN.** P0는 gradient 학습이 0회이고 frozen 공개 가중치 LLM과 비모수 기억으로 전체 flow를 돈다([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)). 그래서 비용은 학습 FLOPs가 아니라 **호출 수와 서빙 처리량**이 정한다. 입력은 docs/18의 P0 실행 행렬(16행, low / base / high)이다. 이 행렬의 low / base / high를 이 문서의 P10 / P50 / P90에 대응시켜 같은 분위 함수(§6.1)로 표본을 뽑았다. 한 행의 호출 수·입력 token·출력 token은 같은 분위로 함께 움직인다(world 수가 함께 커지기 때문이다).
-
-**공식 (frozen LLM 서빙).** prefill 처리율 = MFU_pf x 피크 FLOPS / (2N), decode 처리율(sequence 1개) = 메모리 효율 x 대역폭 / (2N 바이트), 동시 sequence c개이면 min(c x decode, prefill 처리율). 한 행의 시간 = (입력 token / prefill + 출력 token / decode) x (NP-1 hook이면 hook 배수) + (호출 수 x 호출 고정 지연 + 임베딩 호출 x 임베딩 지연) / 병렬 process 수. 과금 시간은 §6.1과 같이 재시도·유휴·준비를 곱한다. host 행은 CPU 처리율 가정으로 벽시계만 계산한다(비용 0). NP-1 hook 행은 R02(host), R12, R13(노트북), R14다.
-
-**가정 (낙관 / 중앙 / 비관).**
-
-| 키 | 뜻 | 값 | 근거 |
-|---|---|---|---|
-| pf_mfu | prefill MFU(HF eager bf16) | 0.45 / 0.33 / 0.2 | 소형 서빙 활용률은 낮다(docs/15 §6.5). mfu_inf(0.45/0.35/0.20)와 같은 폭 |
-| dec_eff | decode 시 메모리 대역폭 효율(batch 1) | 0.65 / 0.5 / 0.3 | decode는 가중치 읽기가 지배. HF eager는 이론 대역폭의 일부만 쓴다(가정) |
-| conc | 동시 진행 sequence 수/인스턴스 | 16 / 8 / 3 | 서로 다른 world·session은 독립이라 묶을 수 있으나 write는 순차(§6.5). 낙관 16, 비관 3 |
-| t_ov | LLM 호출 1건의 CPU 측 고정 지연(s) | 0.03 / 0.08 / 0.25 | tokenize·JSON·검색·hook. §6.1의 t_call 8/20/40 ms와 달리 서빙 호출은 더 무겁다고 가정 |
-| par_ov | 호출 지연을 겹치는 병렬 process 수 | 8 / 4 / 2 | 12 vCPU 기준 2–8 |
-| hook | NP-1 hook(activation 추출·주입) 시 forward 배수 | 1.05 / 1.15 / 1.4 | 추출은 forward 중 복사, 주입은 forward 개입. 1.05–1.40(가정, 측정은 P0 작업) |
-| emb_ms | 임베딩 호출 1건(ms, 배치 효과 포함) | 2 / 5 / 15 | 0.6B 임베딩 모델 GPU. 문장 약 100 token(가정) |
-| h_pf8 | host CPU 8B Q4 prefill token/s | 100 / 60 / 30 | docs/18 §10.5의 가정(입력 100/60/30)과 같다. 실측 아님(P0-T04에서 측정) |
-| h_dc8 | host CPU 8B Q4 decode token/s | 8 / 5 / 3 | docs/18 §10.5의 가정(출력 8/5/3)과 같다. 실측 아님 |
-| h_pf1 | host CPU 1.7B HF prefill token/s | 300 / 150 / 60 | docs/18 §10.5의 가정(입력 300/150/60)과 같다. 실측 아님 |
-| h_dc1 | host CPU 1.7B HF decode token/s | 5 / 3 / 1.5 | docs/18 §10.5의 가정(출력 5/3/1.5)과 같다. 실측 아님 |
-| h_ov | host 호출 1건 고정 지연(s) | 0.05 / 0.15 / 0.4 | 프로세스·검색·JSON |
-| h_emb | host 임베딩 호출 1건(s) | 0.03 / 0.08 / 0.2 | GGUF 0.6B 임베딩 가정 |
-
-**서빙 처리량 (48GB급 1장, RTX 6000 Ada 사양, P10 / P50 / P90 중 좋은 쪽부터).**
+**서빙 가정(2026-11-18판과 같다).** 아래 처리량은 48GB급 1장(RTX 6000 Ada 사양), HF eager bf16 서빙이다(P10 / P50 / P90 중 좋은 쪽부터). 긴 context의 attention 비용과 KV cache 한도는 이번에 식으로 더했다.
 
 | 모델 | 가중치(bf16) | prefill token/s | decode token/s (sequence 1개) | decode token/s (동시 진행 반영) |
 |---|---|---|---|---|
@@ -553,63 +555,223 @@ MFU 가정의 폭이 크므로(e_gemm 0.4–0.7, sw 0.65–1.0 → 중앙의 약
 | 7.24B급 bf16(TypewriterLM) | 14.5 GB | 11.3K / 8.35K / 5.03K | 43.1 / 33.0 / 19.8 | 537 / 238 / 87 |
 | 13B급 bf16(Talkie) | 26.0 GB | 6.28K / 4.65K / 2.8K | 24.0 / 18.4 / 11.0 | 299 / 132 / 49 |
 
-**P0 실행 행렬의 token·시간·비용 (P10 / P50 / P90, 호출·token은 low / base / high).**
+**KV cache 한도(이번 개정).** 8B급은 token당 KV가 약 147KB(가정)라 입력 약 28K token의 호출(`ctx-full`의 `near`)은 sequence 1개가 약 4GB를 쓴다. 48GB 카드에서 가중치 16.4GB와 여유를 빼면 동시 sequence는 약 6개로 줄어 2026-11-18판의 conc 3 / 8 / 16 가정을 깎는다. 135M급 노트북(12GB)은 KV가 token당 약 23KB라 제약이 작다.
 
-| run | 내용 | 모델 | 위치 | 구분 | 호출 | 입력 token | 출력 token | 벽시계 h | 비용 USD |
-|---|---|---|---|---|---|---|---|---|---|
-| P0-R01 | UJ0 종료 gate: NP-0 경로 (suite S-A 소형 + Sleep) | 8B급 instruction (GGUF Q4) | host | 필수 | 573 / 1.15K / 1.72K | 237K / 592K / 1.24M | 21.2K / 53K / 111K | 2.4 / 6.1 / 14.3 | 0 |
-| P0-R02 | UJ0 종료 gate: NP-1 경로 (suite S-A 소형) | 소형 HF (1.7B급 이하, CPU) | host hook | 필수 | 160 / 320 / 480 | 71.7K / 179K / 376K | 2.69K / 6.72K / 14.1K | 0.47 / 1.2 / 3.1 | 0 |
-| P0-R03 | UJ0 종료 gate: 발견 run 소형 (suite S-B, 원형 4종 각 1) | 8B급 instruction (GGUF Q4) | host | 필수 | 763 / 763 / 1.53K | 366K / 458K / 1.28M | 42.8K / 53.5K / 150K | 3.7 / 6.7 / 15.9 | 0 |
-| P0-R04 | UJ0 종료 gate: ET-3p 소형 (시간캡슐 모델, stream 20-40항목) | 시간캡슐 1.7B급 (CPU) | host | 필수 | 220 / 280 / 340 | 201K / 314K / 526K | 16K / 21.3K / 31.6K | 1.6 / 2.9 / 5.5 | 0 |
-| P0-R05 | suite S-A dev pilot: 핵심 arm (분산 추정, 난이도 조정) | 8B급 instruction (HF bf16) | runcrate | 필수 | 19.5K / 38.9K / 77.9K | 11.3M / 28.2M / 79M | 764K / 1.91M / 5.34M | 1.5 / 4.5 / 14.0 | $3.2 / $8.9 / $27 |
-| P0-R06 | suite S-A dev pilot: 절제·개입 arm | 8B급 instruction (HF bf16) | runcrate | 필수 | 130K / 260K / 520K | 46.3M / 116M / 324M | 4.01M / 10M / 28.1M | 8.0 / 23.0 / 70.3 | $15 / $44 / $138 |
-| P0-R07 | suite S-B dev pilot: 발견 세계 (ET-0) | 8B급 instruction (HF bf16) | runcrate | 필수 | 79.6K / 159K / 318K | 57.6M / 144M / 403M | 5.01M / 12.5M / 35.1M | 8.7 / 26.2 / 83.3 | $17 / $51 / $161 |
-| P0-R08 | suite S-A sealed readout: 핵심 arm (등급 3 시도) | 8B급 instruction (HF bf16) | runcrate | 필수 | 117K / 234K / 467K | 67.7M / 169M / 474M | 4.58M / 11.5M / 32.1M | 9.2 / 26.7 / 79.1 | $18 / $51 / $154 |
-| P0-R09 | suite S-A sealed readout: 절제·개입 arm | 8B급 instruction (HF bf16) | runcrate | 필수 | 390K / 780K / 1.56M | 139M / 348M / 973M | 12M / 30.1M / 84.2M | 22.9 / 67.5 / 208 | $44 / $130 / $404 |
-| P0-R10 | suite S-B sealed readout: 발견 세계 (등급 3 시도) | 8B급 instruction (HF bf16) | runcrate | 필수 | 696K / 1.39M / 2.78M | 410M / 1.02B / 2.87B | 41.7M / 104M / 292M | 69.1 / 215 / 647 | $130 / $409 / $1,263 |
-| P0-R11 | suite S-C: 재분장 역사 사례 (ET-1, 탐색) | 8B급 instruction (HF bf16) | runcrate | 필수 | 26.9K / 53.9K / 108K | 29.9M / 74.8M / 210M | 1.25M / 3.12M / 8.75M | 3.1 / 8.5 / 25.8 | $6.1 / $17 / $50 |
-| P0-R12 | suite S-D (선택): frozen LLM 내부 schema 중첩 관찰 | Base+post-training 쌍 (8B급 HF) | runcrate hook | 선택 | 4.8K / 9.6K / 19.2K | 1.31M / 3.28M / 9.18M | 64K / 160K / 448K | 0.20 / 0.55 / 1.7 | $0.8 / $1.5 / $3.6 |
-| P0-R13 | 135M급 base 일치 확인: NP-1 성립 (V0-16) | 135M급 (HF) | 노트북 hook | 필수 | 23.4K / 46.8K / 93.7K | 10M / 25M / 70.1M | 590K / 1.48M / 4.13M | 0.18 / 0.53 / 1.5 | 0 |
-| P0-R14 | NP-1 artifact 저장·재적재·합성 (V0-13, 과제 단위) | 8B급 instruction (HF bf16) | runcrate hook | 필수 | 13K / 26K / 52K | 4.89M / 12.2M / 34.2M | 307K / 768K / 2.15M | 0.77 / 2.3 / 7.1 | $1.9 / $4.7 / $14 |
-| P0-R15 | ET-3p: 시간캡슐 모델 위의 NP 시스템 1회 (탐색) | 시간캡슐 3B-13B급 (HF 또는 맞춤 PyTorch) | runcrate | 필수 | 1.73K / 19.6K / 266K | 1.85M / 23.2M / 438M | 93.1K / 994K / 16.4M | 0.24 / 3.1 / 48.3 | $0.9 / $6.2 / $94 |
-| P0-R16 | suite S-A 복제 모델 소규모 재현 (선택) | 다른 계열 8B급 (HF bf16) | runcrate | 선택 | 0 / 58.4K / 117K | 0 / 42.3M / 118M | 0 / 2.86M / 8.02M | 0.00 / 6.6 / 20.5 | $0.7 / $13 / $40 |
+**P0 시간과 비용 (P10 / P50 / P90).** host와 노트북은 벽시계 시간이고 비용에 넣지 않았다.
 
-**합계.** host와 노트북은 벽시계 시간이고 비용에 넣지 않는다. host 합계는 docs/18 §10.5의 base·중간 값(약 14.3시간)과 같은 처리량 가정에서 나온 표본 분포이며, 표본 P50이 더 큰 이유는 §6.1에서 설명한 분포의 꼬리와 호출 고정 지연이 더해지기 때문이다.
+| 묶음 | 위치 | 시간 h | 비용 USD |
+|---|---|---|---|
+| host: 종료 gate 1회(UJ0 전체, 세 모델 층) | host | 17.2 / 28.6 / 54.4 | 0 |
+| 노트북: 층 (ii) 135M급의 dev(반복 포함)와 sealed | 노트북 | 1.10 / 3.54 / 10.4 | 0 |
+| runcrate: dev pilot(층 (i) 8B급과 층 (ii) 1.7B급, 반복 포함) | runcrate | 39.7 / 164 / 797 | 49 / 202 / 980 |
+| runcrate: sealed readout(층 (i) 8B급과 층 (ii) 1.7B급) | runcrate | 35.2 / 115 / 437 | 43 / 142 / 538 |
+| runcrate 합계(dev + sealed) | runcrate | 113 / 347 / 1,116 | 139 / 427 / 1,372 |
 
-| 묶음 | 시간 h | 비용 USD |
-|---|---|---|
-| host(UJ0 gate R01-R04, 벽시계, 비용 0) | 11.8 / 19.2 / 31.5 |  |
-| 노트북(R13, 벽시계, 비용 0) | 0.18 / 0.53 / 1.5 |  |
-| runcrate 필수(R05-R11, R14, R15) | 313 / 689 / 1,647 | $385 / $847 / $2,026 |
-| runcrate 선택(R12, R16) | 2.1 / 12.0 / 34.3 | $2.6 / $15 / $42 |
-| runcrate 합계(필수+선택) | 321 / 703 / 1,674 | $395 / $864 / $2,059 |
+합계 행은 같은 표본 안에서 dev와 sealed를 더한 값의 분위다. dev에만 걸리는 반복 배수(`dev_rep`) 같은 가정 때문에 두 값이 함께 움직이지 않아, 두 행의 분위를 따로 더한 값(P50이면 344)과 다르다.
 
-runcrate 행의 합계(실행 행렬 base)는 호출 약 3.03M건(low 1.48M, high 6.29M), 입력 token 약 1.98B(low 770M, high 5.93B), 출력 token 약 178M(low 69.8M, high 513M)이다.
+**host 종료 gate의 벽시계(1회, 세 모델 층 직렬).** 이전 판이 가리킨 「docs/18 §10.5」는 지금 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §8.4다. 그곳의 값(base·중간 약 18.6시간)은 TSV의 token 합을 처리량 가정으로 나눈 결정론 값이고, 아래는 같은 가정에 호출 고정 지연과 표본 분포를 더한 것이다. 「모든 가정이 중앙값」 열은 결정론에 가깝다.
 
-**민감도: 서빙 방식과 frozen LLM 크기가 레버다 (runcrate 합계, 필수+선택).**
+| 모델 층 | 가정 묶음 | 시간 h (P10 / P50 / P90) | 모든 가정이 중앙값일 때 h |
+|---|---|---|---|
+| i-8b | docs/18 §8.4 처리량 가정 + 호출 고정 지연 | 6.74 / 12.3 / 29.3 | 9.63 |
+| i-8b | 위 + 긴 context의 attention 보정 | 6.89 / 12.6 / 30.4 | 9.88 |
+| ii-135m | docs/18 §8.4 처리량 가정 + 호출 고정 지연 | 0.41 / 0.84 / 1.97 | 0.55 |
+| ii-135m | 위 + 긴 context의 attention 보정 | 0.42 / 0.87 / 2.09 | 0.58 |
+| ii-1.7b | docs/18 §8.4 처리량 가정 + 호출 고정 지연 | 5.86 / 11.8 / 30.0 | 8.59 |
+| ii-1.7b | 위 + 긴 context의 attention 보정 | 5.98 / 12.0 / 30.9 | 8.77 |
+| 합계(세 층 직렬) | docs/18 §8.4 처리량 가정 + 호출 고정 지연 | 16.8 / 28.0 / 52.5 | 18.8 |
+| 합계(세 층 직렬) | 위 + 긴 context의 attention 보정 | 17.2 / 28.6 / 54.4 | 19.2 |
+
+읽는 법. (1) 표본 P50이 「모든 가정이 중앙값」보다 큰 것은 §6.1에서 설명한 분포의 꼬리 때문이다. (2) 층 (i) 8B급과 층 (ii) 1.7B급이 거의 같은 시간을 쓴다(각 약 12시간). 두 층의 행은 호출 수와 token이 같고, 8B 4-bit GGUF는 입력 60 / 출력 5 token/s, 1.7B급 HF는 입력 150 / 출력 3 token/s로 처리한다고 가정했기 때문이다(모두 근거 없는 어림). 135M급은 약 1시간이다. (3) arm별로는 `agent`와 `np0`가 대부분이다(아래 표). (4) 이 시간은 **하룻밤을 넘을 수 있다**(P50 약 28.6시간). [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §8.4의 말대로 P0-T25 실측으로 base 규모가 크게 넘으면 gate의 world 크기와 질문 수를 줄이되 단계·핵심 arm·분량 단계·과제 종류는 줄이지 않는다. 회귀 gate가 phase마다 반복되므로 D-73을 둔다(§10-1).
+
+**arm별(P50의 합이라 위 합계와 같지 않다).** 단계·모델 층별 값은 [compute-p0-by-arm.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p0-by-arm.tsv)에 있다.
+
+| arm | host gate 벽시계 h(세 층 합) | runcrate dev+sealed USD | runcrate 벽시계 h(반복 포함) |
+|---|---|---|---|
+| `np0` | 8.77 | 101 | 52.5 |
+| `agent` | 12.3 | 67 | 34.6 |
+| `insight` | 0.00 | 51 | 27.3 |
+| `concept` | 0.00 | 40 | 21.0 |
+| `ctx-compact` | 1.96 | 22 | 11.2 |
+| `ctx-full` | 1.38 | 15 | 7.83 |
+| `ctx-trunc` | 0.00 | 9.5 | 4.95 |
+| `np1` | 0.00 | 7.9 | 4.19 |
+| `np2` | 0.00 | 3.9 | 2.03 |
+| `rag` | 0.64 | 2.7 | 1.40 |
+| `base` | 0.37 | 1.8 | 0.93 |
+
+**민감도: 서빙 방식과 모델 크기, 절삭이 레버다 (runcrate 합계).** 행 전체는 [compute-p0-sensitivity.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-p0-sensitivity.tsv)에 있다.
 
 | 변형 | 과금 시간 h | 비용 USD |
 |---|---|---|
-| 기본 가정: HF eager, 동시 sequence 3/8/16 | 321 / 703 / 1,674 | $395 / $864 / $2,059 |
-| 서버형 continuous batching: 동시 sequence x4, 호출 지연 x0.5 | 164 / 316 / 620 | $202 / $389 / $763 |
-| 순차에 가까운 harness: 동시 sequence x0.5 | 500 / 1,157 / 2,843 | $616 / $1,423 / $3,497 |
-| frozen LLM을 4B급으로 낮춤(8B 행만, 가중치와 token 수는 그대로) | 176 / 380 / 868 | $216 / $468 / $1,068 |
-| 서버형 + 4B급 | 90 / 171 / 330 | $110 / $210 / $406 |
+| 기본 가정: HF eager, 동시 sequence 3/8/16(KV cache 한도 적용) | 113 / 347 / 1,116 | 139 / 427 / 1,372 |
+| 서버형 continuous batching: 동시 sequence x4, 호출 지연 x0.5 | 61.4 / 178 / 471 | 76 / 219 / 579 |
+| 순차에 가까운 harness: 동시 sequence x0.5 | 167 / 554 / 1,805 | 206 / 681 / 2,220 |
+| 서버형 + prefix 캐시(`ctx-full`·`agent` 행의 입력 token을 30%로) | 48.9 / 148 / 416 | 60 / 182 / 512 |
+| 층 (i)을 4B급으로 낮춤(8B 행의 모델 크기만 반으로, 호출·token 수는 그대로) | 70.3 / 206 / 624 | 86 / 253 / 767 |
+| 층 (ii)에서 1.7B급 sealed를 뺌(D-55 이후, 절삭 순서 2) | 100 / 329 / 1,100 | 124 / 405 / 1,353 |
+| 선택 arm 5개(`np1`, `np2`, `insight`, `concept`, `ctx-trunc`)의 runcrate 비용(dev pilot의 층 (i) 묶음에만 있다) | - | 24 / 117 / 624 |
+| dev pilot 반복 배수를 1로 고정했을 때의 runcrate 합계 | 75.1 / 230 / 641 | 92 / 284 / 788 |
+| dev pilot 반복 배수를 4로 고정했을 때의 runcrate 합계 | 149 / 454 / 1,467 | 183 / 559 / 1,805 |
 
-읽는 법. (1) 기본 가정은 HF eager 서빙이고 동시 sequence가 적다. continuous batching 서버로 바꾸면 비용이 약 45%가 된다(동시 sequence를 4배로 한 가정이며 측정이 아니다). 단 서버형 실행이 「같은 CLI·session 프로토콜·runtime 경로」와 동등함을 보이는 일(OPEN-11)과 NP-1 hook 호환이 먼저다. (2) 4B급은 주 모델(8B급)을 바꾸는 것이 아니라 복제·보조 run의 선택지다. 8B 행의 모델 크기만 반으로 두었고 호출·token 수는 그대로다. (3) 모델·서빙을 바꾸는 결정은 D-46이다.
+읽는 법. (1) 기본 가정은 HF eager 서빙이고 동시 sequence가 적다. 서버형으로 바꾸면 비용이 약 절반이 되지만 동시 sequence x4·호출 지연 x0.5는 측정이 아닌 가정이며, 서버형 실행이 「같은 CLI·session 프로토콜·runtime 경로」와 동등함을 먼저 보여야 한다(OPEN-11, OPEN-20). (2) prefix 캐시는 `ctx-full`과 `agent`의 질문 사이에서 D의 처리를 재사용하는 효과다. [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §8.6이 말한 대로 이 표의 기본 가정은 캐시를 넣지 않아 그 점에서 보수적이다. (3) 층 (ii)에서 P1이 쓰지 않는 모델의 sealed를 빼는 절삭([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §9.4의 순서 2)은 135M급이면 노트북 시간만 줄고(USD 변화 없음) 1.7B급이면 약 USD 22 줄어든다(P50). (4) 모델·서빙을 바꾸는 결정은 D-46이다.
 
-**ET-3p run 1회 (시간캡슐 4B–13B급 HF bf16, runcrate 48GB급).** 실행 행렬의 R15는 [17-einstein-test.md](/home/jimmy/repos/full-continual-learning/docs/17-einstein-test.md)의 ET-3p 규모(stream 항목 330 / 900 / 2,400개, checkpoint 7 / 14 / 28, checkpoint당 probe 6개)를 입력으로 쓴다([18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §6.3). 아래 비용은 그 규모의 값이며 위 실행 행렬의 R15 행과 같다.
+**P0-T25 runcrate 실측(선택, 승인 시 1~2 인스턴스).** 과금 2.12 / 3.75 / 6.42시간, USD 2.6 / 4.6 / 7.9(P10 / P50 / P90). P0 비용에는 넣지 않았다. P1-T04 microbenchmark(§6.5)와 같은 인스턴스에서 이어서 하면 준비 비용을 한 번 줄일 수 있다(D-76).
 
-| 규모 | 과금 시간 h | 비용 USD |
+### 6.5 P1: HOPE(Sleep) 군과 Melete 군의 계산 (기반 135M급 대 1.7B급, D-55)
+
+**ESTIMATE / NOT RUN.** P1의 항목은 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1의 작업 묶음을 따른다. 기반 크기(D-55)는 정해지지 않았으므로 두 값을 나란히 계산했다. 항목은 모두 48GB급 1장 VM의 가격으로 센다(135M급은 노트북 대안의 시간을 따로 적는다). 같은 항목의 「묶음」 여부는 §6.10이다.
+
+| 계산 항목 | 무엇을 센 것 |
+|---|---|
+| T09 HOPE 기제 retrofit 학습 | checkpoint 묶음(중앙 6: `hope`, `mel-full`, `mel-nostore`, `mel-noswitch`, `mel-alwayswrite`, `mel-fixdepth`) × seed(3 / 5 / 10) × run당 token(4천만 / 1.5억 / 6억). 새 모듈은 n_retro 2 / 4 / 6층. `-nosleep`은 같은 checkpoint의 Sleep 전 state, `mel-untrained`는 학습하지 않는다 |
+| T21 deep(r=2) 적응 | `mel-full` × seed의 짧은 적응 학습(주 학습 token의 10 / 15 / 25%) |
+| T18 Sleep v0 | Sleep 1회(replay 학습 + RL 기반 단계 + 고정 지연)는 Sleep이 있는 arm의 세션마다 들어가므로 아래 dev 평가·sealed readout의 항목에 포함했다. Sleep 절차를 개발하는 동안 도는 별도 run은 dev 반복(`dev_rep`)에 들어 있다(가정) |
+| T12·T23 dev 평가 | 9 arm(`hope`, `hope-nosleep`, `mel-full`, 절제 6) × dev seed(1 / 2 / 3) × dev world(10 / 20 / 40) × 분량 3단계의 세션 × dev 반복(§6.4의 `dev_rep`) |
+| T15 sealed readout | 같은 9 arm × seed(3 / 5 / 10) × sealed world(40 / 80 / 160) × 분량 3단계의 세션. 한 세션 = 정보 투입 + Sleep(해당 arm) + 질문 24개 |
+| T23 Transformer 군 재실행 | 같은 기반의 Transformer 방식 arm을 새 cohort로 다시 돌린다: P0의 층 (ii) dev·sealed 행의 계산에 재실행 비율(0.5 / 1 / 1)을 곱했다. 135M급 기반에서 `agent` 행은 해당 없음(가정)이라 비용이 없고 1.7B급 기반에서는 있다 |
+| T24 TR-1A | `ft-full`, `ft-lora`, `ft-replay`의 추가 학습 run: 방법 3 × world(TR-1B world의 0.25 / 0.5 / 1) × 분량 3단계 × seed(1 / 2 / 3) × D 반복(3 / 5 / 10). dev와 sealed. `hope`·`mel-full`은 TR-1B 세션이 맡는다. 가정(D-52 추천안 (a)) |
+| T25 B Schema B1·B2 | `hope`와 `mel-full` × 관련·무관 이력 × B1·B2 × world(20 / 40 / 80), 분량 `near` |
+| T26 ET-0 도구 | 2026-11-18판 suite S-B dev 묶음(R07)의 5 / 10 / 25%를 그 기반 크기로 다시 계산(이월 설계, 탐색) |
+| T04 microbenchmark·spike | 후보 둘을 같은 격자로 재므로 시간 x1.2 / 1.4 / 1.8(2026-11-17판은 후보 하나). 1.7B급이 기반이면 노트북 12GB로 학습 spike를 할 수 없어 클라우드 4 / 8 / 16시간이 더 든다 |
+
+**P1 항목별 비용 (USD, P10 / P50 / P90).** 합계는 아래 표다. 항목별 시간·위치는 [compute-phase-items.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-phase-items.tsv)에 있다.
+
+| 항목 | 기반 135M급 | 기반 1.7B급 | P50 비 (1.7B 대 135M) | 학습 메모리 GB 135M급 | 학습 메모리 GB 1.7B급 |
+|---|---|---|---|---|---|
+| P1-T04 microbenchmark: 기반 후보 둘의 forward·write·학습 step(클라우드 2종, 승인 시) | 6.8 / 10 / 16 | 6.8 / 10 / 16 | 1.0 | 5.20 | 17.4 |
+| P1-T05·T17 spike의 클라우드분(1.7B급이 기반일 때만: 노트북 12GB로는 학습 spike가 안 된다) | 0.00 / 0.00 / 0.00 | 7.8 / 15 / 31 | - | - | - |
+| P1-T09 HOPE 기제 retrofit 학습(checkpoint 묶음 x seed) | 5.8 / 23 / 100 | 36 / 162 / 726 | 7.1 | 8.64 | 29.8 |
+| P1-T21 system 1/2 v0의 deep(r=2) 짧은 적응 학습(mel-full x seed) | 0.56 / 1.3 / 4.0 | 1.6 / 5.7 / 23 | 4.5 | 9.50 | 32.9 |
+| P1-T12·T23 dev 평가: HOPE(Sleep) 군과 Melete 군 9 arm(반복 포함) | 1.4 / 4.3 / 17 | 3.1 / 11 / 41 | 2.5 | - | - |
+| P1-T15 sealed readout: 9 arm x seed x world x 분량 3단계 | 5.4 / 20 / 73 | 15 / 53 / 189 | 2.6 | - | - |
+| P1-T23 같은 기반 Transformer 군을 새 cohort로 다시 돌림(P0의 층 (ii) 행 기준) | 1.4 / 4.2 / 14 | 7.4 / 22 / 63 | 5.4 | - | - |
+| P1-T24 TR-1A: ft-full·ft-lora·ft-replay의 dev와 sealed | 2.8 / 8.1 / 29 | 10 / 34 / 111 | 4.2 | 13.3 | 61.0 |
+| P1-T25 B Schema B1·B2 탐색(hope와 mel-full, 관련·무관 이력) | 0.52 / 0.97 / 2.0 | 0.85 / 1.6 / 3.6 | 1.6 | - | - |
+| P1-T26 ET-0 도구 시험 run(탐색, 2026-11-18판 suite S-B dev 묶음의 일부) | 0.44 / 0.84 / 1.7 | 0.81 / 1.9 / 5.5 | 2.2 | - | - |
+
+Melete 군의 schema store는 context별 low-rank 변화량 단위이고 세션당 내리기·올리기 횟수(`swaps`)와 지연(`swap_s`)으로 센다(가정(D-51 추천안 (i))). 되묻기 뒤 새 schema 만들기는 별도 호출 없이 loop·depth 배수(`mel_depth_x`)와 내리기·올리기로만 센다(가정(D-57 추천안)). e2e 시간은 정보 투입 구간과 과제 구간을 따로 재지만 비용에는 합으로 들어간다(가정(D-53 추천안)).
+
+**P1 합계.**
+
+| 합계 | 기반 135M급 | 기반 1.7B급 |
 |---|---|---|
-| ET-3p run 1회(실행 행렬 R15 = docs/17의 ET-3p 규모) | 0.76 / 5.0 / 76.1 | $0.9 / $6.2 / $94 |
+| 클라우드 과금 시간 h (P10 / P50 / P90) | 26.8 / 55.3 / 132 | 98.2 / 213 / 471 |
+| 클라우드 비용 USD (P10 / P50 / P90) | 44 / 92 / 219 | 171 / 399 / 1,025 |
+| PAPER-1 묶음 USD(T04·spike 제외) | 34 / 81 / 207 | 142 / 369 / 995 |
+| 노트북 대안(135M급만, 비용 0, P50 벽시계 h) | 학습 55.0 + dev 5.63 + sealed 26.8 = 약 87.4 | 불가(학습 메모리 P50 약 30GB) |
+| host 종료 gate의 UJ1 1회 벽시계 h (P10 / P50 / P90) | 0.63 / 1.67 / 5.36 | 6.48 / 18.9 / 68.6 |
+| host P1 종료 gate(UJ0 회귀 + UJ1) 벽시계 h | 19.1 / 31.2 / 56.8 | 27.5 / 50.2 / 116 |
 
-ET-3p의 host 소형판은 R04(시간캡슐 1.7B급, CPU)이고 벽시계 P50 약 2.9시간이다. 주 실행(대상 1개, 절차 전체)이 gate이고 결과 주장은 없다.
+**135M급과 1.7B급의 차이 (D-55의 입력).**
 
+| 칸 | 135M급 | 1.7B급 | 이유 |
+|---|---|---|---|
+| HOPE 기제 retrofit 학습 | P50 USD 23, 노트북으로 가능 | P50 USD 162(7.1배), 클라우드 필수 | FLOPs가 모델 크기에 비례하고 메모리 P50이 약 30GB라 노트북 12GB에 안 들어간다 |
+| TR-1A의 전체 미세조정 | 약 13GB, 48GB급 | 약 61GB, A100 80GB급 large(P50 USD 34, 4.2배) | 16 byte/param의 optimizer 상태 |
+| 같은 기반 Transformer 군 재실행 | P50 USD 4.2. `agent`는 해당 없음(가정) | P50 USD 22(5.4배). `agent`가 돈다 | 도구 호출 loop는 입력 token이 가장 많은 arm이다(§6.4의 arm별 표). D-55 (a)를 고르면 agent 비교는 P5로 간다 |
+| 세션 단위 readout | 지연 지배 | 지연 지배(약 2.5배) | forward·write의 batch=1 지연이 모델 크기에 거의 무관하고 process당 메모리가 늘어 병렬 process가 줄어든다(1.7B급 약 3개) |
+| host UJ1 gate | P50 1.67시간 | P50 18.9시간 | Sleep의 replay 학습이 host CPU에서 도는 시간이 지배한다 |
 
-### 6.8 2026-11-18 갱신: 시간캡슐 기반 확보 3안 (P4–P6)
+**D-55의 선택지별 P1 비용 (P50, USD).** (a) 135M급 하나: 92. (b) 둘 병행: 485(두 경로의 P1을 더하고 T04는 한 번). (c) 1.7B급 하나: 399. P1 이후의 phase(P2~P4)가 같은 기반을 계속 쓰므로 선택의 영향은 §6.6에서 더 커진다(P1~P4 합계 135M급 경로 USD 986, 1.7B급 경로 USD 4,080, P50).
 
-**ESTIMATE / NOT RUN.** 시간캡슐 기반(ET-3·ET-4)을 확보하는 안은 셋이다. 규모의 사실(크기·corpus·학습 token)은 조사 기록 [2026-11-18-blueprint-et-design.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design.md)의 시간캡슐 모델 현황표에서 가져왔고 비용은 이 문서가 계산한다.
+**P1의 비용 구조.** (1) 학습(T09)은 135M급에서 P1 비용의 약 25%, 1.7B급에서 약 41%다(P50의 비). (2) 이 학습 token(`p1_tok`)은 근거 없는 어림이라(§3.4) P1 비용의 불확실성 대부분이 여기서 나온다. (3) readout은 세션 수(arm × seed × world × 분량 단계)와 세션당 지연의 곱이다. (4) Sleep은 세션당 수 초~수십 초이고 모든 가정이 중앙값일 때 P1 세션 시간의 약 33%(135M급)·49%(1.7B급)다. 그 비중은 replay 반복(`sleep_ep`)과 RL 기반 단계의 유무(`sleep_rl_x`)에 달렸다(§3.4의 민감도). **HOPE·Sleep 논문의 학습 규모는 옮겨 쓰지 않았다**(초록 수준 확인, §6.3).
+
+### 6.6 P2~P6(ET)의 변화분
+
+**ESTIMATE / NOT RUN.** 각 phase는 앞 phase의 항목 위에 기제 하나의 해상도를 올린다([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5). 아래는 phase마다 **새로 더해지는** 계산이다. 같은 기반 Transformer 군은 각 phase의 기반 크기로 새 cohort에서 다시 돈다([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §1.3의 비교 규칙). ET 항목은 2026-11-18판 suite S-B·S-C·ET-3p 행의 재계산이고 규모는 그 판의 값이며(이월 설계, [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §11) D-48 추천안의 배정(P1~P2 ET-0, P3~P4 ET-1, P4 ET-2·ET-3p, P5 ET-3, P6 ET-4)을 따른다. 기반 열: P1~P4는 경로 A = 135M급, 경로 B = 1.7B급이고 P5의 둘째 기반은 각각 1.7B급·4B급이다.
+
+**P2 (system 1/2의 해상도).**
+
+| 항목 | 위치 | USD, 기반 135M급 경로 (P10 / P50 / P90) | USD, 기반 1.7B급 경로 | 묶음 |
+|---|---|---|---|---|
+| P2 spike: loop·depth(recurrence) retrofit 가능성 | runcrate | 3.0 / 5.4 / 10 | 3.0 / 5.4 / 10 | 아니오 |
+| P2 loop·depth 적응 학습(arm x seed) | runcrate | 8.6 / 40 / 198 | 57 / 271 / 1,334 | 예 |
+| P2 readout: family x loop·depth 격자 x arm x seed(S0·SE·SES) | runcrate | 68 / 267 / 1,080 | 229 / 842 / 3,028 | 예 |
+| P2 같은 기반 Transformer 군 재실행(새 cohort) | runcrate | 0.87 / 2.4 / 9.1 | 3.5 / 11 / 43 | 예 |
+| P2 B Schema B1·B2·B4(등급 3 시도) | runcrate | 0.78 / 1.6 / 4.0 | 1.5 / 3.4 / 8.8 | 예 |
+| P2 ET-0 탐색(2026-11-18판 S-B·S-C 묶음 재계산) | runcrate | 5.1 / 16 / 55 | 18 / 63 / 226 | 예 |
+
+합계(과금 시간 P50 313 / 1,135시간): 경로 A USD 138 / 385 / 1,246, 경로 B USD 516 / 1,441 / 4,162.
+
+**P3 (context switch의 해상도).**
+
+| 항목 | 위치 | USD, 기반 135M급 경로 (P10 / P50 / P90) | USD, 기반 1.7B급 경로 | 묶음 |
+|---|---|---|---|---|
+| P3 판정 teacher rollout((r,u) 조합 x 시행) | runcrate | 0.69 / 2.0 / 12 | 3.5 / 21 / 150 | 예 |
+| P3 학습된 context switch 공동 미세조정 | runcrate | 2.0 / 4.9 / 13 | 11 / 31 / 90 | 예 |
+| P3 readout: 학습된 판정 대 규칙형 v0·novelty-only·random(장기 유지 포함) | runcrate | 33 / 132 / 502 | 131 / 483 / 1,744 | 예 |
+| P3 같은 기반 Transformer 군 재실행 | runcrate | 0.87 / 2.4 / 9.1 | 3.5 / 11 / 43 | 예 |
+| P3 ET-1 탐색(suite S-C) | runcrate | 0.51 / 0.97 / 2.2 | 1.1 / 2.5 / 7.5 | 예 |
+
+합계(과금 시간 P50 120 / 491시간): 경로 A USD 47 / 148 / 522, 경로 B USD 214 / 604 / 1,895.
+
+**P4 (schema store의 해상도).**
+
+| 항목 | 위치 | USD, 기반 135M급 경로 (P10 / P50 / P90) | USD, 기반 1.7B급 경로 | 묶음 |
+|---|---|---|---|---|
+| P4 Sleep v1: store 정리·병합·replay와 teacher 증류(recipe x seed) | runcrate | 4.1 / 22 / 122 | 24 / 123 / 594 | 예 |
+| P4 readout: 세션 간 유지·긴 horizon(저장 증가, 내리기·올리기) | runcrate | 61 / 256 / 968 | 253 / 1,047 / 4,054 | 예 |
+| P4 같은 기반 Transformer 군 재실행 | runcrate | 0.87 / 2.4 / 9.1 | 3.5 / 11 / 43 | 예 |
+| P4 ET-1·ET-2 탐색(suite S-C 묶음) | runcrate | 0.51 / 0.97 / 2.2 | 1.1 / 2.5 / 7.5 | 예 |
+| P4 ET-3p 절차 계약 run 1회(`np0` arm, 시간캡슐 기반 7.24B급 대표) | runcrate | 0.86 / 5.3 / 80 | 0.86 / 5.3 / 80 | 예 |
+
+합계(과금 시간 P50 263 / 988시간): 경로 A USD 108 / 334 / 1,085, 경로 B USD 404 / 1,360 / 4,449.
+
+**P5 (규모).**
+
+| 항목 | 위치 | USD, 기반 135M급 경로 (P10 / P50 / P90) | USD, 기반 1.7B급 경로 | 묶음 |
+|---|---|---|---|---|
+| P5 둘째 기반(경로 A 1.7B급, 경로 B 4B급) HOPE 기제·Melete 재학습(run 6~20) | runcrate | 92 / 492 / 2,481 | 217 / 1,172 / 6,012 | 예 |
+| P5 TR-1 복제 readout(경로 A 1.7B급, 경로 B 4B급, 2 도메인, 새 cohort) | runcrate | 114 / 452 / 1,862 | 344 / 1,229 / 4,916 | 예 |
+| P5 같은 기반(경로 A 1.7B급, 경로 B 4B급) Transformer 군(agent 포함) 재실행 | runcrate | 7.4 / 22 / 63 | 14 / 44 / 124 | 예 |
+| P5 실제 consumer 서빙 soak | runcrate | 12 / 34 / 101 | 12 / 34 / 101 | 예 |
+| P5 시간캡슐 기반(7.24B급 대표) retrofit 학습 | runcrate | 430 / 2,417 / 12,304 | 430 / 2,417 / 12,304 | 예 |
+| P5 ET-3 run(시간캡슐 7.24B급, 대상 1개, 축소 설계 run 수) | runcrate | 11 / 85 / 640 | 11 / 85 / 640 | 예 |
+
+합계(과금 시간 P50 1,642 / 2,760시간): 경로 A USD 1,136 / 4,129 / 16,610, 경로 B USD 1,834 / 6,123 / 21,913.
+
+**P6(ET).**
+
+| 항목 | 위치 | 과금 시간 h | USD |
+|---|---|---|---|
+| P6 봉인 사전 명세 recipe로 retrofit 재학습(P5 학습량의 1/3로 가정) | runcrate | 36.5 / 196 / 988 | 142 / 798 / 4,060 |
+| P6 ET-4 봉인 run(대상 1개, 입력 tier 변형·대조 stream 포함) | runcrate | 20.0 / 123 / 874 | 25 / 151 / 1,074 |
+
+합계: 과금 114 / 459 / 1,669시간, USD 297 / 1,239 / 4,704(기반 크기와 무관하다).
+
+**읽는 법.** (1) P2~P4의 readout은 TR-1B 세션을 family(3) × world × seed × arm·셀 × 분량 단계에 걸쳐 다시 돌리는 것이라 phase 비용의 대부분이다. 셀 수(arm × loop·depth)와 world 수를 줄이는 것이 가장 직접적인 레버이고, 줄여도 등급은 오르지 않는다. (2) P4의 세션 간 readout은 세션 수(`p4_sessions`, 3 / 5 / 10)에 비례해 투입 token과 내리기·올리기가 늘어난다. (3) P4의 Sleep v1은 recipe 일부가 student 전체를 갱신한다고 가정했다(`p4_full_frac` 0 / 0.5 / 1). 경로 B(1.7B급)에서 전체 갱신은 약 61GB라 large tier다. (4) P5는 같은 기반 agent 대조가 되는 크기의 둘째 기반 재학습·복제 readout과 시간캡슐 기반(7.24B급을 대표로 둠) retrofit·ET-3를 함께 센다. 시간캡슐 retrofit은 학습 메모리 P50이 약 96GB라 80GB 카드에 안 들어가 **H200 1장 가격**으로 셌다. 2026-11-18판은 이 경우를 A100·H100 가격으로 세어 낮게 나왔다. 13B급(Talkie)과 3.3B급(GPT-1900 D34)의 retrofit은 이번에 다시 계산하지 않았다(OPEN-28). (5) P6의 retrofit은 P5 학습량의 1/3로 가정했고 ET run에는 Sleep 배수(`et_sleep_x` 1.05 / 1.15 / 1.4)를 더했다. ET-4의 대상이 둘이면 ET-4 run 비용이 2배가 된다(대상 수는 OPEN, D-28).
+
+### 6.7 소형 모델의 활용률: 결론이 아니라 가설
+
+**PROPOSAL / ESTIMATE.** 소형 모델은 활용률(MFU)이 낮다. 이유는 세 가지다.
+
+1. **non-GEMM 연산이 큰 비중을 차지한다.** hidden 576–1024에서 RMSNorm·RoPE·SwiGLU·residual은 HBM을 왕복하는 연산이고 GEMM은 작다. SmolLM2-135M에서 층당 token당 non-GEMM HBM 왕복이 학습 pass 기준 약 144KB(전방 48KB + 역방향 96KB)이고 GEMM이 약 14 MFLOP(전방 + 입력 gradient)이라, 대역폭이 낮은 GDDR6 카드(960 GB/s)에서는 non-GEMM 시간(약 150 ns)이 GEMM 시간(약 70 ns)의 약 2배가 된다. 그래서 추정 MFU가 RTX 6000 Ada에서 0.15, A100에서 0.25, H100에서 0.18, RTX 5090에서 0.28이다. 모델이 커질수록 올라간다(1.7B는 0.30–0.40).
+2. **새 모듈은 순차다.** NMM의 chunk 단위 inner loop는 이전 chunk의 기억 상태를 기다리므로 GPU를 채우기 어렵다. retrofit layer 1개의 시간을 일반 layer의 1.5 / 3 / 6배로 가정했다(가설, 값은 T04에서 잰다).
+3. **batch=1 지연이 세션 시간을 정한다.** test-time write는 chunk 단위 순차 갱신이라 한 세션 안에서 정보 투입을 겹칠 수 없다. 서로 다른 world·session은 독립이라 병렬 process로 처리량을 얻는다. 질문은 commit된 snapshot에서 request-local로 답하므로 한 세션의 질문끼리는 겹칠 수 있다고 가정했다(`q_batch` 12 / 4 / 1). 이 가정과 평가 harness의 배치 실행이 「같은 CLI·같은 session 프로토콜·같은 runtime 경로」와 동등함은 아직 보이지 않았다(OPEN-11, OPEN-27). 그렇지 못하면 요청 수 × 지연이 시간을 정한다.
+
+MFU 가정의 폭이 크므로(e_gemm 0.4–0.7, sw 0.65–1.0 → 중앙의 약 0.5–1.3배) **GPU 종류 간 순위는 실측 전에는 결론이 아니다.** 같은 이유로 H100이 소형에서 이론 FLOPS만큼 빠르지 않다(135M급에서 H100의 추정 유효 TFLOPS 174는 이론 989.5의 18%).
+
+**민감도 (ESTIMATE).** e_gemm·sw만 낙관(0.70·1.0)·비관(0.40·0.65)으로 바꿔 유효 실험 비용(§4.5와 같은 식, 5건/인스턴스, 2026-11-18 가격)을 RTX 6000 Ada VM 대비 비율로 다시 계산했다. 순서는 거의 바뀌지 않는다. 135M급 retrofit run(1.5억 token)은 A6000 VM 0.90–1.00배, RTX 4090 container 0.59–0.67배, H100 container 0.94–1.01배, H100 VM 1.41–1.52배다. 1.7B급 run(1.5억 token)은 H100 container 0.89–0.90배, H100 VM 1.34–1.35배, A100 VM 1.25–1.36배다. 큰 run(1.7B급, 10억 token)은 H100 container 0.86–0.88배, H100 VM 1.29–1.32배, A100 VM 1.24–1.36배다. 즉 MFU 가정이 이 범위 안에서 틀려도 주력(48GB급 VM)을 고른 비용 손해는 대부분 ±15% 안이고, 큰 run에서 H100이 이득인 방향도 유지된다. 다만 MFU가 이 범위 밖이거나 새 모듈의 순차 비용(kappa)이 크면 달라질 수 있어 T04에서 확인한다.
+
+### 6.8 메모리와 GPU 적합성
+
+학습 메모리 = 가중치 2·N_total(bf16) + 새 모듈 16·N_new(fp32 master·grad·Adam) + activation(층 × token × (30d + 6·FFN) × 0.5. 기반이 얼어 weight-gradient용 입력 저장이 필요 없어 0.5를 곱함) + logits(f_logit × token × vocab × 4 × 2) + 1.5GB. 전체 미세조정은 16·N_total + activation(34d·L·token) + 1.5GB. step당 16,384 token 기준(Sleep step은 4,096) P50 / P90 GB이며 [compute-memory.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-memory.tsv)에 있다.
+
+| 항목 | SmolLM2-135M | Qwen3-1.7B(1.7B급 대표) | Qwen3-4B | TypewriterLM(7.24B) |
+|---|---|---|---|---|
+| 추론(가중치 bf16 + 1.5GB) | 1.77 / 1.77 | 4.94 / 4.94 | 9.54 / 9.54 | 15.7 / 15.7 |
+| HOPE 기제 retrofit 학습(P1, 16k token/step) | 8.66 / 10.6 | 29.9 / 36.3 | 49.6 / 58.6 | 69.1 / 80.9 |
+| Sleep 학습 step(4k token/step) | 3.62 / 4.12 | 12.8 / 15.0 | 22.0 / 25.3 | 35.0 / 42.0 |
+| TR-1A 전체 미세조정(16k token/step) | 13.3 / 13.3 | 61.0 / 61.0 | 117.2 / 117.2 | 188.3 / 188.3 |
+| P2 loop·depth 적응(평균 r 배수 반영) | 10.5 / 13.2 | 37.8 / 47.2 | 60.3 / 72.6 | 88.5 / 105.4 |
+| P5 넓은 retrofit(L/4~전 층) | 9.19 / 11.3 | 35.8 / 45.7 | 62.3 / 80.7 | 95.9 / 135.0 |
+
+읽는 법. (1) **135M급은 모든 항목이 12GB 노트북에 거의 맞는다**(TR-1A 전체 미세조정 13GB는 batch 축소가 필요). (2) **1.7B급**의 HOPE 기제 retrofit(P1)은 48GB에 들어가지만 노트북은 불가이고, 전체 미세조정(TR-1A)은 61GB라 80GB급이 필요하다. P2 loop·depth 적응은 P90 약 47GB로 48GB의 한계다. (3) **4B급**(경로 B의 P5 둘째 기반)의 retrofit은 P50 약 62GB, P90 약 81GB라 80GB를 넘는 경우가 있다. (4) **시간캡슐 7.24B급** retrofit은 P50 약 96GB, P90 약 135GB로 80GB를 넘고 H200(141GB)도 P90에서 빠듯하다. 활성 재계산이나 retrofit layer 비율을 줄이는 방법이 있으나 그러면 질문이 달라진다(OPEN-28). (5) 이 표가 틀릴 수 있는 곳: vocab가 큰 Qwen3는 logits 메모리가 f_logit(0.1–0.5)에 민감하고, 활성 메모리는 attention 구현·재계산 정책에 따라 2배까지 달라진다. 병렬 평가 process 6–10개는 각각 추론 메모리(약 2–5GB)가 더 든다.
+
+### 6.9 시간캡슐 기반 확보 3안 (P5·P6)
+
+**ESTIMATE / NOT RUN.** 이 절은 2026-11-18판의 계산이며 이번 개정에서 가격과 가정을 바꾸지 않았다(공식 FLOPs = 6·N·D x 보정 등, 값은 그 판의 표와 같다). 시간캡슐 기반(ET-3·ET-4)을 확보하는 안은 셋이다. 규모의 사실(크기·corpus·학습 token)은 조사 기록 [2026-11-18-blueprint-et-design.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design.md)의 시간캡슐 모델 현황표에서 가져왔다.
 
 | 안 | 내용 | 가정한 모델 |
 |---|---|---|
@@ -617,85 +779,45 @@ ET-3p의 host 소형판은 R04(시간캡슐 1.7B급, CPU)이고 벽시계 P50 �
 | 2. 소형 자체 사전학습 | GPT-1900 D26급(1.68B)을 22B token corpus로 1–3 epoch 처음부터 학습 | 공개 사례 앵커: GPT-1900 D26은 22B token을 2 epoch(저자 카드) |
 | 3. 중형 자체 사전학습 | TypewriterLM급(7.24B)을 54B token corpus로 2.0–3.0 epoch | 공개 사례 앵커: 54B token corpus, 약 140B token 학습(논문) |
 
-**공식.** FLOPs = 6·N·D x 보정(1.0 / 1.08 / 1.2), GPU-시간 = FLOPs / (피크 x MFU 0.45 / 0.35 / 0.25) / 3600, 과금 GPU-시간 = GPU-시간 x 재시작 1.05 / 1.2 / 1.5 x (1 + 유휴) + 인스턴스 준비 x GPU 수. 비용 = 과금 GPU-시간 x GPU당 가격 + 전처리(CPU 인스턴스) + 영구 볼륨(0.03 USD/GB-월) + 누수 감사·평가. 노드는 오늘 스냅샷에서 두 종류를 비교했다: H100 4장 VM(GPU당 $5.85)과 A100 80GB 8장 VM(GPU당 $1.73). 둘의 FLOP당 비용은 비슷하고(약 0.9배) 벽시계는 A100 노드가 약 1.6배 길다.
+**공식.** FLOPs = 6·N·D x 보정(1.0 / 1.08 / 1.2), GPU-시간 = FLOPs / (피크 x MFU 0.45 / 0.35 / 0.25) / 3600, 과금 GPU-시간 = GPU-시간 x 재시작 1.05 / 1.2 / 1.5 x (1 + 유휴) + 인스턴스 준비 x GPU 수. 비용 = 과금 GPU-시간 x GPU당 가격 + 전처리(CPU 인스턴스) + 영구 볼륨(0.03 USD/GB-월) + 누수 감사·평가. 노드는 오늘 스냅샷에서 두 종류를 비교했다: H100 4장 VM(GPU당 USD 5.85)과 A100 80GB 8장 VM(GPU당 USD 1.73). 둘의 FLOP당 비용은 비슷하고(약 0.9배) 벽시계는 A100 노드가 약 1.6배 길다.
 
 | 안 | 파라미터 | corpus token(정제 후) | 학습 token | 노드 | FLOPs P10 / P50 / P90 | 과금 GPU-시간 | 벽시계 일 | 비용 USD | 볼륨 GB | 전처리 CPU 시간 | 전처리 CPU 비용 USD |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 1. 공개 모델 사용(기본) | 13B 이하(표 1a) | 0(받아 쓴다) | 0 | - |  | 1.9 / 3.5 / 9.3 |  | $4.0 / $7.1 / $14 | 36.0 / 36.0 / 36.0 |  |  |
-| 2. 소형 자체 사전학습(GPT-1900 D26급) | 1.68B | 22B | 22B x epoch 1-3 | H100 4장 VM | 2.45e+20 / 4.66e+20 / 7.30e+20 | 267 / 531 / 958 | 2.7 / 5.3 / 9.7 | $1,609 / $3,165 / $5,647 | 362 / 440 / 537 | 0.46 / 1.20 / 3.18 h | 0.32 / 0.82 / 2.16 |
-| 2. 소형 자체 사전학습(GPT-1900 D26급) | 1.68B | 22B | 22B x epoch 1-3 | A100 80GB 8장 VM | 2.45e+20 / 4.66e+20 / 7.30e+20 | 846 / 1,683 / 3,036 | 4.3 / 8.4 / 15.3 | $1,511 / $2,968 / $5,299 | 362 / 440 / 537 | 0.46 / 1.20 / 3.18 h | 0.32 / 0.82 / 2.16 |
-| 3. 중형 자체 사전학습(TypewriterLM급) | 7.24B | 54B | 54B x epoch 2.0-3.0 | H100 4장 VM | 5.06e+21 / 6.52e+21 / 7.86e+21 | 5,004 / 7,399 / 11,335 | 50.2 / 74.6 / 114 | $29,371 / $43,496 / $66,566 | 1,021 / 1,271 / 1,585 | 1.14 / 2.96 / 7.80 h | 0.78 / 2.01 / 5.30 |
-| 3. 중형 자체 사전학습(TypewriterLM급) | 7.24B | 54B | 54B x epoch 2.0-3.0 | A100 80GB 8장 VM | 5.06e+21 / 6.52e+21 / 7.86e+21 | 15,870 / 23,461 / 35,946 | 79.7 / 118 / 181 | $27,595 / $40,846 / $62,560 | 1,021 / 1,271 / 1,585 | 1.14 / 2.96 / 7.80 h | 0.78 / 2.01 / 5.30 |
+| 1. 공개 모델 사용(기본) | 13B 이하(표 1a) | 0(받아 쓴다) | 0 | - |  | 1.9 / 3.5 / 9.3 |  | USD 4.0 / USD 7.1 / USD 14 | 36.0 / 36.0 / 36.0 |  |  |
+| 2. 소형 자체 사전학습(GPT-1900 D26급) | 1.68B | 22B | 22B x epoch 1-3 | H100 4장 VM | 2.45e+20 / 4.66e+20 / 7.30e+20 | 267 / 531 / 958 | 2.7 / 5.3 / 9.7 | USD 1,609 / USD 3,165 / USD 5,647 | 362 / 440 / 537 | 0.46 / 1.20 / 3.18 h | 0.32 / 0.82 / 2.16 |
+| 2. 소형 자체 사전학습(GPT-1900 D26급) | 1.68B | 22B | 22B x epoch 1-3 | A100 80GB 8장 VM | 2.45e+20 / 4.66e+20 / 7.30e+20 | 846 / 1,683 / 3,036 | 4.3 / 8.4 / 15.3 | USD 1,511 / USD 2,968 / USD 5,299 | 362 / 440 / 537 | 0.46 / 1.20 / 3.18 h | 0.32 / 0.82 / 2.16 |
+| 3. 중형 자체 사전학습(TypewriterLM급) | 7.24B | 54B | 54B x epoch 2.0-3.0 | H100 4장 VM | 5.06e+21 / 6.52e+21 / 7.86e+21 | 5,004 / 7,399 / 11,335 | 50.2 / 74.6 / 114 | USD 29,371 / USD 43,496 / USD 66,566 | 1,021 / 1,271 / 1,585 | 1.14 / 2.96 / 7.80 h | 0.78 / 2.01 / 5.30 |
+| 3. 중형 자체 사전학습(TypewriterLM급) | 7.24B | 54B | 54B x epoch 2.0-3.0 | A100 80GB 8장 VM | 5.06e+21 / 6.52e+21 / 7.86e+21 | 15,870 / 23,461 / 35,946 | 79.7 / 118 / 181 | USD 27,595 / USD 40,846 / USD 62,560 | 1,021 / 1,271 / 1,585 | 1.14 / 2.96 / 7.80 h | 0.78 / 2.01 / 5.30 |
 
-**공개 앵커와의 비교.** TimeCapsuleLLM v2(1.22B)는 H100 117시간, 약 $341을 썼다고 저자가 적었다(RunPod). 그 corpus(112GB text)를 약 28B token(4바이트/token 가정)의 0.5 epoch로 환산하면 FLOPs가 약 1e20이고, 소형 안의 FLOPs(P50 약 4.7e20)는 그 약 4–5배다. 그래서 소형 안의 GPU-시간(H100 4장 노드 P50 약 531시간)과 이 앵커는 같은 자릿수다. Ranke-4B 사전 공개 노트는 4B 모델 checkpoint 하나를 128 GH200 약 16.5시간(약 2,100 GPU-시간)으로 학습했다고 적었다.
+**공개 앵커와의 비교.** TimeCapsuleLLM v2(1.22B)는 H100 117시간, 약 USD 341을 썼다고 저자가 적었다(RunPod). 그 corpus(112GB text)를 약 28B token(4바이트/token 가정)의 0.5 epoch로 환산하면 FLOPs가 약 1e20이고, 소형 안의 FLOPs(P50 약 4.7e20)는 그 약 4–5배다. 그래서 소형 안의 GPU-시간(H100 4장 노드 P50 약 531시간)과 이 앵커는 같은 자릿수다. Ranke-4B 사전 공개 노트는 4B 모델 checkpoint 하나를 128 GH200 약 16.5시간(약 2,100 GPU-시간)으로 학습했다고 적었다.
 
-**결론(PROPOSAL).** 안 1이 기본이다. 안 2는 P50 약 $3,165으로 승인할 수 있는 규모이고 한 노드로 약 5.3일이다. 안 3은 P50 약 $43,496이고 한 노드로 약 74.6일이라 단일 인스턴스로는 비현실적이다. 4장 이상 노드를 여러 개 쓰는 다중 노드 실행이 가능한지는 공개 문서에서 확인하지 못했다(OPEN-22). 안 2·3은 공개 모델의 마감·누수·라이선스 때문에 ET-3·4가 막힐 때만 결정 후보가 된다(D-29).
+**결론(PROPOSAL).** 안 1이 기본이다. 안 2는 P50 약 USD 3,165으로 승인할 수 있는 규모이고 한 노드로 약 5.3일이다. 안 3은 P50 약 USD 43,496이고 한 노드로 약 74.6일이라 단일 인스턴스로는 비현실적이다. 4장 이상 노드를 여러 개 쓰는 다중 노드 실행이 가능한지는 공개 문서에서 확인하지 못했다(OPEN-22). 안 2·3은 공개 모델의 마감·누수·라이선스 때문에 ET-3·4가 막힐 때만 결정 후보가 된다(D-29).
 
+### 6.10 PAPER-k 묶음표 (2026-12-02)
 
-### 6.9 2026-11-18 갱신: 시간캡슐 기반 retrofit과 ET run (P5·P6)
+**ESTIMATE / NOT RUN.** 「PAPER-k 묶음」은 **phase k의 실행 행렬과 종료 gate의 readout에 드는 계산**으로 정의한다(MD-1202-M). 학습 run, 같은 기반 Transformer 군의 재실행, readout, 탐색 run을 포함하고 spike와 microbenchmark(P1-T04, P1-T05·T17의 클라우드분, P2 spike)는 phase 합계(§3.1)에만 있다. P0-T25(선택)는 phase 합계에도 넣지 않았다(§6.4). 논문의 실험 설계는 [19-paper-plan.md](/home/jimmy/repos/full-continual-learning/docs/19-paper-plan.md)가 소유하고 그 표는 이 이름(PAPER-k 묶음표)으로 이 절을 가리킨다. 비용은 P10 / P50 / P90이다. P1~P4의 기반 크기(D-55)에 따라 두 경로를 나란히 둔다. 행 전체는 [compute-paper-bundle.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-paper-bundle.tsv)에 있다.
 
-**ESTIMATE / NOT RUN.** retrofit 학습은 §6.1·§6.6의 P5 식을 시간캡슐 기반에 그대로 적용했다(학습 token 2억 / 10억 / 40억, run 6 / 9 / 20, retrofit layer 비율 L/4–전 층, main·A100·H100 중 최저가). 모델 구조는 공개 config를 썼다: GPT-1900 D34는 nanochat 구조로 층 34, hidden 2176, ffn 4배, head 17, vocab 32,768(FLOP 환산 본체 약 2.1B, 나머지는 value embedding), TypewriterLM은 Llama 구조 층 32, hidden 4096, ffn 14,336, GQA 32/8, vocab 32,000이다. **Talkie 13B는 구조를 확인하지 못해 층 40, hidden 5,120, ffn 13,824, vocab 65,536으로 가정했다(OPEN-21).** ET run은 docs/17의 stream 규모 표(ET-3: 항목 330 / 900 / 2,400, 축소 설계 run 54 / 225 / 510, ET-4: 항목 600 / 1,700 / 4,500, 축소 설계 run 108 / 240 / 540)에서 run마다 stream 투입 token과 checkpoint별 probe 호출을 세고, 항목마다 write 지연(0.02 / 0.05 / 0.15초), probe마다 답 생성 100 / 250 / 600 token, deep 경로 배수 1.0 / 1.3 / 2.0, 병렬 1.5–6으로 시간을 계산했다. ET run은 GPU 연산이 아니라 write·decode 지연이 지배한다.
-
-| 기반 | 항목 | 과금 시간 h | 비용 USD |
-|---|---|---|---|
-| GPT-1900 D34(3.29B, FLOP 환산 본체 약 2.1B) | retrofit 학습(P5 식: 토큰 2억/10억/40억 x run 6/9/20) | 48.8 / 264 / 1,319 | $154 / $830 / $4,154 |
-| GPT-1900 D34(3.29B, FLOP 환산 본체 약 2.1B) | ET-3 run 전체(축소 설계 run 수, probe 포함) | 3.1 / 22.9 / 151 | $3.9 / $28 / $186 |
-| GPT-1900 D34(3.29B, FLOP 환산 본체 약 2.1B) | ET-4 run 전체(축소 설계 run 수, probe 포함) | 6.8 / 41.8 / 260 | $8.3 / $52 / $320 |
-| TypewriterLM(7.24B) | retrofit 학습(P5 식: 토큰 2억/10억/40억 x run 6/9/20) | 116 / 620 / 3,116 | $365 / $1,952 / $9,815 |
-| TypewriterLM(7.24B) | ET-3 run 전체(축소 설계 run 수, probe 포함) | 7.1 / 57.0 / 382 | $8.8 / $70 / $470 |
-| TypewriterLM(7.24B) | ET-4 run 전체(축소 설계 run 수, probe 포함) | 16.3 / 102 / 642 | $20 / $125 / $790 |
-| Talkie(13B, 구조 가정) | retrofit 학습(P5 식: 토큰 2억/10억/40억 x run 6/9/20) | 207 / 1,099 / 5,572 | $651 / $3,462 / $17,551 |
-| Talkie(13B, 구조 가정) | ET-3 run 전체(축소 설계 run 수, probe 포함) | 12.6 / 102 / 692 | $16 / $125 / $851 |
-| Talkie(13B, 구조 가정) | ET-4 run 전체(축소 설계 run 수, probe 포함) | 28.8 / 182 / 1,157 | $35 / $224 / $1,423 |
-
-읽는 법. ET run 자체는 P50 $28–$224(대상 1개 기준)로 작다. 비용의 대부분은 retrofit 학습이고 이는 기반 크기와 token 가정(P5 식)이 정한다. ET-4의 대상이 둘이면 ET-4 run 비용은 2배가 된다. 4B–13B 시간캡슐 모델의 host gate는 소형판(GPT-1900급)이 맡는다(§5.4).
-
-
-### 6.10 2026-11-18 갱신: P1 base 크기 비교와 P1–P5의 NP arm·ET 단 추가분
-
-**P1 base를 135M급으로 둘 때와 1.7B–4B급으로 올릴 때(MD-O).** §6.4의 P1 항목(T04 microbenchmark, T09 학습, deep 적응 학습, dev eval, sealed readout)을 같은 가정·같은 표본으로 모델만 바꿔 다시 계산했다. Qwen3-4B의 구조는 공개 config로 확인했다(36층, hidden 2,560, ffn 9,728, GQA 32/8, vocab 151,936, Apache-2.0). NP-1 arm 추가분은 실행 행렬 R13(135M급 NP-1 성립 확인)을 그 base 크기로 다시 계산한 값이다.
-
-| P1 base | 파라미터 | P1 과금 시간 h | P1 비용 USD | NP-1 arm 추가분 USD | 135M 대비 P50 증가 USD | 학습 메모리 GB (P50 / P90) |
-|---|---|---|---|---|---|---|
-| SmolLM2-135M(기본) | 135M | 6.5 / 11.5 / 25.4 | $10 / $18 / $35 | $0.6 / $1.1 / $2.5 | 0 | 8.55 / 10.6 |
-| SmolLM2-360M | 362M | 7.6 / 15.2 / 42.0 | $12 / $22 / $55 | $0.7 / $1.3 / $2.9 | $4.7 | 13.3 / 15.8 |
-| Qwen3-1.7B | 1721M | 11.4 / 29.9 / 115 | $17 / $40 / $145 | $1.1 / $2.3 / $6.2 | $22 | 28.8 / 35.2 |
-| Qwen3-4B | 4022M | 17.7 / 57.1 / 243 | $25 / $73 / $303 | $1.6 / $4.0 / $12 | $56 | 48.0 / 56.4 |
-
-읽는 법. 1.7B는 P50에서 약 $22, 4B는 약 $56 더 든다. 4B는 학습 메모리가 P50에서 이미 약 48GB이고 P90에서 56GB라서 48GB급 한 장에는 안 들어간다. 표의 4B 비용은 48GB급 가격으로 계산한 하한이고 실제로는 80GB급(A100 $1.73, H100)이 필요하다. 기본은 현재 로드맵의 135M급이다. 올릴지는 D-01과 연결된 결정 후보다(D-20).
-
-**P1–P5의 NP arm과 ET 단 추가분 (P10 / P50 / P90).** NP arm은 영구 대조군이라 그 phase의 base로 다시 돈다(MD-O). 재실행 비율은 NP arm 0.5 / 1.0 / 1.0(R13 규모), ET 단 0.25 / 0.5 / 1.0(P0 dev·sealed 대비)으로 가정했다(P0가 ET-0 전체를 돌고 이후 phase는 새 arm만 더한다는 가정이며 docs/09의 phase별 ET 단 대응에 따른다). P1–P4는 135M, P5는 시간캡슐 7.1B(TypewriterLM 환산)를 대표 base로 했다. 시간캡슐 기반의 ET-3 run은 §6.9에 있다.
-
-| phase | 항목 | base | 과금 시간 h | 비용 USD | 비고 |
-|---|---|---|---|---|---|
-| P1 | NP arm(np1 hook) 재실행 | base 135M | 0.45 / 0.87 / 2.0 | $0.6 / $1.1 / $2.5 | NP arm은 그 phase의 base로 다시 돈다(MD-O) |
-| P1 | ET 단 추가분 | base 135M | 4.0 / 12.0 / 42.4 | $4.9 / $15 / $52 | ET-0 학습 arm 대 NP arm. ET-3p 회귀는 host(비용 0) |
-| P2 | NP arm(np1 hook) 재실행 | base 135M | 0.45 / 0.87 / 2.0 | $0.6 / $1.1 / $2.5 | NP arm은 그 phase의 base로 다시 돈다(MD-O) |
-| P2 | ET 단 추가분 | base 135M | 4.5 / 13.0 / 44.0 | $5.6 / $16 / $54 | ET-0 깊이 곡선 + ET-1(R11) |
-| P3 | NP arm(np1 hook) 재실행 | base 135M | 0.45 / 0.87 / 2.0 | $0.6 / $1.1 / $2.5 | NP arm은 그 phase의 base로 다시 돈다(MD-O) |
-| P3 | ET 단 추가분 | base 135M | 0.42 / 0.80 / 1.9 | $0.5 / $1.0 / $2.3 | ET-1 + ET-2 |
-| P4 | NP arm(np1 hook) 재실행 | base 135M | 0.45 / 0.87 / 2.0 | $0.6 / $1.1 / $2.5 | NP arm은 그 phase의 base로 다시 돈다(MD-O) |
-| P4 | ET 단 추가분 | base 135M | 0.42 / 0.80 / 1.9 | $0.5 / $1.0 / $2.3 | ET-1 잠복 효과 + ET-2 + ET-3 pilot 탐색(별도 행) |
-| P5 | NP arm(np1 hook) 재실행 | base 7111M | 1.9 / 5.1 / 16.3 | $2.4 / $6.3 / $20 | NP arm은 그 phase의 base로 다시 돈다(MD-O) |
-| P5 | ET 단 추가분 | base 7111M | 51.6 / 172 / 596 | $63 / $212 / $733 | ET-3 정식(별도 행). NP arm은 시간캡슐 기반으로 재실행 |
-
-
-### 6.11 PAPER-k 묶음표 (2026-11-18)
-
-**ESTIMATE / NOT RUN.** 논문마다 실행 수, 자원 tier, 시간, 비용이다. 논문의 실험 설계는 [19-paper-plan.md](/home/jimmy/repos/full-continual-learning/docs/19-paper-plan.md)가 소유하고, 그 표는 이 이름(PAPER-k 묶음표)으로 이 절을 가리킨다. 이 표의 실행 수는 docs/19가 아니라 docs/18의 P0 실행 행렬과 docs/09의 phase별 ET 단 대응(MD-B)을 근거로 잡았다. 비용은 실행 행렬·stream 규모의 low / base / high를 이 문서의 P10 / P50 / P90에 대응시킨 값이다. P1–P5는 11-17의 135M 경로(§6.4)에 NP arm 재실행과 ET 단 추가분(§6.10)을 더했고, PAPER-5·6은 시간캡슐 기반(TypewriterLM 7.24B로 대표, 확보 안 1)의 retrofit·서빙·ET run을 더했다. 사용한 가정 전체는 [2026-11-18-blueprint-et-design.md](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design.md)의 부록 TSV(assumptions)에 있다.
-
-| 논문 | phase | ET 단 | 실행(근거) | 자원 tier | 과금 시간 h | 비용 USD | 비고 |
+| 논문 | phase | 시험·ET 단 | 실행(근거) | P1~P4 기반 | 과금 시간 h | 비용 USD | 비고 |
 |---|---|---|---|---|---|---|---|
-| PAPER-0 | P0(NP) | ET-0 판정, ET-1·ET-3p 탐색 | P0 실행 행렬 R05-R11·R14·R15(필수) + R12·R16(선택), host gate R01-R04 | 1 host(gate), 3 runcrate 48GB급(대량 readout) | 321 / 703 / 1,674 | $395 / $864 / $2,059 | docs/18의 실행 행렬 기준. 선택 R12·R16 포함. host와 노트북 시간은 비용 0이고 §6.7의 합계 표에 따로 있다 |
-| PAPER-0b | P0 직후(선택) | ET-0·1 benchmark, ET-3p | P0 공유분 + ET-1 benchmark 확장 1배 + ET-3p 대상 1개 추가 | 3 runcrate 48GB급 | 8.1 / 27.0 / 101 | $10 / $33 / $124 | PAPER-0과 겹치는 run은 다시 세지 않은 추가분이다. 단독 총계는 PAPER-0과 추가분의 합 |
-| PAPER-1 | P1 | ET-0(학습 arm 대 NP), ET-3p 회귀 | P1 학습·평가(135M) + NP arm 재실행 + ET 추가분 | 1 host(gate), 2 노트북 우선, 3 48GB급 | 14.4 / 27.9 / 61.5 | $21 / $38 / $78 | 기본 P1 base 135M. 1.7B–4B로 올리면 §6.10의 P1 base 비교표를 본다 |
-| PAPER-2 | P2 | ET-0 깊이 곡선, ET-1 | P2 학습·평가(135M) + NP arm + ET 추가분 | 1 host(gate), 3 48GB급 | 36.5 / 86.1 / 234 | $45 / $106 / $288 |  |
-| PAPER-3 | P3 | ET-1, ET-2 | P3 학습·평가 + NP arm + ET 추가분 | 1 host(gate), 3 48GB급 | 10.7 / 24.5 / 68.3 | $13 / $30 / $84 |  |
-| PAPER-4 | P4 | ET-1 잠복, ET-2, ET-3 pilot 탐색 | P4 Sleep·readout + NP arm + ET 추가분 + ET-3 pilot 탐색(시간캡슐 기반 retrofit은 PAPER-5 행에 둠) | 1 host(gate), 3 48GB급, 4 대형(teacher) | 13.6 / 42.1 / 128 | $18 / $57 / $191 | 시간캡슐 기반 ET-3 pilot 탐색 run은 PAPER-5 행에서 센다(이 행에는 넣지 않음) |
-| PAPER-5 | P5 | ET-3(정식) | 시간캡슐 기반(TypewriterLM급 7.24B로 대표) retrofit + readout + soak + ET-3 pilot 대상 1개 + NP arm·ET 추가분 | 1 host(gate), 3 48GB급, 4 대형 가능 | 401 / 1,145 / 3,692 | $787 / $2,593 / $10,583 | 확보 안 1(공개 모델 사용) 가정. 자체 사전학습은 §6.8의 표 |
-| PAPER-6 | P6(ET) | ET-4(봉인 주력 대상 1개 기준) | 봉인 사전 명세 recipe로 retrofit 재학습(P5 학습량의 1/3로 가정) + ET-4 봉인 run(대상 1개, 입력 tier 변형과 대조 stream 포함) | 3 48GB급, 4 대형 가능 | 100 / 444 / 1,515 | $230 / $1,010 / $3,661 | 대상 수는 OPEN. 대상이 둘이면 ET-4 부분이 2배 |
+| PAPER-0 | P0(시험대) | TR-1B 기준선(Transformer 방식 대조군) | P0-R287~R901(dev pilot 반복 포함, sealed 1회) | - | 113 / 347 / 1,116 | 139 / 427 / 1,372 | host gate 1회 P50 28.6시간(비용 0)은 별도. 층 (ii) 135M급은 노트북 |
+| PAPER-0b | P4 직후(가정, D-69 (b)) | ET 절차·benchmark: ET-0·ET-1 탐색, ET-3p 절차 계약 | P1~P4의 ET 탐색 항목(P1-T26, P2 ET-0 탐색, P3 ET-1 탐색, P4 ET-1·ET-2 탐색, P4 ET-3p 절차 계약 run) | 135M급 / 1.7B급 | PAPER-1~4에 포함 | 추가 없음 | 이 항목들은 PAPER-1~4 묶음에 이미 들어 있다. 항목별 P50을 단순히 더하면 약 USD 24(135M급 경로)·75(1.7B급 경로)이고 분포를 합친 값이 아니다 |
+| PAPER-0b 대안 | P0 직후(D-69 (e)) | ET 절차·benchmark(이월 설계를 따로 실행) | 이월 설계 run(2026-11-18판 R07·R10·R11·R15) | - | 131 / 403 / 1,277 | 162 / 495 / 1,570 | 이월 설계의 규모는 2026-11-18판 값이다. 가정(D-48 추천안, D-69 (b))에서 벗어나는 대안이며 phase 합계(§3.1)에 넣지 않았다 |
+| PAPER-1 | P1 | TR-1B 세 군 비교, TR-1A 얇게, B1·B2·ET-0 도구(탐색) | §6.5·§6.6의 「묶음 예」 항목 | 135M급 | 22.3 / 50.3 / 125 | 34 / 81 / 207 | phase 합계(spike 포함) USD P50 92 |
+| PAPER-2 | P2 | TR-1과 quality–compute, B1·B2·B4, ET-0 탐색 | §6.5·§6.6의 「묶음 예」 항목 | 135M급 | 107 / 308 / 1,008 | 132 / 378 / 1,240 | phase 합계(spike 포함) USD P50 385 |
+| PAPER-3 | P3 | TR-1 장기 유지, B3·B5, ET-1 탐색 | §6.5·§6.6의 「묶음 예」 항목 | 135M급 | 38.0 / 120 / 424 | 47 / 148 / 522 | phase 합계(spike 포함) USD P50 148 |
+| PAPER-4 | P4 | TR-1 긴 horizon, ET-1·ET-2, ET-3p | §6.5·§6.6의 「묶음 예」 항목 | 135M급 | 83.8 / 263 / 850 | 108 / 334 / 1,085 | phase 합계(spike 포함) USD P50 334 |
+| PAPER-5 | P5 | TR-1 복제(같은 기반 agent 포함), ET-3 | §6.5·§6.6의 「묶음 예」 항목 | 135M급 | 544 / 1,642 / 5,294 | 1,136 / 4,129 / 16,610 | phase 합계(spike 포함) USD P50 4,129 |
+| PAPER-6 | P6 | ET-4 | §6.5·§6.6의 「묶음 예」 항목 | 135M급 | 114 / 459 / 1,669 | 297 / 1,239 / 4,704 | phase 합계(spike 포함) USD P50 1,239 |
+| PAPER-1 | P1 | TR-1B 세 군 비교, TR-1A 얇게, B1·B2·ET-0 도구(탐색) | §6.5·§6.6의 「묶음 예」 항목 | 1.7B급 | 78.3 / 192 / 450 | 142 / 369 / 995 | phase 합계(spike 포함) USD P50 399 |
+| PAPER-2 | P2 | TR-1과 quality–compute, B1·B2·B4, ET-0 탐색 | §6.5·§6.6의 「묶음 예」 항목 | 1.7B급 | 403 / 1,131 / 3,289 | 511 / 1,436 / 4,157 | phase 합계(spike 포함) USD P50 1,441 |
+| PAPER-3 | P3 | TR-1 장기 유지, B3·B5, ET-1 탐색 | §6.5·§6.6의 「묶음 예」 항목 | 1.7B급 | 174 / 491 / 1,541 | 214 / 604 / 1,895 | phase 합계(spike 포함) USD P50 604 |
+| PAPER-4 | P4 | TR-1 긴 horizon, ET-1·ET-2, ET-3p | §6.5·§6.6의 「묶음 예」 항목 | 1.7B급 | 284 / 988 / 3,465 | 404 / 1,360 / 4,449 | phase 합계(spike 포함) USD P50 1,360 |
+| PAPER-5 | P5 | TR-1 복제(같은 기반 agent 포함), ET-3 | §6.5·§6.6의 「묶음 예」 항목 | 1.7B급 | 957 / 2,760 / 8,258 | 1,834 / 6,123 / 21,913 | phase 합계(spike 포함) USD P50 6,123 |
+| PAPER-6 | P6 | ET-4 | §6.5·§6.6의 「묶음 예」 항목 | 1.7B급 | 114 / 459 / 1,669 | 297 / 1,239 / 4,704 | phase 합계(spike 포함) USD P50 1,239 |
 
-읽는 법. (1) PAPER-0의 비용은 P0 실행 행렬 전체(선택 R12·R16 포함)이고 서빙 방식이 가장 큰 레버다(§6.7). (2) PAPER-0b는 PAPER-0과 겹치는 run을 다시 세지 않은 추가분이다. (3) PAPER-1–4는 135M 경로라 작다. 단 P1 base를 올리면 §6.10의 증가분이 더해진다. (4) PAPER-5·6은 retrofit 학습이 지배하고 기반 크기(3.3B–13B, §6.9)와 token 가정에 가장 민감하다. (5) 자체 사전학습을 택하면 §6.8의 비용이 PAPER-5 앞에 더해진다. (6) host·노트북 시간은 비용에 넣지 않았다.
+자원 tier: P0는 host(gate)·노트북(층 (ii) 135M급)·runcrate 48GB급(층 (i)과 층 (ii) 1.7B급의 대량 readout)이고, PAPER-1 이후는 host(회귀 gate), 노트북 또는 runcrate 48GB급, 큰 run(1.7B급 전체 미세조정, 4B급 이상의 retrofit, 시간캡슐 retrofit)은 large(A100 80GB·H200)다.
+
+읽는 법. (1) PAPER-0의 비용은 P0 실행 행렬의 runcrate 행 전체(dev pilot 반복 포함, 선택 arm 포함)이고 서빙 방식이 가장 큰 레버다(§6.4). host와 노트북 시간은 비용 0이라 따로 있다. (2) PAPER-0b는 두 행이다. 가정(D-69 (b), P4 직후)에서는 ET 탐색 항목이 P1~P4의 phase 항목에 이미 들어 있어 이 논문만을 위한 추가 계산이 없다. 「PAPER-0b 대안」 행은 이월 설계(suite S-B·S-C·ET-3p, [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §11)를 P0 직후에 따로 돌려 먼저 낼 때의 실행분 전체다(D-69 (e)). 2026-11-18판의 PAPER-0b(PAPER-0과 겹치는 run을 뺀 추가분, P50 USD 33)와 정의가 다르므로 그 숫자와 견주지 않는다. 대안 행은 가정(D-48 추천안: ET는 TR-1의 판정 뒤)에서 벗어난다. (3) PAPER-1~4는 같은 기반의 두 경로로 나란히 있고 1.7B급 경로가 135M급 경로의 약 3.8–4.5배다(P50의 비). (4) PAPER-5·6은 시간캡슐 기반 retrofit(H200)과 ET run이 지배하고 PAPER-5는 둘째 기반 항목이 더해진다. 자체 사전학습을 택하면 §6.9의 비용이 PAPER-5 앞에 더해진다. (5) 합계가 한 phase 항목의 P50 합과 다른 것은 같은 표본 안에서 더했기 때문이다. (6) host·노트북 시간은 비용에 넣지 않았다.
 
 ## 7. 운영 절차
 
@@ -722,15 +844,15 @@ ET-3p의 host 소형판은 R04(시간캡슐 1.7B급, CPU)이고 벽시계 P50 �
 
 잃을 수 있는 작업량과 전송 비용으로 정한다.
 
-- **체크포인트 크기(새 모듈 + Adam 상태).** P1: 135M 약 64MB, 360M 약 180MB. P2: 4–8층이라 수백 MB. P5 1.7B·retrofit 14층: 약 6GB. 기반 가중치는 revision을 고정해 두므로 회수 대상이 아니다.
+- **체크포인트 크기(새 모듈 + Adam 상태).** P1: 135M급 4층 약 130MB, 1.7B급 4층 약 1.6GB. P2: 4–8층이라 135M급 수백 MB, 1.7B급 수 GB. P5의 시간캡슐 7.24B급 retrofit(16층): 약 26GB. 기반 가중치는 revision을 고정해 두므로 회수 대상이 아니다. TR-1A의 전체 미세조정은 run마다 짧아(수 분) 결과만 회수한다.
 - **전송 비용.** 이그레스 요금은 공개 문서에 없다(OPEN-7). 소형은 무시할 수 있다고 보고 비동기 복사라 GPU 시간을 쓰지 않는다. 막는 구간(직렬화)만 비용이다.
-- **Young–Daly식.** T_opt ≈ √(2·C·M). C = 직렬화로 막히는 시간, M = 인스턴스가 예기치 않게 사라지는 평균 간격. M은 미확인이라 8–72시간으로 두면 C = 5초(수십 MB)에서 약 9–27분, C = 30초(GB급)에서 약 22–66분이다.
-- **결정.** N = **15분**(체크포인트 ≤ 100MB인 P1–P4), **30분**(GB급인 P5). 각 (arm x seed) unit이 끝날 때마다 추가로 회수한다. 한 번의 사고에서 잃는 최대 비용은 N/60 x 시간당 가격: main $0.31, H100 VM $1.96 정도다.
+- **Young–Daly식.** T_opt ≈ √(2·C·M). C = 직렬화로 막히는 시간, M = 인스턴스가 예기치 않게 사라지는 평균 간격. M은 미확인이라 8–72시간으로 두면 C = 5초(수십~수백 MB)에서 약 9–27분, C = 30초(GB급)에서 약 22–66분이다.
+- **결정.** N = **15분**(체크포인트 ≤ 약 2GB인 P0~P4), **30분**(GB급 이상인 P5·P6). 각 (arm × seed) unit이 끝날 때마다 추가로 회수한다. 한 번의 사고에서 잃는 최대 비용은 N/60 × 시간당 가격: main(15분) USD 0.31, H100 VM(30분) USD 2.36 정도다.
 
 ### 7.3 seed 묶음과 병렬 인스턴스
 
-- **seed 묶음은 한 인스턴스에서 순차 실행해 준비 비용을 상각한다**(§4.5: 135M run 1건 $0.61 → 5건 $0.27). 인스턴스 1회 세션은 6–12시간 이하로 하고 unit 경계마다 재개할 수 있게 한다.
-- **병렬 인스턴스는 벽시계 시간이 중요할 때만 쓴다.** 인스턴스를 하나 더 띄우는 추가 비용은 준비 시간 x 시간당 가격이다(main 약 $0.43, H100 약 $1.1). 연산 지배 대형 run(P5: run당 10시간, 9 run)에서는 병렬화의 추가 비용이 run 비용에 비해 작아 대기 시간을 줄이는 데 쓸 만하지만, 소형 run(P1: run당 약 6분)에서는 상각이 깨져 손해다.
+- **seed 묶음은 한 인스턴스에서 순차 실행해 준비 비용을 상각한다**(§4.5: 135M급 HOPE 기제 retrofit run 1건 USD 1.19 → 5건 USD 0.85). 인스턴스 1회 세션은 6–12시간 이하로 하고 unit 경계마다 재개할 수 있게 한다.
+- **병렬 인스턴스는 벽시계 시간이 중요할 때만 쓴다.** 인스턴스를 하나 더 띄우는 추가 비용은 준비 시간 × 시간당 가격이다(main 약 USD 0.43, H100 container 약 USD 1.1). 연산 지배 대형 run(P5·P6의 시간캡슐 retrofit: run당 10시간 이상, 6–20 run)에서는 병렬화의 추가 비용이 run 비용에 비해 작아 대기 시간을 줄이는 데 쓸 만하지만, 소형 run(P1 135M급: run당 약 0.4시간)에서는 상각이 깨져 손해다.
 - **한 비교 안의 run은 같은 상품에서.** 병렬화해도 한 비교(H-COMPUTE·quality–compute)의 모든 run은 같은 GPU 상품·driver·torch를 쓴다(§7.4).
 
 ### 7.4 비교 환경 고정 (H-COMPUTE·quality–compute)
@@ -752,27 +874,28 @@ ET-3p의 host 소형판은 R04(시간캡슐 1.7B급, CPU)이고 벽시계 P50 �
 
 공개 문서의 idle 종료는 "GPU 사용률 5% 미만이고 접속한 사용자가 없는 상태가 정해진 시간 지속될 때" terminate한다. batch=1 평가와 데이터 준비·rsync 구간은 GPU 사용률이 낮아 **유효한 run을 유휴로 오인해 죽일 수 있다.** 그래서 idle_shutdown은 30–60분으로 길게 잡고, 실행 중에는 ssh 세션을 하나 열어 둔다. 실제 안전망은 max_runtime이다. 부팅은 과금되지 않고(공개 문서) launch→running 중앙값은 4분 14초, 90%는 6분 50초 이내다(449회 관측).
 
+### 7.7 phase별 추가 규칙 (2026-12-02)
 
-**2026-11-18 갱신: 운영 절차, 승인 gate, 정지 규칙은 그대로 유지한다.** 새로 더해지는 것은 둘이다. (1) P0 UJ0 종료 gate(R01–R04)는 host에서 재현돼야 하고 runcrate는 대량 readout 전용이다. 한 비교 안의 arm은 같은 장치·같은 상품에서 돈다(§7.4). 서빙 방식을 바꾸면(HF eager 대 서버형) 같은 비교에 섞지 않는다. (2) 시간캡슐 기반 사전학습(안 2·3)은 인스턴스 1회 상한(6–24시간)을 훨씬 넘으므로 checkpoint 회수 간격(§7.2)과 자동 종료(§7.6)가 더 중요하고, 사전학습 시작 전에 승인 gate(§9)를 별도로 통과해야 한다. 새 비용은 모두 사용자 결정 gate다.
+운영 절차, 승인 gate, 정지 규칙은 그대로 유지한다. 새로 더해지는 것은 셋이다. (1) P0 UJ0 종료 gate(P0-R17~R286)는 host에서 재현돼야 하고 runcrate는 대량 readout(dev pilot과 sealed) 전용이다. 한 비교 안의 arm은 같은 장치·같은 상품에서 돈다(§7.4). 서빙 방식을 바꾸면(HF eager 대 서버형) 같은 비교에 섞지 않고, 층 (ii) 135M급의 노트북 결과와 runcrate 결과도 한 곡선에 올리지 않는다. (2) P1 이후의 같은 기반 Transformer 군 재실행은 새 sealed cohort를 쓴다(봉인 cohort는 재사용하지 않는다). (3) 시간캡슐 기반 사전학습(안 2·3)은 인스턴스 1회 상한(6–24시간)을 훨씬 넘으므로 checkpoint 회수 간격(§7.2)과 자동 종료(§7.6)가 더 중요하고, 사전학습 시작 전에 승인 gate(§9)를 별도로 통과해야 한다. 새 비용은 모두 사용자 결정 gate다.
 
-## 8. 보정 절차: P1-T04 실측으로 추정을 고친다
+## 8. 보정 절차: P0-T25와 P1-T04 실측으로 추정을 고친다
 
-**PROPOSAL.** 이 추정의 폭이 큰 이유는 MFU·지연·kappa 가정 때문이며 모두 T04에서 잴 수 있다. [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) P1-T04(spike: base model·자원)의 완료 판정은 바꾸지 않고 측정 항목만 더한다.
+**PROPOSAL.** 이 추정의 폭이 큰 이유는 처리량·지연·MFU·kappa·질문 배치 가정 때문이며 모두 실측할 수 있다. [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §9.1의 P0-T25(spike: 모델·backend·host 처리량)와 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) P1-T04(spike: 기반 모델·자원)의 완료 판정은 바꾸지 않고 측정 항목만 더한다.
 
-**1단계: host와 노트북 실측(무료).** 모델 135M·360M(가능하면 0.6B)에 대해 (a) batch=1 forward 지연(HF eager 대 compile), (b) frozen 기반 + 최소 retrofit stub(T05)의 학습 step 시간과 최대 메모리(step당 8k·16k token), (c) 관측 1건의 test-time write 지연, (d) host CPU의 학습·추론 처리율을 잰다. 결과로 t_call·t_write·kappa·e_gemm·sw·f_trav·tok_step을 교체한다.
+**1단계: host와 노트북 실측(무료).** (P0-T25) 층 (i) GGUF와 층 (ii) 두 모델의 CPU 처리량(짧은 context와 0.85W context), prefix 캐시 효과, 결정성 잡음, 도구 호출·요약·판정 형식 준수율. (P1-T04) 135M급·1.7B급(가능하면 중간 크기)에 대해 (a) batch=1 forward 지연(HF eager 대 compile), (b) frozen 기반 + 최소 retrofit stub(T05)의 학습 step 시간과 최대 메모리(step당 8k·16k token), (c) chunk 1개의 test-time write 지연과 `chunk` 크기 효과, (d) Sleep 1회의 지연(replay 학습과 고정 지연), (e) 한 세션의 질문을 겹칠 때의 처리량(`q_batch`), (f) host CPU의 학습·추론 처리율. 결과로 t_call·t_write·kappa·e_gemm·sw·`chunk`·`q_batch`·`sleep_fix_s`·host 처리량을 교체한다.
 
 **2단계: 사용자 비용 승인 뒤 runcrate 후보 GPU 1–2종의 짧은 microbenchmark.**
 
 | 항목 | 내용 |
 |---|---|
-| 대상 | main tier 1종(RTX 6000 Ada 또는 L40S VM) + large tier 1종(H100 또는 A100 80GB). 필요하면 48GB 대안 1종 |
-| 측정 | 1단계의 (a)–(c)를 같은 코드·같은 pin으로, 병렬 평가 process 수 1 / 4 / 8 / 12에서 처리량·GPU 사용률, step당 16k token 학습 처리율과 메모리, 인스턴스 준비 시간 실측. 선택: CPU 전용 인스턴스(28 vCPU·80GB 약 $0.63/h)의 batch=1 평가 지연 |
-| 예상 시간·비용(ESTIMATE) | main 약 2시간 + large 약 1.5시간(준비·재시도 여유 포함). 합계 P50 약 3.7 GPU-시간, **$7.6($5.2–11)**. 상한 **$12**를 설정하고 인스턴스마다 max_runtime(main 120분, large 90분)을 둔다 |
+| 대상 | main tier 1종(48GB급 VM) + large tier 1종(H100 또는 A100 80GB). 필요하면 48GB 대안 1종. 후보 모델 두 개(135M급, 1.7B급)를 같은 격자로 잰다 |
+| 측정 | 1단계의 (a)–(e)를 같은 코드·같은 pin으로, 병렬 평가 process 수 1 / 4 / 8 / 12에서 처리량·GPU 사용률, step당 16k token 학습 처리율과 메모리, 인스턴스 준비 시간 실측. P0-T25의 서빙 측정(8B급 bf16 HF 서빙의 prefill·decode 처리량, KV cache 한도, prefix 캐시)을 같은 인스턴스에서 이어서 하면 준비 비용을 한 번 줄일 수 있다(D-76). 선택: CPU 전용 인스턴스(16 vCPU 이상, 시간당 약 USD 0.68)의 batch=1 평가 지연 |
+| 예상 시간·비용(ESTIMATE) | P1-T04: 과금 3.32 / 4.98 / 7.94시간, **USD 6.8 / 10 / 16**(P10 / P50 / P90). 상한은 P90 근처인 USD 16으로 두고 인스턴스마다 max_runtime(예상 과금 시간 × 1.5, §7.1 ④)을 둔다. P0-T25: 과금 2.12 / 3.75 / 6.42시간, USD 2.6 / 4.6 / 7.9 |
 | 승인 | 사용자 비용 승인 전에는 만들지 않는다. 실패·재시작 포함 실제 비용을 원장에 쓴다 |
 
-**3단계: 표 갱신.** 측정값으로 §6의 가정과 표를 다시 계산하고, 갱신 전 표는 "ESTIMATE v0(2026-11-17)"로 남긴다(지우지 않는다). 측정한 t_call·kappa가 가정의 (낙관, 비관) 범위 안이면 범위를 좁히고, 밖이면 넓히며 원인을 기록한다. GPU 순위가 바뀌면 §4를 고친다. 측정 run ID·환경 지문을 원장에 묶는다.
+**3단계: 표 갱신.** 측정값으로 §6의 가정과 표를 다시 계산하고, 갱신 전 표는 「ESTIMATE v0(2026-12-02)」로 남긴다(지우지 않는다). 측정한 값이 가정의 (낙관, 비관) 범위 안이면 범위를 좁히고, 밖이면 넓히며 원인을 기록한다. GPU 순위가 바뀌면 §4를 고친다. 측정 run ID·환경 지문을 원장에 묶는다.
 
-**판정.** 보정 뒤에도 평가 처리량이 요청 수 x 지연 모델보다 크게 낮으면(예: 병렬 process 수가 vCPU 수를 따라가지 못함) 평가 harness의 배치 실행 설계(OPEN-11)를 다시 검토한다.
+**판정.** 보정 뒤에도 평가 처리량이 세션 수 × 지연 모델보다 크게 낮으면(예: 병렬 process 수가 vCPU 수를 따라가지 못함) 평가 harness의 배치 실행 설계(OPEN-11)를 다시 검토한다.
 
 ## 9. 계정·예산 결정 대기 (사용자 결정)
 
@@ -780,52 +903,45 @@ ET-3p의 host 소형판은 R04(시간캡슐 1.7B급, CPU)이고 벽시계 P50 �
 
 | 항목 | 내용 |
 |---|---|
-| 용도 | FCL P1-T04 클라우드 microbenchmark, 이어서 P1 sealed readout·P2 이후 학습·readout. P2부터 필요성이 커진다(§10) |
+| 용도 | FCL의 P0-T25·P1-T04 클라우드 microbenchmark, 이어서 P0의 dev pilot·sealed readout(P0-T36·T37), P1 이후의 학습·readout. P0의 층 (i) 8B급 readout부터 클라우드가 필요하다(§10) |
 | 유료 여부 | 유료. 선불 잔액에서 시간 단위(초 단위 과금이 대부분, 일부는 분 단위 올림)로 차감한다. 잔액이 모자라면 실행 중 인스턴스가 삭제될 수 있다(공개 문서) |
-| 예상 비용(ESTIMATE, NOT RUN) | T04 P50 약 $7.6($5.2–11, 상한 $12). P1 P50 $17($10–35, 135M), P1–P4 P50 $198($86–516, 135M). P5는 두 번째 모델에 따라 P50 $205(360M)–$548(1.7B)(P10–P90 $66–2,537). 이 범위는 T04 실측 전의 추정이며 승인된 상한이 아니다 |
-| 무료 planB | host CPU(계약·E2E·소규모 평가) + 노트북 GPU(12GB, 간헐 연결). P1 135M은 약 20 run에 P50 약 7.7시간(P10–P90 1.7–37시간)으로 시작할 수 있다 |
-| planB의 품질 저하 | 효율 쪽 손해가 크다: P2 학습은 노트북 환산 P50 약 82시간(연속 약 3.4일), 360M 이상은 step당 token 축소·0.6B 이상은 불가, 연결 단절 시 재시작. 시간에 맞추려고 seed·arm을 줄이면 sealed readout이 INCONCLUSIVE가 되기 쉬워 등급 3 확증이 약해진다. 과학적 내용(실험 설계)은 같다. host 직렬 readout은 호스트 메모리 압박 속에서 한 대를 점유한다 |
-| 결정할 것 | (a) T04 microbenchmark 승인 여부와 상한, (b) FCL 전용 키·예산(권장: 클라우드를 쓰기로 하면 전용 키와 상한을 따로 둔다. 공유 잔액에서는 다른 프로젝트 지출이 FCL run을 끊을 수 있고 반대도 가능하다), (c) phase별 클라우드 상한은 T04 실측 뒤 phase 시작 때 따로 승인 |
+| 예상 비용(ESTIMATE, NOT RUN) | microbenchmark: P0-T25 P50 USD 4.6, P1-T04 P50 USD 10(상한 USD 16). P0 dev pilot·sealed P50 USD 427(P10–P90 USD 139–1,372). P1 P50 USD 92(135M급)–399(1.7B급). P1~P4 P50 USD 986–4,080. P5는 둘째 기반과 시간캡슐 retrofit에 따라 P50 USD 4,129–6,123. 이 범위는 실측 전의 추정이며 승인된 상한이 아니다 |
+| 무료 planB | host CPU(계약·E2E·소규모 평가. UJ0 종료 gate 1회 P50 약 28.6시간) + 노트북 GPU(12GB, 간헐 연결). P0 층 (ii) 135M급의 dev·sealed와 P1 135M급 학습·readout은 노트북으로 시작할 수 있다(P1 135M급 노트북 합계 P50 약 87.4시간) |
+| planB의 품질 저하 | 효율 쪽 손해가 크다: 층 (i) 8B급 readout은 긴 context라 host로 대체할 수 없고(UJ0 종료 gate 하나가 약 1일) 제품 기준선(헤드라인)이 빠져 층 (ii)만 남는다. 1.7B급 기반은 노트북으로 학습할 수 없다. P2 이후는 세션 수가 많아 노트북 환산이 수 주다. 시간에 맞추려고 seed·arm을 줄이면 sealed readout이 INCONCLUSIVE가 되기 쉬워 등급 3 확증이 약해진다. 과학적 내용(실험 설계)은 같다. host 직렬 readout은 호스트 메모리 압박 속에서 한 대를 점유한다 |
+| 결정할 것 | (a) P0-T25·P1-T04 microbenchmark 승인 여부와 상한, (b) FCL 전용 키·예산(권장: 클라우드를 쓰기로 하면 전용 키와 상한을 따로 둔다. 공유 잔액에서는 다른 프로젝트 지출이 FCL run을 끊을 수 있고 반대도 가능하다), (c) phase별 클라우드 상한은 microbenchmark 실측 뒤 phase 시작 때 따로 승인(P0 포함, N-11) |
 
 ## 10. D-04·D-01·D-12 개정 추천 요약
 
-모두 **OPEN**이며 결정자는 사용자다. 편집안은 docs/09 §10에 EC로 제안한다.
+모두 **OPEN**이며 결정자는 사용자다. 편집안은 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10에 가리킨다.
 
-**D-04 (retrofit 학습의 계산 장소·시간 상한).** 현재 추천은 "T04 실측 뒤 (b)의 시간 상한을 먼저 승인. (c)는 P5 전까지 보류"다. 작업량 추정에 근거해 이렇게 바꿀 것을 제안한다.
+**D-04 (retrofit 학습·대량 readout의 계산 장소·시간 상한).** 현재 추천은 "T04 실측 뒤 (b)의 시간 상한을 먼저 승인. (c)는 P5 전까지 보류"다. 작업량 추정에 근거해 이렇게 바꿀 것을 제안한다.
 
-- (b) 노트북으로 P1 135M 개발·T09를 시작하되 시간 상한과 재개(checkpoint) 조건을 승인한다.
-- (c)는 두 단계로 나눠 묻는다. ① T04의 소액 microbenchmark(2종, P50 약 $7.6, 상한 $12)는 지금 승인 요청. ② 학습·readout용 (c)는 T04로 보정한 **phase별 비용 상한을 phase 시작 때 따로 승인**한다.
-- "P5 전까지 보류"는 근거가 약해 철회를 제안한다. P1 비용은 작지만(P50 약 $17, ESTIMATE) 노트북은 P2 학습만 P50 약 82시간(연속 약 3.4일)이고 12GB·간헐 연결이라 P1→P2 경로를 막을 수 있다. 클라우드가 실질적으로 필요해지는 지점은 P5가 아니라 **P2(또는 P1 sealed readout)** 다.
+- (b) 노트북으로 P1 135M급 개발·T09를 시작하되 시간 상한과 재개(checkpoint) 조건을 승인한다(135M급 노트북 합계 P50 약 87.4시간). 1.7B급은 노트북으로 학습할 수 없다.
+- (c)는 두 단계로 나눠 묻는다. ① P0-T25·P1-T04의 소액 microbenchmark(P50 약 USD 4.6 + USD 10, 상한 USD 16)는 지금 승인 요청. ② 학습·readout용 (c)는 microbenchmark로 보정한 **phase별 비용 상한을 phase 시작 때 따로 승인**한다.
+- 「P5 전까지 보류」는 근거가 약해 철회를 제안한다. 클라우드가 실질적으로 필요해지는 지점은 P5가 아니라 **P0의 dev pilot(층 (i) 8B급, P50 USD 202)** 이고, 새 phase 정의에서는 P1의 readout과 P2 이후가 그 다음이다.
 
-**D-01 (P1 base model).** 추천 (a) SmolLM2-135M은 바꾸지 않는다. 후보 점검 결과(§6.2)를 근거로 남긴다. 새 후보 Granite-4.0-350M-Base·Qwen3.5-0.8B-Base는 P1 후보가 아니라 OPEN 후보다.
+**D-01 (P1 base model).** 추천 (a) SmolLM2-135M은 바꾸지 않는다. 후보 점검 결과(§6.2)를 근거로 남긴다. D-55와 함께 1.7B급 후보를 계산했고(§6.5), 135M급과 1.7B급의 P1 비용은 P50 USD 92 대 399이다. Granite-4.0-350M-Base·Qwen3.5-0.8B-Base는 P1 후보가 아니라 OPEN 후보다.
 
-**D-12 (두 번째 base model·크기).** 추천(P4 종료 재검토에서 결정)은 바꾸지 않는다. 후보에 Granite-4.0-350M-Base(한국어·dense·Apache-2.0)와 1.7B급을 올리고 비용 영향을 병기한다: P5가 1.7B이면 P50 $548($141–2,537), 360M이면 P50 $205($66–791)(ESTIMATE).
+**D-12 (두 번째 base model·크기).** 추천(P4 종료 재검토에서 결정)은 바꾸지 않는다. P5의 둘째 기반이 P1~P4의 기반 다음 크기(135M급이면 1.7B급, 1.7B급이면 4B급)라고 가정하면 P5 합계는 P50 USD 4,129(경로 A)·6,123(경로 B)이고 대부분이 시간캡슐 기반 retrofit(§6.6)이다(ESTIMATE). Granite-4.0-350M-Base(한국어·dense·Apache-2.0)는 후보로 남기며 이번에 계산하지 않았다.
 
+### 10-1. 결정 후보와 요약 표
 
-### 10-1. 2026-11-18 갱신: 결정 후보와 요약 표
-
-모두 **OPEN**이며 결정자는 사용자다. 번호는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10의 결정 번호다. 이미 있는 결정과 겹치는 후보는 그 번호(D-20·D-29·N-11)를 쓰고 같은 번호의 행이 여럿일 수 있다([id-map.tsv](/home/jimmy/repos/full-continual-learning/research/2026-11-18-blueprint-et-design/id-map.tsv)).
+모두 **OPEN**이며 결정자는 사용자다. 번호는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10의 결정 번호다. 이미 있는 결정과 겹치는 후보는 그 번호(D-46·D-55·D-29·D-47·D-69·N-11)를 쓰고, 이 문서가 새로 낸 후보는 D-73 ~ D-76이다(번호와 정의는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10-5).
 
 | ID | 결정 | 선택지 | 추천 | 비용 발생 | 결정자 |
 |---|---|---|---|---|---|
-| D-46 | P0 대량 readout의 서빙 방식과 frozen LLM 크기 | (a) HF eager 8B급(P50 $864). (b) 서버형 continuous batching(P50 $389). (c) 4B급 복제·보조 run(P50 $468). (d) 서버형 + 4B급($210) | (b)를 기본 검토하되 「같은 CLI·session 프로토콜·runtime 경로」 동등성(OPEN-11)과 NP-1 hook 호환을 P0-T04에서 확인한 뒤에 정한다. 주 모델은 8B급 유지 | 있음 | 사용자 |
-| N-11 | P0 클라우드 비용 상한과 FCL 전용 키·예산(N-11) | (a) P0-T04 실측으로 처리량을 보정한 뒤 phase 상한을 승인. (b) 지금 상한 승인 | (a). 상한 후보는 보정 뒤 P90 | 있음 | 사용자 |
-| D-29 | 시간캡슐 기반 확보 안 | (a) 공개 모델 사용(P50 약 $7). (b) 소형 자체 사전학습(P50 약 $3,165, 한 노드 약 5.3일). (c) 중형 자체 사전학습(P50 약 $43,496, 한 노드로 비현실적) | (a). (b)(c)는 공개 모델의 마감·누수·라이선스로 ET-3·4가 막힐 때만 | 있음(b, c) | 사용자 |
-| D-20 | P1 base 크기(D-01과 연결) | (a) 135M 유지. (b) 1.7B급(P50 +약 $22). (c) 4B급(P50 +약 $56, 단 48GB 초과) | (a). 시간캡슐 기반은 P5부터 쓴다 | (b)(c)에서 증가 | 사용자 |
+| D-46 | P0 대량 readout의 서빙 방식과 frozen LLM 크기 | (a) HF eager 8B급(P50 USD 427). (b) 서버형 continuous batching(P50 USD 219). (c) 4B급 복제·보조 run(P50 USD 253). (d) 서버형과 4B급(이번에 다시 계산하지 않았다). (e) 서버형 + prefix 캐시(P50 USD 182, 2026-12-02에 더한 선택지) | (b)를 기본 검토하되 「같은 CLI·session 프로토콜·runtime 경로」 동등성(OPEN-11)과 prefix 캐시 효과를 P0-T25에서 확인한 뒤에 정한다. 주 모델은 8B급 유지 | 있음 | 사용자 |
+| N-11 | P0 클라우드 비용 상한과 FCL 전용 키·예산 | (a) P0-T25 실측으로 처리량을 보정한 뒤 phase 상한을 승인. (b) 지금 상한 승인 | (a). 상한 후보는 보정 뒤 P90(P0 USD 1,372) | 있음 | 사용자 |
+| D-29 | 시간캡슐 기반 확보 안 | (a) 공개 모델 사용(P50 약 USD 7). (b) 소형 자체 사전학습(P50 약 USD 3,165, 한 노드 약 5.3일). (c) 중형 자체 사전학습(P50 약 USD 43,496, 한 노드로 비현실적) | (a). (b)(c)는 공개 모델의 마감·누수·라이선스로 ET-3·4가 막힐 때만 | 있음(b, c) | 사용자 |
+| D-55 | P1의 기반 크기와 같은 기반 agent 비교의 시점(D-01·D-20과 연결) | (a) 135M급 하나(P1 P50 USD 92, 노트북 가능). (b) 135M급과 1.7B급 병행(P50 USD 485). (c) 1.7B급 하나(P50 USD 399, 노트북 불가). P1~P4 합계 P50: (a) USD 986, (c) USD 4,080 | [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10의 추천은 (a)다. 이 문서의 계산은 그 추천을 비용 면에서 뒷받침한다(1.7B급은 P1에서 약 4.4배). 같은 기반 agent 비교가 필요하면 P5에서(둘째 기반 1.7B급) | (b)(c)에서 증가 | 사용자 |
 | D-47 | 자체 사전학습용 다중 GPU 노드와 월 약정 | (a) 쓰지 않는다. (b) 안 2에서만 4장 이상 노드 1개 | (a). 안 2·3을 택할 때 다시 묻는다 | (b)에서 있음 | 사용자 |
+| D-73 | phase마다 앞 phase의 gate를 모두 다시 도는 회귀(UJ0 포함)의 범위와 host 시간 | (a) 매 phase UJ0 전체(세 모델 층, 핵심 6 arm)를 다시 돈다: UJ0 1회 P50 약 28.6시간이 phase마다 더해진다. (b) P0·P1·P6 종료에서만 UJ0 전체, 사이 phase는 층 (ii) 한 모델과 핵심 arm 부분집합. (c) 층 (i)을 회귀에서 뺀다 | (b). 비용은 0이지만 host를 직렬로 점유한다(메모리 압박). 어떤 부분집합이 「앞 phase 시나리오 전부」를 만족하는지는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §6의 회귀 규칙과 맞춰야 한다 | 없음(host 시간) | 사용자 |
+| D-74 | 평가 harness의 세션 병렬·질문 배치 실행과 그 동등성 시험을 P1-T04·T12의 완료 판정에 넣을지(OPEN-11·27) | (a) 넣는다. (b) 넣지 않고 직렬로 센다 | (a). P1~P4 합계의 레버다: 질문 배치를 1로 하면 P50 USD 1,395(135M급 경로)·5,011(1.7B급 경로), 12로 하면 USD 814·3,647 | (b)에서 증가 | 사용자 |
+| D-69 | PAPER-0b(ET 절차·benchmark 논문)의 시점과 범위. 정의와 선택지 (a)~(e)는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10-5가 가지고 이 행은 비용만 더한다 | 가정은 (b)(P4 직후에 ET-0·ET-1·ET-3p 전부): ET 탐색 항목이 P1~P4의 계산에 이미 들어 있어 이 논문만을 위한 추가 계산이 없다. (e)(이월 설계의 run을 P0 직후에 따로 돌려 먼저 낸다): P50 USD 495(P10–P90 USD 162–1,570) | (b). (e)는 P0의 「Melete에 관한 주장 없음」 범위와 가정(D-48 추천안)에서 벗어난다 | (e)에서 있음 | 사용자 |
+| D-75 | 시간캡슐 기반 retrofit의 학습 메모리가 80GB를 넘는 문제(P50 약 96GB, P90 약 135GB) | (a) H200 1장 가격으로 계산한다(이 문서의 가정). (b) retrofit layer 비율을 줄이거나 활성 재계산으로 80GB에 맞춘다(질문이 달라진다). (c) 13B급 기반은 제외한다 | (a). 13B급은 H200도 넘을 수 있어 (c)를 함께 본다 | 있음 | 사용자 |
+| D-76 | P0-T25와 P1-T04 microbenchmark를 한 번의 인스턴스 묶음으로 승인할지 | (a) 한 번에 승인(준비 비용 한 번 줄임). (b) 따로 | (a). 합쳐 P50 USD 15 안팎이다 | 있음 | 사용자 |
 
-**D-04·N-11과의 관계.** D-04(retrofit 학습의 계산 장소·시간 상한) 개정 추천(위 §10)은 그대로다. P0는 학습이 없지만 클라우드 비용이 가장 먼저 크게 생기는 phase라서 D-04의 「phase 시작 때 따로 승인」 원칙을 P0에도 적용한다(N-11). N-11(FCL 전용 runcrate 키·예산)은 P0에서 더 급해졌다: 공유 계정에서는 P0의 대량 readout이 다른 프로젝트의 지출과 같은 잔액을 쓴다.
-
-**2026-11-18 갱신 요약 표 (P50, 괄호는 P10–P90).**
-
-| 항목 | 11-17 표 | 11-18 갱신 |
-|---|---|---|
-| 상품 목록과 가격 | 192개, 주력 $1.23, H100 1장 VM 하한 $3.91 | 177개, 주력 $1.23, H100 1장 VM 하한 $4.72. 어제 표를 오늘 가격으로 재계산해도 변화 −0.0% ~ +0.3% |
-| P1–P4 합계(135M 경로) | $198($86–$516) | 변화 없음. 새 NP arm·ET 단 추가분이 phase마다 더해진다(§6.10) |
-| P0(NP) | 없음(새 phase) | runcrate $864($395–$2,059), host UJ0 gate 벽시계 약 19.2시간 |
-| 시간캡슐 기반 확보 | 없음 | 공개 모델 약 $7, 소형 자체 사전학습 약 $3,165, 중형 약 $43,496 |
-| P5(두 번째·더 큰 모델) | $205(360M) – $548(1.7B) | 시간캡슐 7.24B 기준 PAPER-5 $787 / $2,593 / $10,583, retrofit이 지배 |
-| P6(ET 최종) | 없음(새 phase) | PAPER-6 $230 / $1,010 / $3,661 |
+**D-04·N-11과의 관계.** D-04 개정 추천(위 §10)은 그대로다. P0는 학습이 없지만 클라우드 비용이 가장 먼저 크게 생기는 phase라서 D-04의 「phase 시작 때 따로 승인」 원칙을 P0에도 적용한다(N-11). N-11(FCL 전용 runcrate 키·예산)은 P0에서 더 급하다: 공유 계정에서는 P0의 대량 readout이 다른 프로젝트의 지출과 같은 잔액을 쓴다.
 
 ## 11. OPEN 목록
 
@@ -834,38 +950,50 @@ ET-3p의 host 소형판은 R04(시간캡슐 1.7B급, CPU)이고 벽시계 P50 �
 | OPEN-1 | 공개 문서(containers)와 상품 정보(vm 164·container 28)가 다르다. VM의 사용자 가시 차이는 미확인. ARCHIVE의 VM 실측(Ubuntu 22.04·driver 570.148.08·Docker `--gpus`)을 재확인하지 않았다 |
 | OPEN-2 | `port_mapped`의 의미가 공개 문서에 없다 |
 | OPEN-3 | 사용자 정의 Docker 이미지(digest 고정)가 container 상품에서 되는지 미확인 |
-| OPEN-4 | 영구 볼륨(10–10,000GB, 0.03 USD/GB-month, `/workspace`, terminate 뒤 유지, 한 번에 한 인스턴스)이 vm 상품에서도 되는지, 입출력 속도. 되면 체크포인트의 2차 사본으로 쓸 수 있다(10GB 볼륨 약 $0.3/월) |
+| OPEN-4 | 영구 볼륨(10–10,000GB, 0.03 USD/GB-month, `/workspace`, terminate 뒤 유지, 한 번에 한 인스턴스)이 vm 상품에서도 되는지, 입출력 속도. 되면 체크포인트의 2차 사본으로 쓸 수 있다(10GB 볼륨 약 USD 0.3/월) |
 | OPEN-5 | API의 자동 종료 필드명. 공개 CLI는 `--max-runtime`(5분–168시간)·`--idle-stop`(5분–24시간)로 같은 기능을 제공한다. API 레퍼런스 페이지는 이번에 읽지 못했다 |
 | OPEN-6 | spot 상품의 존재 범위(공개 문서가 개념만 서술). 이 계획은 spot을 쓰지 않는다 |
 | OPEN-7 | 데이터 전송·egress 요금은 어떤 공개 문서에도 없다 |
 | OPEN-8 | stopped(일시 정지, 자원 유지) 상태의 과금·로컬 디스크 보존 여부. ARCHIVE는 '중지는 terminate뿐'이라고 기록 |
 | OPEN-9 | NVIDIA 수치 중 유도치(H100·H200 dense = sparsity/2, B200 per-GPU, 노트북 GPU)·미조회(A100 40GB 대역폭)·미확인(상품 변종, L40 BF16)이 있다. A10·A40·A4000·A5000·L4·V100·GH200·Gaudi2는 비교에서 제외했다 |
 | OPEN-10 | 추정의 핵심 가정(forward 지연, write 지연, kappa, MFU, 병렬 process 유효 수)은 모두 미측정이다. T04로 교체한다 |
-| OPEN-11 | 대량 readout을 빠르게 하는 배치·병렬 session 실행이 "같은 CLI·같은 session 프로토콜·같은 runtime 경로"와 동등함을 보이는 방법(P1-T12 설계). 단일 session 직렬이면 §6.5의 지연 모델이 시간을 정한다 |
+| OPEN-11 | 대량 readout을 빠르게 하는 배치·병렬 session 실행이 "같은 CLI·같은 session 프로토콜·같은 runtime 경로"와 동등함을 보이는 방법(P1-T12 설계). 단일 session 직렬이면 §6.3의 세션 시간 모델이 시간을 정한다 |
 | OPEN-12 | CPU·GPU 장치별 Contract 허용오차(P1-T10 재시작 동등 등)를 어떻게 선언할지 |
 | OPEN-13 | 공유 계정에서 잔액 부족 시 인스턴스가 삭제될 수 있다. FCL 전용 키·예산 결정(§9)과 연결 |
 | OPEN-14 | seed 수·world 수(D-05), 세계 token 규모(T06), P2 recurrence 학습 규모, P3 시행착오 규모, P4 teacher 크기, P5 token 규모는 가정이다 |
 | OPEN-15 | 새 후보 Granite-4.0-350M-Base·Qwen3.5-0.8B-Base와 Titan-Llama pin의 호환(P1-T05에서만 확인), Qwen3 계열(QK-norm)의 pin 호환 |
-| OPEN-16 | 이 문서의 표를 만든 계산 스크립트와 TSV를 저장소(예: `experiments/compute-plan/`)에 두고 실측으로 갱신할지 |
+| OPEN-16 | 이 문서의 표를 만든 계산 스크립트는 저장소에 두지 않았다. 입력·출력 TSV([compute-assumptions.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-02-roadmap-restructure/compute-assumptions.tsv) 등 16개)만 `research/2026-12-02-roadmap-restructure/`에 있다. 스크립트를 저장소(예: `experiments/compute-plan/`)에 두고 실측으로 갱신할지는 결정 대기(OPEN-24와 같은 항목) |
 | OPEN-17 | ARCHIVE 운영 사실(이름 경로 401, terminate만, 월 약정 0–8% 등) 중 스냅샷·공개 문서와 다른 것: 월 약정은 스냅샷 1/3/6/12개월 5/8/11/15%·공개 문서 최대 15%이므로 스냅샷 수치를 쓴다 |
 
-
-**2026-11-18 갱신 OPEN.** 위 OPEN-1~17에 이어진다.
+**2026-11-18 갱신 OPEN(2026-12-02 개정으로 고친 것).**
 
 | ID | 내용 |
 |---|---|
-| OPEN-18 | P0 host 처리량(8B 4-bit GGUF와 1.7B HF의 CPU token/s)과 runcrate 8B HF 서빙 처리량(prefill MFU, decode 대역폭 효율, 동시 sequence 수)은 모두 가정이다. P0-T04와 microbenchmark로 교체한다 |
-| OPEN-19 | NP-1 hook(activation 추출·주입)의 forward 배수 1.05–1.40과 hidden-state kNN 저장·검색 비용은 가정이다. llama.cpp의 hidden-state 추출 경로는 확인되지 않았고 HF backend를 전제한다 |
-| OPEN-20 | 서버형 continuous batching이 NP 대역의 순차 write·hook과 호환되는지, 「같은 CLI·session 프로토콜」 동등성(OPEN-11)을 어떻게 보일지 |
-| OPEN-21 | Talkie 13B의 층·hidden 구조를 확인하지 못해 가정했다. GPT-1900 D34는 value embedding 때문에 파라미터 3.29B 중 FLOP에 드는 본체를 약 2.1B로 환산했다 |
+| OPEN-18 | P0 host 처리량(8B 4-bit GGUF와 1.7B·135M급 HF의 CPU token/s)과 runcrate 8B·1.7B HF 서빙 처리량(prefill MFU, decode 대역폭 효율, 동시 sequence 수)은 모두 가정이다. P0-T25와 microbenchmark로 교체한다. 135M급 host 처리량은 근거 없는 어림이다 |
+| OPEN-19 | 선택 arm `np1`(hidden-state 추출·주입)의 hook 비용은 이번 계산에서 행렬의 계획값(호출·token)만 썼고 hook 배수를 따로 쓰지 않았다. llama.cpp의 hidden-state 추출 경로는 확인되지 않았고 HF backend를 전제한다 |
+| OPEN-20 | 서버형 continuous batching이 `np0`의 순차 write·`np1`의 hook과 호환되는지, 「같은 CLI·session 프로토콜」 동등성(OPEN-11)을 어떻게 보일지 |
+| OPEN-21 | Talkie 13B의 층·hidden 구조를 확인하지 못해 가정했다. GPT-1900 D34는 value embedding 때문에 파라미터 3.29B 중 FLOP에 드는 본체를 약 2.1B로 환산했다(2026-11-18판. 이번 개정에서 이 두 기반의 retrofit·ET 비용은 다시 계산하지 않았다, OPEN-28) |
 | OPEN-22 | 4장 이상 노드를 여러 개 묶는 다중 노드 사전학습이 runcrate에서 가능한지(공개 문서 미확인). 오늘 H100은 4장 VM만 있고 8장은 없다. A100 80GB 8장 VM이 대안이다 |
 | OPEN-23 | 시간캡슐 기반 모델의 라이선스(TypewriterLM 미명시 등)와 Ranke-4B의 공개 여부는 조사 기록이 다룬다. 비용이 아니라 사용 가능 여부가 ET-3·4의 선결이다 |
-| OPEN-24 | 이 절의 계산 스크립트(w6_1118.py 등)와 TSV를 저장소에 둘지(OPEN-16과 같은 결정) |
-| OPEN-25 | (2026-12-02) 사용자의 핵심 재진술에 따른 계산은 추정하지 않았다: HOPE(Sleep) 기준선의 재현, Transformer / HOPE(Sleep) / Melete 세 군 비교, 배포 전 학습 비교(TR-1A), agent 방식 대조군(TR-1B). 로드맵 재편안([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §7, D-54)이 승인되면 이 문서의 방법으로 다시 계산한다 |
+| OPEN-24 | 이 절의 계산 스크립트와 TSV를 저장소에 둘지(OPEN-16과 같은 결정) |
+
+**2026-12-02 개정의 OPEN.**
+
+| ID | 내용 |
+|---|---|
+| OPEN-25 | (해소, 2026-12-02) 2026-11-18판이 남긴 「핵심 재진술에 따른 계산을 추정하지 않았다」는 이번 개정에서 추정했다: HOPE(Sleep) 기준선, Transformer / HOPE(Sleep) / Melete 세 군 비교, 배포 전 학습 비교(TR-1A), agent 방식 대조군(TR-1B). 남은 불확실성은 OPEN-26~32다 |
+| OPEN-26 | HOPE 기제 retrofit 학습 token(`p1_tok`)과 Sleep의 규모(`sleep_ep`, `sleep_rl_x`)는 근거 없는 어림이다. HOPE·Sleep 논문의 학습 규모를 옮겨 쓰지 않았다(초록·공개 페이지 수준 확인). P1-T17(재현 수준)·P1-T04로 교체한다. P1 비용의 가장 큰 불확실성이다(§3.4) |
+| OPEN-27 | 세션 단위 처리량 가정(`q_batch`, `chunk`, `procs`)과 평가 harness의 질문 배치·세션 병렬 실행의 동등성은 보이지 않았다(OPEN-11의 확장). TR-1A (b)(작은 규모 처음부터 학습, D-52)의 run은 추정하지 않았다 |
+| OPEN-28 | 시간캡슐 7.24B급 retrofit의 학습 메모리(P50 약 96GB)가 80GB 카드를 넘는다. H200 가정(D-75). 13B급(Talkie)과 3.3B급(GPT-1900 D34)의 retrofit·ET run은 이번에 다시 계산하지 않았다 |
+| OPEN-29 | 1.7B급 후보 모델이 정해지지 않았다(SmolLM2-1.7B-Instruct 또는 Qwen3-1.7B, D-63). 구조는 Qwen3-1.7B의 공개 config로 대표했다. P5 둘째 기반의 4B급도 Qwen3-4B의 값(2026-11-18판 확인)이다 |
+| OPEN-30 | host CPU의 135M급 처리량(prefill 600–3,000 token/s, decode 10–40 token/s)과 host 학습 유효 TFLOPS(0.15–0.5)는 근거 없는 어림이다. host gate 벽시계와 노트북 대안의 판단이 이 값에 달렸다 |
+| OPEN-31 | Qwen3-8B의 층 수(36)·KV head 수(8)는 이 작업에서 확인하지 않은 가정이다. 긴 context의 KV cache 한도와 attention 보정에만 쓰였다 |
+| OPEN-32 | dev 반복 배수(`dev_rep` 1.5 / 2.5 / 4)와 P2 이후의 dev 비율(`dev_over` 0.15 / 0.25 / 0.5)은 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §9.1의 계획 실행 횟수에서 어림했다. dev 반복은 난이도·prompt 조정 횟수이고 dev 상한이 없으면 비용이 늘어난다 |
 
 ## 12. 변경 기록
 
 | 날짜 | 변경 | 이유 | 영향 |
 |---|---|---|---|
-| 2026-11-17 | 이 문서 신설(초안, PROPOSAL/ESTIMATE/NOT RUN) | 사용자 요청: runcrate 클라우드 GPU를 과하지도 모자라지도 않게 쓰는 계획. 판단 기준을 시간당 가격이 아니라 유효 실험 1건의 총비용으로 | 새 문서. [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10 자원 표·D-04·D-01·D-12·§11 개정안은 별도 편집으로 제안(전부 OPEN). phase·데모·gate·상한·미루는 것은 바뀌지 않음 |
-| 2026-11-18 | 「2026-11-18 갱신」 표기의 문장·표·절을 더함(§4.7, §5.4, §6.7–§6.11, §10-1, OPEN-18~24). 11-17의 수치와 표는 고치지 않았다 | 새 로드맵(P0(NP)–P6(ET), 논문 PAPER-0~6)에 맞춰 계산 자원을 붙임. 사용자 요청: runcrate를 쓰는 실험 계획 포함. 오늘 스냅샷(177개, 가격 거의 그대로) 반영 | P0·시간캡슐 확보·ET·PAPER-k 비용이 새로 생김(ESTIMATE / NOT RUN). 새 결정 후보 D-46·D-47(나머지 후보는 D-20·D-29·N-11에 합쳤다). 11-17의 D-04 개정 추천과 N-11은 유지 |
+| 2026-11-17 | 이 문서 신설(초안, PROPOSAL/ESTIMATE/NOT RUN) | 사용자 요청: runcrate 클라우드 GPU를 과하지도 모자라지도 않게 쓰는 계획. 판단 기준을 시간당 가격이 아니라 유효 실험 1건의 총비용으로 | 새 문서. [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10 자원 표·D-04·D-01·D-12·§11 개정안은 별도 편집으로 제안(전부 OPEN) |
+| 2026-11-18 | 「2026-11-18 갱신」 표기의 문장·표·절을 더함(스냅샷 갱신, P0·P6 자원 배정, P0 비용, 시간캡슐 기반 확보·retrofit·ET run, PAPER-k 묶음표, 결정 후보 D-46·D-47, OPEN-18~24) | 새 로드맵(P0(NP)–P6(ET), 논문 PAPER-0~6)에 맞춰 계산 자원을 붙임. 사용자 요청: runcrate를 쓰는 실험 계획 포함 | P0·시간캡슐 확보·ET·PAPER-k 비용이 새로 생김. 이 판의 수치는 2026-12-02 개정이 대신한다 |
+| 2026-12-02 | 문서를 새 phase 정의(P0(시험대)~P6(ET))로 다시 썼다. 이전 판의 문장을 겹쳐 남기지 않았다(대응은 §3.3). §3 요약·가정 표·민감도, §4 선정 표와 GPU 표를 2026-11-18 가격으로 재작성, §5.2~5.4 배정, §6.3~6.6·6.8·6.10 새 계산(P0 행렬 885행, P1 항목 두 기반, P2~P6 변화분, 세션 단위 readout), §10-1 결정 후보 D-73 ~ D-76과 D-69의 비용, OPEN-25 해소와 OPEN-26~32. 금액 표기를 「USD」·「mUSD」로 바꿨다. TSV 16개를 `research/2026-12-02-roadmap-restructure/`에 두었다 | 결정 D-54·D-49·D-50(USER 2026-12-02)과 이에 따른 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)·[18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md)의 재편. 2026-11-18판의 OPEN-25가 약속한 재계산 | 모든 phase의 비용·시간 수치가 새 ESTIMATE로 바뀐다(§3.3). 이전 판(커밋 d8f5ccd의 고정 주소): [15-compute-plan.md](https://github.com/jimmylegendary/full-continual-learning/blob/d8f5ccd26804f7bdebb8077f531d19a3c36cc21b/docs/15-compute-plan.md). 어떤 비용도 승인되지 않았고 인스턴스·GPU·유료 API·다운로드는 0회다 |

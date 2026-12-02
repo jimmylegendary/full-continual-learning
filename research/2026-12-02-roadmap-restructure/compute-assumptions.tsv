@@ -1,0 +1,51 @@
+key	meaning	optimistic_p10	median_p50	pessimistic_p90	evidence_level	basis
+dev_rep	dev pilot 전체 규모 실행의 환산 횟수	1.5	2.5	4.0	G	docs/18 §9.1의 dev 계획 실행 횟수 3~5(앞 회차는 부분 규모, 약 절반)에서 어림. 난이도·prompt 조정 반복이 비용을 곱한다
+h_pf135	host CPU 135M급 HF prefill token/s	3000	1500	600	G	docs/18 §8.4의 가정을 그대로(근거 없는 어림, P0-T25가 실측)
+h_dc135	host CPU 135M급 HF decode token/s	40	25	10	G	docs/18 §8.4의 가정을 그대로(근거 없는 어림)
+cpu_tflops	host CPU의 학습 유효 TFLOPS	0.5	0.3	0.15	G	docs/15 §4.1의 「CPU 유효 0.2–0.5 TFLOPS」 가정에서 어림(실측 아님)
+chunk	test-time write 1회가 처리하는 token 수(chunk)	512	256	128	G	Titans·HOPE 계열의 chunk 단위 순차 갱신을 가정. 값은 구현이 정한다(P1-T08)
+q_batch	한 세션의 질문을 겹쳐 처리하는 유효 배치	12	4	1	G	질문은 commit된 snapshot에서 request-local로 답하므로(docs/09 P1-T08) 겹칠 수 있다고 가정. 비관은 1(순차)
+mel_ctl_ms	context switch v0의 chunk당 CPU 측 고정 지연(ms)	3	8	25	G	정합도 계산·key 조회·trace 기록(가정)
+mel_judge_fwd	올린 뒤의 예측 오차 신호를 위한 추가 forward 비율(chunk당)	0.1	0.3	1.0	G	docs/09 P1-T20의 두 신호 가운데 하나(가정)
+mel_depth_x	system 1/2 v0의 경우별 loop·depth 평균 배수(질문 구간)	1.05	1.25	1.6	G	r in {1,2}, 동화가 가장 적고 형성이 가장 많다(docs/09 P1-T21). 비율은 가정
+swaps	세션당 schema 내리기·올리기 횟수	1	4	12	G	P1은 상주 용량을 작게 잡아 일부러 내리고 올린다(docs/09 P1-T19). 횟수는 가정
+swap_s	내리기·올리기 1회 지연(s)	0.02	0.1	0.5	G	low-rank 변화량 수 MB~수십 MB를 DRAM·디스크에서 적재(가정)
+sleep_ep	Sleep 1회의 replay 반복(정보 D 위의 epoch)	2	5	15	G	HOPE·Sleep 논문의 학습 규모를 옮겨 쓰지 않았다. 이 계획의 자리표시 어림
+sleep_rl_x	Sleep의 RL 기반 단계의 rollout token(D token 대비 배수)	0.0	1.0	4.0	G	Sleep 논문이 RL 기반 단계를 둔다는 초록 수준의 정리만 있다. 낙관 0은 P1이 그 단계를 옮기지 않는 경우
+sleep_fix_s	Sleep 1회의 고정 지연(s)	2	5	15	G	optimizer 초기화·state version 기록(가정)
+n_ckpt	HOPE 기제 retrofit을 따로 학습하는 checkpoint 묶음 수	4	6	8	G	hope·mel-full·mel-nostore·mel-noswitch·mel-alwayswrite·mel-fixdepth(중앙 6). `-nosleep`은 같은 checkpoint의 Sleep 전 state, `mel-untrained`는 학습하지 않는다
+p1_tok	HOPE 기제 retrofit 학습 run당 token	40000000.0	150000000.0	600000000.0	G	근거 없는 어림. HOPE 논문의 학습 규모를 옮겨 쓰지 않았다(초록 수준 확인). 이 값이 P1 비용의 가장 큰 가정이다
+p1_nret	NMM·CMS를 얹는 layer 수	2	4	6	G	docs/09 P1: 일부 layer의 NMM, CMS level 1~2개. 2026-11-17판은 2층이었다
+dev_seeds	dev 평가의 seed 수	1	2	3	G	봉인 값은 아니다(D-05)
+tiers_used	P2 이후 readout에서 쓰는 분량 단계 수	2	2	3	G	near와 over를 기본으로 두고 비관은 세 단계 전부(docs/18 §3.3)
+tf_rerun	같은 기반 Transformer 군을 새 cohort로 다시 돌리는 비율(P0의 층 (ii) dev·sealed 행 대비)	0.5	1.0	1.0	G	봉인 cohort는 재사용하지 않는다(docs/09 P1-T15). 2026-11-18판의 NP arm 재실행 비율과 같은 폭
+a_frac	TR-1A에 쓰는 world 비율(TR-1B의 world 수 대비)	0.25	0.5	1.0	G	P1은 TR-1A를 얇게 한다(D-52 추천안)
+a_seeds	TR-1A 추가 학습의 seed 수	1	2	3	G	
+ft_ep	TR-1A 추가 학습의 정보 D 반복(epoch)	3	5	10	G	가정
+ft_load_s	TR-1A 한 run의 checkpoint 적재·optimizer 초기화(s, 135M 기준. 파라미터 수의 0.6제곱에 비례)	2	4	10	G	가정
+a_probe	TR-1A 한 run의 기존 능력(간섭) probe 질문 수	50	100	200	G	가정
+bs_worlds	B Schema B1·B2 탐색의 world 수	20	40	80	G	docs/09 P1-T25(탐색, 등급 2 이하)
+et_tool_frac	P1의 ET-0 도구 시험 run이 2026-11-18판 suite S-B dev 묶음(R07)에서 차지하는 비율	0.05	0.1	0.25	G	「세 군으로 한 번 돌려 본다」(docs/09 P1-T26)
+spike_x	T04 microbenchmark가 두 기반 후보를 재면서 늘어나는 시간 배수	1.2	1.4	1.8	G	2026-11-17판은 후보가 하나였다
+spike17_h	1.7B급이 P1 기반이면 T05·T17 spike에 더 드는 클라우드 시간(h)	4	8	16	G	노트북 12GB로는 1.7B의 retrofit 학습 spike가 안 된다(§6.8의 메모리 표)
+dev_over	P2~P5 readout에서 dev 반복·난이도 조정이 봉인 readout 대비 차지하는 비율	0.15	0.25	0.5	G	P1은 dev를 따로 계산했다(dev_rep). P2 이후는 비율로 둔다
+p4_full_frac	P4 Sleep v1 recipe 가운데 student 전체 갱신 비율	0.0	0.5	1.0	G	나머지는 frozen 기반 위의 low-rank·느린 level 갱신(retrofit식)
+p4_sessions	P4 세션 간 유지 평가의 세션 수	3	5	10	G	정보 투입 token과 내리기·올리기가 세션 수에 비례
+et_sleep_x	ET run에서 Sleep을 checkpoint마다 도는 데 드는 시간 배수	1.05	1.15	1.4	G	docs/09 P6: Melete의 Sleep이 stream 위에서 돈다
+pf_mfu	prefill MFU(HF eager bf16)	0.45	0.33	0.2	E	2026-11-18판과 같다. 소형 서빙 활용률은 낮다(§6.7)
+dec_eff	decode 메모리 대역폭 효율(batch 1)	0.65	0.5	0.3	E	2026-11-18판과 같다
+conc	동시 진행 sequence 수/인스턴스(KV cache 한도로 다시 깎는다)	16	8	3	E	2026-11-18판과 같다
+t_ov	LLM 호출 1건의 CPU 측 고정 지연(s)	0.03	0.08	0.25	E	2026-11-18판과 같다
+par_ov	호출 지연을 겹치는 병렬 process 수	8	4	2	E	2026-11-18판과 같다
+emb_ms	임베딩 호출 1건(ms)	2	5	15	E	2026-11-18판과 같다
+h_pf8	host CPU 8B Q4 prefill token/s	100	60	30	E	docs/18 §8.4. 실측 아님(P0-T25)
+h_dc8	host CPU 8B Q4 decode token/s	8	5	3	E	docs/18 §8.4. 실측 아님
+h_pf1	host CPU 1.7B HF prefill token/s	300	150	60	E	docs/18 §8.4. 실측 아님
+h_dc1	host CPU 1.7B HF decode token/s	5	3	1.5	E	docs/18 §8.4. 실측 아님
+h_ov	host 호출 1건 고정 지연(s)	0.05	0.15	0.4	E	2026-11-18판과 같다
+h_emb	host 임베딩 호출 1건(s)	0.03	0.08	0.2	E	2026-11-18판과 같다
+t_write	ET stream 항목 1건의 write 지연(s)	0.02	0.05	0.15	E	2026-11-18판과 같다
+probe_out	ET probe 1건의 답 token	100	250	600	E	2026-11-18판과 같다
+par_et	ET run 병렬도	6	3	1.5	E	2026-11-18판과 같다
+depth_x	deep 경로 계산 배수(ET run)	1.0	1.3	2.0	E	2026-11-18판과 같다
+kappa_et	ET 단 추가분의 2026-11-18판 dev·sealed 묶음 대비 재실행 비율	0.25	0.5	1.0	E	2026-11-18판과 같다. 이월 설계라 규모는 그 판의 값을 쓴다

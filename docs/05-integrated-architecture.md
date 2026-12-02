@@ -6,6 +6,16 @@
 
 **2026-12-02 보충 (USER 핵심 재진술):** 사용자가 Melete의 핵심 기제를 schema store, context switch, system 1/2 통합 추론의 셋으로 밝혔고, Sleep을 포함한 HOPE에서 시작하자고 제안했다([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md)). 이 문서의 구성과 재료는 그와 같다. 다르게 읽을 곳은 둘이다. (1) §4의 문맥 수준 head가 하는 일은 context switch의 세 경우다. 맞는 schema를 찾았고 더할 정보가 없으면 동화, 찾았고 더할 정보가 있으면 조절(그 schema의 online update), 찾지 못하면 형성이며 이때 모른다고 밝히고 가장 비슷한 schema로 추론해 되묻고 학습할 기회를 사용자에게 요구한다. 빠르기는 동화가 가장 빠르고 조절이 그다음이며 형성이 가장 느리다. (2) §2의 「schema를 담는 weights」는 추론 때 활성화되는 weight를 모은 것으로 정의하고, 늘어나는 schema를 외부 DRAM에 내렸다가 올린다. 정의의 후보와 HOPE 위의 대응은 같은 문서 §6에 있다(PROPOSAL / OPEN).
 
+**2026-12-02 개정 (무엇을, 왜 바꿨나; PROPOSAL / NOT RUN):** 같은 날 사용자가 로드맵을 핵심에 맞춰 다시 쓰기로 정했고(D-54), 「HOPE에서 시작」은 pretrained 소형 모델에 HOPE의 기제와 Sleep을 얹는 것을 주 경로로 한다고 정했다(D-50. 둘 다 USER). 그래서 이 문서의 구성요소가 세 군(MD-1202-A, PROPOSAL) 가운데 어디에 속하는지와 P1에서 얇게 들어가는 것을 아래에 적는다. 이 문서의 구성요소 정의, 코드 접점, 기능 보존 제안, 인과성 조건은 바꾸지 않았다. 이전 판은 고정 주소 [05-integrated-architecture.md (d8f5ccd)](https://github.com/jimmylegendary/full-continual-learning/blob/d8f5ccd26804f7bdebb8077f531d19a3c36cc21b/docs/05-integrated-architecture.md)에 있다. 「가정(D-nn 추천안)」은 아직 사용자가 정하지 않은 결정의 추천안을 가정으로 쓴 것이다([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10-2).
+
+| 군 | 구성 | 이 문서의 절 | 처음 도는 phase |
+|---|---|---|---|
+| Transformer | 기반 pretrained 모델은 그대로 두고 정보를 쓰는 방식(그대로 다 쓰기, compaction, agent, 비모수 schema 기억 `np0`)만 다르다. 모델 구조를 바꾸지 않는다 | 이 문서에는 해당 절이 없다(이 문서는 모델 구성요소를 다룬다) | P0(시험대). 정의는 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) |
+| HOPE(Sleep) | 기반 + 자기 수정 기억(Titans식 NMM)을 일부 layer에 + 갱신 빈도가 다른 CMS level(함수 보존 초기화) + Sleep(단기 기억을 장기 parameter로 옮기는 단계). 공식 코드와 가중치를 찾지 못해 어디까지 옮겼는지(재현 수준)를 결과마다 표시한다([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §6.1) | §1(Titans·Titan-Llama·HOPE·CMS·Sleep 행), §5(CMS), §6(Titan-Llama 접점), §11(Sleep) | P1 |
+| Melete | HOPE(Sleep) + 세 기제. schema store(context마다 빠른 level이 바뀐 양을 low-rank 변화량으로 떼어 저장. 상주·host DRAM·디스크의 세 층, 내리기·올리기. 가정(D-51 추천안 (i))), context switch(§4의 문맥 수준 판정. 동화·조절·형성과 되묻기. 되묻기 뒤 새 schema는 가정(D-57 추천안)), system 1/2 통합 추론(§7~§9의 loop·depth. 경우별 계산 배분) | §3(외부 저장소), §4, §5(low-rank expert와의 관계), §7~§9 | P1 |
+
+**P1에서 얇게 들어가는 것 (PROPOSAL, [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1).** 세 기제와 Sleep이 모두 가장 얇은 형태(v0)로 처음부터 들어온다. HOPE 기제는 일부 layer의 NMM과 CMS level 1~2개, Sleep은 한 번, schema store는 low-rank 단위와 세 층 사이의 실제 내리기·올리기, context switch는 규칙형(정합도·오차 두 신호의 임계값) 세 경우 판정과 되묻기, system 1/2는 경우별 r ∈ {1,2}다. 이 문서 §4의 학습된 판정(v0/v1/v2)은 P3의 해상도다. P2는 system 1/2, P3는 context switch, P4는 schema store의 해상도를 올리고 어느 phase도 기제 하나만 가진 제품이 아니다. 효용 주장은 같은 기반의 HOPE(Sleep)와 같은 기반의 Transformer 방식과의 비교로만 하고 다른 기반끼리의 비교를 통제된 architecture 비교라고 쓰지 않는다(MD-1202-I).
+
 ## 1. 각 재료의 역할
 
 | 재료 | 제공하는 것 | 제공한다고 가정하면 안 되는 것 |
@@ -87,7 +97,7 @@
 
 v0도 [07-state-and-storage.md](/home/jimmy/repos/full-continual-learning/docs/07-state-and-storage.md)의 상태 계약과 [08-evaluation.md](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md)의 대조군·보호 family 평가를 통과해야 한다. 08 §3처럼 controller를 우회하고 고정 depth로 재는 절차와 충돌하지 않는다. **OPEN:** K·loop 격자·학습 신호는 pilot에서 정한다.
 
-**OPEN (2026-11-17 검토, 이름 정리):** 이 절의 v0/v1/v2는 학습된 controller의 사다리다. [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)의 P1 'controller v0'는 익숙함 신호의 두 임계값으로 fast·learn·deep을 고르는 규칙형이며 학습된 문맥 head가 없다. 두 'v0'는 다른 것이다. 이 절의 v0는 로드맵 P3의 학습된 controller의 첫 단계로 읽고 P1 규칙형은 'v0-rule'로 부른다. [04-rhythms-and-orchestration.md](/home/jimmy/repos/full-continual-learning/docs/04-rhythms-and-orchestration.md)의 'controller v1 이후'도 이 절의 번호다. 번호는 바꾸지 않는다. CRUD 관점에서는 문맥 head(q^-)가 Read, write gate와 레벨별 write 허용 u가 Update, 조합·분화 head(v2)가 Create에 대응한다([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §4-1).
+**OPEN (2026-11-17 검토, 이름 정리):** 이 절의 v0/v1/v2는 학습된 controller의 사다리다. [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md)의 P1 'context switch v0'(2026-11-18판의 'controller v0')는 정합도와 오차 두 신호의 임계값으로 동화·조절·형성(되묻기)을 판정하는 규칙형이며 학습된 문맥 head가 없다. 두 'v0'는 다른 것이다. 이 절의 v0는 로드맵 P3의 학습된 controller의 첫 단계로 읽고 P1 규칙형은 'v0-rule'로 부른다. [04-rhythms-and-orchestration.md](/home/jimmy/repos/full-continual-learning/docs/04-rhythms-and-orchestration.md)의 'controller v1 이후'도 이 절의 번호다. 번호는 바꾸지 않는다. CRUD 관점에서는 문맥 head(q^-)가 Read, write gate와 레벨별 write 허용 u가 Update, 조합·분화 head(v2)가 Create에 대응한다([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §4-1).
 
 **USER (B14, 2026-10-12):** 낯선 입력에서 가장 익숙한 지점에서 시작할 수 있는지 고찰한다. 학습한 뒤 강제로 다시 구성할지, 가장 유사한 기존 pattern의 구성을 쓸지는 설계 변수이며 실험과 뇌과학으로 정한다.
 

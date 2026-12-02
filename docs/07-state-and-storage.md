@@ -123,7 +123,9 @@ Base encoder가 바뀌면 기존 schema latent의 좌표 의미도 바뀔 수 �
 |---|---|---|---|
 | eviction·offload | 활성 집합이나 GPU에서 내려 외부로 옮긴다. 내용은 남고 재적재할 수 있다(위 bullet) | F12, cold/warm-load 비용 | 위치만 바뀐다. reload 뒤 판단·후속 학습의 일관성을 잰다 |
 | 기능적 망각/보존 (Delete/Retain) | 예산 아래 압축·통합·버전 정리·폐기를 골라 기능 손실과 재접근·재학습 비용을 치르는 정책 | Efficacy: [08-evaluation.md](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md) F10·F12·제안 F22, 보호 family | P4부터 정책, P5에서 압축·폐기. 기능 손실 추정기는 미검증. 무제한 무망각은 주장하지 않는다 |
-| source 삭제 (철회·재구성) | source 원장에서 한 경험을 철회하고 committed snapshot에서 남은 source를 같은 순서로 재생해 state를 재구성한다. provenance 철회이며 용량 정책이 아니다 | Contract·Product(§8 삭제 동등, UJ1 ⑨) | P1은 fast state 한정. 통합(Sleep)·압축 뒤에는 '측정만'. '삭제 완전 보장'은 쓰지 않는다 |
+| source 삭제 (철회·재구성) | source 원장에서 한 경험을 철회하고 committed snapshot에서 남은 source를 같은 순서로 재생해 state를 재구성한다. provenance 철회이며 용량 정책이 아니다 | Contract·Product(§8 삭제 동등, UJ1 ⑫) | P1은 fast state 한정. 통합(Sleep)·압축 뒤에는 '측정만'. '삭제 완전 보장'은 쓰지 않는다 |
+
+**2026-12-02 보충 (로드맵 개정):** 로드맵을 다시 쓰면서 P1에 Sleep이 들어왔고 UJ1의 단계가 늘었다. 위 표의 source 삭제 단계는 개정 전 번호로 UJ1 ⑨였고 지금은 ⑫다. 「P1은 fast state 한정」은 「P1은 Sleep 이전 state 한정」으로 읽는다. Sleep이 P1에 들어온 뒤의 보장 범위는 결정 대기다([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5의 P1-T13과 §10).
 
 쓰기 규칙: 새 글에서 '삭제' 단독 표기는 source 삭제만 뜻한다. CRUD의 D는 'Delete'로 쓰고 첫 등장에 '기능적 망각/보존'을 병기한다. schema·artifact를 없애는 동작은 '폐기'라고 쓴다. 통합·압축·폐기는 replay 재구성의 전제(원장과 직전 snapshot)를 줄이므로 보존 정책은 source 삭제의 보장 범위를 좁힌다. 매니페스트의 `retention_policy`와 `deletion_dependencies`가 이 두 축을 각각 담는다. eviction 기준 후보에 '없어졌을 때의 기능 손실'([14-schema-lifecycle-crud-and-joint-paper.md](/home/jimmy/repos/full-continual-learning/docs/14-schema-lifecycle-crud-and-joint-paper.md) §4)을 더할 수 있으나 쓰기 gate의 신호로 쓸지는 위 OPEN을 따른다.
 

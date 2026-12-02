@@ -1,0 +1,69 @@
+phase	base	path	item	where	in_bundle	billed_h_p10	billed_h_p50	billed_h_p90	usd_p10	usd_p50	usd_p90	mem_gb_p50	laptop_alt_h_p50
+P1	135M급	A	P1-T04 microbenchmark: 기반 후보 둘의 forward·write·학습 step(클라우드 2종, 승인 시)	runcrate	아니오	3.32	4.98	7.94	6.77	10.1	16.0	5.20	
+P1	135M급	A	P1-T05·T17 spike의 클라우드분(1.7B급이 기반일 때만: 노트북 12GB로는 학습 spike가 안 된다)	runcrate	아니오	0.00	0.00	0.00	0.00	0.00	0.00		
+P1	135M급	A	P1-T09 HOPE 기제 retrofit 학습(checkpoint 묶음 x seed)	runcrate(135M급은 노트북 대안)	예	2.17	7.22	31.6	5.84	22.7	99.5	8.64	55.0
+P1	135M급	A	P1-T21 system 1/2 v0의 deep(r=2) 짧은 적응 학습(mel-full x seed)	runcrate	예	0.46	0.98	2.33	0.56	1.27	3.96	9.50	
+P1	135M급	A	P1-T12·T23 dev 평가: HOPE(Sleep) 군과 Melete 군 9 arm(반복 포함)	runcrate(135M급은 노트북 대안)	예	1.15	3.52	14.1	1.42	4.33	17.3		5.63
+P1	135M급	A	P1-T15 sealed readout: 9 arm x seed x world x 분량 3단계	runcrate(135M급은 노트북 대안)	예	4.38	16.3	59.6	5.39	20.0	73.3		26.8
+P1	135M급	A	P1-T23 같은 기반 Transformer 군을 새 cohort로 다시 돌림(P0의 층 (ii) 행 기준)	runcrate	예	1.12	3.37	11.6	1.37	4.15	14.2		
+P1	135M급	A	P1-T24 TR-1A: ft-full·ft-lora·ft-replay의 dev와 sealed	runcrate	예	2.28	6.61	23.3	2.81	8.13	28.7	13.3	
+P1	135M급	A	P1-T25 B Schema B1·B2 탐색(hope와 mel-full, 관련·무관 이력)	runcrate	예	0.43	0.79	1.64	0.52	0.97	2.02		
+P1	135M급	A	P1-T26 ET-0 도구 시험 run(탐색, 2026-11-18판 suite S-B dev 묶음의 일부)	runcrate	예	0.36	0.68	1.38	0.44	0.84	1.70		
+P2	135M급	A	P2 spike: loop·depth(recurrence) retrofit 가능성	runcrate	아니오	2.42	4.36	8.51	2.98	5.36	10.5	8.74	
+P2	135M급	A	P2 loop·depth 적응 학습(arm x seed)	runcrate	예	6.95	32.5	160.8	8.55	40.0	197.7	10.5	
+P2	135M급	A	P2 readout: family x loop·depth 격자 x arm x seed(S0·SE·SES)	runcrate	예	55.4	217.1	877.7	68.1	267.0	1080		
+P2	135M급	A	P2 같은 기반 Transformer 군 재실행(새 cohort)	runcrate	예	0.71	1.93	7.43	0.87	2.37	9.14		
+P2	135M급	A	P2 B Schema B1·B2·B4(등급 3 시도)	runcrate	예	0.63	1.28	3.27	0.78	1.57	4.02		
+P2	135M급	A	P2 ET-0 탐색(2026-11-18판 S-B·S-C 묶음 재계산)	runcrate	예	4.17	12.8	45.0	5.12	15.7	55.3		
+P3	135M급	A	P3 판정 teacher rollout((r,u) 조합 x 시행)	runcrate	예	0.56	1.61	9.42	0.69	1.98	11.6	4.77	
+P3	135M급	A	P3 학습된 context switch 공동 미세조정	runcrate	예	1.63	3.96	10.7	2.00	4.87	13.2	8.64	
+P3	135M급	A	P3 readout: 학습된 판정 대 규칙형 v0·novelty-only·random(장기 유지 포함)	runcrate	예	27.0	107.5	408.4	33.2	132.3	502.3		
+P3	135M급	A	P3 같은 기반 Transformer 군 재실행	runcrate	예	0.71	1.93	7.43	0.87	2.37	9.14		
+P3	135M급	A	P3 ET-1 탐색(suite S-C)	runcrate	예	0.41	0.79	1.82	0.51	0.97	2.24		
+P4	135M급	A	P4 Sleep v1: store 정리·병합·replay와 teacher 증류(recipe x seed)	runcrate	예	3.02	15.3	74.3	4.14	22.3	121.8	11.9	
+P4	135M급	A	P4 readout: 세션 간 유지·긴 horizon(저장 증가, 내리기·올리기)	runcrate	예	49.6	208.3	786.8	61.0	256.3	967.8		
+P4	135M급	A	P4 같은 기반 Transformer 군 재실행	runcrate	예	0.71	1.93	7.43	0.87	2.37	9.14		
+P4	135M급	A	P4 ET-1·ET-2 탐색(suite S-C 묶음)	runcrate	예	0.41	0.79	1.82	0.51	0.97	2.24		
+P4	135M급	A	P4 ET-3p 절차 계약 run 1회(`np0` arm, 시간캡슐 기반 7.24B급 대표)	runcrate	예	0.70	4.30	64.7	0.86	5.29	79.6		
+P5	135M급(P1~P4 기반) / 둘째 기반 1.7B급	A	P5 둘째 기반(1.7B급) HOPE 기제·Melete 재학습(run 6~20)	runcrate	예	29.1	156.4	787.7	91.7	492.5	2481	35.8	
+P5	135M급(P1~P4 기반) / 둘째 기반 1.7B급	A	P5 TR-1 복제 readout(1.7B급, 2 도메인, 새 cohort)	runcrate	예	92.5	367.6	1514	113.8	452.1	1862		
+P5	135M급(P1~P4 기반) / 둘째 기반 1.7B급	A	P5 같은 기반(1.7B급) Transformer 군(agent 포함) 재실행	runcrate	예	6.04	18.3	51.1	7.43	22.5	62.9		
+P5	135M급(P1~P4 기반) / 둘째 기반 1.7B급	A	P5 실제 consumer 서빙 soak	runcrate	예	9.33	27.6	82.3	11.5	34.0	101.3		
+P5	135M급(P1~P4 기반) / 둘째 기반 1.7B급	A	P5 시간캡슐 기반(7.24B급 대표) retrofit 학습	runcrate	예	110.7	592.5	2994	430.3	2417	12304	95.9	
+P5	135M급(P1~P4 기반) / 둘째 기반 1.7B급	A	P5 ET-3 run(시간캡슐 7.24B급, 대상 1개, 축소 설계 run 수)	runcrate	예	8.67	68.8	520.6	10.7	84.7	640.3		
+P6	135M급(P1~P4 기반)	A	P6 봉인 사전 명세 recipe로 retrofit 재학습(P5 학습량의 1/3로 가정)	runcrate	예	36.5	195.5	988.1	142.0	797.5	4060	95.9	
+P6	135M급(P1~P4 기반)	A	P6 ET-4 봉인 run(대상 1개, 입력 tier 변형·대조 stream 포함)	runcrate	예	20.0	123.0	873.5	24.6	151.3	1074		
+P1	1.7B급	B	P1-T04 microbenchmark: 기반 후보 둘의 forward·write·학습 step(클라우드 2종, 승인 시)	runcrate	아니오	3.32	4.98	7.94	6.77	10.1	16.0	17.4	
+P1	1.7B급	B	P1-T05·T17 spike의 클라우드분(1.7B급이 기반일 때만: 노트북 12GB로는 학습 spike가 안 된다)	runcrate	아니오	6.33	12.5	25.0	7.79	15.4	30.7		
+P1	1.7B급	B	P1-T09 HOPE 기제 retrofit 학습(checkpoint 묶음 x seed)	runcrate(135M급은 노트북 대안)	예	11.3	51.6	230.6	35.5	162.5	726.5	29.8	
+P1	1.7B급	B	P1-T21 system 1/2 v0의 deep(r=2) 짧은 적응 학습(mel-full x seed)	runcrate	예	1.18	2.81	7.28	1.58	5.74	22.6	32.9	
+P1	1.7B급	B	P1-T12·T23 dev 평가: HOPE(Sleep) 군과 Melete 군 9 arm(반복 포함)	runcrate(135M급은 노트북 대안)	예	2.53	8.75	33.5	3.11	10.8	41.2		
+P1	1.7B급	B	P1-T15 sealed readout: 9 arm x seed x world x 분량 3단계	runcrate(135M급은 노트북 대안)	예	11.9	43.0	153.4	14.6	52.9	188.7		
+P1	1.7B급	B	P1-T23 같은 기반 Transformer 군을 새 cohort로 다시 돌림(P0의 층 (ii) 행 기준)	runcrate	예	6.04	18.3	51.1	7.43	22.5	62.9		
+P1	1.7B급	B	P1-T24 TR-1A: ft-full·ft-lora·ft-replay의 dev와 sealed	runcrate	예	6.07	19.8	63.9	10.5	34.3	110.6	61.0	
+P1	1.7B급	B	P1-T25 B Schema B1·B2 탐색(hope와 mel-full, 관련·무관 이력)	runcrate	예	0.69	1.30	2.90	0.85	1.60	3.56		
+P1	1.7B급	B	P1-T26 ET-0 도구 시험 run(탐색, 2026-11-18판 suite S-B dev 묶음의 일부)	runcrate	예	0.66	1.50	4.45	0.81	1.85	5.47		
+P2	1.7B급	B	P2 spike: loop·depth(recurrence) retrofit 가능성	runcrate	아니오	2.42	4.36	8.51	2.98	5.36	10.5	31.0	
+P2	1.7B급	B	P2 loop·depth 적응 학습(arm x seed)	runcrate	예	35.7	182.4	923.9	56.9	270.8	1334	37.8	
+P2	1.7B급	B	P2 readout: family x loop·depth 격자 x arm x seed(S0·SE·SES)	runcrate	예	185.9	684.8	2461	228.7	842.3	3028		
+P2	1.7B급	B	P2 같은 기반 Transformer 군 재실행(새 cohort)	runcrate	예	2.85	9.20	34.7	3.51	11.3	42.7		
+P2	1.7B급	B	P2 B Schema B1·B2·B4(등급 3 시도)	runcrate	예	1.25	2.78	7.15	1.53	3.42	8.79		
+P2	1.7B급	B	P2 ET-0 탐색(2026-11-18판 S-B·S-C 묶음 재계산)	runcrate	예	15.0	51.0	183.4	18.4	62.8	225.6		
+P3	1.7B급	B	P3 판정 teacher rollout((r,u) 조합 x 시행)	runcrate	예	2.85	16.7	121.6	3.51	20.6	149.6	7.94	
+P3	1.7B급	B	P3 학습된 context switch 공동 미세조정	runcrate	예	8.97	25.5	73.4	11.0	31.4	90.3	29.9	
+P3	1.7B급	B	P3 readout: 학습된 판정 대 규칙형 v0·novelty-only·random(장기 유지 포함)	runcrate	예	106.5	392.7	1418	130.9	483.0	1744		
+P3	1.7B급	B	P3 같은 기반 Transformer 군 재실행	runcrate	예	2.85	9.20	34.7	3.51	11.3	42.7		
+P3	1.7B급	B	P3 ET-1 탐색(suite S-C)	runcrate	예	0.85	2.02	6.13	1.05	2.48	7.54		
+P4	1.7B급	B	P4 Sleep v1: store 정리·병합·replay와 teacher 증류(recipe x seed)	runcrate	예	7.72	41.4	211.6	23.5	123.2	594.5	46.2	
+P4	1.7B급	B	P4 readout: 세션 간 유지·긴 horizon(저장 증가, 내리기·올리기)	runcrate	예	205.6	851.1	3296	252.9	1047	4054		
+P4	1.7B급	B	P4 같은 기반 Transformer 군 재실행	runcrate	예	2.85	9.20	34.7	3.51	11.3	42.7		
+P4	1.7B급	B	P4 ET-1·ET-2 탐색(suite S-C 묶음)	runcrate	예	0.85	2.02	6.13	1.05	2.48	7.54		
+P4	1.7B급	B	P4 ET-3p 절차 계약 run 1회(`np0` arm, 시간캡슐 기반 7.24B급 대표)	runcrate	예	0.70	4.30	64.7	0.86	5.29	79.6		
+P5	1.7B급(P1~P4 기반) / 둘째 기반 4B급	B	P5 둘째 기반(4B급) HOPE 기제·Melete 재학습(run 6~20)	runcrate	예	66.8	357.8	1794	217.4	1172	6012	62.3	
+P5	1.7B급(P1~P4 기반) / 둘째 기반 4B급	B	P5 TR-1 복제 readout(4B급, 2 도메인, 새 cohort)	runcrate	예	279.9	999.5	3996	344.3	1229	4916		
+P5	1.7B급(P1~P4 기반) / 둘째 기반 4B급	B	P5 같은 기반(4B급) Transformer 군(agent 포함) 재실행	runcrate	예	11.5	35.5	100.6	14.2	43.6	123.7		
+P5	1.7B급(P1~P4 기반) / 둘째 기반 4B급	B	P5 실제 consumer 서빙 soak	runcrate	예	9.33	27.6	82.3	11.5	34.0	101.3		
+P5	1.7B급(P1~P4 기반) / 둘째 기반 4B급	B	P5 시간캡슐 기반(7.24B급 대표) retrofit 학습	runcrate	예	110.7	592.5	2994	430.3	2417	12304	95.9	
+P5	1.7B급(P1~P4 기반) / 둘째 기반 4B급	B	P5 ET-3 run(시간캡슐 7.24B급, 대상 1개, 축소 설계 run 수)	runcrate	예	8.67	68.8	520.6	10.7	84.7	640.3		
+P6	1.7B급(P1~P4 기반)	B	P6 봉인 사전 명세 recipe로 retrofit 재학습(P5 학습량의 1/3로 가정)	runcrate	예	36.5	195.5	988.1	142.0	797.5	4060	95.9	
+P6	1.7B급(P1~P4 기반)	B	P6 ET-4 봉인 run(대상 1개, 입력 tier 변형·대조 stream 포함)	runcrate	예	20.0	123.0	873.5	24.6	151.3	1074		

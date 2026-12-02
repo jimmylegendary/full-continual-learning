@@ -1,0 +1,2 @@
+item	where	hours_p10	hours_p50	hours_p90	usd_p10	usd_p50	usd_p90
+P0-T25 runcrate 서빙 처리량 실측(선택, 승인 시 1~2 인스턴스)	runcrate	2.12	3.75	6.42	2.61	4.61	7.90
