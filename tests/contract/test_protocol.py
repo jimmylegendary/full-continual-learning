@@ -1,0 +1,643 @@
+"""session 프로토콜: 봉투, op마다의 형식, 상태 전이표. 기대값은 docs/22 C2와 작업 명세의 것이다."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+
+import pytest
+
+from fcl.contracts import protocol
+from fcl.contracts.errors import ContractError, FormatError
+from fcl.contracts.files import Piece, Question
+from fcl.contracts.protocol import Request, Response, decode_line, encode_line, next_state
+
+H = "a" * 64
+REVISION = "0123456789abcdef0123456789abcdef01234567"
+BASE = "local:HuggingFaceTB/SmolLM2-135M-Instruct"
+MODEL = {
+    "id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+    "revision": REVISION,
+    "files": {"model.safetensors": H},
+    "tokenizer_sha256": H,
+    "chat_template_sha256": None,
+}
+PLACEMENT = {"device": "cpu", "dtype": "float32", "served_w": 8192}
+SIZE = {
+    "state_bytes": 10, "files": 0, "index_items": 0, "records": 0, "summary_tokens": 0,
+    "store_bytes": None,
+}  # fmt: skip
+CHANGE = {"state_digest": H, "state_size": SIZE, "trace": None}
+PIECE = {"kind": "obs", "text": "Dorn is a keeper.", "session": "s1", "seq": 1, "piece_id": "p1"}
+OPTIONS = ["glowed", "froze", "sank", "rang", "not stated"]
+ANSWER = {
+    "raw_text": "Answer: froze",
+    "answer_line": "froze",
+    "response_kind": "answer",
+    "retry_texts": [],
+    "trace": {"calls": 1},
+    "logprobs_by_option": None,
+    "ask_back_struct": None,
+}
+BATCH = {
+    "questions": [{"item_id": "q1", "question": "Which?"}, {"item_id": "q2", "question": "Who?"}],
+    "mode": "gen",
+}
+ANSWERS = {"answers": [{"item_id": "q1", **ANSWER}, {"item_id": "q2", **ANSWER}]}
+START = {
+    "group": "transformer",
+    "base": BASE,
+    "arm": "ctx-full",
+    "state_dir": "/tmp/state",
+    "run_dir": "/tmp/run",
+    **PLACEMENT,
+    "seeds": {
+        "world_seed": 7, "init_seed": None, "order_seed": None, "sample_seed": None,
+        "harness_seed": 1,
+    },
+    "budget": {
+        "calls": 100, "tokens_in": None, "tokens_out": None, "state_bytes": None,
+        "tool_calls": 0, "wall_ms": 1000.5,
+    },
+}  # fmt: skip
+# op → (payload, data)
+EXAMPLES = {
+    "models_check": (
+        {"base": BASE},
+        {"model": MODEL, **PLACEMENT, "model_max_context": 8192, "abilities": ["generate"]},
+    ),
+    "session_start": (
+        START,
+        {
+            "pid": 12, "run_id": "run-1", "group": "transformer", "arm": "ctx-full",
+            "model": MODEL, "checkpoint_sha256": None, **PLACEMENT, "capabilities": [],
+            "arm_manifest_sha256": H, "state_digest": H,
+        },
+    ),
+    "experience_add": (
+        {"pieces": [PIECE, {"kind": "user-answer", "text": "It froze."}]},
+        {"pieces": [{"root_id": H, "trace": None}] * 2, "state_size": SIZE},
+    ),
+    "end_feed": ({}, CHANGE),
+    "ask": ({"item_id": "q1", "question": "Which?", "mode": "gen"}, ANSWER),
+    "task_batch": (BATCH, ANSWERS),
+    "status": (
+        {},
+        {
+            "pid": 12,
+            "state": "feed_open",
+            "session": {
+                "run_id": "run-1", "group": "transformer", "arm": "base", "capabilities": [],
+                "pieces": 3, "state_digest": H,
+            },
+        },
+    ),
+    "save": ({"snapshot": "end"}, {"snapshot": "end", "state_digest": H, "bundle_sha256": H}),
+    "restore": ({}, {"snapshot": "end", "pieces": 3, **CHANGE}),
+    "source_retract": ({"root_id": H}, {"retracted_root_id": H, "pieces": 2, **CHANGE}),
+    "source_replace": (
+        {"root_id": H, "text": "Dorn is a miller."},
+        {"retracted_root_id": H, "root_id": "b" * 64, "pieces": 3, **CHANGE},
+    ),
+    "shutdown": ({}, {}),
+    "diff": ({}, {"changes": {"layers": {}}}),
+    "fork_probe": (BATCH, ANSWERS),
+    "sleep": ({}, CHANGE),
+    "store": ({"action": "ls"}, {"items": [{"id": "e1"}], "state_size": SIZE, "trace": None}),
+}  # fmt: skip
+STATE_OPS = {"experience_add", "source_retract", "source_replace", "sleep", "store", "restore"}
+CAPABILITY_OPS = {"diff", "fork_probe", "sleep", "store"}
+
+
+def _payload(op, **changes):
+    return {**EXAMPLES[op][0], **changes}
+
+
+def _refused(call, code="BAD_REQUEST"):
+    with pytest.raises(ContractError) as caught:
+        call()
+    assert caught.value.code == code
+
+
+# --- 봉투와 줄 ----------------------------------------------------------------------
+
+
+def test_the_ops_are_the_agreed_ones():
+    required = {
+        "models_check", "session_start", "experience_add", "end_feed", "ask", "task_batch",
+        "status", "save", "restore", "source_retract", "source_replace", "shutdown",
+    }  # fmt: skip
+    assert set(protocol.OPS) == required | CAPABILITY_OPS == set(EXAMPLES)
+    assert {name for name, op in protocol.OPS.items() if op.capability} == CAPABILITY_OPS
+    assert all(protocol.OPS[name].capability == name for name in CAPABILITY_OPS)
+
+
+@pytest.mark.parametrize("op", EXAMPLES)
+def test_a_request_and_its_response_cross_the_wire(op):
+    payload, data = EXAMPLES[op]
+    line = encode_line(Request("r-1", op, payload))
+    assert line.count(b"\n") == 1 and line.endswith(b"\n")
+    assert json.loads(line) == {"req_id": "r-1", "op": op, "payload": payload}
+    request = Request.from_record(decode_line(line))
+    assert request == Request("r-1", op, payload)
+
+    usage = {
+        "calls": 1, "tokens_in": 9, "tokens_out": 2, "state_bytes": 0, "tool_calls": 0,
+        "wall_ms": 1.5,
+    }  # fmt: skip
+    line = encode_line(Response("r-1", op, data, usage))
+    assert json.loads(line) == {
+        "req_id": "r-1", "ok": True, "data": data, "usage": usage, "error": None
+    }  # fmt: skip
+    assert Response.from_record(decode_line(line), request).data == data
+
+
+def test_an_error_response():
+    request = Request("r-1", "end_feed", {})
+    error = ContractError("FEED_CLOSED", "the feed is closed")
+    line = encode_line(Response("r-1", "end_feed", error=error))
+    assert json.loads(line) == {
+        "req_id": "r-1",
+        "ok": False,
+        "data": None,
+        "usage": None,
+        "error": {"code": "FEED_CLOSED", "message": "the feed is closed"},
+    }
+    response = Response.from_record(decode_line(line), request)
+    assert not response.ok
+    assert (response.error.code, response.error.message) == ("FEED_CLOSED", "the feed is closed")
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"req_id": "r", "op": "status"},
+        {"req_id": "r", "op": "status", "payload": {}, "extra": 1},
+        {"req_id": "", "op": "status", "payload": {}},
+        {"req_id": 1, "op": "status", "payload": {}},
+        {"req_id": None, "op": "status", "payload": {}},
+        {"req_id": "r", "op": "status", "payload": None},
+        {"req_id": "r", "op": "status", "payload": []},
+        {"req_id": "r", "op": 3, "payload": {}},
+        [],
+        None,
+    ],
+)
+def test_a_malformed_request_is_refused(record):
+    _refused(lambda: Request.from_record(record))
+
+
+def test_an_unknown_op_is_unsupported():
+    _refused(lambda: Request("r", "session_stop", {}), "UNSUPPORTED_OP")
+
+
+GOOD = {"req_id": "r", "ok": True, "data": {}, "usage": None, "error": None}
+ERROR = {"code": "INTERNAL", "message": "x"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"extra": 1},
+        {"ok": False},
+        {"data": None},
+        {"error": ERROR},
+        {"error": ERROR, "ok": False},  # data와 error가 함께 있다
+        {"error": ERROR, "data": None},  # ok가 참이다
+        {"error": {"code": "NOPE", "message": "x"}, "ok": False, "data": None},
+        {"error": {"code": "INTERNAL"}, "ok": False, "data": None},
+        {"error": {**ERROR, "path": "x"}, "ok": False, "data": None},
+        {"usage": {"calls": 1}},
+        {"req_id": None},
+        {"req_id": "other"},
+        {"data": {"oracle_dir": "x"}},
+    ],
+)
+def test_a_malformed_response_is_refused(change):
+    request = Request("r", "shutdown", {})
+    Response.from_record(GOOD, request)
+    _refused(lambda: Response.from_record({**GOOD, **change}, request))
+
+
+def test_an_unreadable_request_is_answered_without_an_id():
+    request = Request("r", "shutdown", {})
+    line = encode_line(Response(None, None, error=FormatError("not valid JSON")))
+    assert Response.from_record(decode_line(line), request).error.code == "BAD_REQUEST"
+
+
+@pytest.mark.parametrize("text", ["two\nlines", "\u2028\u2029\x85\r", "눈이 왔다"])
+def test_any_text_stays_on_one_line(text):
+    request = Request("r", "experience_add", {"pieces": [{"kind": "obs", "text": text}]})
+    line = encode_line(request)
+    assert line.index(b"\n") == len(line) - 1
+    assert Request.from_record(decode_line(line)) == request
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"",
+        b"\n",
+        b"{}\n{}\n",
+        b'{"a":\n1}\n',
+        b'{"a": 1, "a": 2}\n',
+        b'{"a": NaN}\n',
+        b'{"a": 1e999}\n',
+        b'{"a": "\\ud800"}\n',
+        b'"\xff"\n',
+        b"[" * 100_000,
+    ],
+)
+def test_a_line_that_is_not_one_json_value_is_refused(line):
+    _refused(lambda: decode_line(line))
+
+
+def test_the_id_of_a_malformed_request():
+    assert protocol.req_id_of({"req_id": "r-1", "op": "nope", "x": 1}) == "r-1"
+    for record in ({"req_id": 3}, {"req_id": "a\nb"}, {}, [], None, "r-1"):
+        assert protocol.req_id_of(record) is None
+
+
+# --- payload와 data의 형식 -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("op", EXAMPLES)
+def test_a_payload_takes_only_the_agreed_keys(op):
+    for key in ("oracle_dir", "oracle", "gold", "extra"):
+        _refused(lambda key=key: Request("r", op, _payload(op, **{key: "x"})))
+    for key in protocol.OPS[op].payload["required"]:
+        payload = _payload(op)
+        del payload[key]
+        _refused(lambda payload=payload: Request("r", op, payload))
+
+
+@pytest.mark.parametrize("op", EXAMPLES)
+def test_data_takes_only_the_agreed_keys(op):
+    data = EXAMPLES[op][1]
+    _refused(lambda: Response("r", op, {**data, "extra": 1}))
+    for key in protocol.OPS[op].data["required"]:
+        _refused(
+            lambda key=key: Response("r", op, {k: v for k, v in data.items() if k != key})
+        )
+
+
+def _schemas(schema):
+    """schema 안의 모든 하위 schema."""
+    if isinstance(schema, Mapping):
+        yield schema
+        for value in schema.values():
+            yield from _schemas(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            yield from _schemas(value)
+
+
+def test_no_payload_has_a_place_for_the_oracle():
+    word = re.compile(r"oracle|gold|label|evidence|truth|solution|world_dir|eval")
+    names = set()
+    for op in protocol.OPS.values():
+        for schema in _schemas(op.payload):
+            if schema.get("type") == "object":
+                assert schema["additionalProperties"] is False
+                names |= set(schema["properties"])
+    assert {"state_dir", "run_dir", "question", "root_id"} <= names  # 훑기가 안쪽까지 간다
+    assert [name for name in names if word.search(name)] == []
+
+
+def test_nested_keys_are_closed_too():
+    piece = {**PIECE, "oracle_dir": "x"}
+    _refused(lambda: Request("r", "experience_add", {"pieces": [piece]}))
+    question = {"item_id": "q1", "question": "Which?", "gold": "froze"}
+    _refused(lambda: Request("r", "task_batch", {**BATCH, "questions": [question]}))
+    seeds = {**START["seeds"], "oracle_seed": 1}
+    _refused(lambda: Request("r", "session_start", {**START, "seeds": seeds}))
+
+
+def test_only_state_changing_ops_take_reopen():
+    for op in EXAMPLES:
+        payload = _payload(op, reopen=True)
+        if op in STATE_OPS:
+            Request("r", op, payload)
+        else:
+            _refused(lambda op=op, payload=payload: Request("r", op, payload))
+
+
+def test_learner_records_fit_the_payloads():
+    piece = Piece("s1", 2, "p2", "It rang.").to_record()
+    Request("r", "experience_add", {"pieces": [{**piece, "kind": "doc"}]})
+    gen = Question("q1", "Which?").to_record()
+    choice = Question("q1", "Which?", tuple(OPTIONS)).to_record()
+    Request("r", "task_batch", {"questions": [gen], "mode": "gen"})
+    Request("r", "task_batch", {"questions": [choice], "mode": "choice-pmi"})
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        {"kind": "obs", "text": ""},
+        {"kind": "generated", "text": "x"},
+        {"kind": "obs", "text": "x", "piece_id": "p1"},
+        {"kind": "obs", "text": "x", "session": "s1", "seq": 1},
+        {**PIECE, "seq": 0},
+    ],
+)
+def test_a_malformed_piece_is_refused(piece):
+    _refused(lambda: Request("r", "experience_add", {"pieces": [piece]}))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"group": "Transformer"},
+        {"base": "HuggingFaceTB/SmolLM2-135M-Instruct"},
+        {"base": "product:claude"},
+        {"base": BASE + "@main"},
+        {"base": "local:/models/x"},
+        {"device": "gpu"},
+        {"dtype": "int8"},
+        {"served_w": 0},
+        {"seeds": {**START["seeds"], "harness_seed": None}},
+        {"budget": {**START["budget"], "calls": -1}},
+        {"budget": {**START["budget"], "calls": 1.5}},
+        {"run_dir": ""},
+        {"checkpoint": ""},
+    ],
+)
+def test_a_malformed_session_start_is_refused(change):
+    _refused(lambda: Request("r", "session_start", {**START, **change}))
+
+
+def test_session_start_options():
+    for change in (
+        {"base": f"{BASE}@{REVISION}"},
+        {"checkpoint": None},
+        {"checkpoint": "/tmp/outer.safetensors"},
+        {"device": "cuda:1", "dtype": "bfloat16"},
+        {"group": "no-such-group", "arm": "oracle-ctx+k"},  # 있는 이름인지는 등록표가 본다
+    ):
+        Request("r", "session_start", {**START, **change})
+
+
+@pytest.mark.parametrize(
+    "base",
+    [BASE, f"{BASE}@{REVISION}", BASE + "@main", "local:x", "local:a.b/c", "local:Qwen/Qwen3-1.7B"],
+)
+def test_the_base_format_is_that_of_the_run_manifest(base):
+    from fcl.runtime.manifest import ManifestError, select_flags
+
+    def accepted(call):
+        try:
+            call()
+        except (ContractError, ManifestError):
+            return False
+        return True
+
+    assert accepted(lambda: Request("r", "models_check", {"base": base})) == accepted(
+        lambda: select_flags(["--base", base])
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "options", "good"),
+    [
+        ("gen", None, True),
+        ("gen", OPTIONS, False),
+        ("choice-gen", OPTIONS, True),
+        ("choice-pmi", OPTIONS, True),
+        ("choice-pmi", None, False),
+        ("choice-gen", OPTIONS[:4], False),
+        ("choice-gen", OPTIONS[::-1], False),
+        ("choice", OPTIONS, False),
+    ],
+)
+def test_options_go_with_the_choice_modes(mode, options, good):
+    question = {"item_id": "q1", "question": "Which?"} | ({"options": options} if options else {})
+    calls = [
+        lambda: Request("r", "ask", {**question, "mode": mode}),
+        lambda: Request("r", "task_batch", {"questions": [question], "mode": mode}),
+        lambda: Request("r", "fork_probe", {"questions": [question], "mode": mode}),
+    ]
+    for call in calls:
+        call() if good else _refused(call)
+
+
+def test_an_item_is_asked_once_per_batch():
+    questions = [BATCH["questions"][0]] * 2
+    _refused(lambda: Request("r", "task_batch", {"questions": questions, "mode": "gen"}))
+
+
+def test_store_actions():
+    for action in ("show", "offload", "load"):
+        Request("r", "store", {"action": action, "item_id": "e1"})
+        _refused(lambda action=action: Request("r", "store", {"action": action}))
+    _refused(lambda: Request("r", "store", {"action": "ls", "item_id": "e1"}))
+    _refused(lambda: Request("r", "store", {"action": "delete", "item_id": "e1"}))
+
+
+# --- 답 ---------------------------------------------------------------------------
+
+SCORES = [
+    {"option_index": i, "ll_cond_sum": -3.5, "ll_prior_sum": -7, "n_tokens": 2} for i in range(5)
+]
+ASK_BACK = {"kind": "estimate", "nearest_name": "Torvane", "value": "ochre"}
+
+
+def _answer_calls(**changes):
+    """같은 답을 ask, task_batch, fork_probe의 응답에 넣는다."""
+    answer = {**ANSWER, **changes}
+    yield lambda: Response("r", "ask", answer)
+    for op in ("task_batch", "fork_probe"):
+        yield lambda op=op: Response("r", op, {"answers": [{"item_id": "q1", **answer}]})
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"logprobs_by_option": SCORES, "raw_text": ""},
+        {"ask_back_struct": ASK_BACK},
+        {"ask_back_struct": {"kind": "clean", "nearest_name": None, "value": None}},
+        {"ask_back_struct": {**ASK_BACK, "kind": "askback"}},
+        {"retry_texts": ["Answer: froze"], "raw_text": "well"},
+        {"response_kind": "unavailable", "raw_text": "", "answer_line": None},
+    ],
+)
+def test_answer_shapes(changes):
+    for call in _answer_calls(**changes):
+        call()
+
+
+def test_the_two_optional_fields_can_be_left_out():
+    bare = {k: v for k, v in ANSWER.items() if k not in ("logprobs_by_option", "ask_back_struct")}
+    Response("r", "ask", bare)
+    Response("r", "task_batch", {"answers": [{"item_id": "q1", **bare}]})
+
+
+def _with(index, **changes):
+    return [*SCORES[:index], {**SCORES[index], **changes}, *SCORES[index + 1 :]]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"logprobs_by_option": []},
+        {"logprobs_by_option": SCORES[:4]},
+        {"logprobs_by_option": [*SCORES, SCORES[0]]},
+        {"logprobs_by_option": _with(4, option_index=0)},
+        {"logprobs_by_option": _with(4, option_index=5)},
+        {"logprobs_by_option": _with(0, option_index="0")},
+        {"logprobs_by_option": _with(0, ll_cond_sum=None)},
+        {"logprobs_by_option": _with(0, ll_prior_sum="-1")},
+        {"logprobs_by_option": _with(0, n_tokens=0)},
+        {"logprobs_by_option": _with(0, n_tokens=1.5)},
+        {"logprobs_by_option": _with(0, text="froze")},
+        {"logprobs_by_option": [{k: v for k, v in s.items() if k != "n_tokens"} for s in SCORES]},
+        {"logprobs_by_option": {"0": SCORES[0]}},
+        {"ask_back_struct": {**ASK_BACK, "kind": "hold"}},
+        {"ask_back_struct": {**ASK_BACK, "kind": None}},
+        {"ask_back_struct": {**ASK_BACK, "nearest_name": 3}},
+        {"ask_back_struct": {**ASK_BACK, "value": ["ochre"]}},
+        {"ask_back_struct": {**ASK_BACK, "question": "Who?"}},
+        {"ask_back_struct": {"kind": "clean"}},
+        {"ask_back_struct": "clean"},
+        {"response_kind": "correct"},
+        {"response_kind": "unavailable"},  # 답이 있는데 불가
+        {"raw_text": None},
+        {"retry_texts": ["a", "b"]},
+        {"retry_texts": None},
+    ],
+)
+def test_a_malformed_answer_is_refused(changes):
+    for call in _answer_calls(**changes):
+        _refused(call)
+
+
+def test_answers_follow_the_questions():
+    request = Request("r", "task_batch", BATCH)
+    for answers in (ANSWERS["answers"][::-1], ANSWERS["answers"][:1]):
+        record = Response("r", "task_batch", {"answers": answers}).to_record()
+        _refused(lambda record=record: Response.from_record(record, request))
+
+
+def test_option_scores_come_only_in_the_likelihood_mode():
+    record = Response("r", "ask", {**ANSWER, "logprobs_by_option": SCORES}).to_record()
+    question = {"item_id": "q1", "question": "Which?"}
+    gen = Request("r", "ask", {**question, "mode": "gen"})
+    choice = Request("r", "ask", {**question, "mode": "choice-gen", "options": OPTIONS})
+    pmi = Request("r", "ask", {**question, "mode": "choice-pmi", "options": OPTIONS})
+    _refused(lambda: Response.from_record(record, gen))
+    _refused(lambda: Response.from_record(record, choice))
+    assert Response.from_record(record, pmi).ok
+
+
+# --- 상태 전이표 ---------------------------------------------------------------------
+
+ALL = {"fork_probe", "sleep", "store", "diff", "reopen_feed"}
+BEFORE, OPEN, CLOSED = STATES = ("before_session", "feed_open", "feed_closed")
+# op → 세션 전, 투입 열림, 투입 닫힘. 모든 능력을 표시한 군에 reopen 없이 보냈을 때다.
+TABLE = {
+    "models_check": (BEFORE, OPEN, CLOSED),
+    "session_start": (OPEN, "BAD_REQUEST", "BAD_REQUEST"),
+    "status": (BEFORE, OPEN, CLOSED),
+    "save": ("BAD_REQUEST", OPEN, CLOSED),
+    "shutdown": (BEFORE, BEFORE, BEFORE),
+    "experience_add": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
+    "source_retract": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
+    "source_replace": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
+    "sleep": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
+    "store": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
+    "restore": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
+    "end_feed": ("BAD_REQUEST", CLOSED, "FEED_CLOSED"),
+    "ask": ("FEED_NOT_CLOSED", "FEED_NOT_CLOSED", CLOSED),
+    "task_batch": ("FEED_NOT_CLOSED", "FEED_NOT_CLOSED", CLOSED),
+    "fork_probe": ("BAD_REQUEST", OPEN, CLOSED),
+    "diff": ("BAD_REQUEST", OPEN, CLOSED),
+}
+CELLS = [(state, op) for op in TABLE for state in STATES]
+
+
+def _outcome(state, op, capabilities, payload):
+    try:
+        return next_state(state, op, capabilities, payload)
+    except ContractError as error:
+        return error.code
+
+
+def test_the_table_has_no_hole():
+    assert set(protocol.State) == set(STATES)
+    assert set(protocol.TRANSITIONS) == {(s, op) for s in STATES for op in protocol.OPS}
+    assert set(CELLS) == set(protocol.TRANSITIONS)
+
+
+@pytest.mark.parametrize(("state", "op"), CELLS)
+def test_every_cell(state, op):
+    expected = TABLE[op][STATES.index(state)]
+    assert protocol.TRANSITIONS[state, op] == expected
+    assert _outcome(state, op, ALL, _payload(op)) == expected
+
+
+@pytest.mark.parametrize(("state", "op"), CELLS)
+def test_every_cell_without_capabilities(state, op):
+    expected = "UNSUPPORTED_OP" if op in CAPABILITY_OPS else TABLE[op][STATES.index(state)]
+    assert _outcome(state, op, set(), _payload(op)) == expected
+
+
+@pytest.mark.parametrize(("state", "op"), CELLS)
+def test_every_cell_with_reopen(state, op):
+    payload = _payload(op, reopen=True)
+    expected = TABLE[op][STATES.index(state)]
+    # 능력 표시가 없으면 reopen이 없는 것과 같다
+    assert _outcome(state, op, ALL - {"reopen_feed"}, payload) == expected
+    if state == CLOSED and op in STATE_OPS:
+        expected = OPEN
+    assert _outcome(state, op, ALL, payload) == expected
+
+
+@pytest.mark.parametrize("state", STATES)
+def test_an_unknown_op_in_any_state(state):
+    assert _outcome(state, "nope", ALL, {}) == "UNSUPPORTED_OP"
+
+
+@pytest.mark.parametrize("op", sorted(CAPABILITY_OPS))
+def test_another_capability_does_not_open_an_op(op):
+    assert _outcome(OPEN, op, ALL - {op}, _payload(op)) == "UNSUPPORTED_OP"
+
+
+def _walk(capabilities, *steps):
+    state = BEFORE
+    for op, changes in steps:
+        state = next_state(state, op, capabilities, _payload(op, **changes))
+    return state
+
+
+def test_a_reopened_feed_must_be_closed_again():
+    steps = [("session_start", {}), ("experience_add", {}), ("end_feed", {}), ("ask", {})]
+    assert _walk(set(), *steps) == CLOSED
+    reopened = _walk({"reopen_feed"}, *steps, ("experience_add", {"reopen": True}))
+    assert reopened == OPEN
+    assert _outcome(reopened, "ask", {"reopen_feed"}, _payload("ask")) == "FEED_NOT_CLOSED"
+    closed = next_state(reopened, "end_feed", {"reopen_feed"}, {})
+    assert next_state(closed, "ask", {"reopen_feed"}, _payload("ask")) == CLOSED
+
+
+def test_reopen_must_be_true():
+    payload = _payload("experience_add", reopen=False)
+    assert _outcome(CLOSED, "experience_add", ALL, payload) == "FEED_CLOSED"
+
+
+def test_restore_and_retract_without_reopening():
+    """UJ0 ⑥과 ⑦: P0의 군은 새 세션에서 복원하고, 철회하고, 투입을 닫은 뒤 다시 묻는다."""
+    steps = ("session_start", "restore", "source_retract", "end_feed", "task_batch")
+    assert _walk(set(), *((op, {}) for op in steps)) == CLOSED
+
+
+def test_op_classes():
+    classes = {}
+    for name, op in protocol.OPS.items():
+        classes.setdefault(op.cls, set()).add(name)
+    assert classes == {
+        "state": STATE_OPS,
+        "answer": {"ask", "task_batch", "fork_probe", "diff"},
+        "end-feed": {"end_feed"},
+        "admin": {"models_check", "session_start", "status", "save", "shutdown"},
+    }

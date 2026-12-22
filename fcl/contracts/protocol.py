@@ -1,0 +1,602 @@
+"""CLI와 runtime 사이의 session 프로토콜(docs/22 C2): 봉투, op마다의 형식, 상태 전이표.
+
+두 프로세스가 표준 입출력으로 JSON을 한 줄씩 주고받는다. 요청 하나에 응답 하나다.
+
+- 요청 `{"req_id", "op", "payload"}`
+- 응답 `{"req_id", "ok", "data", "usage", "error"}`. 성공이면 `data`가 객체이고 `error`가
+  null, 실패면 `data`가 null이고 `error`가 `{"code", "message"}`다. 줄을 읽지 못해 요청의
+  id를 모르면 `req_id`가 null이다.
+
+줄의 경계는 byte `\\n` 하나다. 본문에 U+2028 같은 글자가 그대로 들어가므로 text 모드나
+`str.splitlines`로 나누지 않고 binary 스트림의 `readline`으로 읽는다.
+
+`Request`와 `Response`는 만들 때 형식을 검사한다. 형식이 어긋난 메시지는 객체로 존재할 수
+없고, 그래서 보낼 수도 없다. runtime이 요청 하나를 받는 순서는 이렇다.
+
+1. `decode_line`과 `Request.from_record`. 실패하면 `req_id_of`로 id를 건져 오류로 답한다.
+2. `next_state`로 지금 받을 수 있는 op인지 본다.
+3. 일을 끝낸 뒤에만 상태를 바꾼다. 실패한 요청은 상태를 바꾸지 않는다.
+
+어느 payload에도 정답 폴더의 경로나 정답을 넣는 자리가 없다. 채점은 runtime이 아니라
+evaluator 프로세스가 한다(docs/22 C4). 경로는 CLI가 절대 경로로 바꿔 보낸다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any
+
+from fcl.contracts import errors, vocab
+from fcl.contracts.canon import (
+    check_record,
+    closed_object,
+    compile_schema,
+    json_bytes,
+    nullable,
+    parse_json,
+    pattern,
+)
+from fcl.contracts.errors import ContractError, FormatError
+
+# --- 프로토콜만의 어휘 -----------------------------------------------------------
+
+READOUT_MODES = ("gen", "choice-gen", "choice-pmi")  # data-spec §8.1
+# 조각의 종류. 사용자의 답은 되묻기 뒤에 들어온다(docs/21 §8.1 ⑨).
+PIECE_KINDS = (*vocab.RENDERINGS, "user-answer")
+ASK_BACK_KINDS = ("clean", "askback", "estimate")
+STORE_ACTIONS = ("ls", "show", "offload", "load")  # docs/21 §8.1 ⑧
+# schema store의 세 층(docs/21 §3.4): 상주, 내린 것, 보관
+STORE_LAYERS = ("resident", "lowered", "archived")
+SEEDS = ("world_seed", "init_seed", "order_seed", "sample_seed", "harness_seed")
+DTYPES = ("float32", "bfloat16", "float16")
+# backend가 할 수 있는 일. `tool`은 도구 호출 형식을 지원한다는 뜻이다.
+ABILITIES = tuple(kind for kind in vocab.CALL_KINDS if kind != "sleep")
+FORMAT_RETRIES = 1  # 형식 실패 뒤의 재질문(docs/18 §3.5의 r_max)
+
+
+class State(StrEnum):
+    BEFORE_SESSION = "before_session"
+    FEED_OPEN = "feed_open"
+    FEED_CLOSED = "feed_closed"  # 과제
+
+
+
+# --- schema의 부품 --------------------------------------------------------------
+
+_ID = pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+_RUN_ID = pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+# 군과 arm의 이름. 있는 이름인지는 registry가 본다(모르는 이름과 아직 없는 이름의 오류가
+# 다르다). `oracle-ctx+k`의 `+`도 받는다.
+_NAME = {**pattern(r"[a-z][a-z0-9]*(?:[-+][a-z0-9]+)*"), "maxLength": 64}
+_SHA256 = pattern(r"[0-9a-f]{64}")
+_REVISION = r"[0-9a-f]{40}"
+_TEXT = {"type": "string", "minLength": 1}
+_PATH = pattern(r"[^\x00]+")
+_COUNT = {"type": "integer", "minimum": 0}
+_POSITIVE = {"type": "integer", "minimum": 1}
+_NUMBER = {"type": "number"}
+_DURATION = {"type": "number", "minimum": 0}
+_DEVICE = pattern(r"cpu|cuda(?::[0-9]{1,2})?")
+_DTYPE = {"enum": list(DTYPES)}
+_TRACE = {"type": ["object", "null"]}  # 안쪽은 군이 정한다
+_EMPTY = closed_object({})
+_AMOUNTS = {name: _COUNT for name in vocab.BUDGET_KEYS} | {"wall_ms": _DURATION}
+
+# run manifest의 `--base`가 받는 `local:` 꼴과 같다. 이름의 점은 숫자 사이에만 온다.
+_REPO_PART = r"[A-Za-z0-9](?:[A-Za-z0-9_-]|(?<=[0-9])\.(?=[0-9])){0,95}"
+_MODEL_ID = rf"{_REPO_PART}/{_REPO_PART}"
+_BASE = pattern(rf"local:{_MODEL_ID}(?:@{_REVISION})?")
+
+
+def _array(items: dict, **limits: Any) -> dict:
+    return {"type": "array", "items": items, **limits}
+
+
+# --- 조각, 문항, 답 --------------------------------------------------------------
+
+# 생성된 stream의 조각은 session, seq, piece_id를 모두 갖고(`files.Piece`의 레코드에 kind를
+# 더한 것), 사용자가 바로 넣은 글에는 셋 다 없다.
+_PIECE = {
+    **closed_object(
+        {"kind": {"enum": list(PIECE_KINDS)}, "text": _TEXT},
+        {"session": _ID, "seq": _POSITIVE, "piece_id": _ID},
+    ),
+    "dependentRequired": {
+        "session": ["seq", "piece_id"],
+        "seq": ["session", "piece_id"],
+        "piece_id": ["session", "seq"],
+    },
+}
+_QUESTION = {"item_id": _ID, "question": _TEXT}
+_OPTIONS = {"options": _array(_TEXT, minItems=5, maxItems=5, uniqueItems=True)}
+_MODE = {"enum": list(READOUT_MODES)}
+
+LOGPROBS_BY_OPTION = nullable(
+    _array(
+        closed_object(
+            {
+                "option_index": {"type": "integer", "minimum": 0, "maximum": 4},
+                # context, 질문, 「Answer:」 뒤에서 선택지 token들의 log 확률의 합
+                "ll_cond_sum": _NUMBER,
+                # 「Answer:」만 준 뒤의 합
+                "ll_prior_sum": _NUMBER,
+                "n_tokens": _POSITIVE,
+            }
+        ),
+        minItems=5,
+        maxItems=5,
+    )
+)
+ASK_BACK_STRUCT = nullable(
+    closed_object(
+        {
+            "kind": {"enum": list(ASK_BACK_KINDS)},
+            "nearest_name": {"type": ["string", "null"]},
+            "value": {"type": ["string", "null"]},
+        }
+    )
+)
+_ANSWER_REQUIRED = {
+    # 처음 물었을 때의 응답 전체. 생성이 없었으면(불가, choice-pmi) 빈 문자열이다.
+    "raw_text": {"type": "string"},
+    # 마지막 응답에서 답으로 읽은 줄. 답이 없으면 null이다.
+    "answer_line": {"type": ["string", "null"]},
+    "response_kind": {"enum": list(vocab.RESPONSE_KINDS)},
+    # 형식 실패로 다시 물었을 때의 응답. 있으면 이것을 채점하고, 안 물었으면 빈 목록이다.
+    "retry_texts": _array({"type": "string"}, maxItems=FORMAT_RETRIES),
+    "trace": _TRACE,
+}
+_ANSWER_OPTIONAL = {
+    "logprobs_by_option": LOGPROBS_BY_OPTION,
+    "ask_back_struct": ASK_BACK_STRUCT,
+}
+_BATCH = closed_object(
+    {
+        "questions": _array(closed_object(_QUESTION, _OPTIONS), minItems=1),
+        "mode": _MODE,
+    }
+)
+_ANSWERS = closed_object(
+    {
+        "answers": _array(
+            closed_object({"item_id": _ID, **_ANSWER_REQUIRED}, _ANSWER_OPTIONAL), minItems=1
+        )
+    }
+)
+
+# --- 세션과 state ----------------------------------------------------------------
+
+_MODEL = closed_object(  # run manifest의 model과 같은 이름
+    {
+        "id": pattern(_MODEL_ID),
+        "revision": pattern(_REVISION),
+        "files": {"type": "object", "minProperties": 1, "additionalProperties": _SHA256},
+        "tokenizer_sha256": _SHA256,
+        "chat_template_sha256": nullable(_SHA256),
+    }
+)
+_PLACEMENT = {"device": _DEVICE, "dtype": _DTYPE, "served_w": _POSITIVE}
+_CAPABILITIES = _array({"enum": list(vocab.CAPABILITIES)}, uniqueItems=True)
+_STATE_SIZE = closed_object(  # docs/18 §5.2의 저장 증가
+    {
+        "state_bytes": _COUNT,
+        "files": _COUNT,
+        "index_items": _COUNT,
+        "records": _COUNT,
+        "summary_tokens": _COUNT,
+        # schema store가 있는 군만. 나머지는 null
+        "store_bytes": nullable(closed_object({layer: _COUNT for layer in STORE_LAYERS})),
+    }
+)
+_CHANGE = {"state_size": _STATE_SIZE, "trace": _TRACE}
+_CHANGE_WITH_DIGEST = {"state_digest": _SHA256, **_CHANGE}
+
+
+# --- op마다의 형식 ----------------------------------------------------------------
+
+
+class OpClass(StrEnum):
+    STATE = "state"  # state를 바꾼다
+    ANSWER = "answer"  # state를 바꾸지 않고 답을 낸다
+    END_FEED = "end-feed"  # 투입의 끝 신호
+    ADMIN = "admin"
+
+
+@dataclass(frozen=True)
+class Op:
+    """`capability`가 있으면 군이 그 능력을 표시했을 때만 받는다."""
+
+    cls: OpClass
+    payload: Mapping
+    data: Mapping
+    capability: str | None = None
+
+
+def _state_op(
+    required: Mapping[str, dict],
+    data: Mapping[str, dict],
+    *,
+    optional: Mapping[str, dict] | None = None,
+    capability: str | None = None,
+) -> Op:
+    """state를 바꾸는 op는 모두 `reopen`을 받는다(`next_state`)."""
+    payload = closed_object(required, {**(optional or {}), "reopen": {"type": "boolean"}})
+    return Op(OpClass.STATE, payload, closed_object(data), capability)
+
+
+OPS: Mapping[str, Op] = {
+    "models_check": Op(
+        OpClass.ADMIN,
+        closed_object({"base": _BASE}, _PLACEMENT),
+        closed_object(
+            {
+                "model": _MODEL,
+                **_PLACEMENT,
+                "model_max_context": _POSITIVE,
+                "abilities": _array({"enum": list(ABILITIES)}, uniqueItems=True),
+            }
+        ),
+    ),
+    "session_start": Op(
+        OpClass.ADMIN,
+        closed_object(
+            {
+                "group": _NAME,
+                "base": _BASE,  # revision을 생략하면 runtime이 고정한 값을 쓴다
+                "arm": _NAME,
+                "state_dir": _PATH,
+                "run_dir": _PATH,
+                **_PLACEMENT,
+                # 정해지지 않은 seed는 null이다(greedy의 sample_seed, 세계가 없는 대화)
+                "seeds": closed_object(
+                    {name: nullable({"type": "integer"}) for name in SEEDS}
+                    | {"harness_seed": {"type": "integer"}}
+                ),
+                # null은 상한 없음
+                "budget": closed_object(
+                    {name: nullable(schema) for name, schema in _AMOUNTS.items()}
+                ),
+            },
+            {"checkpoint": nullable(_PATH)},
+        ),
+        closed_object(
+            {
+                "pid": _POSITIVE,
+                "run_id": _RUN_ID,
+                "group": _NAME,
+                "arm": _NAME,
+                "model": _MODEL,
+                "checkpoint_sha256": nullable(_SHA256),
+                **_PLACEMENT,
+                "capabilities": _CAPABILITIES,
+                "arm_manifest_sha256": _SHA256,
+                "state_digest": _SHA256,
+            }
+        ),
+    ),
+    "experience_add": _state_op(
+        {"pieces": _array(_PIECE, minItems=1)},
+        {
+            "pieces": _array(closed_object({"root_id": _SHA256, "trace": _TRACE}), minItems=1),
+            "state_size": _STATE_SIZE,
+        },
+    ),
+    "end_feed": Op(OpClass.END_FEED, _EMPTY, closed_object(_CHANGE_WITH_DIGEST)),
+    "ask": Op(
+        OpClass.ANSWER,
+        closed_object({**_QUESTION, "mode": _MODE}, _OPTIONS),
+        closed_object(_ANSWER_REQUIRED, _ANSWER_OPTIONAL),
+    ),
+    "task_batch": Op(OpClass.ANSWER, _BATCH, _ANSWERS),
+    "status": Op(
+        OpClass.ADMIN,
+        _EMPTY,
+        closed_object(
+            {
+                "pid": _POSITIVE,
+                "state": {"enum": list(State)},
+                "session": nullable(
+                    closed_object(
+                        {
+                            "run_id": _RUN_ID,
+                            "group": _NAME,
+                            "arm": _NAME,
+                            "capabilities": _CAPABILITIES,
+                            "pieces": _COUNT,
+                            "state_digest": _SHA256,
+                        }
+                    )
+                ),
+            }
+        ),
+    ),
+    # 저장본의 이름을 생략하면 save는 runtime이 짓고 restore는 가장 최근 것을 쓴다
+    "save": Op(
+        OpClass.ADMIN,
+        closed_object({}, {"snapshot": _ID}),
+        closed_object({"snapshot": _ID, "state_digest": _SHA256, "bundle_sha256": _SHA256}),
+    ),
+    "restore": _state_op(
+        {},
+        {"snapshot": _ID, "pieces": _COUNT, **_CHANGE_WITH_DIGEST},
+        optional={"snapshot": _ID},
+    ),
+    "source_retract": _state_op(
+        {"root_id": _SHA256},
+        {"retracted_root_id": _SHA256, "pieces": _COUNT, **_CHANGE_WITH_DIGEST},
+    ),
+    # 본문만 바꾼다. 자리, 종류, piece_id는 그대로이고 root_id가 새로 나온다
+    "source_replace": _state_op(
+        {"root_id": _SHA256, "text": _TEXT},
+        {
+            "retracted_root_id": _SHA256,
+            "root_id": _SHA256,
+            "pieces": _COUNT,
+            **_CHANGE_WITH_DIGEST,
+        },
+    ),
+    "shutdown": Op(OpClass.ADMIN, _EMPTY, _EMPTY),
+    # 여기부터는 능력 표시가 있을 때만 받는다
+    "diff": Op(
+        OpClass.ANSWER, _EMPTY, closed_object({"changes": {"type": "object"}}), "diff"
+    ),
+    "fork_probe": Op(OpClass.ANSWER, _BATCH, _ANSWERS, "fork_probe"),
+    "sleep": _state_op({}, _CHANGE_WITH_DIGEST, capability="sleep"),
+    "store": _state_op(
+        {"action": {"enum": list(STORE_ACTIONS)}},
+        {"items": _array({"type": "object"}), **_CHANGE},  # 항목의 안쪽은 군이 정한다
+        optional={"item_id": _ID},  # ls에는 없고 나머지에는 있어야 한다
+        capability="store",
+    ),
+}
+_PAYLOAD = {name: compile_schema(op.payload) for name, op in OPS.items()}
+_DATA = {name: compile_schema(op.data) for name, op in OPS.items()}
+
+
+def _op(name: str) -> Op:
+    if name not in OPS:
+        raise ContractError(errors.UNSUPPORTED_OP, "unknown op")
+    return OPS[name]
+
+
+def _check_options(question: Mapping, mode: str) -> None:
+    options = question.get("options")
+    if (options is None) != (mode == "gen"):
+        raise FormatError("question: options go with the choice modes only")
+    if options is not None and options[-1] != vocab.HOLD_ANSWER:
+        raise FormatError(f"question: the last option must be '{vocab.HOLD_ANSWER}'")
+
+
+def _check_payload(op: str, payload: Any) -> None:
+    _op(op)
+    check_record(payload, _PAYLOAD[op], f"{op} payload")
+    if op == "ask":
+        _check_options(payload, payload["mode"])
+    elif op in ("task_batch", "fork_probe"):
+        for question in payload["questions"]:
+            _check_options(question, payload["mode"])
+        item_ids = [question["item_id"] for question in payload["questions"]]
+        if len(set(item_ids)) != len(item_ids):
+            raise FormatError(f"{op} payload: an item id is used twice")
+    elif op == "store" and ("item_id" in payload) != (payload["action"] != "ls"):
+        raise FormatError("store payload: item_id goes with every action but ls")
+
+
+def _check_answer(answer: Mapping) -> None:
+    scores = answer.get("logprobs_by_option")
+    if scores is not None and {score["option_index"] for score in scores} != set(range(5)):
+        raise FormatError("answer: logprobs_by_option must cover each option once")
+    if answer["response_kind"] == "unavailable" and answer["answer_line"] is not None:
+        raise FormatError("answer: an unavailable response has no answer line")
+
+
+def _check_data(op: str, data: Any) -> None:
+    _op(op)
+    check_record(data, _DATA[op], f"{op} data")
+    if op == "ask":
+        _check_answer(data)
+    elif op in ("task_batch", "fork_probe"):
+        for answer in data["answers"]:
+            _check_answer(answer)
+
+
+# --- 봉투 ------------------------------------------------------------------------
+
+_REQ_ID = compile_schema(_ID)
+_REQUEST = compile_schema(
+    closed_object({"req_id": _ID, "op": {"type": "string"}, "payload": {"type": "object"}})
+)
+# 이 요청 하나가 쓴 양이다. 이름과 뜻은 장부와 같고, 정본은 장부다. state_bytes만은
+# 증가량이 아니라 요청이 끝난 때의 크기다.
+_USAGE = nullable(closed_object(_AMOUNTS))
+_RESPONSE = compile_schema(
+    closed_object(
+        {
+            "req_id": nullable(_ID),
+            "ok": {"type": "boolean"},
+            "data": {"type": ["object", "null"]},
+            "usage": _USAGE,
+            "error": nullable(
+                closed_object({"code": {"enum": list(errors.ERROR_CODES)}, "message": _TEXT})
+            ),
+        }
+    )
+)
+
+
+@dataclass(frozen=True)
+class Request:
+    """만들 때 검사한다. 모르는 op는 UNSUPPORTED_OP, 나머지 어긋남은 BAD_REQUEST다."""
+
+    req_id: str
+    op: str
+    payload: Mapping
+
+    def __post_init__(self) -> None:
+        check_record(self.to_record(), _REQUEST, "request")
+        _check_payload(self.op, self.payload)
+
+    @classmethod
+    def from_record(cls, record: Any) -> Request:
+        check_record(record, _REQUEST, "request")
+        return cls(**record)
+
+    def to_record(self) -> dict:
+        return {"req_id": self.req_id, "op": self.op, "payload": self.payload}
+
+
+@dataclass(frozen=True)
+class Response:
+    """`error`가 있으면 실패, 없으면 성공이다. 받은 쪽은 `raise response.error`를 쓸 수 있다.
+
+    `op`는 줄에 실리지 않는다. `data`의 형식이 op마다 달라서 갖고 있는 값이고, 요청을
+    읽지 못했을 때의 오류 응답에서는 None이다.
+    """
+
+    req_id: str | None
+    op: str | None
+    data: Mapping | None = None
+    usage: Mapping | None = None
+    error: ContractError | None = None
+
+    def __post_init__(self) -> None:
+        check_record(self.to_record(), _RESPONSE, "response")
+        if (self.data is None) == (self.error is None):
+            raise FormatError("response: exactly one of data and error")
+        if self.error is None:
+            if self.req_id is None or self.op is None:
+                raise FormatError("response: a success answers a known request")
+            _check_data(self.op, self.data)
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+    @classmethod
+    def from_record(cls, record: Any, request: Request) -> Response:
+        """`request`에 대한 응답으로 읽는다. 다른 요청의 응답이면 FormatError.
+
+        `req_id`가 null인 오류 응답은 상대가 요청을 읽지 못했다는 뜻이라 받는다.
+        """
+        check_record(record, _RESPONSE, "response")
+        if record["ok"] != (record["error"] is None):
+            raise FormatError("response: ok does not match error")
+        error = record["error"] and ContractError(**record["error"])
+        response = cls(record["req_id"], request.op, record["data"], record["usage"], error)
+        _check_reply(request, response)
+        return response
+
+    def to_record(self) -> dict:
+        error = self.error and {"code": self.error.code, "message": self.error.message}
+        return {
+            "req_id": self.req_id,
+            "ok": self.ok,
+            "data": self.data,
+            "usage": self.usage,
+            "error": error,
+        }
+
+
+def _check_reply(request: Request, response: Response) -> None:
+    if response.req_id != request.req_id and not (response.req_id is None and response.error):
+        raise FormatError("response: it answers another request")
+    if response.error is not None:
+        return
+    if request.op == "ask":
+        answers = [response.data]
+    elif request.op in ("task_batch", "fork_probe"):
+        answers = response.data["answers"]
+        asked = [question["item_id"] for question in request.payload["questions"]]
+        if [answer["item_id"] for answer in answers] != asked:
+            raise FormatError("response: the answers do not follow the questions")
+    else:
+        return
+    if request.payload["mode"] != "choice-pmi" and any(
+        answer.get("logprobs_by_option") is not None for answer in answers
+    ):
+        raise FormatError("response: option scores in a generation mode")
+
+
+def encode_line(message: Request | Response) -> bytes:
+    """메시지 하나를 줄 끝이 붙은 한 줄로 만든다."""
+    return json_bytes(message.to_record()) + b"\n"
+
+
+def decode_line(line: bytes) -> Any:
+    """한 줄을 JSON 값으로 읽는다. 형식은 `from_record`가 검사한다."""
+    body = line.removesuffix(b"\n")
+    if b"\n" in body:
+        raise FormatError("a message is one line")
+    record = parse_json(body)
+    json_bytes(record)  # 1e999와 짝 없는 surrogate는 읽히지만 다시 쓸 수 없다
+    return record
+
+
+def req_id_of(record: Any) -> str | None:
+    """형식이 어긋난 요청에 오류로 답할 때 쓸 id. 쓸 만한 id가 없으면 None."""
+    req_id = record.get("req_id") if isinstance(record, Mapping) else None
+    return req_id if _REQ_ID.is_valid(req_id) else None
+
+
+# --- 상태 전이표 -------------------------------------------------------------------
+
+
+_BEFORE, _OPEN, _CLOSED = State
+_NO_SESSION = errors.BAD_REQUEST  # 세션이 있어야 하는 op
+_IN_SESSION = errors.BAD_REQUEST  # 세션이 이미 있다
+
+# op → (세션 전, 투입 열림, 투입 닫힘)에서의 다음 상태 또는 오류 코드
+_ROWS: Mapping[str, tuple[State | str, State | str, State | str]] = {
+    # 관리
+    "models_check": (_BEFORE, _OPEN, _CLOSED),
+    "session_start": (_OPEN, _IN_SESSION, _IN_SESSION),
+    "status": (_BEFORE, _OPEN, _CLOSED),
+    "save": (_NO_SESSION, _OPEN, _CLOSED),
+    "shutdown": (_BEFORE, _BEFORE, _BEFORE),
+    # state를 바꾼다
+    "experience_add": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
+    "source_retract": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
+    "source_replace": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
+    "sleep": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
+    "store": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
+    "restore": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
+    # 투입의 끝
+    "end_feed": (_NO_SESSION, _CLOSED, errors.FEED_CLOSED),
+    # state를 바꾸지 않고 답을 낸다
+    "ask": (errors.FEED_NOT_CLOSED, errors.FEED_NOT_CLOSED, _CLOSED),
+    "task_batch": (errors.FEED_NOT_CLOSED, errors.FEED_NOT_CLOSED, _CLOSED),
+    "fork_probe": (_NO_SESSION, _OPEN, _CLOSED),
+    "diff": (_NO_SESSION, _OPEN, _CLOSED),
+}
+TRANSITIONS: Mapping[tuple[State, str], State | str] = {
+    (state, op): cell for op, row in _ROWS.items() for state, cell in zip(State, row, strict=True)
+}
+# `reopen: true`와 능력 표시 `reopen_feed`가 함께 있을 때 투입 닫힘의 칸을 대신한다
+REOPEN_TRANSITIONS: Mapping[tuple[State, str], State] = {
+    (State.FEED_CLOSED, name): State.FEED_OPEN
+    for name, op in OPS.items()
+    if op.cls is OpClass.STATE
+}
+
+
+def next_state(
+    state: State | str, op: str, capabilities: Collection[str], payload: Mapping
+) -> State:
+    """op를 받을 수 있으면 끝난 뒤의 상태, 없으면 ContractError.
+
+    `capabilities`는 군이 표시한 능력의 이름들이고 세션 전에는 비어 있다. restore 뒤에는
+    저장할 때의 상태와 무관하게 투입 열림이다. 과제로 가려면 end_feed를 다시 보낸다.
+    """
+    state = State(state)
+    needed = _op(op).capability
+    if needed is not None and needed not in capabilities:
+        raise ContractError(errors.UNSUPPORTED_OP, f"{op}: this group does not support it")
+    if payload.get("reopen") is True and "reopen_feed" in capabilities:
+        cell = REOPEN_TRANSITIONS.get((state, op), TRANSITIONS[state, op])
+    else:
+        cell = TRANSITIONS[state, op]
+    if not isinstance(cell, State):
+        raise ContractError(cell, f"{op}: not accepted in the state {state}")
+    return cell
