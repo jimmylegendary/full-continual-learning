@@ -164,3 +164,11 @@ depth attention
 ## U-T19 — P0·P1로 메커니즘을 증명한다, P0의 비용과 agent 제품의 사용, 상세 계획의 준비 (2026-12-03)
 
 원문은 [2026-12-03-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-03-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 진술이며 위치만 적는다. agent 제품에 관한 문장은 물음의 형태이고 확정 결정이 아니다.
+
+## U-T20 — 역할 분배, 장비(노트북 사용 금지), 작업 방식 (2026-12-08)
+
+원문은 [2026-12-08-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-08-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 진술이며 위치만 적는다. 장비에 관한 문장은 「runcrate, oci, blaze를 적극 활용. 노트북 사용 금지」이고, 「blaze」의 뜻은 확인하지 못했다.
+
+## U-T21 — P0-1과 P1a 첫 구간의 착수 승인, 끝까지 진행, 워커와 감사의 모델 (2026-12-23)
+
+원문은 [2026-12-23-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-23-discussion.md)의 「사용자 원문」 블록에 있다. Claude Code 세션에서 입력한 진술이며 위치만 적는다. 「승인」이 가리키는 진행안은 같은 파일에 재구성으로 실었다(원문 그대로가 아니다). 이 승인은 D-77, D-78과 그 밖의 결정 후보를 정하지 않는다.

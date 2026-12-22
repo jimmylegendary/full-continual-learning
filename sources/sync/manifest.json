@@ -294,6 +294,36 @@
       "source": "User message typed in a Claude Code session on 2026-12-03 (Asia/Seoul) after the roadmap restructuring report",
       "evidence": "Summary of the user text (the verbatim Korean text is in the path file): it seems the mechanism should be proven by going through P0 and P1 first; question about the cost of the no-training phase and a suggestion (phrased as a question) to use the agents already in use (codex, claude, agy); request to research and prepare detailed plans for P0 and P1 (data, experimental process, environment control, training recipe, model structure), leaving the choice of what to prepare to the assistant",
       "caveat": "The definition of what counts as proof of the mechanism, the use of agent products as a baseline layer and all plan contents are assistant proposals; the agent-product sentence is a question, not a recorded decision. Research and planning documents only; no implementation, training, experiment or spending (two minimal format-check calls to subscription agents, no additional monetary cost)"
+    },
+    {
+      "id": "user-roles-infra-method-2026-12-08",
+      "status": "user_decision_verbatim_claude_code_session",
+      "path": "sources/sync/2026-12-08-discussion.md",
+      "related_paths": [
+        "docs/09-roadmap.md",
+        "docs/15-compute-plan.md",
+        "docs/18-poc-nonparametric.md",
+        "docs/21-p1-melete-mvp.md",
+        "docs/22-p0-p1-contract.md"
+      ],
+      "source": "User messages typed in a Claude Code session on 2026-12-08 (Asia/Seoul); transcribed on 2026-12-23 by the supervising session from its own conversation record; not visible to the hourly sync automation",
+      "evidence": "Summary of the user text (the verbatim Korean text is in the path file): role split into three roles (supervision and audit, benchmark set construction and tests, main Melete development); infrastructure: use rented GPU and cloud CPU services actively, the laptop must not be used; working method: a master plan and per-phase detailed plans, with reports against both when work completes. Two short answers to the supervising session's questions (authority to instruct, and the P0/P1 boundary between the two roles)",
+      "caveat": "One message is quoted in part (the omitted sentence concerns tooling outside this repository). The meaning of one service name in the infrastructure sentence (\"blaze\") is unconfirmed and it has not been used. The statement was not an item-by-item answer to the approval request of the same day. docs/18 still carries the 2026-12-03 equipment wording. No implementation, training, experiment or spending on that day"
+    },
+    {
+      "id": "user-approval-2026-12-23",
+      "status": "user_decision_verbatim_claude_code_session",
+      "path": "sources/sync/2026-12-23-discussion.md",
+      "related_paths": [
+        "docs/09-roadmap.md",
+        "docs/15-compute-plan.md",
+        "docs/21-p1-melete-mvp.md",
+        "docs/22-p0-p1-contract.md",
+        "experiments/p1/spk1/README.md"
+      ],
+      "source": "User replies typed in a Claude Code session on 2026-12-23 (Asia/Seoul) to the supervising session's six-item proposal of 2026-12-10; transcribed by the supervising session from its own conversation record; not visible to the hourly sync automation",
+      "evidence": "Summary of the user text (the verbatim Korean text is in the path file): a one-word approval of the proposal, then an instruction to carry the work through as planned, to use at most ten workers with Claude models only, and to audit with two named models. The approved proposal (reconstructed in the path file, not verbatim): start of the P0 test-bench MVP and the first segment of P1a, code in the fcl/ package of this repository, CPU-only PyTorch on the host for weight-free unit tests, spending caps of USD 20 (rented GPU) and USD 13 (cloud CPU server) with no new money added",
+      "caveat": "The proposal text is a reconstruction with account-derived values, cloud resource names, session identifiers and local paths removed. The approval does not decide D-77, D-78, D-55, D-56 or the file-migration half of D-23; paid runs after the first segment of P1a are not covered. Readings of the instruction to continue (no per-phase approval stops, reports at each phase end) are the supervising session's proposals. Approved caps are decisions, not spending: no paid instance had been created when this was recorded"
     }
   ],
   "source_excerpts": "sources/sync/2026-11-16-discussion.md",
