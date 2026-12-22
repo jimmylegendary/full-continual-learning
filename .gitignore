@@ -11,3 +11,5 @@ experiments/phase0/verification.json
 *.egg-info/
 /build/
 /dist/
+experiments/p0/runs/
+experiments/p1/runs/
