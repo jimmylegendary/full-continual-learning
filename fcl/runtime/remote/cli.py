@@ -53,6 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
     boot = commands.add_parser(
         "bootstrap", parents=[connection],
         help="install uv, sync the clean HEAD, uv sync, record facts, fetch pinned models",
+        description="Prepare an existing instance. 한 원격 작업 폴더에 준비는 한 번에 하나: "
+        "run only one bootstrap at a time per remote work folder. Two that overlap do not "
+        "block each other and can leave a success marker that does not match what is installed.",
     )
     boot.add_argument("--variant", required=True, choices=bootstrap_module.VARIANTS)
     boot.add_argument("--repo", default=".", help="repository to send (default: .)")
@@ -93,6 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="copy a finished run and check every file against DONE",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Copy a finished run and check every file against DONE.\n"
+        "The transfer compares files by content (rsync --checksum), so a file left over\n"
+        "from an earlier attempt with the same size and time is replaced.\n"
         "The report keeps two answers apart: copy_ok (the copy matches DONE) and\n"
         "run_status (how the run ended: OK, FAILED or INVALID).",
         epilog="exit code:\n"

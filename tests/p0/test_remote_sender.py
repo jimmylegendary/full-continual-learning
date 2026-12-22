@@ -1,4 +1,5 @@
-"""원격 도구의 보내는 쪽 시험: 회수, 보고, 출력 위치, 코드 대조, bootstrap 표지, 모델 확인.
+"""원격 도구의 보내는 쪽 시험: 회수, 보고, 출력 위치, 코드 대조, bootstrap 표지, 모델 확인,
+도움말.
 
 원격 script는 이 기계의 `sh -c`로, rsync는 원격 인자를 임시 폴더 경로로 바꿔 실제 rsync로
 돌린다. 네트워크와 실제 SSH는 쓰지 않는다. uv 설치·`uv sync`·환경 사실 단계는 돌리지 않고
@@ -23,6 +24,7 @@ import pytest
 import fcl
 from fcl.runtime import manifest
 from fcl.runtime.remote import cli as remote_cli
+from fcl.runtime.remote import codecheck as remote_codecheck
 from fcl.runtime.remote import job as remote_job
 from fcl.runtime.remote import jobs as remote_jobs
 from fcl.runtime.remote import models as remote_models
@@ -707,6 +709,61 @@ def test_bootstrap_of_a_new_commit_moves_the_marker(instance, capsys):
     assert _done(instance, "new")["status"] == "OK"
 
 
+def _write_marker(instance, record):
+    (instance.root / "ready.json").write_text(json.dumps(record))
+
+
+def _without(record, key):
+    return {name: value for name, value in record.items() if name != key}
+
+
+# 정상 표지에서 하나씩 어긋난 것. 코드 폴더와 commit은 그대로 맞다.
+BAD_MARKERS = {
+    "commit-only": lambda good: {"commit": good["commit"]},
+    "no-variant": lambda good: _without(good, "variant"),
+    "unknown-variant": lambda good: {**good, "variant": "cu999"},
+    "variant-not-text": lambda good: {**good, "variant": ["cpu"]},
+    "no-finished-at": lambda good: _without(good, "finished_at"),
+    "finished-at-null": lambda good: {**good, "finished_at": None},
+    "finished-at-number": lambda good: {**good, "finished_at": 1},
+    "finished-at-with-offset": lambda good: {**good, "finished_at": "2026-12-23T00:00:01+09:00"},
+    "finished-at-without-zone": lambda good: {**good, "finished_at": "2026-12-23T00:00:01"},
+    "finished-at-with-newline": lambda good: {**good, "finished_at": AT + "\n"},
+    "not-an-object": lambda good: [good["commit"]],
+}
+
+
+@pytest.mark.parametrize("change", BAD_MARKERS.values(), ids=BAD_MARKERS.keys())
+def test_run_is_refused_with_an_incomplete_marker(instance, capsys, change):
+    _write_marker(instance, change(_marker(instance)))
+    assert "marker" in _refused(instance, capsys)
+
+
+@pytest.mark.parametrize("variant", ["cpu", "cu128"])
+def test_the_marker_bootstrap_writes_passes_the_code_check(instance, capsys, variant):
+    # 쓰는 쪽(bootstrap의 마지막 단계)의 실제 script가 만든 표지를 읽는 쪽이 받는다.
+    assert _bootstrap(instance, variant=variant) == 0
+    assert _marker(instance)["variant"] == variant
+    remote_codecheck.check(instance.code, instance.root / "ready.json")
+    # 손으로 쓴 온전한 표지도 통과한다.
+    _write_marker(instance, {"commit": instance.commit, "variant": variant, "finished_at": AT})
+    remote_codecheck.check(instance.code, instance.root / "ready.json")
+
+
+# --- 도움말 --------------------------------------------------------------------
+
+
+def test_bootstrap_help_says_one_at_a_time(capsys):
+    assert "한 원격 작업 폴더에 준비는 한 번에 하나" in _help("bootstrap", capsys)
+
+
+def test_fetch_help_says_the_transfer_compares_contents(capsys):
+    text = _help("fetch", capsys)
+    for part in ("compares files by content", "--checksum",
+                 "3: the copy matches DONE but the run is not OK"):
+        assert part in text, part
+
+
 # --- 모델 받기의 완전성 ------------------------------------------------------------
 
 REVISION = "c" * 40
@@ -725,6 +782,7 @@ def _download_function(tmp_path, files):
         snapshot = tmp_path / "snapshots" / revision
         snapshot.mkdir(parents=True, exist_ok=True)
         for name, text in files.items():
+            (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
             (snapshot / name).write_text(text)
         return str(snapshot)
 
@@ -748,6 +806,32 @@ INCOMPLETE = {
     "index-empty": (
         {"config.json": "{}", "tokenizer.json": "{}", INDEX: "{}", SHARDS[0]: "w"}, [INDEX]),
 }
+
+
+def _with_index(name, **extra):
+    """색인이 `name`을 조각으로 가리키는, 다른 것은 다 있는 모델."""
+    files = {"config.json": "{}", "tokenizer.json": "{}", "model.safetensors": "w"}
+    return {**files, INDEX: _index("model.safetensors", name), **extra}
+
+
+# 조각 이름은 snapshot 바로 아래의 `.safetensors` 파일 이름이어야 한다. 가리키는 파일은
+# 있으므로 「있다」만 보면 통과한다. `../x`는 snapshot의 상위 폴더에 쓰인다.
+INCOMPLETE.update({
+    "shard-in-parent-folder": (
+        _with_index("../outside.safetensors", **{"../outside.safetensors": "w"}),
+        [INDEX, "../outside.safetensors"]),
+    "shard-in-subfolder": (
+        _with_index("sub/x.safetensors", **{"sub/x.safetensors": "w"}),
+        [INDEX, "sub/x.safetensors"]),
+    "shard-with-backslash": (
+        _with_index("a\\b.safetensors", **{"a\\b.safetensors": "w"}), [INDEX]),
+    "shard-is-config": (_with_index("config.json"), [INDEX, "config.json"]),
+    "shard-other-extension": (
+        _with_index("model.bin", **{"model.bin": "w"}), [INDEX, "model.bin"]),
+    "shard-is-this-folder": (_with_index("."), [INDEX]),
+    "shard-is-parent-folder": (_with_index(".."), [INDEX]),
+    "shard-is-not-text": (_with_index(1), [INDEX]),
+})
 
 
 @pytest.mark.parametrize("files, named", INCOMPLETE.values(), ids=INCOMPLETE.keys())
@@ -777,6 +861,38 @@ def test_incomplete_model_is_refused_without_a_hash_record(tmp_path, files, name
 def test_complete_model_is_recorded(tmp_path, files):
     out = remote_models.download(SPEC, ["*"], tmp_path, _download_function(tmp_path, files))
     assert sorted(json.loads(out.read_text())["files"]) == sorted(files)
+
+
+def test_a_shard_named_by_an_absolute_path_is_refused(tmp_path):
+    outside = tmp_path / "outside.safetensors"
+    outside.write_text("w")
+    download = _download_function(tmp_path, _with_index(str(outside)))
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(RuntimeError, match=INDEX):
+        remote_models.download(SPEC, ["*"], out, download)
+    assert list(out.iterdir()) == []
+
+
+def test_a_shard_that_is_not_in_the_hash_list_is_refused(tmp_path, monkeypatch):
+    # 조각이 snapshot에 있어도 hash 목록에서 빠지면 목록을 남기지 않는다(빠짐을 주입한다).
+    real = remote_models.hash_snapshot
+
+    def without_the_second_shard(snapshot):
+        files = real(snapshot)
+        del files[SHARDS[1]]
+        return files
+
+    monkeypatch.setattr(remote_models, "hash_snapshot", without_the_second_shard)
+    files = {"config.json": "{}", "tokenizer.json": "{}", INDEX: _index(*SHARDS),
+             SHARDS[0]: "w", SHARDS[1]: "w"}
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / RECORD).write_text("{}")
+    with pytest.raises(RuntimeError) as caught:
+        remote_models.download(SPEC, ["*"], out, _download_function(tmp_path, files))
+    assert SHARDS[1] in str(caught.value)
+    assert list(out.iterdir()) == []
 
 
 def test_models_command_fails_and_says_what_is_missing(tmp_path, monkeypatch, capsys):

@@ -16,6 +16,7 @@ from fcl.runtime.remote.codecheck import (
     SYNC_JSON,
     SYNC_SCHEMA_VERSION,
     SYNC_SUMS,
+    VARIANTS,
     content_sha256,
 )
 from fcl.runtime.remote.connection import (
@@ -31,7 +32,6 @@ from fcl.runtime.remote.models import parse_model_spec
 FILE_LIST = "files.from0"
 # 마지막으로 끝까지 성공한 bootstrap의 표지. run은 이것이 없으면 시작하지 않는다.
 READY_MARKER = "ready.json"
-VARIANTS = ("cpu", "cu128")
 DEFAULT_UV_VERSION = "0.10.2"
 _UV_VERSION = re.compile(r"\d+\.\d+\.\d+")
 

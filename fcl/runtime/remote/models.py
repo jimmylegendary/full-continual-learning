@@ -38,6 +38,39 @@ def hash_snapshot(snapshot: Path) -> dict[str, str]:
     }
 
 
+def _is_shard_name(name: object) -> bool:
+    """snapshot 바로 아래의 `.safetensors` 파일 이름인가. 구분자가 없어 밖을 가리키지 못한다."""
+    return (
+        isinstance(name, str)
+        and name.endswith(".safetensors")
+        and "/" not in name
+        and "\\" not in name
+    )
+
+
+def _index_shards(snapshot: Path) -> list[str]:
+    """가중치 색인이 가리키는 조각 이름. 색인이 없으면 빈 목록이다.
+
+    읽을 수 없거나 조각 이름이 규칙에 어긋나면 `ValueError`다.
+    """
+    index = snapshot / _WEIGHT_INDEX
+    if not index.is_file():
+        return []
+    try:
+        names = list(json.loads(index.read_bytes())["weight_map"].values())
+    except (ValueError, KeyError, TypeError, AttributeError):
+        names = []
+    if not names:
+        raise ValueError(f"a readable weight_map in {_WEIGHT_INDEX}")
+    for name in names:
+        if not _is_shard_name(name):
+            raise ValueError(
+                f"a plain *.safetensors file name for every shard in {_WEIGHT_INDEX}, "
+                f"which names {name!a}"
+            )
+    return sorted(set(names))
+
+
 def missing_files(snapshot: Path) -> list[str]:
     """모델을 올리는 데 필요한데 snapshot에 없는 것. 빈 목록이면 다 있다."""
     missing = []
@@ -50,15 +83,10 @@ def missing_files(snapshot: Path) -> list[str]:
             "safetensors weights (this project loads only safetensors; a model published "
             "only in other formats is not accepted)"
         )
-    index = snapshot / _WEIGHT_INDEX
-    if index.is_file():
-        try:
-            shards = sorted(set(json.loads(index.read_bytes())["weight_map"].values()))
-            if not shards:
-                raise ValueError
-            missing += [name for name in shards if not (snapshot / name).is_file()]
-        except (ValueError, KeyError, TypeError, AttributeError):
-            missing.append(f"a readable weight_map in {_WEIGHT_INDEX}")
+    try:
+        missing += [name for name in _index_shards(snapshot) if not (snapshot / name).is_file()]
+    except ValueError as error:
+        missing.append(str(error))
     return missing
 
 
@@ -77,6 +105,9 @@ def download(
     if missing:
         raise RuntimeError(f"{repo_id}: the download is incomplete, missing: {'; '.join(missing)}")
     files = hash_snapshot(snapshot)
+    unlisted = [name for name in _index_shards(snapshot) if name not in files]
+    if unlisted:
+        raise RuntimeError(f"{repo_id}: shards not in the hash list: {'; '.join(unlisted)}")
     record = {
         "schema_version": MODEL_FILES_SCHEMA_VERSION,
         "repo_id": repo_id,

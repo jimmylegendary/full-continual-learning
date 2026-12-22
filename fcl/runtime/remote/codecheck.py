@@ -4,7 +4,8 @@
 
 기록에 있는 일반 파일은 sha256이, link는 대상이 같아야 하고, 기록에 없는 파일과 link가
 없어야 한다. 동기화 기록 둘(`SYNC.json`, `SYNC.sha256`)은 대조에서 뺀다. 빈 폴더는 보지
-않는다. `--marker`를 주면 bootstrap 성공 표지의 commit이 이 폴더의 commit과 같아야 한다.
+않는다. `--marker`를 주면 bootstrap 성공 표지가 commit, variant, 끝난 시각을 모두 갖춰야
+하고, 그 commit이 이 폴더의 commit과 같아야 한다.
 
 바뀐 코드로 실행이 시작되는 것을 막는 검사다. 기록까지 함께 고치는 사람은 막지 않는다.
 """
@@ -26,9 +27,12 @@ from fcl.runtime.manifest import sha256_file
 SYNC_SCHEMA_VERSION = "fcl.sync/v0"
 SYNC_JSON = "SYNC.json"
 SYNC_SUMS = "SYNC.sha256"
+# bootstrap이 지원하는 variant. 성공 표지를 쓰는 bootstrap도 이것을 가져다 쓴다.
+VARIANTS = ("cpu", "cu128")
 _SHOWN = 20
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_FINISHED_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 
 class CodeCheckError(Exception):
@@ -101,16 +105,32 @@ def differences(code_dir: Path, record: Mapping) -> list[str]:
     return found
 
 
+def _marker_commit(marker: Path) -> str:
+    """bootstrap 성공 표지의 commit. 표지의 세 값이 모두 제 꼴일 때만 돌려준다."""
+    try:
+        record = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise CodeCheckError("the bootstrap marker cannot be read") from None
+    if not isinstance(record, dict):
+        raise CodeCheckError("the bootstrap marker is not a JSON object")
+    commit, finished_at = record.get("commit"), record.get("finished_at")
+    usable = {
+        "commit": isinstance(commit, str) and _COMMIT.fullmatch(commit),
+        "variant": record.get("variant") in VARIANTS,
+        "finished_at": isinstance(finished_at, str) and _FINISHED_AT.fullmatch(finished_at),
+    }
+    for key, good in usable.items():
+        if not good:
+            raise CodeCheckError(f"the bootstrap marker has no usable {key}")
+    return commit
+
+
 def check(code_dir: Path, marker: Path | None = None) -> None:
     """다르면 `CodeCheckError`."""
     code_dir = code_dir.resolve()
     record = read_record(code_dir)
     if marker is not None:
-        try:
-            marked = json.loads(marker.read_text(encoding="utf-8"))["commit"]
-        except (OSError, ValueError, KeyError, TypeError):
-            raise CodeCheckError("the bootstrap marker cannot be read") from None
-        if not marked == record["commit"] == code_dir.name:
+        if not _marker_commit(marker) == record["commit"] == code_dir.name:
             raise CodeCheckError("the current code is not the commit that bootstrap finished")
     try:
         found = differences(code_dir, record)
