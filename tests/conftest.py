@@ -12,6 +12,8 @@ import os
 import shutil
 import tempfile
 
+import pytest
+
 ISOLATION_ROOT = tempfile.mkdtemp(prefix="fcl-tests-")
 
 _REDIRECTED = {
@@ -60,3 +62,11 @@ atexit.register(_remove_isolation_root)
 
 def pytest_unconfigure(config) -> None:
     _remove_isolation_root()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_temporary_folders_after_a_clean_run(request, tmp_path_factory):
+    """모두 통과한 시험은 `tmp_path` 폴더를 남기지 않는다. 실패가 있으면 원인을 보게 둔다."""
+    yield
+    if request.session.testsfailed == 0 and request.config.option.basetemp is None:
+        shutil.rmtree(tmp_path_factory.getbasetemp(), ignore_errors=True)
