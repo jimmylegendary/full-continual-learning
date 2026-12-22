@@ -1,0 +1,158 @@
+"""정규 JSON과 hash, 그리고 계약 모듈이 함께 쓰는 JSON·schema 도우미.
+
+JSON을 쓰는 방법이 둘이다. 섞어 쓰지 않는다.
+
+- `canonical_json`: hash를 내는 데에만 쓴다(data-spec §9.6). 숫자가 십진 문자열이 되므로
+  다시 읽어도 원래 자료형이 나오지 않는다. 숫자 5와 문자열 "5"의 hash는 같다.
+- `json_bytes`: 파일에 쓰는 JSON이다. 숫자는 숫자로 남고, 같은 값이면 bytes가 같다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from collections.abc import Mapping, Sequence
+from decimal import Decimal
+from typing import Any
+
+import jsonschema
+
+from fcl.contracts.errors import FormatError
+
+# --- canonical JSON and hashes ----------------------------------------------
+
+
+def _decimal(value: int | float) -> str:
+    """지수 표기와 뒤의 0이 없는 십진 문자열. 2와 2.0은 같다."""
+    if isinstance(value, int):
+        return str(int(value))
+    if not math.isfinite(value):
+        raise FormatError("canonical JSON has no NaN or infinity")
+    if value == 0:
+        return "0"  # -0.0
+    text = format(Decimal(repr(value)), "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+def _canonical_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, (int, float)):
+        return _decimal(value)
+    if isinstance(value, Mapping):
+        if not all(isinstance(key, str) for key in value):
+            raise FormatError("canonical JSON keys must be strings")
+        return {key: _canonical_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_value(item) for item in value]
+    raise FormatError(f"canonical JSON cannot hold {type(value).__name__}")
+
+
+def canonical_json(obj: Any) -> bytes:
+    """UTF-8, 키 정렬(code point 순), 공백 없음, 숫자는 십진 문자열(data-spec §9.6)."""
+    return json_bytes(_canonical_value(obj))
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path: str | os.PathLike) -> str:
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def hash_obj(obj: Any) -> str:
+    return sha256_hex(canonical_json(obj))
+
+
+def root_id(piece_id: str | None, text: str) -> str:
+    """조각의 root ID(docs/18 §2.1): 정규 JSON {piece_id, text}의 sha256.
+
+    `piece_id`가 없는 조각(사용자가 바로 넣은 글)은 null로 계산한다.
+    """
+    return hash_obj({"piece_id": piece_id, "text": text})
+
+
+# --- JSON for files ----------------------------------------------------------
+
+
+def json_bytes(obj: Any) -> bytes:
+    """파일에 쓰는 결정적 JSON. 줄 끝은 붙이지 않는다."""
+    try:
+        return json.dumps(
+            obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+    except (TypeError, ValueError) as error:  # UnicodeEncodeError는 ValueError다
+        raise FormatError(f"not serializable as JSON ({type(error).__name__})") from None
+
+
+def _unique_pairs(pairs: Sequence[tuple[str, Any]]) -> dict:
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise ValueError("duplicate key")
+    return record
+
+
+def _no_constant(name: str) -> None:
+    raise ValueError(f"{name} is not JSON")
+
+
+def parse_json(data: bytes) -> Any:
+    """UTF-8 JSON 하나를 읽는다. 겹치는 키와 NaN·Infinity를 거부한다."""
+    try:
+        return json.loads(
+            data.decode("utf-8"), object_pairs_hook=_unique_pairs, parse_constant=_no_constant
+        )
+    except (ValueError, RecursionError) as error:
+        # 원문을 싣지 않는다. 정답 파일의 내용이 로그에 남으면 안 된다.
+        raise FormatError(f"not valid JSON ({type(error).__name__})") from None
+
+
+# --- JSON Schema -------------------------------------------------------------
+
+# JSON Schema의 integer는 1.0도 받는다. 1과 1.0은 파일의 bytes가 다르므로 int만 받는다.
+_Validator = jsonschema.validators.extend(
+    jsonschema.Draft202012Validator,
+    type_checker=jsonschema.Draft202012Validator.TYPE_CHECKER.redefine(
+        "integer", lambda _, value: isinstance(value, int) and not isinstance(value, bool)
+    ),
+)
+
+
+def pattern(body: str) -> dict:
+    """문자열 전체가 `body`와 맞아야 하는 schema."""
+    # `$`는 끝의 개행 앞에서도 맞으므로 쓰지 않는다.
+    return {"type": "string", "pattern": rf"^(?:{body})(?![\s\S])"}
+
+
+def nullable(schema: Mapping) -> dict:
+    return {"anyOf": [dict(schema), {"type": "null"}]}
+
+
+def closed_object(required: Mapping[str, dict], optional: Mapping[str, dict] | None = None) -> dict:
+    """정해진 키 말고는 거부하는 객체."""
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": list(required),
+        "properties": {**required, **(optional or {})},
+    }
+
+
+def compile_schema(schema: Mapping) -> jsonschema.protocols.Validator:
+    _Validator.check_schema(schema)
+    return _Validator(schema)
+
+
+def check_record(record: Any, validator: jsonschema.protocols.Validator, what: str) -> None:
+    """어긋나면 FormatError. 오류 글에는 자리와 규칙, 키 이름만 있고 거부한 값은 없다."""
+    error = jsonschema.exceptions.best_match(validator.iter_errors(record))
+    if error is None:
+        return
+    where = "/".join(str(part) for part in error.absolute_path) or "<root>"
+    if error.validator in ("additionalProperties", "required"):
+        raise FormatError(f"{what}: {where}: {error.message}")  # 키 이름만 실린다
+    raise FormatError(f"{what}: {where} violates '{error.validator}'")
