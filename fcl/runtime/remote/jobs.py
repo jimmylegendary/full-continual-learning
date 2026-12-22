@@ -20,7 +20,7 @@ PARTIAL_SUFFIX = ".partial"
 
 
 def launch_script(connection: Connection, run_id: str, command: list[str]) -> str:
-    """run 폴더를 만들고 명령을 분리 프로세스로 띄운 뒤 PID를 출력하는 원격 script."""
+    """run 폴더를 만들고 명령을 분리 프로세스로 띄운 뒤 pid 파일을 출력하는 원격 script."""
     check_run_id(run_id)
     if not command:
         raise UsageError("run needs a command after --")
@@ -58,10 +58,12 @@ def status_script(connection: Connection, run_id: str, tail: int) -> str:
 def launch(connection: Connection, runner: Runner, run_id: str, command: list[str]) -> int:
     argv = connection.ssh(launch_script(connection, run_id, command))
     result = run_step(runner, argv, "run", capture=True)
-    lines = result.stdout.split()
-    if not lines or not lines[-1].isdigit():
+    lines = result.stdout.strip().splitlines()
+    fields = lines[-1].split() if lines else []
+    # pid 파일의 한 줄: PID와 그 프로세스의 시작 시각.
+    if len(fields) != 2 or not all(field.isdigit() for field in fields):
         raise RemoteError("run: the remote job did not report its PID")
-    return int(lines[-1])
+    return int(fields[0])
 
 
 def status(connection: Connection, runner: Runner, run_id: str, tail: int) -> str:

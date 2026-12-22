@@ -807,7 +807,7 @@ def test_remote_reads_connection_from_environment(tmp_path):
 
 
 def test_ssh_arguments(tmp_path):
-    recorder = Recorder(stdout="4242\n")
+    recorder = Recorder(stdout="4242 987654\n")  # pid 파일: PID와 시작 시각
     argv = ["run", *_connection_args(tmp_path), "--run-id", "r1", "--",
             "python", "-c", "print('a b')", "$HOME;x"]
     assert remote_cli.main(argv, environ={}, runner=recorder) == 0
@@ -1017,7 +1017,8 @@ def test_fetch_accepts_a_matching_copy(tmp_path, capsys):
         (lambda t: (t / "results" / "sub" / "b.txt").write_text("B"),
          "mismatched", ["sub/b.txt"]),
         (lambda t: (t / "results" / "c.txt").write_text("c"), "unexpected", ["c.txt"]),
-        (lambda t: (t / "results" / "l").symlink_to("a.json"), "irregular", ["l"]),
+        (lambda t: (t / "results" / "l").symlink_to("a.json"), "irregular",
+         [{"path": "l", "kind": "link"}]),
     ],
 )
 def test_fetch_reports_a_copy_that_differs(tmp_path, capsys, damage, field, names):
@@ -1135,7 +1136,7 @@ def test_remote_scripts_run_a_job_and_fetch_it(tmp_path, instance, capsys):
     launched = json.loads(capsys.readouterr().out)
     run = root / "runs" / "job-1"
     _wait_for(run / "DONE")
-    assert int((run / "pid").read_text()) == launched["pid"]
+    assert int((run / "pid").read_text().split()[0]) == launched["pid"]
     assert (run / "results" / "out.txt").read_text(encoding="utf-8") == awkward
     # job은 동기화한 코드를 import한다.
     assert str(code.resolve()) in (run / "log.txt").read_text()
@@ -1192,6 +1193,9 @@ def test_remote_job_can_be_stopped_by_its_pid(tmp_path, instance, capsys):
         _wait_for(run / "DONE")
     finally:
         if not (run / "DONE").exists():
+            # 명령은 감싸개의 자식이 연 별도 세션에서 돈다. 그 그룹을 먼저 끝낸다.
+            for child in Path(f"/proc/{pid}/task/{pid}/children").read_text().split():
+                os.killpg(int(child), signal.SIGKILL)
             os.killpg(pid, signal.SIGKILL)  # job은 setsid로 띄운 자기 group의 leader다.
     done = manifest.read_done(run)
     assert done["status"] == "FAILED" and done["reason"] == "terminated by signal 15"

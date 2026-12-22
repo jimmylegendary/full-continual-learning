@@ -10,12 +10,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from fcl.runtime.manifest import is_run_id
+
 ENV_PREFIX = "FCL_REMOTE_"
 DEFAULT_REMOTE_DIR = "fcl-remote"
 
 _HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
 _USER = re.compile(r"[A-Za-z_][A-Za-z0-9._-]*")
-_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _REMOTE_DIR = re.compile(r"/?[A-Za-z0-9._][A-Za-z0-9._-]*(/[A-Za-z0-9._-]+)*")
 # ssh가 값 안에서 따로 해석하는 문자. 키와 known_hosts 경로에 있으면 거부한다.
 _UNSAFE_LOCAL_PATH = re.compile(r"[\s\"'%$]")
@@ -36,8 +37,12 @@ def subprocess_runner(argv: Sequence[str], capture: bool) -> subprocess.Complete
 
 
 def check_run_id(run_id: str) -> str:
-    if not _RUN_ID.fullmatch(run_id):
-        raise UsageError("run id: use letters, digits, '.', '_', '-' (at most 128)")
+    """원격 명령을 만들기 전에 run id를 거른다. 규칙은 `fcl.runtime.manifest`에 있다."""
+    if not is_run_id(run_id):
+        raise UsageError(
+            "run id: letters, digits, '_' and '-' only, starting with a letter or digit, "
+            "at most 128, not shaped like a key"
+        )
     return run_id
 
 

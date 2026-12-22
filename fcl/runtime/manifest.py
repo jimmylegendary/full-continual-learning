@@ -20,8 +20,8 @@
   그 자리는 모델 id 전용이라는 것이 방어다. `_`를 받으므로 `org/id_rsa`도 통과한다.
 - 점과 `_`가 없는 한 낱말(host 별칭, `identity` 같은 파일 이름)은 `--kind`, effort, 도구
   이름과 구별되지 않는다. 도구 이름과 양자화 자리는 `_`가 든 이름도 받는다.
-- id 필드(run_id, split_id, canary_id, execution.group·arm 등)는 점을 받아 도메인 모양이
-  통과한다. map의 key(파일 이름, special token 이름)는 상대 경로·값 검사만 받는다.
+- id 필드(split_id, canary_id, execution.group·arm 등. run id는 점을 받지 않는다)는 점을
+  받아 도메인 모양이 통과한다. map의 key(파일 이름, special token 이름)는 상대 경로·값 검사만 받는다.
 
 대응 표: docs/18 §13.3의 필드와 docs/21 §7.5의 필드. 구분은 그 key가 든 객체 안에서의
 것이다. 객체를 통째로 빼거나 null로 둘 수 있으면 그 객체의 행이 따로 있다.
@@ -168,8 +168,9 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -181,6 +182,12 @@ MANIFEST_NAME = "manifest.json"
 DONE_NAME = "DONE"
 EVENTS_NAME = "events.jsonl"
 STATUSES = ("OK", "FAILED", "INVALID")
+# run id의 규칙은 여기 한곳에 둔다. 점을 쓰지 않는다: 점 넷의 id는 값 검사가 IP 주소로
+# 보아 DONE을 쓰지 못하고, `<run>.partial`은 회수 중인 폴더 이름과 겹친다.
+RUN_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}"
+# DONE의 `irregular`에 남기는 항목의 종류와 개수 상한.
+IRREGULAR_KINDS = ("link", "special", "bad-name", "unreadable")
+IRREGULAR_LIMIT = 100
 
 
 # --- value formats ---------------------------------------------------------
@@ -278,6 +285,8 @@ EVENT_FIELD_ALLOWLIST = (
     "code_commit",
     "code_content_sha256",
     "host",
+    "waited_seconds",
+    "terminated_processes",
 )
 
 
@@ -315,6 +324,7 @@ def _object(required: Mapping[str, dict], optional: Mapping[str, dict] | None = 
 
 
 _HASH_MAP = {"type": "object", "additionalProperties": _SHA256}
+_RUN_ID = _pattern(RUN_ID_PATTERN)
 
 _PRODUCT = _object(
     {},
@@ -334,7 +344,7 @@ _PRODUCT = _object(
 MANIFEST_SCHEMA = _object(
     {
         "schema_version": {"const": MANIFEST_SCHEMA_VERSION},
-        "run_id": _ID,
+        "run_id": _RUN_ID,
         "created_at": _UTC,
         "code": _object(
             {
@@ -444,7 +454,7 @@ MANIFEST_SCHEMA = _object(
         ),
     },
     {
-        "parent_run_id": _nullable(_ID),
+        "parent_run_id": _nullable(_RUN_ID),
         "intent": _nullable(
             _object({"hypothesis_id": _nullable(_ID), "seal_id": _nullable(_ID)})
         ),
@@ -455,12 +465,21 @@ MANIFEST_SCHEMA = _object(
 DONE_SCHEMA = _object(
     {
         "schema_version": {"const": DONE_SCHEMA_VERSION},
-        "run_id": _ID,
+        "run_id": _RUN_ID,
         "exit_code": _INT,
         "status": {"enum": list(STATUSES)},
         "reason": _nullable(_TEXT),
         "finished_at": _UTC,
         "outputs": _HASH_MAP,
+        # 목록에 셀 수 없는 결과 항목. 나쁜 이름과 결과 폴더 자체는 path가 null이다.
+        "irregular": {
+            "type": "array",
+            "maxItems": IRREGULAR_LIMIT,
+            "items": _object(
+                {"path": _nullable({"type": "string"}), "kind": {"enum": list(IRREGULAR_KINDS)}}
+            ),
+        },
+        "irregular_omitted": _COUNT,
     }
 )
 
@@ -476,6 +495,15 @@ _SECRET = re.compile(
     r"|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})|PRIVATE KEY"
 )
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def is_run_id(value: str) -> bool:
+    """보내는 쪽, 감싸개, manifest·DONE이 함께 받아들이는 run id인가.
+
+    키 모양의 id는 manifest와 DONE의 값 검사가 거부하므로 여기서도 거부한다. 실행이 끝난
+    뒤에 DONE을 쓰지 못할 id로는 시작하지 않는다.
+    """
+    return re.fullmatch(RUN_ID_PATTERN, value) is not None and not _SECRET.search(value)
 
 
 def _strings(value: Any, where: str = "$"):
@@ -506,7 +534,7 @@ def _check_values(record: Mapping) -> None:
 
 
 def check_relpath(path: str) -> str:
-    """run 폴더 안의 상대 경로인지 확인한다."""
+    """run 폴더 안의 상대 경로인지 확인한다. UTF-8로 쓸 수 없는 이름도 거부한다."""
     parts = path.split("/")
     if (
         not path
@@ -514,6 +542,7 @@ def check_relpath(path: str) -> str:
         or _CONTROL.search(path)
         or PurePosixPath(path).is_absolute()
         or any(part in ("", ".", "..") for part in parts)
+        or any("\ud800" <= character <= "\udfff" for character in path)
     ):
         raise ManifestError("file list keys must be plain relative paths")
     return path
@@ -729,9 +758,17 @@ def validate_done(done: Mapping) -> None:
     _validate(done, DONE_SCHEMA, "DONE")
     if done["status"] != "OK" and not done["reason"]:
         raise ManifestError("DONE: a status other than OK needs a reason")
+    if done["status"] == "OK" and (done["irregular"] or done["irregular_omitted"]):
+        raise ManifestError("DONE: OK cannot list entries that were not counted")
     for name in done["outputs"]:
         check_relpath(name)
-    _check_values({key: value for key, value in done.items() if key != "outputs"})
+    for entry in done["irregular"]:
+        if entry["path"] is not None:
+            check_relpath(entry["path"])
+    # 파일 이름은 값 검사를 하지 않는다. 상대 경로 검사를 통과한 것만 들어 있다.
+    _check_values(
+        {key: value for key, value in done.items() if key not in ("outputs", "irregular")}
+    )
 
 
 def write_done(
@@ -743,8 +780,13 @@ def write_done(
     finished_at: str,
     outputs: Mapping[str, str],
     reason: str | None = None,
+    irregular: Sequence[Mapping] = (),
 ) -> str:
-    """끝 표지 `DONE`을 한 번만 쓴다. 파일의 sha256을 돌려준다."""
+    """끝 표지 `DONE`을 한 번만 쓴다. 파일의 sha256을 돌려준다.
+
+    `irregular`는 `hash_outputs`가 준 전체 목록이다. 앞의 `IRREGULAR_LIMIT`개만 남기고
+    나머지는 개수로 적는다.
+    """
     done = {
         "schema_version": DONE_SCHEMA_VERSION,
         "run_id": run_id,
@@ -753,6 +795,8 @@ def write_done(
         "reason": reason,
         "finished_at": finished_at,
         "outputs": dict(outputs),
+        "irregular": [dict(entry) for entry in irregular[:IRREGULAR_LIMIT]],
+        "irregular_omitted": max(0, len(irregular) - IRREGULAR_LIMIT),
     }
     validate_done(done)
     payload = _canonical(done)
@@ -780,31 +824,75 @@ def append_event(run_dir: str | os.PathLike, event: str, at: str, **fields: Any)
 # --- outputs ---------------------------------------------------------------
 
 
-def hash_outputs(results_dir: str | os.PathLike) -> tuple[dict[str, str], list[str]]:
-    """결과 폴더의 파일별 sha256과, 셀 수 없는 항목(symlink, 특수 파일, 나쁜 이름)."""
+def hash_outputs(
+    results_dir: str | os.PathLike,
+    on_error: Callable[[str | None, OSError], None] | None = None,
+) -> tuple[dict[str, str], list[dict]]:
+    """결과 폴더의 파일별 sha256과, 셀 수 없는 항목의 목록.
+
+    셀 수 없는 항목은 `{"path": 상대 경로, "kind": IRREGULAR_KINDS}`다. symlink(link), 특수
+    파일(special), 이름을 그대로 적을 수 없는 것(bad-name, path는 null), 훑거나 읽지 못한
+    것(unreadable)이다. 읽지 못한 것은 `on_error(상대 경로, 오류)`로도 알린다. 어느
+    것도 조용히 빼지 않는다.
+    """
     root = Path(results_dir)
     outputs: dict[str, str] = {}
-    irregular: list[str] = []
-    for directory, subdirectories, files in os.walk(root):
-        for name in sorted(subdirectories + files):
-            path = Path(directory) / name
-            if path.is_dir() and not path.is_symlink():
-                continue
-            relative = path.relative_to(root).as_posix()
-            try:
-                check_relpath(relative)
-            except ManifestError:
-                irregular.append(relative)
-                continue
-            if path.is_symlink() or not path.is_file():
-                irregular.append(relative)
-                continue
-            outputs[relative] = sha256_file(path)
-    return dict(sorted(outputs.items())), sorted(irregular)
+    irregular: list[dict] = []
+
+    def relative(path: str | os.PathLike | None) -> str | None:
+        if path is None:
+            return None
+        try:
+            return check_relpath(Path(path).relative_to(root).as_posix())
+        except ValueError:  # 결과 폴더 밖, 결과 폴더 자체, 나쁜 이름(ManifestError)
+            return None
+
+    def note(path: str | None, kind: str, error: OSError | None = None) -> None:
+        irregular.append({"path": path, "kind": kind})
+        if error is not None and on_error is not None:
+            on_error(path, error)
+
+    def walk_failed(error: OSError) -> None:
+        note(relative(error.filename), "unreadable", error)
+
+    def walk() -> None:
+        for directory, subdirectories, files in os.walk(root, onerror=walk_failed):
+            for name in sorted(subdirectories + files):
+                path = Path(directory) / name
+                shown = relative(path)
+                try:
+                    mode = os.lstat(path).st_mode
+                    if stat.S_ISDIR(mode):
+                        continue
+                    if shown is None:
+                        note(None, "bad-name")
+                    elif stat.S_ISLNK(mode):
+                        note(shown, "link")
+                    elif not stat.S_ISREG(mode):
+                        note(shown, "special")
+                    else:
+                        outputs[shown] = sha256_file(path)
+                except OSError as error:
+                    note(shown, "unreadable", error)
+
+    try:
+        mode = os.lstat(root).st_mode
+    except OSError as error:
+        note(None, "unreadable", error)
+    else:
+        if stat.S_ISDIR(mode):
+            walk()
+        else:  # 결과 폴더가 link나 파일로 바뀌었다.
+            note(None, "link" if stat.S_ISLNK(mode) else "special")
+    irregular.sort(key=lambda e: (e["path"] is None, e["path"] or "", e["kind"]))
+    return dict(sorted(outputs.items())), irregular
 
 
-def verify_outputs(results_dir: str | os.PathLike, done: Mapping) -> dict[str, list[str]]:
-    """`DONE`의 목록과 실제 파일을 대조한다. 네 목록이 모두 비어야 같다."""
+def verify_outputs(results_dir: str | os.PathLike, done: Mapping) -> dict[str, list]:
+    """`DONE`의 목록과 실제 파일을 대조한다. 네 목록이 모두 비어야 같다.
+
+    `irregular`는 지금 결과 폴더에 있는 셀 수 없는 항목이다(`hash_outputs`의 형식).
+    """
     present, irregular = hash_outputs(results_dir)
     listed = done["outputs"]
     return {
