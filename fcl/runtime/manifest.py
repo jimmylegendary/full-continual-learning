@@ -5,59 +5,158 @@
 `DONE`에 둔다(docs/18 §13.4). 만든 시각은 호출하는 쪽이 인자로 준다.
 
 직렬화는 허용 목록 방식이다. JSON Schema가 정한 key만 받고(`additionalProperties: false`),
-환경 변수와 명령 인자는 `ENV_ALLOWLIST`, `FLAG_ALLOWLIST`에 있는 것만 고른다. 그 위에
-문자열 값을 한 번 더 검사해 절대 경로, IP 주소, 키 모양의 문자열을 거부한다.
+환경 변수와 명령 인자는 `ENV_ALLOWLIST`, `VALUE_FLAG_ALLOWLIST`,
+`BOOL_FLAG_ALLOWLIST`에 있는 것만 고른다.
 
-대응 표: docs/18 §13.3의 묶음과 docs/21 §7.5의 필드.
-구분은 「필수」(v0 필수, 층 S 공통), 「선택」, 「뒤 단위」(뒤 단위가 채움),
-「다른 산출물」(DONE, events, 저장 상태 manifest, 비공개 장부)이다.
+값도 좁힌다. 호출하는 쪽이 주는 문자열은 필드마다 정한 형식만 받는다
+(`ENV_VALUE_FORMATS`, `FLAG_VALUE_FORMATS`, `PRODUCT_VALUE_FORMATS`와 schema의 pattern).
+환경 사실(`fcl.runtime.facts`)에서 오는 CPU·GPU 이름, OS 이름, library 버전은 기계가
+보고한 문자열이라 형식을 정하지 않는다. 그 위에 모든 문자열 값을 한 번 더 검사해 절대
+경로, IPv4 주소, 키 모양의 문자열을 거부한다.
+
+형식만으로 막지 못하는 것(한계):
+
+- 모델 id 모양의 값(`--base local:`, `model.id`)은 `host/경로` 모양과 구별되지 않는다.
+  그 자리는 모델 id 전용이라는 것이 방어다. `_`를 받으므로 `org/id_rsa`도 통과한다.
+- 점과 `_`가 없는 한 낱말(host 별칭, `identity` 같은 파일 이름)은 `--kind`, effort, 도구
+  이름과 구별되지 않는다. 도구 이름과 양자화 자리는 `_`가 든 이름도 받는다.
+- id 필드(run_id, split_id, canary_id, execution.group·arm 등)는 점을 받아 도메인 모양이
+  통과한다. map의 key(파일 이름, special token 이름)는 상대 경로·값 검사만 받는다.
+
+대응 표: docs/18 §13.3의 필드와 docs/21 §7.5의 필드. 구분은 그 key가 든 객체 안에서의
+것이다. 객체를 통째로 빼거나 null로 둘 수 있으면 그 객체의 행이 따로 있다.
+
+- 「필수」: key가 있어야 하고 null이 아니다.
+- 「필수(null 허용)」: key가 있어야 하고 null일 수 있다.
+- 「선택(key를 뺄 수 있음)」: key가 없어도 된다.
+- 「뒤 단위」: 뒤 단위가 채우거나 schema에 더한다.
+- 「다른 산출물」: DONE, events, 저장 상태 manifest, 비공개 장부에 둔다.
 
 | 필드 | 구분 | 저장 위치 |
 |---|---|---|
+| schema 판 | 필수 | manifest.schema_version |
 | run ID | 필수 | manifest.run_id |
-| 상위 run ID(재개·재실행) | 선택 | manifest.parent_run_id |
+| 상위 run ID(재개·재실행) | 선택(key를 뺄 수 있음) | manifest.parent_run_id |
 | 만든 시각(UTC) | 필수 | manifest.created_at |
 | 시작 시각(UTC) | 다른 산출물 | events.jsonl start.at |
 | 종료 시각(UTC) | 다른 산출물 | DONE.finished_at, events.jsonl end.at |
-| 의도: 가설 id, 판정 기준 봉인 id | 선택 | manifest.intent |
+| 의도 | 선택(key를 뺄 수 있음) | manifest.intent |
+| 의도: 가설 id | 필수(null 허용) | manifest.intent.hypothesis_id |
+| 의도: 판정 기준 봉인 id | 필수(null 허용) | manifest.intent.seal_id |
 | 코드 commit | 필수 | manifest.code.commit |
-| dirty 여부와 diff hash | 필수 | manifest.code.dirty, code.diff_sha256 |
-| 동기화한 코드의 내용 hash | 선택 | manifest.code.content_sha256 |
+| dirty 여부 | 필수 | manifest.code.dirty |
+| dirty diff hash(dirty면 값이 있어야 한다) | 필수(null 허용) | manifest.code.diff_sha256 |
+| 동기화한 코드의 내용 hash | 선택(key를 뺄 수 있음) | manifest.code.content_sha256 |
 | lock 파일 hash | 필수 | manifest.environment.lock_sha256 |
-| CPU 모델, 논리 CPU 수, OS | 필수(OS는 선택) | manifest.environment.cpu_model, cpu_count, os |
-| 스레드 수와 고정 코어 | 필수 | manifest.environment.threads, pinned_cores |
-| GPU 모델·메모리·driver·CUDA·compute capability | 필수(CPU는 null) | manifest.environment.gpu_* , cuda |
-| PyTorch·transformers 등 라이브러리 버전 | 필수 | manifest.environment.libraries |
-| flag와 환경 변수 | 필수(허용 목록만) | manifest.environment.flags, env |
-| 모델 id, revision, 파일 hash, dtype, 양자화 | 필수 | manifest.model |
-| tokenizer hash, chat template hash | 필수 | manifest.model |
-| special token 표(KS-03) | 선택 | manifest.model.special_tokens |
-| 제품과 버전, 요청 모델·effort, 인증 방식(층 R) | 선택 | manifest.product |
-| 도구 목록, 옵션 목록, 설정 폴더 hash(층 R) | 선택 | manifest.product |
-| 작업 디렉터리 파일 목록 hash, 지시문·schema hash(층 R) | 선택 | manifest.product |
-| 빈 호출 기준 o, canary id(층 R) | 선택 | manifest.product |
+| OS | 선택(key를 뺄 수 있음) | manifest.environment.os |
+| CPU 모델 | 필수 | manifest.environment.cpu_model |
+| 논리 CPU 수 | 필수 | manifest.environment.cpu_count |
+| 스레드 수 | 필수 | manifest.environment.threads |
+| 고정 코어 | 필수 | manifest.environment.pinned_cores |
+| GPU 모델 | 필수(null 허용) | manifest.environment.gpu_model |
+| GPU 수 | 필수 | manifest.environment.gpu_count |
+| GPU 메모리 | 필수(null 허용) | manifest.environment.gpu_memory_bytes |
+| GPU driver | 필수(null 허용) | manifest.environment.gpu_driver |
+| CUDA | 필수(null 허용) | manifest.environment.cuda |
+| compute capability | 필수(null 허용) | manifest.environment.compute_capability |
+| Python 버전 | 필수 | manifest.environment.libraries.python |
+| PyTorch 버전 | 필수 | manifest.environment.libraries.torch |
+| transformers 버전 | 필수 | manifest.environment.libraries.transformers |
+| safetensors 버전 | 필수 | manifest.environment.libraries.safetensors |
+| flag(허용 목록) | 필수 | manifest.environment.flags |
+| 환경 변수(허용 목록) | 필수 | manifest.environment.env |
+| 모델 id | 필수 | manifest.model.id |
+| 모델 revision | 필수 | manifest.model.revision |
+| 모델 파일 hash | 필수 | manifest.model.files |
+| dtype | 필수 | manifest.model.dtype |
+| 양자화 | 필수(null 허용) | manifest.model.quantization |
+| tokenizer hash | 필수 | manifest.model.tokenizer_sha256 |
+| chat template hash | 필수(null 허용) | manifest.model.chat_template_sha256 |
+| special token 표(KS-03) | 선택(key를 뺄 수 있음) | manifest.model.special_tokens |
+| 제품 묶음(층 R) | 선택(key를 뺄 수 있음) | manifest.product |
+| 제품 | 선택(key를 뺄 수 있음) | manifest.product.name |
+| 제품 버전 | 선택(key를 뺄 수 있음) | manifest.product.version |
+| 요청한 모델 | 선택(key를 뺄 수 있음) | manifest.product.requested_model |
+| 요청한 effort | 선택(key를 뺄 수 있음) | manifest.product.effort |
 | 응답한 모델(층 R, 실행 뒤에 안다) | 뒤 단위 | metrics.jsonl, events.jsonl |
+| 인증 방식 | 선택(key를 뺄 수 있음) | manifest.product.auth_method |
+| 시작 이벤트의 도구 목록 | 선택(key를 뺄 수 있음) | manifest.product.tools |
+| 옵션 목록(옵션 이름만) | 선택(key를 뺄 수 있음) | manifest.product.options |
+| 설정 폴더 hash | 선택(key를 뺄 수 있음) | manifest.product.settings_sha256 |
+| 작업 디렉터리의 파일 목록 hash | 선택(key를 뺄 수 있음) | manifest.product.workdir_files_sha256 |
+| 지시문 hash | 선택(key를 뺄 수 있음) | manifest.product.instructions_sha256 |
+| 제품에 준 출력 schema hash | 선택(key를 뺄 수 있음) | manifest.product.output_schema_sha256 |
+| 빈 호출 기준 o | 선택(key를 뺄 수 있음) | manifest.product.empty_call_input_tokens |
+| canary id | 선택(key를 뺄 수 있음) | manifest.product.canary_id |
 | 구독 한도 사용률의 전후(층 R) | 다른 산출물 | 저장소 밖의 비공개 장부(manifest에 넣지 않는다) |
-| 생성기 판, 세계 hash, 분할 id | 필수 | manifest.data |
-| 문항 부분집합 id | 선택 | manifest.data.question_subset_id |
-| 봉인 manifest hash | 선택(split이 sealed면 필수) | manifest.data.seal_manifest_sha256 |
-| seed 다섯(world, init, order, sample, harness) | 필수 | manifest.execution.seeds |
+| 생성기 판 | 필수 | manifest.data.generator_version |
+| 세계 hash | 필수 | manifest.data.world_sha256 |
+| 분할 id | 필수 | manifest.data.split_id |
+| 문항 부분집합 id | 필수(null 허용) | manifest.data.question_subset_id |
+| 봉인 manifest hash(split이 sealed면 값이 있어야 한다) | 필수(null 허용) | manifest.data.seal_manifest_sha256 |
+| world seed | 필수 | manifest.execution.seeds.world_seed |
+| init seed | 필수(null 허용) | manifest.execution.seeds.init_seed |
+| order seed | 필수(null 허용) | manifest.execution.seeds.order_seed |
+| sample seed | 필수(null 허용) | manifest.execution.seeds.sample_seed |
+| harness seed | 필수 | manifest.execution.seeds.harness_seed |
 | decode 설정 | 필수 | manifest.execution.decode |
-| harness 설정: batch 구성, 질문 batch, 조각 묶음, served W | 필수 | manifest.execution.harness |
-| 군 id, arm id | 필수 | manifest.execution.group, arm |
-| checkpoint id와 hash | 선택 | manifest.execution.checkpoint |
-| 예산(token, step, wall, FLOPs) | 필수(값은 null 가능) | manifest.execution.budget |
+| harness: batch 구성 | 필수(null 허용) | manifest.execution.harness.batch_composition |
+| harness: 질문 batch | 필수(null 허용) | manifest.execution.harness.question_batch |
+| harness: 조각 묶음 크기 | 필수(null 허용) | manifest.execution.harness.piece_group_size |
+| harness: 최대 context W(served W) | 필수 | manifest.execution.harness.served_context_w |
+| 군 id | 필수 | manifest.execution.group |
+| arm id | 필수 | manifest.execution.arm |
+| checkpoint | 필수(null 허용) | manifest.execution.checkpoint |
+| checkpoint id | 필수 | manifest.execution.checkpoint.id |
+| checkpoint hash | 필수 | manifest.execution.checkpoint.sha256 |
+| 예산: token | 필수(null 허용) | manifest.execution.budget.tokens |
+| 예산: step | 필수(null 허용) | manifest.execution.budget.steps |
+| 예산: wall | 필수(null 허용) | manifest.execution.budget.wall_seconds |
+| 예산: FLOPs | 필수(null 허용) | manifest.execution.budget.flops |
 | 입력 파일 hash 목록 | 필수 | manifest.execution.inputs |
-| 순서 파일 hash | 선택 | manifest.execution.order_file_sha256 |
+| 순서 파일 hash | 필수(null 허용) | manifest.execution.order_file_sha256 |
 | 출력 파일 hash 목록 | 다른 산출물 | DONE.outputs |
-| 종료 상태(OK, INVALID, FAILED)와 이유 | 다른 산출물 | DONE.status, DONE.reason |
-| host 상태: load average, PSI, MemAvailable | 다른 산출물 | events.jsonl host |
-| host 상태: GPU clock과 온도 요약 | 뒤 단위 | events.jsonl host |
-| OL-1 checkpoint id·hash(P1) | 뒤 단위 | manifest.execution.checkpoint에 들어갈 자리 |
-| 재현 수준 태그, 판정 임계의 버전(P1) | 뒤 단위 | manifest(schema 판을 올린다) |
-| store 설정, Sleep 설정, 쓰기 증강 단계(P1) | 뒤 단위 | manifest(schema 판을 올린다) |
-| 예산 두 축의 값(P1) | 뒤 단위 | manifest.execution.budget 확장 |
-| bundle: artifact_id, parent_versions, weights, key 등(§7.5) | 다른 산출물 | 저장 상태 manifest |
+| 종료 상태(OK, INVALID, FAILED) | 다른 산출물 | DONE.status |
+| 종료 이유 | 다른 산출물 | DONE.reason |
+| host 상태: load average | 다른 산출물 | events.jsonl host.load_average |
+| host 상태: PSI(압박 값) | 다른 산출물 | events.jsonl host.psi_some_avg10 |
+| host 상태: 가용 메모리(MemAvailable) | 다른 산출물 | events.jsonl host.mem_available_bytes |
+| host 상태: GPU 클럭 요약 | 뒤 단위 | events.jsonl host |
+| host 상태: GPU 온도 요약 | 뒤 단위 | events.jsonl host |
+| OL-1 checkpoint id(P1) | 뒤 단위 | 값은 execution.checkpoint.id 자리에 넣는다 |
+| OL-1 checkpoint hash(P1) | 뒤 단위 | 값은 execution.checkpoint.sha256 자리에 넣는다 |
+| 재현 수준 태그(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| 판정 임계의 버전(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| store 설정: K_res(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| store 설정: 보관 이동 규칙(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| Sleep 설정: sleep_ep(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| Sleep 설정: 증류 자료 비율(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| Sleep 설정: r_s(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| 쓰기 증강의 단계(P1, D-83) | 뒤 단위 | schema 판을 올려 더한다 |
+| 예산 축 1의 값: 전방 등가 FLOPs(P1) | 뒤 단위 | execution.budget을 넓힌다 |
+| 예산 축 2의 값: 학습되는 파라미터 수(P1) | 뒤 단위 | execution.budget을 넓힌다 |
+| bundle: artifact_id | 다른 산출물 | 저장 상태 manifest |
+| bundle: parent_versions | 다른 산출물 | 저장 상태 manifest |
+| bundle: source_root_ids | 다른 산출물 | 저장 상태 manifest |
+| bundle: base_model_revision | 다른 산출물 | 저장 상태 manifest |
+| bundle: tokenizer_revision | 다른 산출물 | 저장 상태 manifest |
+| bundle: layer_bindings | 다른 산출물 | 저장 상태 manifest |
+| bundle: parameter_shapes | 다른 산출물 | 저장 상태 manifest |
+| bundle: norm/adapter_contract | 다른 산출물 | 저장 상태 manifest |
+| bundle: fast_weights | 다른 산출물 | 저장 상태 manifest |
+| bundle: slow_weights_or_deltas | 다른 산출물 | 저장 상태 manifest |
+| bundle: optimizer_moments | 다른 산출물 | 저장 상태 manifest |
+| bundle: update_counters | 다른 산출물 | 저장 상태 manifest |
+| bundle: consolidation_state | 다른 산출물 | 저장 상태 manifest |
+| bundle: applicability | 다른 산출물 | 저장 상태 manifest |
+| bundle: confidence_calibration | 다른 산출물 | 저장 상태 manifest |
+| bundle: validation_scope | 다른 산출물 | 저장 상태 manifest |
+| bundle: serialization_format | 다른 산출물 | 저장 상태 manifest |
+| bundle: content_hashes | 다른 산출물 | 저장 상태 manifest |
+| bundle: replay_recipe | 다른 산출물 | 저장 상태 manifest |
+| bundle: retention_policy | 다른 산출물 | 저장 상태 manifest |
+| bundle: deletion_dependencies | 다른 산출물 | 저장 상태 manifest |
+| bundle: migration_status | 다른 산출물 | 저장 상태 manifest |
 
 v0의 필수 필드는 층 S 공통이다. 층 R의 `product`는 선택이고, 층 R만의 run(로컬 모델
 필드가 없는 run)은 뒤 단위가 schema에 더한다.
@@ -83,33 +182,93 @@ DONE_NAME = "DONE"
 EVENTS_NAME = "events.jsonl"
 STATUSES = ("OK", "FAILED", "INVALID")
 
-# KS-05: 결정성에 닿는 환경 변수만 이름과 값을 남긴다.
-ENV_ALLOWLIST = (
-    "PYTHONHASHSEED",
-    "CUBLAS_WORKSPACE_CONFIG",
-    "OMP_NUM_THREADS",
-    "MKL_NUM_THREADS",
-    "OPENBLAS_NUM_THREADS",
-    "NUMEXPR_NUM_THREADS",
-    "TOKENIZERS_PARALLELISM",
-    "HF_HUB_OFFLINE",
-    "TRANSFORMERS_OFFLINE",
-    "PYTHONDONTWRITEBYTECODE",
+
+# --- value formats ---------------------------------------------------------
+
+
+def _pattern(body: str) -> dict:
+    # `$`는 끝의 개행 앞에서도 맞으므로 쓰지 않는다.
+    return {"type": "string", "pattern": rf"^(?:{body})(?![\s\S])"}
+
+
+def _comma_list(body: str) -> dict:
+    return _pattern(rf"(?:{body})(?:,(?:{body}))*")
+
+
+# 이름의 점은 숫자 사이(버전)에만 온다. 도메인 이름과 파일 확장자 모양이 들어오지 못한다.
+_VERSION_DOT = r"(?<=[0-9])\.(?=[0-9])"
+_REPO_PART = rf"[A-Za-z0-9](?:[A-Za-z0-9_-]|{_VERSION_DOT}){{0,95}}"
+_PRODUCT_MODEL = rf"[A-Za-z](?:[A-Za-z0-9-]|{_VERSION_DOT}){{0,127}}"
+_EFFORT = r"[a-z]{1,16}"
+_PRODUCTS = ("claude", "codex", "agy")  # docs/18 §2
+_SHORT_NAME = _pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+# KS-05: 결정성에 닿는 환경 변수만 이름과 값을 남긴다. 빈 값은 그대로 남긴다.
+_SWITCH = _pattern(r"|0|1|[Tt]rue|TRUE|[Ff]alse|FALSE|[Yy]es|YES|[Nn]o|NO|[Oo]n|ON|[Oo]ff|OFF")
+_THREADS = _pattern(r"(?:[0-9]{1,5}(?:,[0-9]{1,5}){0,7})?")
+ENV_VALUE_FORMATS = {
+    "PYTHONHASHSEED": _pattern(r"random|[0-9]{0,10}"),
+    "CUBLAS_WORKSPACE_CONFIG": _pattern(r"(?::[0-9]{1,6}:[0-9]{1,3})?"),
+    "OMP_NUM_THREADS": _THREADS,
+    "MKL_NUM_THREADS": _THREADS,
+    "OPENBLAS_NUM_THREADS": _THREADS,
+    "NUMEXPR_NUM_THREADS": _THREADS,
+    "TOKENIZERS_PARALLELISM": _SWITCH,
+    "HF_HUB_OFFLINE": _SWITCH,
+    "TRANSFORMERS_OFFLINE": _SWITCH,
+    "PYTHONDONTWRITEBYTECODE": _SWITCH,
+}
+ENV_ALLOWLIST = tuple(ENV_VALUE_FORMATS)
+
+# docs/18 §4와 실행 행렬의 arm, docs/09의 절제 arm, docs/21의 적응 arm과 TR-1A arm.
+_ARMS = (
+    "base", "ctx-full", "ctx-compact", "rag", "agent", "np0", "oracle-ctx", "oracle-ctx+k",
+    "oracle-ctx-fill", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
+    "hope", "hope-nosleep",
+    "mel-full", "mel-alwayswrite", "mel-fixdepth", "mel-lexroute", "mel-noask",
+    "mel-nosleep", "mel-nostore", "mel-nostore-cap", "mel-noswitch", "mel-oracle",
+    "mel-randalloc", "mel-randdelta", "mel-randjudge", "mel-revalloc", "mel-untrained",
+    "ctx-full-adapt", "rag-adapt", "ft-full", "ft-lora", "ft-replay", "ft-full-adapt",
+    "ft-lora-adapt", "ft-replay-adapt",
 )
-# 실험 설정을 정하는 flag만 남긴다. 접속 정보·state·키를 받는 flag는 목록에 없다.
-VALUE_FLAG_ALLOWLIST = (
-    "--group",
-    "--base",
-    "--arm",
-    "--suite",
-    "--layer",
-    "--worlds",
-    "--volume",
-    "--task-types",
-    "--session-mode",
-    "--kind",
-)
+# 실험 설정을 정하는 flag만 남긴다. 접속 정보·state·키를 받는 flag는 표에 없다.
+FLAG_VALUE_FORMATS = {
+    "--group": {"enum": ["transformer", "hope", "melete"]},
+    "--base": _pattern(
+        rf"local:{_REPO_PART}/{_REPO_PART}(?:@[0-9a-f]{{40}})?"
+        rf"|product:(?:{'|'.join(_PRODUCTS)})(?:/{_PRODUCT_MODEL}(?:/{_EFFORT})?)?"
+    ),
+    "--arm": {"enum": list(_ARMS)},
+    "--suite": {"enum": ["tr1a", "tr1b"]},
+    "--layer": {"enum": ["S", "R"]},
+    "--worlds": {"enum": ["dev", "sealed"]},
+    "--volume": _comma_list("in|near|over2|over4|over8|L085|L200"),
+    "--task-types": _comma_list("recall|combine|revise|transfer|unknown"),
+    "--session-mode": {"enum": ["seq", "single"]},
+    # 문서에 값 목록이 없다(docs/21의 `user-answer`가 유일한 예). 소문자 낱말만 받는다.
+    "--kind": {**_pattern(r"[a-z]+(?:-[a-z0-9]+)*"), "maxLength": 64},
+}
+VALUE_FLAG_ALLOWLIST = tuple(FLAG_VALUE_FORMATS)
 BOOL_FLAG_ALLOWLIST = ("--trace",)
+
+PRODUCT_VALUE_FORMATS = {
+    "version": _pattern(
+        r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,2}"
+        r"(?:-(?:alpha|beta|rc|preview|nightly|dev)(?:\.[0-9]{1,6})?)?(?:\+[0-9a-f]{7,40})?"
+    ),
+    "requested_model": _pattern(_PRODUCT_MODEL),
+    "effort": _pattern(_EFFORT),
+    # `Read`, `WebFetch` 꼴과 `apply_patch` 꼴.
+    "tools": {
+        "type": "array",
+        "items": _pattern(r"[A-Z][A-Za-z]{0,63}|(?!id_)[a-z]{1,32}(?:_[a-z]{1,32}){0,7}"),
+    },
+    # 옵션 이름만. 값(`=…`)은 받지 않는다.
+    "options": {
+        "type": "array",
+        "items": _pattern(r"--[A-Za-z][A-Za-z0-9]{0,31}(?:-[A-Za-z0-9]{1,31}){0,7}"),
+    },
+}
 LIBRARY_ALLOWLIST = ("python", "torch", "transformers", "safetensors")
 EVENT_FIELD_ALLOWLIST = (
     "pid",
@@ -160,13 +319,9 @@ _HASH_MAP = {"type": "object", "additionalProperties": _SHA256}
 _PRODUCT = _object(
     {},
     {
-        "name": {"enum": ["claude", "codex", "agy"]},
-        "version": _NAME,
-        "requested_model": _NAME,
-        "effort": _NAME,
+        "name": {"enum": list(_PRODUCTS)},
+        **PRODUCT_VALUE_FORMATS,
         "auth_method": {"enum": ["subscription", "api_key"]},
-        "tools": {"type": "array", "items": _NAME},
-        "options": {"type": "array", "items": _NAME},
         "settings_sha256": _SHA256,
         "workdir_files_sha256": _SHA256,
         "instructions_sha256": _SHA256,
@@ -206,13 +361,13 @@ MANIFEST_SCHEMA = _object(
                 "env": {
                     "type": "object",
                     "additionalProperties": False,
-                    "properties": {name: _TEXT for name in ENV_ALLOWLIST},
+                    "properties": ENV_VALUE_FORMATS,
                 },
                 "flags": {
                     "type": "object",
                     "additionalProperties": False,
                     "properties": {
-                        **{name: _TEXT for name in VALUE_FLAG_ALLOWLIST},
+                        **FLAG_VALUE_FORMATS,
                         **{name: {"type": "boolean"} for name in BOOL_FLAG_ALLOWLIST},
                     },
                 },
@@ -221,19 +376,19 @@ MANIFEST_SCHEMA = _object(
         ),
         "model": _object(
             {
-                "id": _NAME,
+                "id": _pattern(rf"(?:{_REPO_PART}/)?{_REPO_PART}"),
                 "revision": _COMMIT,
                 "files": {**_HASH_MAP, "minProperties": 1},
                 "tokenizer_sha256": _SHA256,
                 "chat_template_sha256": _nullable(_SHA256),
-                "dtype": _NAME,
-                "quantization": _nullable(_NAME),
+                "dtype": _pattern(r"b?float(?:16|32|64)|u?int(?:4|8|16|32|64)"),
+                "quantization": _nullable(_SHORT_NAME),
             },
             {"special_tokens": {"type": "object", "additionalProperties": _COUNT}},
         ),
         "data": _object(
             {
-                "generator_version": _NAME,
+                "generator_version": _pattern(_REPO_PART),
                 "world_sha256": _SHA256,
                 "split_id": _ID,
                 "question_subset_id": _nullable(_ID),
@@ -253,7 +408,7 @@ MANIFEST_SCHEMA = _object(
                 ),
                 "decode": _object(
                     {
-                        "strategy": _NAME,
+                        "strategy": {**_pattern(r"[a-z]+(?:-[a-z0-9]+)*"), "maxLength": 32},
                         "temperature": {"type": "number", "minimum": 0},
                         "top_k": _nullable(_POSITIVE),
                         "max_new_tokens": _POSITIVE,
@@ -267,7 +422,7 @@ MANIFEST_SCHEMA = _object(
                 "harness": _object(
                     {
                         "served_context_w": _POSITIVE,
-                        "batch_composition": _nullable(_TEXT),
+                        "batch_composition": _nullable(_SHORT_NAME),
                         "question_batch": _nullable(_POSITIVE),
                         "piece_group_size": _nullable(_POSITIVE),
                     }
@@ -399,8 +554,19 @@ def select_env(environ: Mapping[str, str]) -> dict[str, str]:
     return {name: environ[name] for name in ENV_ALLOWLIST if name in environ}
 
 
+def _check_flag(name: str, value: str | None) -> None:
+    if not jsonschema.Draft202012Validator(FLAG_VALUE_FORMATS[name]).is_valid(value):
+        # 값은 싣지 않는다.
+        raise ManifestError(f"flags: {name} has no value or one outside its format")
+    _check_values({name: value})
+
+
 def select_flags(argv: Sequence[str]) -> dict[str, str | bool]:
-    """명령 인자에서 허용 목록의 flag만 고른다. 위치 인자와 다른 flag는 버린다."""
+    """명령 인자에서 허용 목록의 flag만 고른다. 위치 인자와 다른 flag는 버린다.
+
+    허용 flag의 값이 없거나 형식에 맞지 않으면 ManifestError다. 기록할 수 없는 설정으로
+    실행이 시작되면 안 된다.
+    """
     selected: dict[str, str | bool] = {}
     for index, token in enumerate(argv):
         if token == "--":
@@ -409,10 +575,11 @@ def select_flags(argv: Sequence[str]) -> dict[str, str | bool]:
         if name in BOOL_FLAG_ALLOWLIST and not equals:
             selected[name] = True
         elif name in VALUE_FLAG_ALLOWLIST:
-            if equals:
-                selected[name] = value
-            elif index + 1 < len(argv) and not argv[index + 1].startswith("--"):
-                selected[name] = argv[index + 1]
+            if not equals:
+                following = argv[index + 1] if index + 1 < len(argv) else None
+                value = None if following is None or following.startswith("--") else following
+            _check_flag(name, value)
+            selected[name] = value
     return selected
 
 

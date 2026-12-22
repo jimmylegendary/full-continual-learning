@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -88,7 +89,8 @@ FACTS = {
 }
 
 
-def _manifest(**overrides):
+def _arguments(**overrides):
+    """`build_manifest`가 받는 완전한 인자 묶음."""
     arguments = dict(
         run_id="run-0001",
         created_at="2026-12-23T00:00:00Z",
@@ -119,7 +121,11 @@ def _manifest(**overrides):
         inputs={"world/stream.jsonl": H},
     )
     arguments.update(overrides)
-    return manifest.build_manifest(**arguments)
+    return arguments
+
+
+def _manifest(**overrides):
+    return manifest.build_manifest(**_arguments(**overrides))
 
 
 def test_manifest_is_written_sealed_and_read(tmp_path):
@@ -149,11 +155,20 @@ def test_manifest_keeps_five_separate_seeds():
     seeds = _manifest(init_seed=3, order_seed=4, sample_seed=5)["execution"]["seeds"]
     assert seeds == {"world_seed": 11, "init_seed": 3, "order_seed": 4,
                      "sample_seed": 5, "harness_seed": 13}
-    with pytest.raises(TypeError):
-        manifest.build_manifest(run_id="x", world_seed=1)  # seed를 빠뜨릴 수 없다
     for bad in (None, "1", True, 1.0):
         with pytest.raises(manifest.ManifestError):
             _manifest(world_seed=bad)
+
+
+@pytest.mark.parametrize(
+    "seed", ["world_seed", "init_seed", "order_seed", "sample_seed", "harness_seed"]
+)
+def test_manifest_cannot_be_built_without_a_seed(seed):
+    arguments = _arguments()
+    assert manifest.build_manifest(**arguments)  # 빠뜨리기 전에는 완전한 호출이다
+    del arguments[seed]
+    with pytest.raises(TypeError, match=seed):
+        manifest.build_manifest(**arguments)
 
 
 def test_manifest_has_no_field_that_is_only_known_after_the_run():
@@ -229,12 +244,399 @@ def test_manifest_rejects_connection_info_and_paths_in_allowed_values(tmp_path):
         with pytest.raises(manifest.ManifestError):
             _manifest(harness={**_manifest()["execution"]["harness"],
                                "batch_composition": value})
+        # 기계가 보고한 환경 사실은 형식 대신 값 검사가 막는다.
+        with pytest.raises(manifest.ManifestError):
+            _manifest(environment={**_manifest()["environment"], "cpu_model": value})
     with pytest.raises(manifest.ManifestError):
         _manifest(inputs={outside: H})
     with pytest.raises(manifest.ManifestError):
         _manifest(inputs={"../outside.jsonl": H})
     # 평범한 이름은 키 모양 검사에 걸리지 않는다.
     assert _manifest(run_id="task-ctx-full-near-000001")["run_id"].startswith("task-")
+
+
+# --- manifest 값의 형식 --------------------------------------------------------
+# 반례와 기대값은 docs/18 §2·§3·§4와 조사 기록의 실행 행렬에서 손으로 옮겼다.
+
+VALUE_FLAGS = ["--group", "--base", "--arm", "--suite", "--layer", "--worlds", "--volume",
+               "--task-types", "--session-mode", "--kind"]
+PRODUCT_FIELDS = ["version", "requested_model", "effort", "tools", "options"]
+LIST_PRODUCT_FIELDS = {"tools", "options"}
+BAD_VALUES = {
+    "domain-host": "gpu-01.lab.example.invalid",
+    "short-domain": "host.example",
+    "user-at-host": "runner@host.example.invalid",
+    "user-at-name": "runner@somehost",
+    "ipv6": "2001:db8::1",
+    "ipv6-loopback": "::1",
+    "ipv6-zone": "fe80::1%eth0",
+    "parent-path": "../keys/identity",
+    "parent-file": "../x",
+    "key-pem": "identity.pem",
+    "key-rsa": "id_rsa",
+    "key-ed25519": "id_ed25519",
+    "key-pub": "id_ed25519.pub",
+    "sentence": "the account has little quota left",
+    "sentence-ko": "계정의 남은 사용량이 거의 없다",
+    "trailing-newline": "low\n",
+}
+
+
+def test_value_flag_list_of_the_tests_is_complete():
+    assert sorted(VALUE_FLAGS) == sorted(manifest.VALUE_FLAG_ALLOWLIST)
+
+
+def _with_flag(built, flag, value):
+    record = copy.deepcopy(built)
+    record["environment"]["flags"] = {flag: value}
+    return record
+
+
+def _assert_flag_rejected(flag, value):
+    calls = [
+        lambda: manifest.select_flags(["eval", flag, value]),
+        lambda: manifest.select_flags([f"{flag}={value}"]),
+        lambda: _manifest(environment={**_manifest()["environment"], "flags": {flag: value}}),
+        lambda: manifest.validate_manifest(_with_flag(_manifest(), flag, value)),
+    ]
+    for call in calls:
+        with pytest.raises(manifest.ManifestError) as caught:
+            call()
+        assert value not in str(caught.value)
+
+
+@pytest.mark.parametrize("bad", BAD_VALUES.values(), ids=BAD_VALUES.keys())
+@pytest.mark.parametrize("flag", VALUE_FLAGS)
+def test_flag_values_outside_the_format_are_rejected(flag, bad):
+    _assert_flag_rejected(flag, bad)
+
+
+@pytest.mark.parametrize(
+    "flag, value",
+    [
+        ("--base", "local:host.example.invalid"),
+        ("--base", "local:../keys/identity"),
+        ("--base", "local:org/../identity"),
+        ("--base", "local:org/identity.pem"),
+        ("--base", "local:runner@host/model"),
+        ("--base", "local:org/model@main"),
+        ("--base", "local:org/model@" + "a" * 39),
+        ("--base", "local:org/model/more"),
+        ("--base", "local:" + ".".join(["192", "0", "2", "10"]) + "/model"),
+        ("--base", "product:ssh"),
+        ("--base", "product:claude/runner@host"),
+        ("--base", "product:claude/host.example.invalid"),
+        ("--base", "product:claude/../x"),
+        ("--base", "product:claude/identity.pem"),
+        ("--base", "product:claude/model/high effort"),
+        ("--base", "example-org/example-model"),
+        ("--arm", "ctx-everything"),
+        ("--group", "gpu-host"),
+        ("--suite", "my-suite"),
+        ("--layer", "O"),
+        ("--worlds", "production"),
+        ("--volume", "in,host.example"),
+        ("--volume", "in,"),
+        ("--task-types", "recall,runner@somehost"),
+        ("--session-mode", "parallel"),
+        ("--kind", "User Answer"),
+        ("--kind", "a" * 65),
+    ],
+)
+def test_wrapped_or_unknown_flag_values_are_rejected(flag, value):
+    _assert_flag_rejected(flag, value)
+
+
+@pytest.mark.parametrize(
+    "flag, value",
+    [
+        ("--group", "transformer"),
+        ("--group", "hope"),
+        ("--group", "melete"),
+        ("--base", "local:HuggingFaceTB/SmolLM2-135M-Instruct"),
+        ("--base", "local:HuggingFaceTB/SmolLM2-135M-Instruct@" + "0123456789" * 4),
+        ("--base", "local:ibm-granite/granite-4.0-350m"),
+        ("--base", "local:Qwen/Qwen3-0.6B"),
+        ("--base", "product:claude"),
+        ("--base", "product:claude/claude-sonnet-5-6"),
+        ("--base", "product:codex/gpt-6.1-sol/medium"),
+        ("--base", "product:agy/gemini-3.1-pro/high"),
+        *[("--arm", arm) for arm in (
+            "base", "ctx-full", "ctx-compact", "rag", "agent", "np0", "oracle-ctx",
+            "oracle-ctx+k", "oracle-ctx-fill", "base-agent", "np1", "np2", "insight",
+            "concept", "ctx-trunc", "hope", "hope-nosleep", "mel-full", "mel-nostore-cap",
+            "mel-oracle", "ctx-full-adapt", "rag-adapt", "ft-lora", "ft-replay-adapt",
+        )],
+        ("--suite", "tr1b"),
+        ("--layer", "S"),
+        ("--layer", "R"),
+        ("--worlds", "dev"),
+        ("--worlds", "sealed"),
+        ("--volume", "in,near,over2"),
+        ("--volume", "over4,over8,L085,L200"),
+        ("--task-types", "recall,combine,revise,transfer,unknown"),
+        ("--session-mode", "seq"),
+        ("--session-mode", "single"),
+        ("--kind", "user-answer"),
+    ],
+)
+def test_documented_flag_values_are_accepted(flag, value):
+    assert manifest.select_flags([flag, value]) == {flag: value}
+    built = _manifest(environment={**_manifest()["environment"], "flags": {flag: value}})
+    manifest.validate_manifest(built)
+
+
+@pytest.mark.parametrize("argv", [["--arm"], ["--arm", "--trace"], ["--arm="],
+                                  ["--base", "--", "x"], ["--arm", "bad value", "--arm", "rag"]])
+def test_an_allowed_flag_that_cannot_be_recorded_stops_the_run(argv):
+    with pytest.raises(manifest.ManifestError):
+        manifest.select_flags(argv)
+
+
+def _assert_product_rejected(field, value):
+    product = {field: [value] if field in LIST_PRODUCT_FIELDS else value}
+    record = _manifest()
+    record["product"] = product
+    for call in (lambda: _manifest(product=product),
+                 lambda: manifest.validate_manifest(record)):
+        with pytest.raises(manifest.ManifestError) as caught:
+            call()
+        assert value not in str(caught.value)
+
+
+@pytest.mark.parametrize("bad", BAD_VALUES.values(), ids=BAD_VALUES.keys())
+@pytest.mark.parametrize("field", PRODUCT_FIELDS)
+def test_product_values_outside_the_format_are_rejected(field, bad):
+    _assert_product_rejected(field, bad)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        *[("options", "--" + bad) for bad in (
+            "host.example.invalid", "runner@host", "../x", "identity.pem", "id_rsa",
+            "two words")],
+        ("options", "--model=runner@host"),
+        ("options", "--effort=high"),
+        ("options", "-p"),
+        ("version", ".".join(["192", "0", "2", "10"])),
+        ("version", "2.1.3-host.example.invalid"),
+        ("version", "2.1.3 (Claude Code)"),
+        ("requested_model", ".".join(["192", "0", "2", "10"])),
+        ("effort", "High"),
+        ("tools", "Read(/etc)"),
+    ],
+)
+def test_wrapped_product_values_are_rejected(field, value):
+    _assert_product_rejected(field, value)
+
+
+def test_real_looking_product_values_are_accepted():
+    product = {
+        "name": "codex",
+        "version": "0.45.0-alpha.1",
+        "requested_model": "gpt-6.1-sol",
+        "effort": "xhigh",
+        "auth_method": "subscription",
+        "tools": ["Read", "WebFetch", "shell", "apply_patch", "read_file"],
+        "options": ["--model", "--allowedTools", "--dangerously-bypass-approvals-and-sandbox"],
+    }
+    assert _manifest(product=product)["product"] == product
+    for version in ("2.1.323", "1.5.13", "0.10", "2.1.0+abcdef1"):
+        assert _manifest(product={"version": version})
+
+
+FREE_TEXT_FIELDS = {
+    "model.id": ("model", "id"),
+    "model.dtype": ("model", "dtype"),
+    "model.quantization": ("model", "quantization"),
+    "data.generator_version": ("data", "generator_version"),
+    "decode.strategy": ("execution", "decode", "strategy"),
+    "harness.batch_composition": ("execution", "harness", "batch_composition"),
+    **{f"env.{name}": ("environment", "env", name) for name in (
+        "PYTHONHASHSEED", "CUBLAS_WORKSPACE_CONFIG", "OMP_NUM_THREADS", "MKL_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS", "TOKENIZERS_PARALLELISM",
+        "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "PYTHONDONTWRITEBYTECODE")},
+}
+
+
+@pytest.mark.parametrize("bad", ["domain-host", "user-at-host", "ipv6", "parent-file",
+                                 "key-pem", "sentence", "sentence-ko"])
+@pytest.mark.parametrize("field", FREE_TEXT_FIELDS)
+def test_other_caller_supplied_strings_have_a_format_too(field, bad):
+    record = _manifest()
+    node = record
+    *parents, leaf = FREE_TEXT_FIELDS[field]
+    for key in parents:
+        node = node[key]
+    node[leaf] = BAD_VALUES[bad]
+    with pytest.raises(manifest.ManifestError) as caught:
+        manifest.validate_manifest(record)
+    assert BAD_VALUES[bad] not in str(caught.value)
+
+
+def test_usual_environment_values_are_accepted():
+    environ = {
+        "PYTHONHASHSEED": "random", "CUBLAS_WORKSPACE_CONFIG": ":4096:8",
+        "OMP_NUM_THREADS": "8", "MKL_NUM_THREADS": "4,2", "OPENBLAS_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "", "TOKENIZERS_PARALLELISM": "false",
+        "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "True", "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    record = {**_manifest()["environment"], "env": manifest.select_env(environ)}
+    assert _manifest(environment=record)["environment"]["env"] == environ
+
+
+# --- docstring의 대응 표와 schema ----------------------------------------------
+
+OMITTABLE = "선택(key를 뺄 수 있음)"
+NULLABLE = "필수(null 허용)"
+REQUIRED = "필수"
+ELSEWHERE = ("뒤 단위", "다른 산출물")
+
+
+def _table_rows(document):
+    rows = []
+    for line in document.splitlines():
+        if not line.startswith("|") or set(line) <= set("|-"):
+            continue
+        cells = tuple(cell.strip() for cell in line.strip("|").split("|"))
+        if cells != ("필드", "구분", "저장 위치"):
+            rows.append(cells)
+    return rows
+
+
+def _unwrap(node):
+    """`anyOf [schema, null]`이면 (schema, True)."""
+    if "anyOf" in node:
+        return node["anyOf"][0], True
+    return node, False
+
+
+def _lineage(schema, path):
+    """경로의 단계마다 (앞 경로, 필수 key인가, null 허용인가). 없는 경로는 None."""
+    node, steps, seen = schema, [], []
+    for key in path.split("."):
+        node = _unwrap(node)[0]
+        if key not in node.get("properties", {}):
+            return None
+        required = key in node.get("required", [])
+        node = node["properties"][key]
+        seen.append(key)
+        steps.append((".".join(seen), required, _unwrap(node)[1]))
+    return steps
+
+
+def _category(required, nullable):
+    if not required:
+        return OMITTABLE
+    return NULLABLE if nullable else REQUIRED
+
+
+def _uncovered(schema, paths, prefix=""):
+    """표의 어느 행도 덮지 않는 schema의 field. 아래 행이 없는 행은 그 아래 전부를 덮는다."""
+    for key, child in _unwrap(schema)[0]["properties"].items():
+        path = prefix + key
+        below = any(other.startswith(path + ".") for other in paths)
+        if path in paths and not below:
+            continue
+        if below:
+            yield from _uncovered(child, paths, path + ".")
+        else:
+            yield path
+
+
+def _table_problems(document, schema):
+    problems, paths = [], {}
+    for cells in _table_rows(document):
+        if len(cells) != 3:
+            problems.append(f"not three cells: {cells}")
+            continue
+        field, category, location = cells
+        if location.startswith("manifest."):
+            path = location.removeprefix("manifest.")
+            if path in paths:
+                problems.append(f"{path}: two rows")
+            paths[path] = category
+        elif category not in ELSEWHERE:
+            problems.append(f"{field}: {category} needs a manifest path")
+    for path, category in paths.items():
+        steps = _lineage(schema, path)
+        if steps is None:
+            problems.append(f"{path}: not in the schema")
+            continue
+        if category != _category(*steps[-1][1:]):
+            problems.append(f"{path}: table says {category}")
+        for above, required, nullable in steps[:-1]:
+            if (not required or nullable) and above not in paths:
+                problems.append(f"{above}: optional or nullable object without its own row")
+    problems += [f"{path}: no row" for path in _uncovered(schema, paths)]
+    return problems
+
+
+def test_field_table_matches_the_schema():
+    assert _table_problems(manifest.__doc__, manifest.MANIFEST_SCHEMA) == []
+
+
+def _manifest_rows():
+    return [location.removeprefix("manifest.")
+            for _, _, location in _table_rows(manifest.__doc__)
+            if location.startswith("manifest.")]
+
+
+def _parent_and_key(schema, path):
+    *parents, key = path.split(".")
+    node = schema
+    for name in parents:
+        node = _unwrap(node)[0]["properties"][name]
+    return _unwrap(node)[0], key
+
+
+def test_field_table_check_notices_a_changed_required_list():
+    rows = _manifest_rows()
+    assert len(rows) > 60
+    for path in rows:
+        schema = copy.deepcopy(manifest.MANIFEST_SCHEMA)
+        parent, key = _parent_and_key(schema, path)
+        required = set(parent.get("required", []))
+        parent["required"] = sorted(required ^ {key})
+        assert _table_problems(manifest.__doc__, schema), path
+
+
+def test_field_table_check_notices_a_changed_null_rule():
+    for path in _manifest_rows():
+        schema = copy.deepcopy(manifest.MANIFEST_SCHEMA)
+        parent, key = _parent_and_key(schema, path)
+        if key not in parent.get("required", []):
+            continue  # 뺄 수 있는 key는 null 여부와 무관하게 「선택」이다
+        child, nullable = _unwrap(parent["properties"][key])
+        parent["properties"][key] = child if nullable else {"anyOf": [child, {"type": "null"}]}
+        assert _table_problems(manifest.__doc__, schema), path
+
+
+def test_field_table_has_one_row_for_each_documented_field():
+    fields = [cells[0] for cells in _table_rows(manifest.__doc__)]
+    # 「등」으로 묶은 행이 없다(「전방 등가」의 「등」은 낱말의 일부다).
+    assert not [field for field in fields if "등" in field.replace("등가", "")]
+    # docs/21 §7.5의 bundle manifest 필드.
+    for name in (
+        "artifact_id", "parent_versions", "source_root_ids", "base_model_revision",
+        "tokenizer_revision", "layer_bindings", "parameter_shapes", "norm/adapter_contract",
+        "fast_weights", "slow_weights_or_deltas", "optimizer_moments", "update_counters",
+        "consolidation_state", "applicability", "confidence_calibration", "validation_scope",
+        "serialization_format", "content_hashes", "replay_recipe", "retention_policy",
+        "deletion_dependencies", "migration_status",
+    ):
+        assert [c[1:] for c in _table_rows(manifest.__doc__) if c[0] == f"bundle: {name}"] == [
+            ("다른 산출물", "저장 상태 manifest")
+        ], name
+    # docs/18 §13.3의 낱 필드 가운데 manifest 밖에 있거나 뒤 단위가 채우는 것.
+    for name in ("시작 시각(UTC)", "종료 시각(UTC)", "응답한 모델", "구독 한도 사용률의 전후",
+                 "출력 파일 hash 목록", "종료 상태", "종료 이유", "load average", "PSI",
+                 "MemAvailable", "GPU 클럭 요약", "GPU 온도 요약", "OL-1 checkpoint id",
+                 "OL-1 checkpoint hash", "재현 수준 태그", "판정 임계의 버전", "K_res",
+                 "보관 이동 규칙", "sleep_ep", "증류 자료 비율", "r_s", "쓰기 증강의 단계",
+                 "전방 등가 FLOPs", "학습되는 파라미터 수"):
+        assert [field for field in fields if name in field], name
 
 
 def test_sealed_split_needs_the_seal_hash():
