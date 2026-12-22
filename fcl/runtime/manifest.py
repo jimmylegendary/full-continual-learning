@@ -852,7 +852,8 @@ def read_done(run_dir: str | os.PathLike) -> dict:
     """`DONE`을 읽는다. 없으면 FileNotFoundError.
 
     link를 따라가지 않고 일반 파일만 읽는다. 받는 사본의 link는 전송이 지우지 않을 수 있고,
-    그 대상은 이 run의 기록이 아니다.
+    그 대상은 이 run의 기록이 아니다. 판별과 읽기 사이에 누가 파일을 바꾸는 것은 막지
+    않는다(한계).
     """
     path = Path(run_dir) / DONE_NAME
     if not stat.S_ISREG(os.lstat(path).st_mode):
