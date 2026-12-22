@@ -68,9 +68,18 @@ def build_parser() -> argparse.ArgumentParser:
     boot.add_argument("--results-dir", help=results_help + " (optional: copy facts back)")
 
     run = commands.add_parser(
-        "run", parents=[connection], help="start a command as a detached job"
+        "run", parents=[connection], help="start a command as a detached job",
+        description="Start a command as a detached job on the code that bootstrap finished. "
+        "The command must write its results under $FCL_RESULTS_DIR; files written anywhere "
+        "else are not fetched. It must not write into the code folder (the next run is refused "
+        "if it does) and must not be started with setsid.",
     )
     run.add_argument("--run-id", required=True)
+    run.add_argument(
+        "--expect", action="append", default=[], metavar="PATH",
+        help="file that must be in $FCL_RESULTS_DIR when the command ends, else the run is "
+        "INVALID; relative path, repeatable",
+    )
     run.add_argument("job", nargs=argparse.REMAINDER, metavar="-- COMMAND ...")
 
     status = commands.add_parser(
@@ -82,6 +91,15 @@ def build_parser() -> argparse.ArgumentParser:
     fetch = commands.add_parser(
         "fetch", parents=[connection],
         help="copy a finished run and check every file against DONE",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Copy a finished run and check every file against DONE.\n"
+        "The report keeps two answers apart: copy_ok (the copy matches DONE) and\n"
+        "run_status (how the run ended: OK, FAILED or INVALID).",
+        epilog="exit code:\n"
+        "  0: the copy matches DONE and the run is OK\n"
+        "  3: the copy matches DONE but the run is not OK\n"
+        "  1: the copy does not match DONE or there is no DONE (or the transfer failed)\n"
+        "  2: bad arguments",
     )
     fetch.add_argument("--run-id", required=True)
     fetch.add_argument("--results-dir", help=results_help)
@@ -114,7 +132,7 @@ def main(
                               "content_sha256": source.content_sha256}))
         elif options.command == "run":
             command = options.job[1:] if options.job[:1] == ["--"] else options.job
-            pid = jobs.launch(connection, runner, options.run_id, command)
+            pid = jobs.launch(connection, runner, options.run_id, command, options.expect)
             print(json.dumps({"run_id": options.run_id, "pid": pid}))
         elif options.command == "status":
             print(jobs.status(connection, runner, options.run_id, options.tail), end="")
@@ -126,9 +144,15 @@ def main(
                 )
             report = jobs.fetch(connection, runner, options.run_id, results_dir)
             print(json.dumps(report, indent=2))
-            if not report["ok"]:
+            if not report["copy_ok"]:
                 print("fetch failed: the copy does not match DONE", file=sys.stderr)
                 return 1
+            if report["run_status"] != "OK":
+                print(
+                    f"the copy matches DONE, but the run ended as {report['run_status']}",
+                    file=sys.stderr,
+                )
+                return 3
     except UsageError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

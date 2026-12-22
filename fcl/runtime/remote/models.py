@@ -15,6 +15,8 @@ from fcl.runtime.remote.connection import UsageError
 MODEL_FILES_SCHEMA_VERSION = "fcl.model-files/v0"
 # 추론에 쓰는 파일. 저장소의 다른 형식(onnx 등)은 받지 않는다.
 DEFAULT_PATTERNS = ("*.json", "*.safetensors", "*.txt", "*.model", "*.jinja")
+_TOKENIZER_FILES = ("tokenizer.json", "tokenizer.model")
+_WEIGHT_INDEX = "model.safetensors.index.json"
 _SPEC = re.compile(
     r"([A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*)@([0-9a-f]{40})"
 )
@@ -36,25 +38,51 @@ def hash_snapshot(snapshot: Path) -> dict[str, str]:
     }
 
 
+def missing_files(snapshot: Path) -> list[str]:
+    """모델을 올리는 데 필요한데 snapshot에 없는 것. 빈 목록이면 다 있다."""
+    missing = []
+    if not (snapshot / "config.json").is_file():
+        missing.append("config.json")
+    if not any((snapshot / name).is_file() for name in _TOKENIZER_FILES):
+        missing.append("a tokenizer file (" + " or ".join(_TOKENIZER_FILES) + ")")
+    if not any(path.is_file() for path in snapshot.glob("*.safetensors")):
+        missing.append(
+            "safetensors weights (this project loads only safetensors; a model published "
+            "only in other formats is not accepted)"
+        )
+    index = snapshot / _WEIGHT_INDEX
+    if index.is_file():
+        try:
+            shards = sorted(set(json.loads(index.read_bytes())["weight_map"].values()))
+            if not shards:
+                raise ValueError
+            missing += [name for name in shards if not (snapshot / name).is_file()]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            missing.append(f"a readable weight_map in {_WEIGHT_INDEX}")
+    return missing
+
+
 def download(
     spec: str, patterns: list[str], out_dir: Path, snapshot_download: Callable[..., str]
 ) -> Path:
     repo_id, revision = parse_model_spec(spec)
+    out = out_dir / f"{repo_id.replace('/', '--')}@{revision}.json"
+    out.unlink(missing_ok=True)  # 확인에 실패하면 앞서 만든 목록도 남기지 않는다.
     snapshot = Path(
         snapshot_download(repo_id=repo_id, revision=revision, allow_patterns=patterns)
     )
     if snapshot.name != revision:
         raise RuntimeError(f"{repo_id}: the downloaded snapshot is not the pinned revision")
+    missing = missing_files(snapshot)
+    if missing:
+        raise RuntimeError(f"{repo_id}: the download is incomplete, missing: {'; '.join(missing)}")
     files = hash_snapshot(snapshot)
-    if not files:
-        raise RuntimeError(f"{repo_id}: no file matched the patterns")
     record = {
         "schema_version": MODEL_FILES_SCHEMA_VERSION,
         "repo_id": repo_id,
         "revision": revision,
         "files": files,
     }
-    out = out_dir / f"{repo_id.replace('/', '--')}@{revision}.json"
     out.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return out
 
@@ -69,7 +97,11 @@ def main(argv: list[str] | None = None) -> int:
 
     for spec in options.model:
         patterns = options.pattern or list(DEFAULT_PATTERNS)
-        print(download(spec, patterns, options.out_dir, snapshot_download).name)
+        try:
+            print(download(spec, patterns, options.out_dir, snapshot_download).name)
+        except RuntimeError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
     return 0
 
 

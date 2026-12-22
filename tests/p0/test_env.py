@@ -824,7 +824,7 @@ def test_ssh_arguments(tmp_path):
     # 명령의 인자는 원격 shell이 다시 해석하지 못하게 따옴표로 감싼다.
     assert shlex.join(["python", "-c", "print('a b')", "$HOME;x"]) in script
     for part in ("setsid nohup", "fcl.runtime.remote.job run", 'mkdir "$run"',
-                 "sha256sum --quiet -c SYNC.sha256", '> "$run/log.txt" 2>&1'):
+                 "fcl.runtime.remote.codecheck", '> "$run/log.txt" 2>&1'):
         assert part in script
 
 
@@ -890,7 +890,8 @@ def test_bootstrap_arguments_and_sync_record(tmp_path):
     assert "https://astral.sh/uv/0.10.2/install.sh" in joined
     assert "fcl.runtime.facts" in joined
     assert f"--model {model}" in joined
-    assert ssh[-1].endswith(f'ln -sfn "$root/code/{commit}" "$root/current"\n')
+    assert f'ln -sfn "$root/code/{commit}" "$root/current"\n' in ssh[-1]
+    assert ssh[-1].endswith('mv "$root/ready.json.tmp" "$root/ready.json"\n')
     assert rsync[-1][-1] == f"{tmp_path / 'back' / 'bootstrap' / commit}/"
 
 
@@ -956,15 +957,18 @@ def test_model_download_records_each_file_hash(tmp_path):
         snapshot = tmp_path / "snapshots" / revision
         snapshot.mkdir(parents=True)
         (snapshot / "model.safetensors").write_bytes(b"weights")
+        (snapshot / "config.json").write_bytes(b"{}")
+        (snapshot / "tokenizer.json").write_bytes(b"{}")
         return str(snapshot)
 
     out = remote_models.download(
-        f"example-org/example-model@{revision}", ["*.safetensors"], tmp_path,
+        f"example-org/example-model@{revision}", ["*.safetensors", "*.json"], tmp_path,
         fake_snapshot_download,
     )
     record = json.loads(out.read_text())
     assert record["revision"] == revision
-    assert record["files"] == {"model.safetensors": hashlib.sha256(b"weights").hexdigest()}
+    assert sorted(record["files"]) == ["config.json", "model.safetensors", "tokenizer.json"]
+    assert record["files"]["model.safetensors"] == hashlib.sha256(b"weights").hexdigest()
 
 
 # --- 원격 도구: 회수 대조 ------------------------------------------------------
@@ -1002,12 +1006,13 @@ def test_fetch_accepts_a_matching_copy(tmp_path, capsys):
     code, results, recorder = _fetch(tmp_path, lambda target: None)
     assert code == 0
     report = json.loads(capsys.readouterr().out)
-    assert report["ok"] is True and report["files"] == 2 and report["status"] == "OK"
+    assert report["copy_ok"] is True and report["files"] == 2 and report["run_status"] == "OK"
     assert (results / "r1" / "results" / "sub" / "b.txt").read_text() == "b"
-    assert not (results / "r1.partial").exists()
+    assert not (results / ".partial" / "r1").exists()
     (call,) = recorder.calls
     assert call[0] == "rsync" and "-rtz" in call and "--delete" in call
-    assert call[-2:] == [f"{DESTINATION}:fcl-remote/runs/r1/", f"{results / 'r1.partial'}/"]
+    staging = results / ".partial" / "r1"
+    assert call[-2:] == [f"{DESTINATION}:fcl-remote/runs/r1/", f"{staging}/"]
 
 
 @pytest.mark.parametrize(
@@ -1017,7 +1022,7 @@ def test_fetch_accepts_a_matching_copy(tmp_path, capsys):
         (lambda t: (t / "results" / "sub" / "b.txt").write_text("B"),
          "mismatched", ["sub/b.txt"]),
         (lambda t: (t / "results" / "c.txt").write_text("c"), "unexpected", ["c.txt"]),
-        (lambda t: (t / "results" / "l").symlink_to("a.json"), "irregular",
+        (lambda t: (t / "results" / "l").symlink_to("a.json"), "copy_irregular",
          [{"path": "l", "kind": "link"}]),
     ],
 )
@@ -1025,7 +1030,7 @@ def test_fetch_reports_a_copy_that_differs(tmp_path, capsys, damage, field, name
     code, results, _ = _fetch(tmp_path, damage)
     assert code == 1
     report = json.loads(capsys.readouterr().out)
-    assert report["ok"] is False and report[field] == names
+    assert report["copy_ok"] is False and report[field] == names
     assert not (results / "r1").exists()
 
 
@@ -1101,14 +1106,14 @@ def instance(tmp_path):
         connection, source, stage, variant="cpu", models=[], patterns=[],
         uv_version="0.10.2", results_dir=None,
     ))
+    python = home / "fcl-remote" / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)  # `uv sync` 자리. activate가 이 python으로 코드를 대조한다.
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    python.chmod(0o755)
     for name in ("prepare", "sync tracked files", "sync record", "verify synced files",
                  "activate"):
         result = runner(steps[name], True)
         assert result.returncode == 0, (name, result.stderr)
-    python = home / "fcl-remote" / "venv" / "bin" / "python"
-    python.parent.mkdir(parents=True)
-    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
-    python.chmod(0o755)
     return connection, runner, home / "fcl-remote", commit, arguments
 
 
@@ -1153,7 +1158,7 @@ def test_remote_scripts_run_a_job_and_fetch_it(tmp_path, instance, capsys):
     results = tmp_path / "fetched"
     fetch = ["fetch", *arguments, "--run-id", "job-1", "--results-dir", str(results)]
     assert remote_cli.main(fetch, environ={}, runner=runner) == 0
-    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert json.loads(capsys.readouterr().out)["copy_ok"] is True
     assert (results / "job-1" / "results" / "out.txt").read_text(encoding="utf-8") == awkward
 
     # 같은 run id는 다시 띄우지 않는다.

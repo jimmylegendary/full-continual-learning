@@ -65,6 +65,14 @@ def no_process_left(tmp_path):
     assert left == [], "processes of the job were left running"
 
 
+@pytest.fixture(autouse=True)
+def code_folder(tmp_path, monkeypatch):
+    """감싸개는 작업 폴더의 `SYNC.json`에서 코드 commit과 내용 hash를 읽는다."""
+    record = {"commit": "a" * 40, "content_sha256": "b" * 64}
+    (tmp_path / "SYNC.json").write_text(json.dumps(record))
+    monkeypatch.chdir(tmp_path)
+
+
 @pytest.fixture
 def start(tmp_path, no_process_left):
     """감싸개를 분리 프로세스로 띄운다. 남아 있으면 SIGTERM, 그래도 남으면 SIGKILL."""

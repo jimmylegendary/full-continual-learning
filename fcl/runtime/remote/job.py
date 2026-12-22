@@ -1,7 +1,8 @@
 """인스턴스에서 도는 부분: 명령을 감싸 돌려 PID, 기록, `DONE`을 남기고 상태를 조회한다.
 
-`run`은 `setsid nohup`으로 띄운 분리 프로세스다. 명령의 출력은 이 프로세스의 stdout을
-이어받아 `log.txt`에 쌓인다. 명령은 결과를 `$FCL_RESULTS_DIR`에 쓴다. 인스턴스를 지우면
+`run`은 `setsid nohup`으로 띄운 분리 프로세스다. 작업 폴더의 `SYNC.json`에서 코드
+commit과 내용 hash를 읽지 못하면 명령을 띄우지 않고 FAILED로 끝낸다. 명령의 출력은 이
+프로세스의 stdout을 이어받아 `log.txt`에 쌓인다. 명령은 결과를 `$FCL_RESULTS_DIR`에 쓴다. 인스턴스를 지우면
 디스크가 사라지므로 `DONE`은 거짓이어도, 없어도 안 된다.
 
 수명의 단위: 명령은 새 세션과 그 첫 프로세스 그룹에서 띄운다. 세션에 남은 프로세스가
@@ -59,6 +60,7 @@ from fcl.runtime.manifest import (
     read_done,
     write_done,
 )
+from fcl.runtime.remote.codecheck import CodeCheckError, read_record
 
 PID_NAME = "pid"
 LOG_NAME = "log.txt"
@@ -73,6 +75,7 @@ _MODULE = "fcl.runtime.remote.job"
 _STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 _LEFTOVER_REASON = "processes were still running after the command ended and were terminated"
 _SURVIVOR_REASON = "processes did not end after SIGKILL"
+_NO_CODE_REASON = "command not started: SYNC.json gives no code commit and content hash"
 
 
 # --- processes -------------------------------------------------------------
@@ -297,15 +300,16 @@ def _terminate_session(child: subprocess.Popen, grace: float, subreaper: bool) -
 
 
 def _code_facts(code_dir: Path) -> dict[str, str]:
-    """bootstrap이 남긴 SYNC.json에서 이 run의 코드 commit과 내용 hash를 읽는다."""
+    """bootstrap이 남긴 SYNC.json에서 이 run의 코드 commit과 내용 hash를 읽는다.
+
+    읽지 못하면 빈 dict다.
+    """
     try:
-        record = json.loads((code_dir / "SYNC.json").read_text(encoding="utf-8"))
-        return {
-            "code_commit": record["commit"],
-            "code_content_sha256": record["content_sha256"],
-        }
-    except (OSError, ValueError, KeyError):
+        record = read_record(code_dir)
+    except CodeCheckError as error:
+        print(error, file=sys.stderr, flush=True)
         return {}
+    return {"code_commit": record["commit"], "code_content_sha256": record["content_sha256"]}
 
 
 def _report_unreadable(path: str | None, error: OSError) -> None:
@@ -319,6 +323,7 @@ def _verdict(
     irregular: Sequence[dict],
     missing: Sequence[str],
     expected: int,
+    refusal: str | None = None,
 ) -> tuple[str, str | None]:
     """종료 상태와 이유. FAILED가 INVALID보다 앞선다."""
     problems = []
@@ -334,7 +339,7 @@ def _verdict(
     if stopped_by is not None:
         failure = f"terminated by signal {stopped_by}"
     elif not started:
-        failure = "command could not be started"
+        failure = refusal or "command could not be started"
     elif ending.exit_code != 0:
         failure = f"exit code {ending.exit_code}"
     if failure is not None:
@@ -375,29 +380,31 @@ def _run(
     results = run_dir / RESULTS_NAME
     child: subprocess.Popen | None = None
     try:
-        append_event(
-            run_dir, "start", utc_now(), pid=os.getpid(), host=host_state(),
-            **_code_facts(Path.cwd()),
-        )
+        code = _code_facts(Path.cwd())
+        append_event(run_dir, "start", utc_now(), pid=os.getpid(), host=host_state(), **code)
         environment = {
             **os.environ, "FCL_RUN_DIR": str(run_dir), "FCL_RESULTS_DIR": str(results)
         }
-        try:
-            child = subprocess.Popen(
-                command, env=environment, stdin=subprocess.DEVNULL, start_new_session=True
-            )
-        except OSError as error:
-            print(f"command could not be started: {error.strerror}", file=sys.stderr)
-            ending = _Ending(127, 0.0, 0, False, False)
+        refusal = None if code else _NO_CODE_REASON
+        ending = _Ending(127, 0.0, 0, False, False)  # 명령을 띄우지 못한 때의 값
+        if refusal:  # 어떤 코드였는지 남길 수 없는 결과는 만들지 않는다.
+            print(refusal, file=sys.stderr, flush=True)
         else:
-            ending = _supervise(child, received, grace, linger, subreaper)
+            try:
+                child = subprocess.Popen(
+                    command, env=environment, stdin=subprocess.DEVNULL, start_new_session=True
+                )
+            except OSError as error:
+                print(f"command could not be started: {error.strerror}", file=sys.stderr)
+            else:
+                ending = _supervise(child, received, grace, linger, subreaper)
         outputs, irregular = hash_outputs(results, _report_unreadable)
         missing = [path for path in expect if path not in outputs]
         if missing:
             print(f"expected output is missing: {missing}", file=sys.stderr, flush=True)
         status, reason = _verdict(
             ending, child is not None, received[0] if received else None,
-            irregular, missing, len(expect),
+            irregular, missing, len(expect), refusal,
         )
         finished_at = utc_now()
         append_event(

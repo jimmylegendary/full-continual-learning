@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -13,6 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from fcl.runtime.manifest import ManifestError, check_relpath, sha256_file
+from fcl.runtime.remote.codecheck import (
+    SYNC_JSON,
+    SYNC_SCHEMA_VERSION,
+    SYNC_SUMS,
+    content_sha256,
+)
 from fcl.runtime.remote.connection import (
     Connection,
     RemoteError,
@@ -23,10 +28,9 @@ from fcl.runtime.remote.connection import (
 )
 from fcl.runtime.remote.models import parse_model_spec
 
-SYNC_SCHEMA_VERSION = "fcl.sync/v0"
-SYNC_JSON = "SYNC.json"
-SYNC_SUMS = "SYNC.sha256"
 FILE_LIST = "files.from0"
+# 마지막으로 끝까지 성공한 bootstrap의 표지. run은 이것이 없으면 시작하지 않는다.
+READY_MARKER = "ready.json"
 VARIANTS = ("cpu", "cu128")
 DEFAULT_UV_VERSION = "0.10.2"
 _UV_VERSION = re.compile(r"\d+\.\d+\.\d+")
@@ -43,11 +47,7 @@ class Source:
 
     @property
     def content_sha256(self) -> str:
-        entries = {**self.files, **{p: "link:" + t for p, t in self.links.items()}}
-        digest = hashlib.sha256()
-        for path in sorted(entries):
-            digest.update(f"{entries[path]}  {path}\n".encode("utf-8"))
-        return digest.hexdigest()
+        return content_sha256(self.files, self.links)
 
 
 def _git(repo: Path, *arguments: str) -> str:
@@ -111,15 +111,24 @@ def write_stage(source: Source, stage: Path) -> None:
 
 def _script_prepare(connection: Connection, commit: str) -> str:
     base = shlex.quote(connection.remote_dir)
+    code = f"{base}/code/{commit}"
     return (
         "set -eu\n"
+        # 여기부터 끝까지 성공하기 전에는 run이 시작되면 안 된다.
+        f"rm -f {base}/{READY_MARKER}\n"
         'for tool in rsync curl; do\n'
         '  if ! command -v "$tool" >/dev/null 2>&1; then\n'
         '    if [ "$(id -u)" = 0 ]; then as_root=""; else as_root="sudo -n"; fi\n'
         "    $as_root apt-get update -qq && $as_root apt-get install -y -qq \"$tool\"\n"
         "  fi\n"
         "done\n"
-        f"mkdir -p {base}/code/{commit} {base}/runs {base}/models\n"
+        f"mkdir -p {base}/code {base}/code-old {base}/runs {base}/models\n"
+        # rsync는 남는 파일을 지우지 않는다. 같은 commit의 옛 폴더는 옮겨 두고 새로 받는다.
+        f"if [ -e {code} ] || [ -L {code} ]; then\n"
+        f"  old=$(mktemp -d {base}/code-old/{commit}.XXXXXX)\n"
+        f'  mv {code} "$old/"\n'
+        "fi\n"
+        f"mkdir {code}\n"
     )
 
 
@@ -173,8 +182,17 @@ def _script_models(
     return enter_root(connection) + _in_code(commit, command, 'HF_HOME="$root/hf" ')
 
 
-def _script_activate(connection: Connection, commit: str) -> str:
-    return enter_root(connection) + f'ln -sfn "$root/code/{commit}" "$root/current"\n'
+def _script_activate(connection: Connection, commit: str, variant: str) -> str:
+    """코드 폴더를 대조한 뒤에 `current`와 성공 표지를 남긴다."""
+    check = f'fcl.runtime.remote.codecheck --code-dir "$root/code/{commit}"'
+    marker = f'"$root/{READY_MARKER}'
+    return enter_root(connection) + _in_code(commit, check) + (
+        f'ln -sfn "$root/code/{commit}" "$root/current"\n'
+        'finished=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n'
+        'printf \'{"commit": "%s", "variant": "%s", "finished_at": "%s"}\\n\' \\\n'
+        f'  {commit} {variant} "$finished" > {marker}.tmp"\n'
+        f'mv {marker}.tmp" {marker}"\n'
+    )
 
 
 def plan_bootstrap(
@@ -222,7 +240,6 @@ def plan_bootstrap(
     if models:
         script = _script_models(connection, commit, models, patterns)
         steps.append(("download models", connection.ssh(script)))
-    steps.append(("activate", connection.ssh(_script_activate(connection, commit))))
     if results_dir is not None:
         local = f"{results_dir / 'bootstrap' / commit}/"
         steps.append(
@@ -237,6 +254,8 @@ def plan_bootstrap(
                 ),
             )
         )
+    activate = _script_activate(connection, commit, variant)
+    steps.append(("activate", connection.ssh(activate)))  # 늘 마지막 단계다.
     return steps
 
 
