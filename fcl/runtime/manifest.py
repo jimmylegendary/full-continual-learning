@@ -20,8 +20,11 @@
   그 자리는 모델 id 전용이라는 것이 방어다. `_`를 받으므로 `org/id_rsa`도 통과한다.
 - 점과 `_`가 없는 한 낱말(host 별칭, `identity` 같은 파일 이름)은 `--kind`, effort, 도구
   이름과 구별되지 않는다. 도구 이름과 양자화 자리는 `_`가 든 이름도 받는다.
-- id 필드(split_id, canary_id, execution.group·arm 등. run id는 점을 받지 않는다)는 점을
+- id 필드(split_id, canary_id, execution.group 등. run id는 점을 받지 않는다)는 점을
   받아 도메인 모양이 통과한다. map의 key(파일 이름, special token 이름)는 상대 경로·값 검사만 받는다.
+- 모델 id, 생성기 판, 제품 모델 이름의 규칙은 숫자 사이의 점을 받으므로 `a1.2b` 같은 값이
+  통과한다. 그대로 둔다: 최상위 도메인은 숫자로 시작할 수 없어 점 뒤가 숫자인 값은 실제
+  host 이름이 되지 못한다.
 
 대응 표: docs/18 §13.3의 필드와 docs/21 §7.5의 필드. 구분은 그 key가 든 객체 안에서의
 것이다. 객체를 통째로 빼거나 null로 둘 수 있으면 그 객체의 행이 따로 있다.
@@ -164,6 +167,7 @@ v0의 필수 필드는 층 S 공통이다. 층 R의 `product`는 선택이고, �
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -199,7 +203,8 @@ def _pattern(body: str) -> dict:
 
 
 def _comma_list(body: str) -> dict:
-    return _pattern(rf"(?:{body})(?:,(?:{body}))*")
+    # 같은 항목의 중복은 schema가 보지 못해 `_check_list_flags`가 본다.
+    return {**_pattern(rf"(?:{body})(?:,(?:{body}))*"), "maxLength": 256}
 
 
 # 이름의 점은 숫자 사이(버전)에만 온다. 도메인 이름과 파일 확장자 모양이 들어오지 못한다.
@@ -257,6 +262,9 @@ FLAG_VALUE_FORMATS = {
 }
 VALUE_FLAG_ALLOWLIST = tuple(FLAG_VALUE_FORMATS)
 BOOL_FLAG_ALLOWLIST = ("--trace",)
+_LIST_FLAGS = ("--volume", "--task-types")
+# 봉인 seed를 쓰는 분할의 id. 다른 분할 id와 달리 봉인 manifest hash가 있어야 한다.
+_SEALED_SPLIT = "sealed"
 
 PRODUCT_VALUE_FORMATS = {
     "version": _pattern(
@@ -438,7 +446,7 @@ MANIFEST_SCHEMA = _object(
                     }
                 ),
                 "group": _ID,
-                "arm": _ID,
+                "arm": {"enum": list(_ARMS)},  # 인자 `--arm`과 같은 목록
                 "checkpoint": _nullable(_object({"id": _ID, "sha256": _SHA256})),
                 "budget": _object(
                     {
@@ -557,6 +565,27 @@ def _validate(record: Mapping, schema: dict, what: str) -> None:
         raise ManifestError(f"{what}: {where} violates '{error.validator}'")
 
 
+def _check_list_flags(flags: Mapping) -> None:
+    for name in _LIST_FLAGS:
+        if name in flags:
+            items = flags[name].split(",")
+            if len(set(items)) != len(items):
+                raise ManifestError(f"flags: {name} repeats an item")
+
+
+def _check_split(split: str, worlds: str | None, seal_sha256: str | None) -> None:
+    """분할 id, `--worlds`, 봉인 hash가 서로 맞는지 본다."""
+    if split != _SEALED_SPLIT and split.lower() == _SEALED_SPLIT:
+        # 대소문자만 다른 id는 아래의 봉인 hash 검사를 비켜 간다.
+        raise ManifestError("manifest: the sealed split id is written in lower case only")
+    if worlds == "sealed" and split != _SEALED_SPLIT:
+        raise ManifestError("manifest: --worlds sealed needs the sealed split")
+    if worlds == "dev" and split == _SEALED_SPLIT:
+        raise ManifestError("manifest: --worlds dev cannot use the sealed split")
+    if split == _SEALED_SPLIT and seal_sha256 is None:
+        raise ManifestError("manifest: a sealed split needs the seal manifest hash")
+
+
 def validate_manifest(manifest: Mapping) -> None:
     _validate(manifest, MANIFEST_SCHEMA, "manifest")
     seeds = manifest["execution"]["seeds"]
@@ -567,8 +596,9 @@ def validate_manifest(manifest: Mapping) -> None:
     if code["dirty"] != (code["diff_sha256"] is not None):
         raise ManifestError("manifest: diff_sha256 is set exactly when the tree is dirty")
     data = manifest["data"]
-    if data["split_id"] == "sealed" and data["seal_manifest_sha256"] is None:
-        raise ManifestError("manifest: a sealed split needs the seal manifest hash")
+    flags = manifest["environment"]["flags"]
+    _check_list_flags(flags)
+    _check_split(data["split_id"], flags.get("--worlds"), data["seal_manifest_sha256"])
     for name in manifest["model"]["files"]:
         check_relpath(name)
     for name in manifest["execution"]["inputs"]:
@@ -587,21 +617,24 @@ def _check_flag(name: str, value: str | None) -> None:
     if not jsonschema.Draft202012Validator(FLAG_VALUE_FORMATS[name]).is_valid(value):
         # 값은 싣지 않는다.
         raise ManifestError(f"flags: {name} has no value or one outside its format")
+    _check_list_flags({name: value})
     _check_values({name: value})
 
 
 def select_flags(argv: Sequence[str]) -> dict[str, str | bool]:
     """명령 인자에서 허용 목록의 flag만 고른다. 위치 인자와 다른 flag는 버린다.
 
-    허용 flag의 값이 없거나 형식에 맞지 않으면 ManifestError다. 기록할 수 없는 설정으로
-    실행이 시작되면 안 된다.
+    허용 flag의 값이 없거나 형식에 맞지 않거나, 값을 받지 않는 flag에 값이 붙으면
+    ManifestError다. 기록할 수 없는 설정으로 실행이 시작되면 안 된다.
     """
     selected: dict[str, str | bool] = {}
     for index, token in enumerate(argv):
         if token == "--":
             break
         name, equals, value = token.partition("=")
-        if name in BOOL_FLAG_ALLOWLIST and not equals:
+        if name in BOOL_FLAG_ALLOWLIST:
+            if equals:
+                raise ManifestError(f"flags: {name} takes no value")
             selected[name] = True
         elif name in VALUE_FLAG_ALLOWLIST:
             if not equals:
@@ -713,7 +746,11 @@ def _canonical(record: Mapping) -> bytes:
 
 
 def _create_once(path: Path, payload: bytes, mode: int) -> None:
-    """내용이 다 쓰인 파일을 한 번에 만든다. 이미 있으면 FileExistsError."""
+    """내용이 다 쓰인 파일을 한 번에 만든다. 이미 있으면 FileExistsError.
+
+    게시(link)한 뒤의 임시 파일 정리 실패는 삼킨다. 파일은 이미 있으므로 「쓰기 실패」가
+    아니다. 게시 전의 오류는 예외다.
+    """
     handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(handle, "wb") as stream:
@@ -723,7 +760,9 @@ def _create_once(path: Path, payload: bytes, mode: int) -> None:
         os.chmod(temporary, mode)
         os.link(temporary, path)
     finally:
-        os.unlink(temporary)
+        # 정리의 오류가 앞의 오류를 가리거나, 게시한 뒤에 예외를 만들지 않는다.
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
 
 
 def sha256_file(path: Path) -> str:
@@ -758,6 +797,11 @@ def validate_done(done: Mapping) -> None:
     _validate(done, DONE_SCHEMA, "DONE")
     if done["status"] != "OK" and not done["reason"]:
         raise ManifestError("DONE: a status other than OK needs a reason")
+    if done["status"] == "OK" and done["reason"] is not None:
+        raise ManifestError("DONE: OK has no reason")
+    # FAILED는 0일 수 있다(신호로 멈춘 명령이 0으로 끝난 경우).
+    if done["status"] != "FAILED" and done["exit_code"] != 0:
+        raise ManifestError("DONE: OK and INVALID need exit code 0")
     if done["status"] == "OK" and (done["irregular"] or done["irregular_omitted"]):
         raise ManifestError("DONE: OK cannot list entries that were not counted")
     for name in done["outputs"]:
@@ -805,7 +849,15 @@ def write_done(
 
 
 def read_done(run_dir: str | os.PathLike) -> dict:
-    done = json.loads((Path(run_dir) / DONE_NAME).read_bytes())
+    """`DONE`을 읽는다. 없으면 FileNotFoundError.
+
+    link를 따라가지 않고 일반 파일만 읽는다. 받는 사본의 link는 전송이 지우지 않을 수 있고,
+    그 대상은 이 run의 기록이 아니다.
+    """
+    path = Path(run_dir) / DONE_NAME
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise ManifestError("DONE: not a regular file")
+    done = json.loads(path.read_bytes())
     validate_done(done)
     return done
 

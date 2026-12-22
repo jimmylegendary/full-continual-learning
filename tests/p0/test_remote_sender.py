@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,7 @@ import fcl
 from fcl.runtime import manifest
 from fcl.runtime.remote import cli as remote_cli
 from fcl.runtime.remote import job as remote_job
+from fcl.runtime.remote import jobs as remote_jobs
 from fcl.runtime.remote import models as remote_models
 from tests.p0.test_env import (
     Loopback,
@@ -180,13 +182,152 @@ def test_fetch_refuses_a_results_folder_that_is_a_file(remote, capsys):
 
 def test_fetch_resumes_an_interrupted_copy(remote, capsys):
     staging = remote.results / ".partial" / "r1"
-    (staging / "results").mkdir(parents=True)
+    (staging / "results" / "sub").mkdir(parents=True)
     (staging / "results" / "a.json").write_text("half")
     (staging / "results" / "stray").write_text("not in the remote run")
+    complete = staging / "results" / "sub" / "b.txt"  # 앞서 다 받은 파일
+    complete.write_text("b")
+    inode = complete.stat().st_ino
     assert _fetch(remote) == 0
     assert not staging.exists()
     assert (remote.results / "r1" / "results" / "a.json").read_text() == "{}"
     assert not (remote.results / "r1" / "results" / "stray").exists()
+    # 내용이 같은 파일은 다시 받지 않는다(다시 받으면 새 파일로 바뀐다).
+    assert (remote.results / "r1" / "results" / "sub" / "b.txt").stat().st_ino == inode
+
+
+def _leave_old_copy(remote, with_done):
+    """`.partial/r1`에 같은 run id의 옛 결과 파일과, 원하면 옛 `DONE`을 남긴다.
+
+    옛 파일은 원본과 크기·수정 시각이 같고 내용만 다르다. 인스턴스를 다시 만들고 같은
+    run id를 다시 쓴 뒤의 모양이다. 옛 `DONE`은 옛 결과 파일과 서로 맞는다.
+    """
+    staging = remote.results / ".partial" / "r1"
+    shutil.copytree(remote.run / "results", staging / "results")
+    (staging / "results" / "a.json").write_text("[]")  # 원본은 "{}"
+    old_files = ["results/a.json"]
+    if with_done:
+        outputs, _ = manifest.hash_outputs(staging / "results")
+        manifest.write_done(staging, run_id="r1", exit_code=0, status="OK",
+                            finished_at=AT, outputs=outputs)
+        old_files.append("DONE")
+    for name in old_files:
+        original = (remote.run / name).stat()
+        os.utime(staging / name, ns=(original.st_atime_ns, original.st_mtime_ns))
+        # 시험의 전제.
+        left = (staging / name).stat()
+        assert (left.st_size, left.st_mtime_ns) == (original.st_size, original.st_mtime_ns)
+        assert (staging / name).read_bytes() != (remote.run / name).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "with_done", [True, False], ids=["old-done-and-result", "old-result-only"]
+)
+def test_fetch_replaces_old_files_that_have_the_same_size_and_time(remote, capsys, with_done):
+    _leave_old_copy(remote, with_done)
+    assert _fetch(remote) == 0
+    final = remote.results / "r1"
+    assert (final / "results" / "a.json").read_bytes() == b"{}"
+    assert (final / "DONE").read_bytes() == (remote.run / "DONE").read_bytes()
+    assert _snapshot(final) == _snapshot(remote.run)
+
+
+# --- `DONE`은 일반 파일만 읽는다 ------------------------------------------------
+
+
+def _replace_done(run, kind, keep):
+    """`run`의 정상 `DONE`을 `keep`으로 옮기고 그 자리에 일반 파일이 아닌 것을 둔다."""
+    record = keep / "record"
+    shutil.move(run / "DONE", record)
+    path = run / "DONE"
+    if kind == "link":
+        path.symlink_to(record)
+    elif kind == "dangling-link":
+        path.symlink_to(keep / "no-such-file")
+    elif kind == "folder":
+        path.mkdir()
+    else:
+        os.mkfifo(path)
+    return record
+
+
+NOT_FILES = ["link", "dangling-link", "folder", "fifo"]
+
+
+@pytest.mark.parametrize("kind", NOT_FILES)
+def test_check_fetched_reads_done_only_if_it_is_a_regular_file(tmp_path, kind):
+    run = tmp_path / "run"
+    run.mkdir()
+    _finished_run(run)
+    _replace_done(run, kind, tmp_path)
+    report = remote_jobs.check_fetched(run, "r1")
+    assert report["copy_ok"] is False and report["run_status"] is None
+    assert "regular file" in report["problem"]
+
+
+@pytest.mark.parametrize("kind", NOT_FILES)
+def test_status_calls_a_done_that_is_not_a_regular_file_invalid(tmp_path, kind):
+    run = tmp_path / "r1"
+    run.mkdir()
+    _finished_run(run)
+    _replace_done(run, kind, tmp_path)
+    # 따라가서 읽으면 fifo에서 멈춘다. 따로 띄우고 시간을 건다.
+    result = subprocess.run(
+        [sys.executable, "-m", "fcl.runtime.remote.job", "status", "--run-dir", str(run)],
+        capture_output=True, text=True, timeout=30, check=True,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    state = json.loads(result.stdout)
+    assert state["state"] == "invalid" and state["reason"]
+    assert "status" not in state and "exit_code" not in state
+
+
+def test_fetch_does_not_follow_a_link_named_done(tmp_path, remote, capsys):
+    # 원격의 `DONE`이 link면 rsync는 받지 않고, 임시 사본에 있던 `DONE` link도 지우지 않는다.
+    outside = tmp_path / "outside" / "DONE"
+    outside.parent.mkdir()
+    outside.write_bytes((remote.run / "DONE").read_bytes())  # 정상 기록
+    (remote.run / "DONE").unlink()
+    (remote.run / "DONE").symlink_to(remote.home / "elsewhere")
+    staging = remote.results / ".partial" / "r1"
+    staging.mkdir(parents=True)
+    (staging / "DONE").symlink_to(outside)
+    before = outside.read_bytes(), outside.stat().st_mtime_ns
+    assert _fetch(remote) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["copy_ok"] is False and report["run_status"] is None
+    assert "regular file" in report["problem"]
+    assert (staging / "DONE").is_symlink()  # 전송이 link를 남긴 경우를 본 것이다
+    assert not (remote.results / "r1").exists()
+    assert (outside.read_bytes(), outside.stat().st_mtime_ns) == before
+
+
+# --- 완료 기록의 일관성 ----------------------------------------------------------
+
+
+def _edit_done(run, **changes):
+    """`DONE`을 손으로 고친다. 쓰는 쪽의 검사를 지나지 않는다."""
+    path = run / "DONE"
+    record = {**json.loads(path.read_text()), **changes}
+    path.write_text(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n")
+
+
+def test_a_done_that_says_ok_with_a_failing_exit_code_is_refused(remote, capsys):
+    _edit_done(remote.run, exit_code=7)
+    assert _fetch(remote) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["copy_ok"] is False and report["run_status"] is None and report["problem"]
+    assert not (remote.results / "r1").exists()
+    state = remote_job.job_status(remote.run, 0)
+    assert state["state"] == "invalid" and "status" not in state
+
+
+def test_a_run_stopped_by_a_signal_with_exit_code_0_is_fetched_as_failed(remote, capsys):
+    _edit_done(remote.run, status="FAILED", reason="terminated by signal 15", exit_code=0)
+    assert _fetch(remote) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["copy_ok"] is True and report["run_status"] == "FAILED"
+    assert remote_job.job_status(remote.results / "r1", 0)["state"] == "done"
 
 
 def test_fetch_does_not_write_through_a_link_inside_the_receiving_folder(
@@ -350,6 +491,14 @@ def _refused(instance, capsys, run_id="refused"):
 def test_a_bootstrapped_instance_runs_and_the_result_is_fetched(tmp_path, instance, capsys):
     assert _run(instance, "good", "sh", "-c", 'echo y > "$FCL_RESULTS_DIR/y"') == 0
     assert _done(instance, "good")["status"] == "OK"
+    capsys.readouterr()
+    results = tmp_path / "back"
+    argv = ["fetch", *instance.args, "--run-id", "good", "--results-dir", str(results)]
+    assert remote_cli.main(argv, environ={}, runner=instance.runner) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["copy_ok"] is True and report["run_status"] == "OK" and report["files"] == 1
+    copied = (results / "good" / "results" / "y").read_bytes()
+    assert hashlib.sha256(copied).hexdigest() == hashlib.sha256(b"y\n").hexdigest()
 
 
 def test_fetch_of_results_with_a_link_over_real_rsync(tmp_path, instance, capfd):

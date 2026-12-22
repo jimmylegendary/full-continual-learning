@@ -50,7 +50,6 @@ from typing import NamedTuple
 
 from fcl.runtime.facts import host_state, utc_now
 from fcl.runtime.manifest import (
-    DONE_NAME,
     IRREGULAR_KINDS,
     ManifestError,
     append_event,
@@ -516,21 +515,20 @@ def job_status(run_dir: Path, tail: int) -> dict:
     status["pid"] = None if recorded is None else recorded[0]
     # DONE보다 먼저 본다. 감싸개는 DONE을 쓴 뒤에 끝난다.
     running = recorded is not None and _is_this_job(*recorded, run_dir.name)
-    if (run_dir / DONE_NAME).exists():
-        try:
-            done = read_done(run_dir)
-        except (ManifestError, ValueError, OSError):
-            status.update(state="invalid", reason="DONE is unreadable or malformed")
-        else:
-            if done["run_id"] != run_dir.name:
-                status.update(state="invalid", reason="DONE belongs to another run")
-            else:
-                status["state"] = "done"
-                for key in ("exit_code", "status", "reason", "finished_at"):
-                    status[key] = done[key]
-                status["outputs"] = len(done["outputs"])
-    else:
+    try:
+        done = read_done(run_dir)  # link는 따라가지 않고 일반 파일만 읽는다.
+    except FileNotFoundError:
         status["state"] = "running" if running else "lost"
+    except (ManifestError, ValueError, OSError):
+        status.update(state="invalid", reason="DONE is unreadable, malformed or not a regular file")
+    else:
+        if done["run_id"] != run_dir.name:
+            status.update(state="invalid", reason="DONE belongs to another run")
+        else:
+            status["state"] = "done"
+            for key in ("exit_code", "status", "reason", "finished_at"):
+                status[key] = done[key]
+            status["outputs"] = len(done["outputs"])
     status["log_tail"] = _tail(run_dir / LOG_NAME, tail)
     return status
 

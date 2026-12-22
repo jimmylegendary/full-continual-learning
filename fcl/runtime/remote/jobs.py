@@ -9,7 +9,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from fcl.runtime.manifest import (
-    DONE_NAME,
     ManifestError,
     check_relpath,
     read_done,
@@ -117,12 +116,12 @@ def check_fetched(run_dir: Path, run_id: str) -> dict:
     `copy_irregular`는 받은 사본에 있는 셀 수 없는 항목이다.
     """
     report: dict = {"run_id": run_id, "copy_ok": False, "run_status": None}
-    if not (run_dir / DONE_NAME).is_file():
-        return {**report, "problem": "no DONE marker (the run has not finished)"}
     try:
-        done = read_done(run_dir)
-    except (ManifestError, ValueError):
-        return {**report, "problem": "DONE is unreadable or malformed"}
+        done = read_done(run_dir)  # link는 따라가지 않고 일반 파일만 읽는다.
+    except FileNotFoundError:
+        return {**report, "problem": "no DONE marker (the run has not finished)"}
+    except (ManifestError, ValueError, OSError):
+        return {**report, "problem": "DONE is unreadable, malformed or not a regular file"}
     if done["run_id"] != run_id:
         return {**report, "problem": "DONE belongs to another run"}
     report["run_status"] = done["status"]
@@ -142,7 +141,10 @@ def check_fetched(run_dir: Path, run_id: str) -> dict:
 def fetch_argv(connection: Connection, run_id: str, partial: Path) -> list[str]:
     return connection.rsync(
         # -l을 주지 않아 원격의 link는 내려오지 않는다. --delete는 `partial` 안에서만 지운다.
-        "-rtz", "--delete",
+        # --checksum: 크기와 수정 시각이 같아도 내용이 다르면 받는다. 인스턴스를 다시 만들고
+        # 같은 run id를 쓰면 `partial`에 남은 옛 파일이 새 파일과 크기·시각까지 같을 수 있다.
+        # 내용이 같은 파일은 다시 보내지 않으므로 이어받기는 그대로다.
+        "-rtz", "--checksum", "--delete",
         connection.remote_path(f"runs/{check_run_id(run_id)}/"),
         f"{partial}/",
     )

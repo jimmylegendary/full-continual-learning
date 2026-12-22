@@ -347,6 +347,15 @@ def test_wrapped_or_unknown_flag_values_are_rejected(flag, value):
     _assert_flag_rejected(flag, value)
 
 
+# docs/18 §4와 실행 행렬, docs/09의 절제 arm, docs/21의 적응 arm에서 손으로 옮긴 것.
+DOCUMENTED_ARMS = (
+    "base", "ctx-full", "ctx-compact", "rag", "agent", "np0", "oracle-ctx", "oracle-ctx+k",
+    "oracle-ctx-fill", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc", "hope",
+    "hope-nosleep", "mel-full", "mel-nostore-cap", "mel-oracle", "ctx-full-adapt",
+    "rag-adapt", "ft-lora", "ft-replay-adapt",
+)
+
+
 @pytest.mark.parametrize(
     "flag, value",
     [
@@ -361,12 +370,7 @@ def test_wrapped_or_unknown_flag_values_are_rejected(flag, value):
         ("--base", "product:claude/claude-sonnet-5-6"),
         ("--base", "product:codex/gpt-6.1-sol/medium"),
         ("--base", "product:agy/gemini-3.1-pro/high"),
-        *[("--arm", arm) for arm in (
-            "base", "ctx-full", "ctx-compact", "rag", "agent", "np0", "oracle-ctx",
-            "oracle-ctx+k", "oracle-ctx-fill", "base-agent", "np1", "np2", "insight",
-            "concept", "ctx-trunc", "hope", "hope-nosleep", "mel-full", "mel-nostore-cap",
-            "mel-oracle", "ctx-full-adapt", "rag-adapt", "ft-lora", "ft-replay-adapt",
-        )],
+        *[("--arm", arm) for arm in DOCUMENTED_ARMS],
         ("--suite", "tr1b"),
         ("--layer", "S"),
         ("--layer", "R"),
@@ -382,8 +386,11 @@ def test_wrapped_or_unknown_flag_values_are_rejected(flag, value):
 )
 def test_documented_flag_values_are_accepted(flag, value):
     assert manifest.select_flags([flag, value]) == {flag: value}
-    built = _manifest(environment={**_manifest()["environment"], "flags": {flag: value}})
-    manifest.validate_manifest(built)
+    overrides = {"environment": {**_manifest()["environment"], "flags": {flag: value}}}
+    if (flag, value) == ("--worlds", "sealed"):  # 기록의 분할, 봉인 hash와 맞아야 한다
+        overrides["data"] = {**_manifest()["data"], "split_id": "sealed",
+                             "seal_manifest_sha256": H}
+    manifest.validate_manifest(_manifest(**overrides))
 
 
 @pytest.mark.parametrize("argv", [["--arm"], ["--arm", "--trace"], ["--arm="],
@@ -391,6 +398,113 @@ def test_documented_flag_values_are_accepted(flag, value):
 def test_an_allowed_flag_that_cannot_be_recorded_stops_the_run(argv):
     with pytest.raises(manifest.ManifestError):
         manifest.select_flags(argv)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--trace=bad"], ["--trace="], ["--trace=1"],
+     ["eval", "--arm", "rag", "--trace=see-this-nowhere"]],
+)
+def test_a_value_attached_to_a_flag_that_takes_none_stops_the_run(argv):
+    with pytest.raises(manifest.ManifestError, match="--trace") as caught:
+        manifest.select_flags(argv)
+    value = argv[-1].partition("=")[2]
+    assert not value or value not in str(caught.value)
+
+
+def test_what_follows_the_end_of_flags_is_not_read():
+    assert manifest.select_flags(["--trace", "--", "--trace=bad"]) == {"--trace": True}
+
+
+@pytest.mark.parametrize(
+    "flag, value",
+    [("--volume", "in,in"), ("--volume", "in,near,in"), ("--task-types", "recall,recall"),
+     ("--task-types", "recall,combine,recall")],
+)
+def test_a_list_flag_does_not_repeat_an_item(flag, value):
+    _assert_flag_rejected(flag, value)
+    with pytest.raises(manifest.ManifestError, match="repeats"):
+        manifest.select_flags([flag, value])
+
+
+def test_a_list_flag_value_has_at_most_256_characters():
+    at_limit = ",".join(["in"] * 4 + ["L085"] * 49)
+    over_limit = ",".join(["in"] + ["L085"] * 51)
+    assert (len(at_limit), len(over_limit)) == (256, 257)
+    # 256자는 길이에 걸리지 않고 중복에 걸린다. 257자는 형식(길이)에서 먼저 걸린다.
+    with pytest.raises(manifest.ManifestError, match="repeats"):
+        manifest.select_flags(["--volume", at_limit])
+    with pytest.raises(manifest.ManifestError, match="format"):
+        manifest.select_flags(["--volume", over_limit])
+    with pytest.raises(manifest.ManifestError, match="format"):
+        manifest.select_flags(["--task-types", ",".join(["recall"] * 40)])
+    with pytest.raises(manifest.ManifestError, match="maxLength"):
+        manifest.validate_manifest(_with_flag(_manifest(), "--volume", over_limit))
+
+
+def test_the_version_dot_limit_of_names_is_documented():
+    # 숫자 사이의 점을 받아 통과하는 값이다. 막지 않고 한계로 적는다.
+    value = "product:claude/a1.2b"
+    assert manifest.select_flags(["--base", value]) == {"--base": value}
+    assert "a1.2b" in manifest.__doc__
+
+
+@pytest.mark.parametrize("arm", DOCUMENTED_ARMS)
+def test_the_run_record_takes_the_same_arm_names_as_the_flag(tmp_path, arm):
+    assert manifest.select_flags(["--arm", arm]) == {"--arm": arm}
+    manifest.write_manifest(tmp_path, _manifest(arm=arm))
+    assert manifest.read_manifest(tmp_path)["execution"]["arm"] == arm
+
+
+@pytest.mark.parametrize("arm", ["ctx-everything", "oracle-ctx+j", "CTX-FULL", "sft"])
+def test_an_arm_outside_the_list_is_rejected_by_the_flag_and_the_record(arm):
+    record = _manifest()
+    record["execution"]["arm"] = arm
+    for call in (
+        lambda: manifest.select_flags(["--arm", arm]),
+        lambda: _manifest(arm=arm),
+        lambda: manifest.validate_manifest(record),
+    ):
+        with pytest.raises(manifest.ManifestError) as caught:
+            call()
+        assert arm not in str(caught.value)
+
+
+def _worlds_parts(worlds, split, seal):
+    environment = {**_manifest()["environment"],
+                   "flags": {} if worlds is None else {"--worlds": worlds}}
+    data = {**_manifest()["data"], "split_id": split, "seal_manifest_sha256": seal}
+    return environment, data
+
+
+@pytest.mark.parametrize(
+    "worlds, split, seal",
+    [("sealed", "dev", None), ("sealed", "dev", H), ("sealed", "train", H),
+     ("sealed", "sealed", None), ("dev", "sealed", H), (None, "SEALED", None),
+     (None, "Sealed", H), ("sealed", "SEALED", H), ("dev", "sEaLeD", None)],
+)
+def test_worlds_flag_and_split_that_disagree_are_rejected(tmp_path, worlds, split, seal):
+    environment, data = _worlds_parts(worlds, split, seal)
+    with pytest.raises(manifest.ManifestError):
+        _manifest(environment=environment, data=data)
+    # 손으로 쓴 기록은 읽을 때 걸린다.
+    record = {**_manifest(), "environment": environment, "data": data}
+    with pytest.raises(manifest.ManifestError):
+        manifest.validate_manifest(record)
+    (tmp_path / manifest.MANIFEST_NAME).write_text(json.dumps(record))
+    with pytest.raises(manifest.ManifestError):
+        manifest.read_manifest(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "worlds, split, seal",
+    [("sealed", "sealed", H), ("dev", "dev", None), ("dev", "train", None),
+     (None, "sealed", H), (None, "dev", None)],
+)
+def test_worlds_flag_and_split_that_agree_are_accepted(tmp_path, worlds, split, seal):
+    environment, data = _worlds_parts(worlds, split, seal)
+    manifest.write_manifest(tmp_path, _manifest(environment=environment, data=data))
+    assert manifest.read_manifest(tmp_path)["data"]["split_id"] == split
 
 
 def _assert_product_rejected(field, value):
@@ -673,12 +787,77 @@ def test_done_is_written_once_and_read(tmp_path):
 
 
 def test_done_needs_a_reason_and_relative_names(tmp_path):
-    common = dict(run_id="r", exit_code=1, finished_at="2026-12-23T00:00:00Z")
+    common = dict(run_id="r", finished_at="2026-12-23T00:00:00Z")
     with pytest.raises(manifest.ManifestError, match="reason"):
-        manifest.write_done(tmp_path, status="FAILED", outputs={}, **common)
+        manifest.write_done(tmp_path, status="FAILED", outputs={}, exit_code=1, **common)
     for name in ("../x", str(tmp_path / "x"), "a//b", ""):
-        with pytest.raises(manifest.ManifestError):
-            manifest.write_done(tmp_path, status="OK", outputs={name: H}, **common)
+        with pytest.raises(manifest.ManifestError, match="relative"):
+            manifest.write_done(tmp_path, status="OK", outputs={name: H}, exit_code=0, **common)
+    assert not (tmp_path / manifest.DONE_NAME).exists()
+
+
+def _write_done(folder, **fields):
+    fields = {"exit_code": 0, "status": "OK", "outputs": {}, **fields}
+    return manifest.write_done(folder, run_id="r1", finished_at="2026-12-23T00:00:01Z", **fields)
+
+
+@pytest.mark.parametrize(
+    "fields, word",
+    [
+        ({"status": "OK", "exit_code": 7}, "exit code"),
+        ({"status": "OK", "reason": "exit code 7"}, "reason"),
+        ({"status": "OK", "reason": ""}, "reason"),
+        ({"status": "INVALID", "exit_code": 7, "reason": "x"}, "exit code"),
+        ({"status": "INVALID"}, "reason"),
+        ({"status": "FAILED", "exit_code": 1}, "reason"),
+    ],
+)
+def test_done_that_contradicts_itself_is_not_written(tmp_path, fields, word):
+    with pytest.raises(manifest.ManifestError, match=word):
+        _write_done(tmp_path, **fields)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_done_that_contradicts_itself_is_not_read(tmp_path):
+    _write_done(tmp_path)
+    path = tmp_path / manifest.DONE_NAME
+    path.write_bytes(path.read_bytes().replace(b'"exit_code":0', b'"exit_code":7'))
+    with pytest.raises(manifest.ManifestError, match="exit code"):
+        manifest.read_done(tmp_path)
+
+
+def test_done_of_a_run_stopped_by_a_signal_keeps_exit_code_0(tmp_path):
+    _write_done(tmp_path, status="FAILED", reason="terminated by signal 15")
+    done = manifest.read_done(tmp_path)
+    assert (done["status"], done["exit_code"]) == ("FAILED", 0)
+
+
+_REAL_UNLINK = os.unlink
+
+
+def _unlink_that_fails_for_the_temporary_done(path, *args, **kwargs):
+    if Path(path).name.startswith(f".{manifest.DONE_NAME}."):
+        raise OSError("injected unlink failure")
+    return _REAL_UNLINK(path, *args, **kwargs)
+
+
+def test_done_stays_written_when_removing_the_temporary_file_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(manifest.os, "unlink", _unlink_that_fails_for_the_temporary_done)
+    sealed = _write_done(tmp_path, outputs={"a": H})
+    payload = (tmp_path / manifest.DONE_NAME).read_bytes()
+    assert hashlib.sha256(payload).hexdigest() == sealed
+    assert manifest.read_done(tmp_path)["outputs"] == {"a": H}
+
+
+def test_done_write_errors_before_publication_are_still_raised(tmp_path, monkeypatch):
+    def link(source, target, **kwargs):
+        raise OSError("injected link failure")
+
+    # 정리까지 실패해도 먼저 난 오류가 올라온다.
+    monkeypatch.setattr(manifest.os, "unlink", _unlink_that_fails_for_the_temporary_done)
+    monkeypatch.setattr(manifest.os, "link", link)
+    with pytest.raises(OSError, match="injected link failure"):
+        _write_done(tmp_path)
     assert not (tmp_path / manifest.DONE_NAME).exists()
 
 
@@ -895,7 +1074,7 @@ def test_bootstrap_arguments_and_sync_record(tmp_path):
     assert rsync[-1][-1] == f"{tmp_path / 'back' / 'bootstrap' / commit}/"
 
 
-def test_bootstrap_cu128_requires_a_cuda_device(tmp_path):
+def test_bootstrap_cu128_script_arguments_ask_for_the_extra_and_the_cuda_check(tmp_path):
     repo, _ = _repository(tmp_path, {"a.txt": "a\n"})
     recorder = Recorder()
     argv = ["bootstrap", *_connection_args(tmp_path), "--variant", "cu128",
