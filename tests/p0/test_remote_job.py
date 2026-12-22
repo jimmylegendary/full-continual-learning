@@ -7,6 +7,7 @@ PID로만 끝낸다.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import json
 import os
@@ -355,6 +356,183 @@ def test_a_process_that_survives_sigkill_does_not_block_done(tmp_path, monkeypat
     done = manifest.read_done(run)
     assert code == 1 and done["status"] == "INVALID"
     assert "did not end after SIGKILL" in done["reason"]
+
+
+# --- 훑기가 놓친 프로세스 ----------------------------------------------------------
+# `/proc` 훑기는 한순간의 목록이 아니다. 훑는 사이에 fork하고 끝나면 빈 세션으로 보인다.
+
+# 2초 동안 fork하고 부모가 끝나기를 되풀이한 뒤 마지막 자손이 결과를 쓴다.
+CHAIN = """
+import os, time
+{setup}
+end = time.monotonic() + 2
+while time.monotonic() < end:
+    if os.fork():
+        os._exit(0)
+    time.sleep(0.002)
+open(os.environ['FCL_RESULTS_DIR'] + '/late', 'w').write('late')
+"""
+
+
+@pytest.mark.parametrize(
+    "setup",
+    ["", "if os.fork(): os._exit(0)\nos.setpgid(0, 0)"],
+    ids=["same-group", "new-group"],
+)
+def test_a_fork_and_exit_chain_is_not_taken_for_an_empty_session(start, setup):
+    run, process = start([PY, "-c", CHAIN.format(setup=setup)])
+    done = _done(run)
+    _wait_for((run / "results" / "late").exists, "the last writer")
+    _wait_for(lambda: not _processes_of(run.parent), "the chain to end")
+    assert (done["status"], done["exit_code"], done["reason"]) == ("OK", 0, None)
+    assert done["outputs"] == {"late": hashlib.sha256(b"late").hexdigest()}
+    assert _events(run)[-1]["terminated_processes"] == 0
+
+
+LATE_WRITER = (
+    "import os, time\n"
+    "if os.fork():\n"
+    "    os._exit(0)\n"
+    "{setup}\n"
+    "time.sleep(1)\n"
+    "open(os.environ['FCL_RESULTS_DIR'] + '/late', 'w').write('late')\n"
+)
+
+
+@pytest.mark.parametrize(
+    "setup, subreaper",
+    [("", True), ("", False), ("os.setpgid(0, 0)", True)],
+    ids=["same-group", "same-group-without-subreaper", "new-group"],
+)
+def test_a_listing_that_misses_a_live_process_does_not_end_the_wait(
+    tmp_path, monkeypatch, setup, subreaper
+):
+    # 훑기가 놓친 것을 주입한다: 처음 여러 번은 아무것도 보이지 않는다.
+    real = remote_job._session_members
+    calls = []
+
+    def blind(session):
+        calls.append(session)
+        return [] if len(calls) <= 5 else real(session)
+
+    monkeypatch.setattr(remote_job, "_session_members", blind)
+    if not subreaper:
+        monkeypatch.setattr(remote_job, "_set_subreaper", lambda on: False, raising=False)
+    run, code = _run_here(tmp_path, [PY, "-c", LATE_WRITER.format(setup=setup)])
+    done = manifest.read_done(run)
+    _wait_for((run / "results" / "late").exists, "the late writer")
+    _wait_for(lambda: not _processes_of(tmp_path), "the late writer to end")
+    assert (code, done["status"]) == (0, "OK")
+    assert list(done["outputs"]) == ["late"]
+
+
+def test_a_listing_with_only_a_just_ended_process_does_not_end_the_wait(
+    tmp_path, monkeypatch
+):
+    # 방금 끝난 프로세스의 zombie만 보이고 그 자손은 빠진 훑기를 한 번 주입한다. subreaper가
+    # 아니면 kernel에 자손 유무를 물을 수 없어 훑기와 그룹만으로 가려야 한다.
+    real = remote_job._session_members
+    calls = []
+
+    def stale(session):
+        calls.append(session)
+        if len(calls) == 1:
+            return [remote_job._Process(session, "Z", session, session, 1, 0)]
+        return real(session)
+
+    monkeypatch.setattr(remote_job, "_session_members", stale)
+    monkeypatch.setattr(remote_job, "_set_subreaper", lambda on: False)
+    run, code = _run_here(tmp_path, [PY, "-c", LATE_WRITER.format(setup="")])
+    done = manifest.read_done(run)
+    _wait_for((run / "results" / "late").exists, "the late writer")
+    _wait_for(lambda: not _processes_of(tmp_path), "the late writer to end")
+    assert (code, done["status"]) == (0, "OK")
+    assert list(done["outputs"]) == ["late"]
+
+
+# 주 명령의 자손 A는 새 세션으로 빠져나가 끝난 자식을 거두지 않는다.
+ZOMBIE_KEEPER = """
+import os, time
+ready, told = os.pipe()
+if os.fork():
+    os.read(ready, 1)
+    os._exit(0)
+if os.fork() == 0:
+    os._exit(0)
+time.sleep(0.2)
+os.setsid()
+with open(os.environ['FCL_RUN_DIR'] + '/keeper', 'w') as stream:
+    stream.write(f'{os.getpid()}\\n')
+os.write(told, b'x')
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("subreaper", [True, False], ids=["subreaper", "without-subreaper"])
+def test_a_zombie_left_in_the_group_and_an_escaped_session_do_not_hold_done(
+    tmp_path, monkeypatch, subreaper
+):
+    # zombie는 일을 하지 않는다. 새 세션을 만든 A는 알려진 한계라 기다리지도 끝내지도 않는다.
+    if not subreaper:
+        monkeypatch.setattr(remote_job, "_set_subreaper", lambda on: False, raising=False)
+    try:
+        run, code = _run_here(tmp_path, [PY, "-c", ZOMBIE_KEEPER], linger_seconds=10.0)
+        done = manifest.read_done(run)
+        keeper = _written_pid(run / "keeper")
+        assert _alive(keeper)
+        assert (code, done["status"], done["reason"]) == (0, "OK", None)
+        end = _events(run)[-1]
+        assert end["waited_seconds"] < 5.0 and end["terminated_processes"] == 0
+    finally:
+        for pid in _processes_of(tmp_path):
+            os.kill(pid, signal.SIGKILL)
+        _wait_for(lambda: not _processes_of(tmp_path), "the escaped process to end")
+        _reap_children()
+
+
+def _reap_children():
+    """subreaper였던 동안 이 프로세스에 옮겨 온 자손을 거둔다."""
+    try:
+        while os.waitpid(-1, os.WNOHANG)[0]:
+            pass
+    except ChildProcessError:
+        pass
+
+
+def test_orphans_that_end_while_the_command_runs_are_reaped(start):
+    # 감싸개가 고아를 넘겨받으면 거두는 일도 감싸개의 몫이다(zombie가 쌓이지 않게).
+    body = """
+import os, time
+ready, told = os.pipe()
+if os.fork() == 0:
+    orphan = os.fork()
+    if orphan == 0:
+        time.sleep(0.2)
+        os._exit(0)
+    os.write(told, str(orphan).encode())
+    os._exit(0)
+os.wait()
+orphan = os.read(ready, 32).decode()
+deadline = time.monotonic() + 10
+while os.path.exists('/proc/' + orphan):
+    if time.monotonic() > deadline:
+        raise SystemExit(9)
+    time.sleep(0.02)
+"""
+    run, process = start([PY, "-c", body])
+    done = _done(run)
+    assert (done["status"], done["exit_code"]) == ("OK", 0)
+
+
+def test_the_wrapper_stops_being_a_subreaper_when_the_job_ends(tmp_path):
+    def flag():
+        value = ctypes.c_int(-1)
+        assert ctypes.CDLL(None).prctl(37, ctypes.byref(value), 0, 0, 0) == 0
+        return value.value
+
+    before = flag()
+    _run_here(tmp_path, ["true"])
+    assert flag() == before
 
 
 # --- DONE은 언제나 남는다 ---------------------------------------------------------

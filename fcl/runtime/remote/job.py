@@ -8,6 +8,11 @@
 없어야 끝난 것이다. 자손이 `timeout`이나 job control처럼 새 그룹을 만들어도 세션에
 남으므로 함께 세고, 신호는 세션의 모든 그룹에 보낸다.
 
+`/proc` 훑기는 한순간의 목록이 아니어서, 훑는 사이에 fork하고 끝난 프로세스는 빠진다.
+그래서 훑기가 비었다는 것만으로 끝났다고 하지 않는다. 감싸개는 child subreaper가 되어
+고아를 넘겨받고, 자식이 하나도 없다는 kernel의 답이나 `killpg`로 확인한 그룹의 상태를
+함께 본다. 끝난 고아는 감싸개가 거둔다. 그룹에 zombie만 남은 것은 빈 것으로 친다.
+
 - 감싸개가 SIGTERM이나 SIGINT를 받으면 전달하고, `--grace-seconds`(기본 10초) 뒤에도
   남아 있으면 SIGKILL을 보낸다. 상태는 FAILED다.
 - 주 명령이 끝났는데 남은 프로세스가 있으면 `--linger-seconds`(기본 30초)까지 스스로
@@ -19,6 +24,8 @@
 
 - 스스로 새 세션(`setsid`)을 만든 자손은 잡지 못한다. 신호가 가지 않고 기다리지도
   않으며, `DONE`이 쓰인 뒤에도 결과를 바꿀 수 있다. 명령을 `setsid`로 시작해도 그렇다.
+  그런 자손이 살아 있거나 subreaper가 되지 못하면(`prctl` 실패) kernel의 답을 쓸 수 없어
+  훑기와 `killpg`로만 가린다. 그러면 fork하고 끝나기를 되풀이하는 프로세스를 놓칠 수 있다.
 - SIGKILL로도 끝나지 않는 프로세스(커널에서 멈춘 것)는 `KILL_WAIT_SECONDS`만 기다리고
   OK가 아닌 `DONE`을 남긴다.
 - 감싸개가 SIGKILL로 죽거나 디스크에 쓸 수 없으면 `DONE`이 없다(상태 `lost`).
@@ -27,6 +34,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import math
 import os
@@ -59,6 +67,8 @@ DEFAULT_GRACE_SECONDS = 10.0
 DEFAULT_LINGER_SECONDS = 30.0
 KILL_WAIT_SECONDS = 30.0  # SIGKILL 뒤에 이 시간이 지나도 남아 있으면 더 기다리지 않는다.
 _POLL_SECONDS = 0.05
+_PR_SET_CHILD_SUBREAPER = 36
+_PR_GET_CHILD_SUBREAPER = 37
 _MODULE = "fcl.runtime.remote.job"
 _STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 _LEFTOVER_REASON = "processes were still running after the command ended and were terminated"
@@ -75,6 +85,7 @@ class _Process(NamedTuple):
     session: int
     threads: int
     starttime: int
+    ppid: int = 0
 
     @property
     def alive(self) -> bool:
@@ -88,14 +99,14 @@ def _read_process(pid: int) -> _Process | None:
         fields = data.rpartition(b")")[2].split()  # 이름에 빈칸·괄호가 있을 수 있다.
         return _Process(
             pid, fields[0].decode("ascii"), int(fields[2]), int(fields[3]),
-            int(fields[17]), int(fields[19]),
+            int(fields[17]), int(fields[19]), int(fields[1]),
         )
     except (OSError, IndexError, ValueError):
         return None
 
 
 def _session_members(session: int) -> list[_Process]:
-    """세션에 살아 있는 프로세스."""
+    """훑기에서 보인 세션의 프로세스(zombie 포함). 빠진 것이 있을 수 있다."""
     members = []
     for name in os.listdir("/proc"):
         if not name.isdigit():
@@ -108,9 +119,83 @@ def _session_members(session: int) -> list[_Process]:
         except OSError:
             pass  # 알 수 없으면 stat을 읽어 본다.
         process = _read_process(int(name))
-        if process is not None and process.session == session and process.alive:
+        if process is not None and process.session == session:
             members.append(process)
     return members
+
+
+def _live_members(session: int) -> list[_Process]:
+    return [process for process in _session_members(session) if process.alive]
+
+
+def _group_exists(group: int) -> bool:
+    """그룹에 프로세스(zombie 포함)가 있는가. system call 하나라 fork에 속지 않는다."""
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def _is_subreaper() -> bool:
+    flag = ctypes.c_int()
+    failed = ctypes.CDLL(None).prctl(_PR_GET_CHILD_SUBREAPER, ctypes.byref(flag), 0, 0, 0)
+    return not failed and bool(flag.value)
+
+
+def _set_subreaper(on: bool) -> bool:
+    """고아가 된 자손을 init 대신 이 프로세스가 넘겨받게 한다. 되었으면 True."""
+    value = ctypes.c_ulong(on)
+    return ctypes.CDLL(None).prctl(_PR_SET_CHILD_SUBREAPER, value, 0, 0, 0) == 0
+
+
+def _reap_orphans(main_pid: int | None) -> bool:
+    """끝난 자손을 거둔다. 자식이 남아 있으면 True. `main_pid`의 종료 상태는 Popen이 거둔다."""
+    try:
+        while True:
+            ended = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            if ended is None or ended.si_pid == main_pid:
+                return True
+            os.waitpid(ended.si_pid, 0)
+    except ChildProcessError:
+        return False
+
+
+def _has_live_child_outside(session: int) -> bool:
+    """이 프로세스의 살아 있는 자식 중 `session`을 떠난 것이 있는가."""
+    own = os.getpid()
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            process = _read_process(int(name))
+            if process is None or process.ppid != own:
+                continue
+            if process.session != session and process.alive:
+                return True
+    return False
+
+
+def _left_in_session(session: int, subreaper: bool) -> list[_Process] | None:
+    """주 명령을 거둔 뒤에 부른다. 세션이 비었으면 None.
+
+    아니면 훑기에서 보인 살아 있는 프로세스다. 있는 것은 아는데 못 봤으면 빈 목록이다.
+    """
+    found = _session_members(session)
+    alive = [process for process in found if process.alive]
+    if alive:
+        return alive
+    if subreaper and not _reap_orphans(None):
+        return None  # 자손이 하나도 없다. kernel의 답이라 훑기와 달리 빠뜨리지 않는다.
+    if _group_exists(session):
+        # 그룹에 zombie만 남았으면 빈 것이다. 거두지 않은 zombie는 다시 훑어도 그대로지만,
+        # 방금 끝난 프로세스라면 그사이에 없어지거나 빠졌던 자손이 나타난다.
+        zombie_seen = any(process.pgrp == session for process in found)
+        if not zombie_seen or _session_members(session) != found:
+            return []
+    if subreaper and not _has_live_child_outside(session):
+        return []  # 남은 자손이 `setsid`로 빠져나간 것도 아닌데 훑기에 안 보였다.
+    return None
 
 
 def _signal_session(session: int, members: Sequence[_Process], signum: int) -> None:
@@ -133,7 +218,7 @@ class _Ending(NamedTuple):
 
 
 def _supervise(
-    child: subprocess.Popen, received: list[int], grace: float, linger: float
+    child: subprocess.Popen, received: list[int], grace: float, linger: float, subreaper: bool
 ) -> _Ending:
     """명령과 그 세션의 프로세스가 모두 없어질 때까지 지킨다. `received`는 받은 신호다."""
     session = child.pid
@@ -145,13 +230,16 @@ def _supervise(
         now = time.monotonic()
         exit_code = child.poll()
         members: list[_Process] | None = None  # 필요할 때만 /proc을 훑는다.
-        if exit_code is not None:
+        if exit_code is None:
+            if subreaper:
+                _reap_orphans(session)  # 명령이 도는 동안 끝난 고아
+        else:
             ended_at = now if ended_at is None else ended_at
-            members = _session_members(session)
-            if not members:
+            members = _left_in_session(session, subreaper)
+            if members is None:
                 break
         if len(received) > forwarded:
-            members = _session_members(session) if members is None else members
+            members = _live_members(session) if members is None else members
             for signum in received[forwarded:]:
                 _signal_session(session, members, signum)
             forwarded = len(received)
@@ -162,7 +250,7 @@ def _supervise(
             _signal_session(session, members, signal.SIGTERM)
             kill_at = now + grace
         if kill_at is not None and now >= kill_at:
-            members = _session_members(session) if members is None else members
+            members = _live_members(session) if members is None else members
             if give_up_at is None:
                 give_up_at = now + KILL_WAIT_SECONDS
             elif now >= give_up_at:
@@ -179,31 +267,29 @@ def _supervise(
     )
 
 
-def _session_is_gone(child: subprocess.Popen) -> bool:
+def _session_is_gone(child: subprocess.Popen, subreaper: bool) -> bool:
     if child.poll() is None:
         return False
     try:
-        return not _session_members(child.pid)
-    except Exception:  # 목록을 못 읽으면 첫 그룹만 본다.
-        try:
-            os.killpg(child.pid, 0)
-        except ProcessLookupError:
+        return _left_in_session(child.pid, subreaper) is None
+    except Exception:  # 목록을 못 읽으면 자식 유무와 첫 그룹만 본다.
+        if subreaper and not _reap_orphans(None):
             return True
-        return False
+        return not _group_exists(child.pid)
 
 
-def _terminate_session(child: subprocess.Popen, grace: float) -> None:
+def _terminate_session(child: subprocess.Popen, grace: float, subreaper: bool) -> None:
     """감싸개가 오류로 끝나기 전에 명령을 끝낸다. 프로세스 목록을 못 읽어도 신호는 간다."""
     for signum, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, KILL_WAIT_SECONDS)):
-        if _session_is_gone(child):
+        if _session_is_gone(child, subreaper):
             return
         try:
-            members = _session_members(child.pid)
+            members = _live_members(child.pid)
         except Exception:
             members = []
         _signal_session(child.pid, members, signum)
         deadline = time.monotonic() + wait
-        while time.monotonic() < deadline and not _session_is_gone(child):
+        while time.monotonic() < deadline and not _session_is_gone(child, subreaper):
             time.sleep(_POLL_SECONDS)
 
 
@@ -284,6 +370,7 @@ def _run(
     grace: float,
     linger: float,
     expect: Sequence[str],
+    subreaper: bool,
 ) -> int:
     results = run_dir / RESULTS_NAME
     child: subprocess.Popen | None = None
@@ -303,7 +390,7 @@ def _run(
             print(f"command could not be started: {error.strerror}", file=sys.stderr)
             ending = _Ending(127, 0.0, 0, False, False)
         else:
-            ending = _supervise(child, received, grace, linger)
+            ending = _supervise(child, received, grace, linger, subreaper)
         outputs, irregular = hash_outputs(results, _report_unreadable)
         missing = [path for path in expect if path not in outputs]
         if missing:
@@ -326,7 +413,7 @@ def _run(
     except BaseException as error:  # 끝 표지 없이 죽지 않는다.
         try:
             if child is not None:
-                _terminate_session(child, grace)
+                _terminate_session(child, grace, subreaper)
         finally:
             _write_fallback_done(run_dir, run_id, child, error)
             traceback.print_exception(error)
@@ -355,6 +442,8 @@ def run_job(
         received.append(signum)
 
     previous = {signum: signal.signal(signum, remember) for signum in _STOP_SIGNALS}
+    was_subreaper = _is_subreaper()
+    subreaper = _set_subreaper(True)  # 명령을 띄우기 전이어야 한다.
     try:
         own = _read_process(os.getpid())
         temporary = run_dir / (PID_NAME + ".tmp")
@@ -362,9 +451,11 @@ def run_job(
         os.replace(temporary, run_dir / PID_NAME)
         return _run(
             run_dir, run_id, command, received, grace_seconds, linger_seconds,
-            list(dict.fromkeys(expect)),
+            list(dict.fromkeys(expect)), subreaper,
         )
     finally:
+        if subreaper and not was_subreaper:
+            _set_subreaper(False)
         for signum, handler in previous.items():
             if handler is not None:
                 signal.signal(signum, handler)
