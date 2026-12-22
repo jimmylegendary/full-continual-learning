@@ -1,0 +1,138 @@
+"""원격 도구의 명령 인자 해석."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+
+from fcl.runtime.remote import bootstrap as bootstrap_module
+from fcl.runtime.remote import jobs
+from fcl.runtime.remote.connection import (
+    DEFAULT_REMOTE_DIR,
+    ENV_PREFIX,
+    RemoteError,
+    Runner,
+    UsageError,
+    resolve_connection,
+    subprocess_runner,
+)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    connection = argparse.ArgumentParser(add_help=False)
+    group = connection.add_argument_group("connection (or environment variables)")
+    for flag, text in (
+        ("--host", "host name or IPv4 address"),
+        ("--port", "SSH port"),
+        ("--user", "remote user"),
+        ("--key-file", "SSH private key file"),
+        ("--known-hosts", "known_hosts file for this instance"),
+    ):
+        variable = ENV_PREFIX + flag.lstrip("-").replace("-", "_").upper()
+        group.add_argument(flag, help=f"{text} [{variable}]")
+    group.add_argument(
+        "--remote-dir", dest="dir",
+        help=f"work folder on the instance [{ENV_PREFIX}DIR] (default: {DEFAULT_REMOTE_DIR})",
+    )
+    group.add_argument(
+        "--accept-new-host-key", action="store_true",
+        help="record the key of a first-seen host in known_hosts instead of refusing",
+    )
+    results_help = f"local results folder [{ENV_PREFIX}RESULTS_DIR]"
+
+    parser = argparse.ArgumentParser(
+        prog="python -m fcl.runtime.remote",
+        description="Work on an existing instance over SSH. It never creates or ends one.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    boot = commands.add_parser(
+        "bootstrap", parents=[connection],
+        help="install uv, sync the clean HEAD, uv sync, record facts, fetch pinned models",
+    )
+    boot.add_argument("--variant", required=True, choices=bootstrap_module.VARIANTS)
+    boot.add_argument("--repo", default=".", help="repository to send (default: .)")
+    boot.add_argument(
+        "--model", action="append", default=[],
+        help="Hugging Face model as <org>/<name>@<commit>; repeatable",
+    )
+    boot.add_argument(
+        "--model-file-pattern", action="append", default=[],
+        help="replace the default file patterns; repeatable",
+    )
+    boot.add_argument("--uv-version", default=bootstrap_module.DEFAULT_UV_VERSION)
+    boot.add_argument("--results-dir", help=results_help + " (optional: copy facts back)")
+
+    run = commands.add_parser(
+        "run", parents=[connection], help="start a command as a detached job"
+    )
+    run.add_argument("--run-id", required=True)
+    run.add_argument("job", nargs=argparse.REMAINDER, metavar="-- COMMAND ...")
+
+    status = commands.add_parser(
+        "status", parents=[connection], help="show the end marker and the log tail"
+    )
+    status.add_argument("--run-id", required=True)
+    status.add_argument("--tail", type=int, default=20)
+
+    fetch = commands.add_parser(
+        "fetch", parents=[connection],
+        help="copy a finished run and check every file against DONE",
+    )
+    fetch.add_argument("--run-id", required=True)
+    fetch.add_argument("--results-dir", help=results_help)
+    return parser
+
+
+def _results_dir(options: argparse.Namespace, environ: Mapping[str, str]) -> Path | None:
+    value = options.results_dir or environ.get(ENV_PREFIX + "RESULTS_DIR")
+    return Path(value).expanduser().resolve() if value else None
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    runner: Runner = subprocess_runner,
+) -> int:
+    options = build_parser().parse_args(argv)
+    environ = os.environ if environ is None else environ
+    try:
+        connection = resolve_connection(options, environ)
+        if options.command == "bootstrap":
+            source = bootstrap_module.bootstrap(
+                connection, runner, repo=options.repo, variant=options.variant,
+                models=options.model, patterns=options.model_file_pattern,
+                uv_version=options.uv_version,
+                results_dir=_results_dir(options, environ),
+            )
+            print(json.dumps({"commit": source.commit,
+                              "content_sha256": source.content_sha256}))
+        elif options.command == "run":
+            command = options.job[1:] if options.job[:1] == ["--"] else options.job
+            pid = jobs.launch(connection, runner, options.run_id, command)
+            print(json.dumps({"run_id": options.run_id, "pid": pid}))
+        elif options.command == "status":
+            print(jobs.status(connection, runner, options.run_id, options.tail), end="")
+        else:
+            results_dir = _results_dir(options, environ)
+            if results_dir is None:
+                raise UsageError(
+                    f"missing local folder: --results-dir ({ENV_PREFIX}RESULTS_DIR)"
+                )
+            report = jobs.fetch(connection, runner, options.run_id, results_dir)
+            print(json.dumps(report, indent=2))
+            if not report["ok"]:
+                print("fetch failed: the copy does not match DONE", file=sys.stderr)
+                return 1
+    except UsageError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except RemoteError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
