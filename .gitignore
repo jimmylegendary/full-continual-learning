@@ -7,3 +7,7 @@ __pycache__/
 experiments/phase0/results.json
 experiments/phase0/verification.json
 .local-validation/
+.pytest_cache/
+*.egg-info/
+/build/
+/dist/
