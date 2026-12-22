@@ -453,9 +453,9 @@ class GroupAdapter(ABC):
     def ask(self, question: Question, mode: str) -> Answer:
         """질문 하나에 답한다. `mode`는 protocol.READOUT_MODES의 이름이다.
 
-        형식 실패 뒤의 재질문도 이 안에서 한다: 같은 입력으로 한 번, 같은 state에서,
-        `retry_index=1`로. 성립하지 않는 질문(context 초과)은 예외가 아니라 response_kind
-        unavailable이다.
+        prompt는 모든 군이 `prompt` 모듈로 만든다. 형식 실패 뒤의 재질문도 이 안에서 한다:
+        같은 state에서 한 번, `retry_index=1`로. 성립하지 않는 질문(context 초과)은 예외가
+        아니라 response_kind unavailable이다.
         """
 
     @abstractmethod

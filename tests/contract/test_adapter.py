@@ -254,9 +254,9 @@ def test_the_kv_check_accepts_a_backend_that_drops_its_cache():
 
 
 @pytest.mark.parametrize("change", ["attach_delta", "replace_delta", "detach_delta"])
-@pytest.mark.parametrize("hides", [False, True])
-def test_the_kv_check_catches_a_kept_cache(change, hides):
-    with pytest.raises(AssertionError, match=change):
+@pytest.mark.parametrize(("hides", "found"), [(False, "kept the KV cache"), (True, "stale")])
+def test_the_kv_check_catches_a_kept_cache(change, hides, found):
+    with pytest.raises(AssertionError, match=f"{change} .*{found}"):
         _check(ToyBackend(keeps=(change,), hides=hides))
 
 
