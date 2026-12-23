@@ -460,6 +460,7 @@ BAD = {
         {**REPRODUCTION, "base": "identity.pem"},
         {**REPRODUCTION, "base": "org/model@main"},
         {**REPRODUCTION, "fn": "low\n"},
+        {**REPRODUCTION, "code": "id_rsa"},
         {**REPRODUCTION, "extra": "x"},
         {k: v for k, v in REPRODUCTION.items() if k != "scale"},
         None,

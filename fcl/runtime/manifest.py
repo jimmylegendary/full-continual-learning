@@ -552,8 +552,8 @@ _LEVELS = {
     "propertyNames": _pattern(r"[A-Za-z][A-Za-z0-9_-]{0,31}"),
     "additionalProperties": {"type": "integer", "minimum": 0, "maximum": 3},
 }
-# 빈칸이 없는 짧은 낱말. 점은 숫자 사이에만 온다.
-_TAG = _pattern(rf"[A-Za-z0-9](?:[A-Za-z0-9_+/=-]|{_VERSION_DOT}){{0,63}}")
+# 빈칸과 `_`가 없는 짧은 낱말. 점은 숫자 사이에만 온다(`1/1000`, `0.001`, `first-order`).
+_TAG = _pattern(rf"[A-Za-z0-9](?:[A-Za-z0-9+/=-]|{_VERSION_DOT}){{0,63}}")
 _REPRODUCTION = _object(
     {
         "levels": _LEVELS,
@@ -619,7 +619,7 @@ def _v1_schema() -> dict:
                         "uniqueItems": True,
                     },
                     "rendering": {"enum": list(vocab.RENDERINGS)},
-                    "reference_tokenizer_sha256": _SHA256,
+                    "reference_tokenizer_sha256": _HEX_SHA256,
                 },
                 {
                     name: _nullable(data[name])
