@@ -18,7 +18,8 @@
 
 직렬화는 허용 목록 방식이다. JSON Schema가 정한 key만 받고(`additionalProperties: false`),
 환경 변수와 명령 인자는 `ENV_ALLOWLIST`, `VALUE_FLAG_ALLOWLIST`,
-`BOOL_FLAG_ALLOWLIST`에 있는 것만 고른다.
+`BOOL_FLAG_ALLOWLIST`에 있는 것만 고른다. 목록에 있는 인자를 두 번 주거나 줄여 쓴 명령줄은
+거부한다. 하나만 남기거나 조용히 빼면 기록이 실제 실행과 달라진다.
 
 값도 좁힌다. 호출하는 쪽이 주는 문자열은 필드마다 정한 형식만 받는다
 (`ENV_VALUE_FORMATS`, `FLAG_VALUE_FORMATS`, `PRODUCT_VALUE_FORMATS`와 schema의 pattern).
@@ -288,6 +289,7 @@ _FLAG_VALUE_FORMATS_V0 = {
 _PLACEMENT = OPS["models_check"].payload["properties"]
 FLAG_VALUE_FORMATS = {
     **_FLAG_VALUE_FORMATS_V0,
+    "--arms": _comma_list("|".join(map(re.escape, _ARMS))),  # `fcl eval`의 arm 목록(docs/18 §2.4)
     "--cell": {"enum": list(vocab.TIERS)},
     "--served-w": _pattern(r"[1-9][0-9]{0,8}"),
     "--device": _PLACEMENT["device"],
@@ -295,7 +297,7 @@ FLAG_VALUE_FORMATS = {
 }
 VALUE_FLAG_ALLOWLIST = tuple(FLAG_VALUE_FORMATS)
 BOOL_FLAG_ALLOWLIST = ("--trace",)
-_LIST_FLAGS = ("--volume", "--task-types")
+_LIST_FLAGS = ("--arms", "--volume", "--task-types")
 # 봉인 seed를 쓰는 분할의 id. 다른 분할 id와 달리 봉인 manifest hash가 있어야 한다.
 _SEALED_SPLIT = "sealed"
 
@@ -850,14 +852,17 @@ def _check_flag(name: str, value: str | None) -> None:
 def select_flags(argv: Sequence[str]) -> dict[str, str | bool]:
     """명령 인자에서 허용 목록의 flag만 고른다. 위치 인자와 다른 flag는 버린다.
 
-    허용 flag의 값이 없거나 형식에 맞지 않거나, 값을 받지 않는 flag에 값이 붙으면
-    ManifestError다. 기록할 수 없는 설정으로 실행이 시작되면 안 된다.
+    허용 flag의 값이 없거나 형식에 맞지 않거나, 값을 받지 않는 flag에 값이 붙거나, 허용 flag를
+    두 번 주거나 줄여 쓰면(`--vol`) ManifestError다. 기록할 수 없는 설정으로 실행이 시작되면 안
+    된다. `--` 뒤는 읽지 않는다.
     """
     selected: dict[str, str | bool] = {}
     for index, token in enumerate(argv):
         if token == "--":
             break
         name, equals, value = token.partition("=")
+        if name in selected:
+            raise ManifestError(f"flags: {name} is given more than once")
         if name in BOOL_FLAG_ALLOWLIST:
             if equals:
                 raise ManifestError(f"flags: {name} takes no value")
@@ -868,6 +873,10 @@ def select_flags(argv: Sequence[str]) -> dict[str, str | bool]:
                 value = None if following is None or following.startswith("--") else following
             _check_flag(name, value)
             selected[name] = value
+        elif len(name) > 2 and name.startswith("--") and any(
+            flag.startswith(name) for flag in (*VALUE_FLAG_ALLOWLIST, *BOOL_FLAG_ALLOWLIST)
+        ):
+            raise ManifestError(f"flags: {name} is a shortened name; write the flag in full")
     return selected
 
 
