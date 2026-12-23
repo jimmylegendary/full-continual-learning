@@ -1,0 +1,18 @@
+{
+  "given_names.txt": {
+    "sha256": "716ac53ae6b2863481583c4bdd676bc74e36a9ebf9818a3337a4b345a4de17e6",
+    "source_package": "self-made",
+    "source_version": "1",
+    "words": 813
+  },
+  "words.txt": {
+    "changes": "lower case; only the words that fit the name grammar of the three splits",
+    "sha256": "f9fd1720df8fe744a0990baa654a821c8fe1ebfcafd2fd6de961572d65e06e17",
+    "source_copyright": "COPYRIGHT.wamerican",
+    "source_file": "american-english",
+    "source_package": "wamerican",
+    "source_sha256": "9f513f1ceadb6a01c5485b7dbdfd5118dc66cd70b59cae2851292112d4066a32",
+    "source_version": "2020.12.07-2",
+    "words": 2678
+  }
+}
