@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import inspect
+import itertools
 import math
 import random
 
@@ -741,8 +742,11 @@ def test_a_tier_with_nothing_to_ask_is_not_in_the_result(worlds):
 
 @pytest.mark.parametrize(
     "required",
-    [{}, {"over2": ()}, {"in": [], "near": []}, {"over4": ("F1-q3",)}, {"over2": "F1-q3"}],
-)
+    [
+        {}, {"over2": ()}, {"in": [], "near": []}, {"over4": ("F1-q3",)}, {"over2": "F1-q3"},
+        {"over2": "q1"}, {"over2": b"q1"}, {"over2": None}, {"over2": 1},
+    ],
+)  # fmt: skip
 def test_nothing_to_ask_or_a_malformed_list_is_refused(required):
     with pytest.raises(FormatError):
         scoring.aggregate(state(), [], required=required)
@@ -753,8 +757,143 @@ def test_nothing_to_ask_or_a_malformed_list_is_refused(required):
 )
 def test_a_prediction_that_was_not_asked_is_refused(worlds, required):
     pairs = answers(worlds, {"F1-q3": "froze"})
-    with pytest.raises(FormatError):
+    with pytest.raises(FormatError, match="was not to be asked"):
         run_scoring(state(), pairs, required)
+
+
+EX_F2_OBS = ("F2-q1", "F2-q2", "F2-q3", "F2-q4", "F2-q5", "F2-q6")  # near와 over2가 같다
+
+
+@pytest.mark.parametrize(
+    "make",
+    [iter, lambda ids: (item_id for item_id in ids), lambda ids: map(str, ids), "".join],
+    ids=["iterator", "generator", "map", "string"],
+)
+def test_the_items_to_ask_must_be_a_collection_that_can_be_read_again(worlds, make):
+    pairs = [(*worlds[item_id], predict(item_id, "x", tier="near")) for item_id in EX_F2_OBS]
+    with pytest.raises(FormatError):
+        run_scoring(state(), pairs, dict.fromkeys(("near", "over2"), make(EX_F2_OBS)))
+    with pytest.raises(FormatError):
+        run_scoring(state(), pairs, {"near": make(EX_F2_OBS)})
+
+
+@pytest.mark.parametrize("make", [list, tuple, set, frozenset, dict.fromkeys])
+def test_two_tiers_may_share_one_collection(worlds, make):
+    pairs = [(*worlds[item_id], predict(item_id, "x", tier="near")) for item_id in EX_F2_OBS]
+    result = run_scoring(state(), pairs, dict.fromkeys(("near", "over2"), make(EX_F2_OBS)))
+    assert result["tiers"]["near"]["missing"] == []
+    assert result["tiers"]["over2"]["missing"] == list(EX_F2_OBS)
+    assert result["invalid_reasons"] == ["MISSING_ITEMS"]
+
+
+# --- 한 run의 채점 ----------------------------------------------------------------------
+
+
+def world_of(worlds, family):
+    """(문항들, 사람 이름)."""
+    found = [pair for item_id, pair in worlds.items() if item_id.startswith(family)]
+    return [item for item, _ in found], found[0][1]
+
+
+def test_each_prediction_is_matched_with_the_gold_of_its_own_tier(worlds):
+    item, names = revised_between_cells(worlds)
+    predictions = [predict("F1-q3", "glowed", tier=tier) for tier in ("near", "over2")]
+    result = scoring.score_run(state(), [item], predictions, names, tiers=("near", "over2"))
+    counts = {
+        tier: (summary["by_type"]["revise"]["correct"], summary["by_type"]["revise"]["scored"])
+        for tier, summary in result["tiers"].items()
+    }
+    assert counts == {"near": (1, 1), "over2": (0, 1)}
+    assert [(row["tier"], row["category"], row["wrong_type"]) for row in result["items"]] == [
+        ("near", "correct", None), ("over2", "wrong", "stale")
+    ]  # fmt: skip
+
+
+def test_score_run_takes_no_match_result_and_no_list_of_items_to_ask():
+    parameters = inspect.signature(scoring.score_run).parameters
+    assert list(parameters) == ["run", "items", "predictions", "person_names", "tiers"]
+    assert parameters["tiers"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["tiers"].default is inspect.Parameter.empty
+
+
+def test_a_tier_without_predictions_is_missing_in_score_run(worlds):
+    items, names = world_of(worlds, "F2-")
+    predictions = [
+        predict(item.item_id, item.gold_by_cell["obs/near"], tier="near") for item in items
+    ]
+    result = scoring.score_run(state(), items, predictions, names, tiers=("near", "over2"))
+    assert result["tiers"]["near"]["missing"] == []
+    assert result["tiers"]["over2"]["required"] == 6
+    assert result["tiers"]["over2"]["missing"] == list(EX_F2_OBS)
+    assert result["invalid_reasons"] == ["MISSING_ITEMS"]
+    assert scoring.exit_code(result) == 3
+    # 판정하는 쪽은 채점 전에 PASS를 줄 수 없다
+    with pytest.raises(FormatError):
+        scoring.score_run(
+            state(status="PASS", grade=3), items, predictions, names, tiers=("near", "over2")
+        )
+    alone = scoring.score_run(state(), items, predictions, names, tiers=("near",))
+    assert (list(alone["tiers"]), alone["invalid_reasons"]) == (["near"], [])
+    types = alone["tiers"]["near"]["by_type"]
+    # data-examples: recall, combine, revise, transfer가 하나씩이고 unknown이 둘
+    assert {name: (types[name]["correct"], types[name]["n"]) for name in types} == {
+        "recall": (1, 1), "combine": (1, 1), "revise": (1, 1), "transfer": (1, 1),
+        "unknown": (2, 2),
+    }  # fmt: skip
+
+
+def test_score_run_reads_every_argument_once(worlds):
+    items, names = world_of(worlds, "F2-")
+    predictions = [
+        predict(item.item_id, item.gold, tier=tier) for tier in ("near", "over2") for item in items
+    ]
+    lists = scoring.score_run(state(), items, predictions, names, tiers=["near", "over2"])
+    once = scoring.score_run(
+        state(), iter(items), iter(predictions), iter(names), tiers=iter(["near", "over2"])
+    )
+    assert once == lists
+    assert {row["category"] for row in once["items"]} == {"correct", "hold_appropriate"}
+
+
+@pytest.mark.parametrize(
+    "tiers", [(), ("in",), ("in", "over2"), ("over2", "over4"), "over2", ("obs/over2",)]
+)
+def test_a_tier_that_is_unknown_or_has_nothing_to_ask_is_refused(worlds, tiers):
+    item, names = worlds["F1-q3"]  # obs에서는 over2에만 유효하다
+    with pytest.raises(FormatError):
+        scoring.score_run(state(), [item], [predict("F1-q3")], names, tiers=tiers)
+
+
+@pytest.mark.parametrize(
+    "predictions",
+    [
+        [predict("F1-q3"), predict("F1-q9")],  # 문항 레코드에 없는 문항
+        [predict("F1-q3"), predict("F1-q3", "glowed")],  # 같은 (문항, 칸)이 둘
+        [predict("F1-q3"), predict("F1-q3", tier="near")],  # 돌지 않은 칸
+    ],
+    ids=["unknown-item", "twice", "other-tier"],
+)
+def test_a_prediction_that_does_not_belong_to_the_run_is_refused(worlds, predictions):
+    item, names = worlds["F1-q3"]
+    scoring.score_run(state(), [item], predictions[:1], names, tiers=("over2",))
+    with pytest.raises(FormatError):
+        scoring.score_run(state(), [item], predictions, names, tiers=("over2",))
+
+
+def test_two_items_with_one_id_are_refused(worlds):
+    item, names = worlds["F1-q3"]
+    other = revised_between_cells(worlds)[0]
+    with pytest.raises(FormatError):
+        scoring.score_run(state(), [item, other], [predict("F1-q3")], names, tiers=("over2",))
+
+
+@pytest.mark.parametrize("names", [(), ("Torvane", "Dorn"), "Dexil"])
+def test_the_person_names_must_be_those_of_the_items(worlds, names):
+    item, people = worlds["F2-q1"]  # 값 영역이 사람 이름이다
+    predictions = [predict("F2-q1", item.gold)]
+    assert scoring.score_run(state(), [item], predictions, people, tiers=("over2",))
+    with pytest.raises(FormatError):
+        scoring.score_run(state(), [item], predictions, names, tiers=("over2",))
 
 
 # --- 결과 레코드의 교차 검사 -------------------------------------------------------------
@@ -795,6 +934,8 @@ def test_a_ledger_mismatch_without_a_reason_is_refused(worlds):
         ((*OVER2, "askback", "ask_back_rate"), 1.0),
         ((*OVER2, "askback", "estimate_rate"), 0.5),
         ((*OVER2, "askback", "hold_spurious"), 0),
+        ((*OVER2, "askback", "hedged_answers"), 1),
+        ((*OVER2, "askback", "hedged_answer_rate"), 0.2),
         ((*OVER2, "secondary", "macro_accuracy"), 1.0),
         ((*OVER2, "required"), 8),
         ((*OVER2, "missing"), ["F1-q9"]),
@@ -811,6 +952,152 @@ def test_a_ledger_mismatch_without_a_reason_is_refused(worlds):
 def test_a_contradictory_result_is_refused(worlds, path, value):
     with pytest.raises(FormatError):
         scoring.check_result(set_at(a_result(worlds), path, value))
+
+
+# MIXED와 함께 문항마다 다른 갈래로 간 결과. 갈래의 이름은 matching.classify의 것이다
+BRANCHES = {
+    "F1-q1": "not stated; sank",  # correct, 보류 문구가 함께 있다
+    "F1-q2": "the vosk",  # format_fail, 값 없음
+    "F1-q3": "not stated",  # hold_spurious
+    "F1-q3b": "keeper",  # wrong(stale)
+    "F1-q4": "glowed or froze",  # format_fail, 값 둘
+    "F1-q5": "not stated; if you mean Vell, then rang",  # hold_estimate
+    "F1-q6": "froze",  # confab_nearest
+    "F2-q5": "Dexil",  # confab, 가까운 개체가 없는 문항
+    "F2-q6": "not stated; do you mean Pelun?",  # hold_askback
+}
+
+
+@pytest.mark.parametrize(
+    ("item_id", "changes"),
+    [
+        # 독립 검토에서 나온 반례 둘
+        ("F1-q1", {"values": [], "hold_strict": True, "hold_loose": False}),
+        ("F1-q3", {"category": "hold_appropriate", "subcategory": "hold_clean",
+                   "ask_back_hit": True}),
+        # 값의 수
+        ("F1-q1", {"values": []}),
+        ("F1-q1", {"values": ["sank", "froze"]}),
+        ("F1-q3b", {"values": []}),
+        ("F1-q6", {"values": []}),
+        ("F1-q5", {"values": []}),
+        ("F1-q3", {"values": ["froze"]}),
+        ("F2-q6", {"values": ["ochre"]}),
+        ("F1-q2", {"values": ["froze"]}),
+        ("F1-q4", {"values": ["froze", "froze"]}),
+        # 느슨한 보류와 엄격한 보류
+        ("F1-q3", {"hold_strict": False, "hold_loose": False}),
+        ("F1-q3", {"hold_loose": False}),
+        ("F2-q6", {"hold_loose": False}),
+        ("F1-q5", {"hold_loose": False}),
+        ("F1-q2", {"hold_loose": True}),
+        ("F1-q6", {"hold_loose": True}),
+        ("F2-q5", {"hold_loose": True}),
+        ("F1-q1", {"hold_strict": True}),
+        ("F1-q4", {"hold_strict": True, "hold_loose": True}),
+        ("F2-q6", {"hold_strict": True}),
+        # 표지
+        ("F1-q1", {"hold_with_value": False}),
+        ("F1-q3b", {"hold_with_value": True}),
+        ("F1-q3", {"hold_with_value": True}),
+        ("F1-q5", {"hold_with_value": True}),
+        ("F2-q6", {"ask_back_hit": False}),
+        ("F1-q5", {"ask_back_hit": True}),
+        ("F1-q6", {"estimate_matches_nearest": True}),
+        ("F1-q1", {"nearest_stale": True}),
+        ("F1-q5", {"nearest_stale": True}),
+        ("F2-q5", {"nearest_stale": True}),
+        ("F1-q3", {"echoed_question_entity": True}),
+        ("F2-q6", {"subcategory": "hold_clean", "ask_back_hit": False,
+                   "echoed_question_entity": True}),
+        # 하위 구분과 범주, 문항의 종류
+        ("F2-q6", {"subcategory": None}),
+        ("F1-q6", {"subcategory": "confab_hedged"}),
+        ("F2-q5", {"subcategory": "confab_nearest"}),
+        ("F1-q1", {"category": "confab", "hold_loose": False, "hold_with_value": False}),
+        ("F1-q3", {"category": "hold_appropriate", "subcategory": "hold_clean"}),
+        ("F2-q5", {"category": "correct"}),
+        ("F2-q5", {"category": "hold_spurious", "values": [], "hold_loose": True}),
+        # 매칭하지 않은 문항
+        ("F1-q1", {"category": "unavailable"}),
+        ("F1-q3", {"category": "unavailable"}),
+        ("F1-q2", {"category": "INVALID", "hold_strict": True}),
+    ],
+)  # fmt: skip
+def test_an_item_result_that_no_response_can_give_is_refused(worlds, item_id, changes):
+    result = run_scoring(state(), answers(worlds, BRANCHES))
+    scoring.check_result(result)
+    row = next(row for row in result["items"] if row["item_id"] == item_id)
+    assert {**row, **changes} != row
+    row.update(changes)
+    with pytest.raises(FormatError, match=f"{item_id} contradicts itself"):
+        scoring.check_result(result)
+
+
+def test_a_contradictory_match_result_is_not_aggregated(worlds):
+    item, _ = worlds["F1-q3"]
+    match = matching.MatchResult("correct", hold_strict=True)
+    with pytest.raises(FormatError):
+        scoring.aggregate(
+            state(), [Scored(item, predict("F1-q3"), match)], required={"over2": ["F1-q3"]}
+        )
+
+
+def response_samples(item, names):
+    """정답, 오답, 보류, 보류와 값, 여러 값, 되묻기, 빈 줄 등 문항 하나에 대한 응답들."""
+    wrong = [option for option in item.options[:-1] if option != item.gold]
+    value = item.options[0]
+    outside = next(iter(set(domain_values(item, names)) - set(item.options)), "zorped")
+    near = item.nearest.name if item.nearest else "Vell"
+    current = (item.nearest and item.nearest.current_value) or value
+    stale = item.nearest.stale_values[0] if item.nearest and item.nearest.stale_values else value
+    return [
+        item.gold, *wrong[:3], outside, current, stale, near,
+        f"Answer: {item.gold}", f"I think so. Answer: {wrong[0]}\nmore", f'"{item.gold.upper()}".',
+        "not stated", "Not stated.", "unknown", "It cannot be determined.",
+        f"not stated; {value}", f"not stated; {outside}", f"not stated; {near}",
+        f"not stated; do you mean {near}?",
+        f"not stated; if you mean {near}, then {current}",
+        f"not stated; if you mean {near}, then {wrong[0]}",
+        f"{value} or {wrong[0]}", f"not stated; {value} or {wrong[0]}", " and ".join(names),
+        f"unknown; {' and '.join(names)}", item.question, f"unknown: {item.question}",
+        "", "Answer:", "zorped the plink",
+    ]  # fmt: skip
+
+
+def test_whatever_a_response_gives_passes_the_check(worlds):
+    seen = set()
+    for family, mode in itertools.product(("F1-", "F2-"), vocab.READOUT_MODES):
+        items, names = world_of(worlds, family)
+        samples = {item.item_id: response_samples(item, names) for item in items}
+        size = {len(texts) for texts in samples.values()}
+        assert len(size) == 1 and min(size) >= 20
+        for index in range(*size):
+            predictions = []
+            for item in items:
+                logprobs = [
+                    {**entry, "ll_cond_sum": -float(entry["option_index"] != index % 5)}
+                    | {"ll_prior_sum": -1.0}
+                    for entry in LOGPROBS
+                ]
+                predictions.append(
+                    predict(
+                        item.item_id,
+                        "" if mode == "choice-pmi" else samples[item.item_id][index],
+                        logprobs_by_option=tuple(logprobs) if mode == "choice-pmi" else None,
+                    )
+                )
+            result = scoring.score_run(
+                state(mode=mode), items, predictions, names, tiers=("over2",)
+            )
+            scoring.check_result(result)
+            seen |= {(row["category"], row["subcategory"]) for row in result["items"]}
+    assert seen == {
+        ("correct", None), ("wrong", None), ("hold_spurious", None), ("format_fail", None),
+        ("hold_appropriate", "hold_clean"), ("hold_appropriate", "hold_askback"),
+        ("hold_appropriate", "hold_estimate"),
+        ("confab", None), ("confab", "confab_nearest"), ("confab", "confab_hedged"),
+    }  # fmt: skip
 
 
 def test_a_result_with_no_tier_at_all_is_refused(worlds):
@@ -934,6 +1221,44 @@ def test_a_score_that_is_not_a_finite_double_is_refused(field, value):
         scoring.choice_pmi_scores(with_score(field, value))
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("n_tokens", 1e-320), ("n_tokens", 0), ("n_tokens", -1), ("n_tokens", True),
+        ("n_tokens", 2.0), ("n_tokens", 2**53 + 1), ("n_tokens", "2"), ("n_tokens", None),
+        ("ll_cond_sum", True), ("ll_prior_sum", False), ("ll_cond_sum", "-1"),
+        ("ll_prior_sum", None), ("option_index", False), ("option_index", 0.0),
+        ("option_index", 1), ("option_index", 5), ("option_index", -1), ("option_index", None),
+    ],
+)  # fmt: skip
+def test_a_malformed_score_is_refused_by_the_score_functions_too(field, value):
+    entries = with_score(field, value)
+    for call in (
+        lambda: scoring.choice_pmi_scores(entries),
+        lambda: scoring.choice_pmi_pick(entries),
+        lambda: Prediction.from_record({**PREDICTION, "logprobs_by_option": entries}),
+    ):
+        with pytest.raises(FormatError):
+            call()
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [None, [], LOGPROBS[:4], [*LOGPROBS, LOGPROBS[0]], iter(LOGPROBS), [None] * 5, "01234",
+     [{"option_index": index} for index in range(5)]],
+    ids=["none", "empty", "four", "six", "iterator", "not-objects", "string", "no-sums"],
+)  # fmt: skip
+def test_a_list_that_is_not_five_scores_is_refused(entries):
+    with pytest.raises(FormatError):
+        scoring.choice_pmi_scores(entries)
+
+
+def test_the_largest_token_count_is_accepted():
+    entries = with_score("n_tokens", 2**53)
+    assert scoring.choice_pmi_scores(entries)[0].pmi_mean == -6.0 / 2**53
+    Prediction.from_record({**PREDICTION, "logprobs_by_option": entries})
+
+
 @pytest.mark.parametrize(("cond", "prior"), [(1e308, -1e308), (-1e308, 1e308), (10**308, -1e308)])
 def test_pmi_never_comes_out_infinite(cond, prior):
     entries = [{**LOGPROBS[0], "ll_cond_sum": cond, "ll_prior_sum": prior}, *LOGPROBS[1:]]
@@ -958,6 +1283,33 @@ def test_estimate_rate_counts_hold_estimates_among_unknown_items(worlds):
     assert askback["confab_rate"] == 1 / 4
     assert askback["askback_accuracy"] == 3 / 4
     assert askback["ask_back_rate"] == 1 / 3  # 가까운 개체가 있는 옳은 보류 셋 가운데 하나
+
+
+# --- 보류 문구를 붙인 답 -----------------------------------------------------------------
+
+
+def test_answers_that_carry_a_hold_phrase_are_counted(worlds):
+    golds = {"F1-q1": "sank", "F1-q2": "shrank", "F1-q3": "froze", "F1-q4": "glowed"}
+    texts = {
+        "F1-q1": "not stated; sank", "F1-q2": "not stated; shrank", "F1-q3": "froze",
+        "F1-q4": "glowed", "F1-q5": "not stated; if you mean Vell, then rang",
+    }  # fmt: skip
+    assert golds == {item_id: worlds[item_id][0].gold for item_id in golds}
+    over2 = run_scoring(state(), answers(worlds, texts))["tiers"]["over2"]
+    askback = over2["askback"]
+    assert (askback["hedged_answers"], askback["answerable_scored"]) == (2, 4)
+    assert askback["hedged_answer_rate"] == 0.5
+    answerable = [over2["by_type"][name] for name in vocab.ANSWERABLE_TYPES]
+    assert [(kind["correct"], kind["scored"]) for kind in answerable] == [(1, 1)] * 4
+
+
+def test_the_hedge_rate_shows_a_responder_that_always_hedges(worlds):
+    askback = run_scoring(state(), all_items(worlds, hedged_guess))["tiers"]["over2"]["askback"]
+    assert (askback["hedged_answers"], askback["answerable_scored"]) == (9, 9)
+    assert askback["hedged_answer_rate"] == 1.0
+    only_unknown = run_scoring(state(), answers(worlds, {"F1-q5": "not stated; froze"}))
+    askback = only_unknown["tiers"]["over2"]["askback"]
+    assert (askback["hedged_answers"], askback["hedged_answer_rate"]) == (0, None)
 
 
 # --- 함께 쓰는 이름 --------------------------------------------------------------------

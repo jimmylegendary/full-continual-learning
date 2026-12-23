@@ -48,8 +48,12 @@ verb는 어간(blenk)이고 -ed와 -s는 글로 바꿀 때 붙인다. 결과 slo
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import math
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
+
+from fcl.contracts.errors import FormatError
 
 # --- 군, 분할, 렌더링 ---------------------------------------------------------
 
@@ -436,9 +440,44 @@ READOUT_MODES = ("gen", "choice-gen", "choice-pmi")
 # 되묻기 종류: 보류만, 가까운 이름을 되물음, 이름과 조건부 추정을 함께 냄
 ASK_BACK_KINDS = ("clean", "askback", "estimate")
 OPTION_COUNT = 5  # 선택 모드의 선택지 수: 값 넷과 마지막의 not stated
+OPTION_TOKENS_MAX = 2**53  # 이보다 큰 정수는 double로 옮길 때 값이 달라질 수 있다
 FORMAT_RETRIES = 1  # 형식 실패 뒤의 재질문 횟수(r_max, docs/18 §3.5)
 # 채점 결과의 `invalid_reasons`에 채점기가 더하는 사유: 물어야 할 문항의 예측이 빠졌다
 MISSING_ITEMS = "MISSING_ITEMS"
+
+
+def _is_finite_double(value: Any) -> bool:
+    """유한한 double로 옮겨지는 수인가. bool은 수가 아니다."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except OverflowError:  # double보다 큰 정수
+        return False
+
+
+def check_option_scores(scores: Any) -> None:
+    """후보 점수(`logprobs_by_option`) 한 벌의 값을 본다. 어긋나면 FormatError.
+
+    통신의 응답(`protocol`), 예측 레코드, PMI 계산(`scoring`)이 모두 이 함수를 부른다.
+    `option_index`는 0부터 `OPTION_COUNT − 1`까지 한 번씩이다. `ll_cond_sum`과 `ll_prior_sum`은
+    유한한 double로 옮겨지는 수이고, `n_tokens`는 1 이상 `OPTION_TOKENS_MAX` 이하의 정수다.
+    """
+    if not isinstance(scores, Sequence) or not all(isinstance(entry, Mapping) for entry in scores):
+        raise FormatError("option scores: a list with one object per option")
+    indexes = [entry.get("option_index") for entry in scores]
+    if any(type(index) is not int for index in indexes) or sorted(indexes) != list(
+        range(OPTION_COUNT)
+    ):
+        raise FormatError("option scores: each option_index comes exactly once")
+    for entry in scores:
+        for field in ("ll_cond_sum", "ll_prior_sum"):
+            if not _is_finite_double(entry.get(field)):
+                raise FormatError(f"option scores: {field} is not a finite double")
+        n_tokens = entry.get("n_tokens")
+        if type(n_tokens) is not int or not 1 <= n_tokens <= OPTION_TOKENS_MAX:
+            raise FormatError("option scores: n_tokens is not a count from 1 to 2**53")
+
 
 # --- 식별자의 꼴 -----------------------------------------------------------------
 
