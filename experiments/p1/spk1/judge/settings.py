@@ -1,0 +1,489 @@
+"""실행 설정 JSON의 형식과 검사(README.md 7절 「실행 전에 고정할 것」).
+
+파일 하나가 단계 하나(보정 `calibration`이나 판정 `judgement`)의 설정이다. 모든 key가 있어야 하고
+모르는 key는 거부한다. 그래서 임계값을 적는 자리가 없다(임계는 `limits.py`에만 있다).
+
+    format             SETTINGS_FORMAT
+    phase              calibration | judgement
+    rehearsal          무작위 초기화 소형 모델의 리허설인가. 두 기반의 id가 소형 모델일 때만 참이다
+    bases              기반 -> {model_id, revision, files{이름: sha256}, chat_template_sha256}
+    worlds             세계 id -> 세계 hash
+    word_lists         이름을 거르는 낱말 목록의 파일 -> sha256
+    general_text       {sources[{title, repository, commit}], sha256, windows 32, window_tokens 256}
+    branch             {site}. 자리와 rank의 글자(`down-all-r8`)
+    write_settings     toy_world_spec.md 9.3절의 여덟 키. eta는 칸마다 다르므로 null이다
+    k                  [1, 3, 10]
+    eta                기반 -> {k의 글자: 십진 글자} 또는 「보정 단계에서 걸림」
+    calibration_sha256 보정 결과 파일의 sha256
+    generation         {main_batch 1, auxiliary_batch, auxiliary_equivalence}
+    decode             {strategy greedy, temperature 0, max_new_tokens 16}
+    documents          criteria.md와 toy_world_spec.md의 sha256
+    code_sha256        코드 경로의 내용 hash
+    libraries          python, torch, transformers, safetensors의 판본
+    gpu                GPU의 이름
+
+보정 단계에서는 `eta`와 `calibration_sha256`이 null이어야 하고, 세계 hash와 일반 글의 sha256은
+null일 수 있다. 판정 단계에서는 어느 것도 null일 수 없다.
+
+`auxiliary_equivalence`는 묶음 크기에서 따라 나오는 글자다. 다른 값을 적으면 거부한다.
+
+문서가 비워 둔 것과 여기서 정한 것:
+
+- 판정 단계의 실제 설정은 두 기반, 세 판정 세계, k 셋을 모두 적는다. 리허설은 그 일부여도 된다.
+- 설정의 라이브러리 판본이나 GPU가 shard의 manifest와 다르면 설정이 등록한 것과 다른 것이다(순서 1).
+- 일반 글의 출처는 README.md 7절의 두 권만 받는다. 리허설에서는 다른 글이어도 된다.
+- 리허설에서는 관문에 걸린 기반에도 η를 적는다(`eta.chosen_etas`의 까닭과 같다).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+
+from experiments.p1.spk1.common import codehash, ids, rows
+from experiments.p1.spk1.judge import eta as eta_rules
+from experiments.p1.spk1.judge import limits
+from experiments.p1.spk1.toy_world import bank, files, names
+from fcl.runtime.manifest import LIBRARY_ALLOWLIST, sha256_file
+from fcl.runtime.remote.codecheck import CodeCheckError, read_record
+
+SETTINGS_FORMAT = "spk1-settings-1"
+CALIBRATION_FORMAT = "spk1-calibration-1"
+CALIBRATION, JUDGEMENT = "calibration", "judgement"
+LATER = "뒤 라운드"
+
+CRITERIA = codehash.CRITERIA_DOCUMENT
+SPEC = "experiments/p1/spk1/toy_world_spec.md"
+DOCUMENTS = (CRITERIA, SPEC)
+
+STEPS = [1, 3, 10]
+CAL_WORLDS = (ids.world_id("cal", bank.CAL_SEED),)
+JUDGEMENT_WORLDS = tuple(ids.world_id("main", seed) for seed in bank.JUDGEMENT_SEEDS)
+DECODE = {"strategy": "greedy", "temperature": 0, "max_new_tokens": rows.MAX_NEW_TOKENS}
+# README.md 7절 「일반 글」
+GENERAL_TEXT_SOURCES = [
+    {
+        "title": "Pride and Prejudice",
+        "repository": "standardebooks/jane-austen_pride-and-prejudice",
+        "commit": "91ffbebc833e7e4d06730afbb81a6024dc92e7cc",
+    },
+    {
+        "title": "The Origin of Species",
+        "repository": "standardebooks/charles-darwin_the-origin-of-species",
+        "commit": "89ee3f1a6fb4eaa9c67fc80444ec69d12e0b4716",
+    },
+]
+# 쓰기 설정의 수치의 이름 -> 모델을 올릴 때의 이름
+MODEL_DTYPES = {"fp32": "float32"}
+SERIAL = "직렬"
+UNCHECKED_BATCH = "직렬과의 동등성 미확인"
+
+KEYS = (
+    "format", "phase", "rehearsal", "bases", "worlds", "word_lists", "general_text", "branch",
+    "write_settings", "k", "eta", "calibration_sha256", "generation", "decode", "documents",
+    "code_sha256", "libraries", "gpu",
+)  # fmt: skip
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+class SettingsError(ValueError):
+    """설정이 형식에 맞지 않거나 이 단계에서 쓸 수 없다."""
+
+
+# --- 형식 ----------------------------------------------------------------------------
+
+
+def _keys(record, expected: Iterable[str], what: str) -> None:
+    if not isinstance(record, Mapping) or set(record) != set(expected):
+        found = sorted(record) if isinstance(record, Mapping) else type(record).__name__
+        raise SettingsError(f"{what}: exactly the keys {sorted(expected)}, not {found}")
+
+
+def _sha(value, what: str) -> None:
+    if not isinstance(value, str) or not _SHA256.fullmatch(value):
+        raise SettingsError(f"{what}: a sha256 is required")
+
+
+def _text(value, what: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise SettingsError(f"{what}: a non-empty string is required")
+
+
+def _shas(record, what: str) -> None:
+    if not isinstance(record, Mapping) or not record:
+        raise SettingsError(f"{what}: names and their sha256")
+    for name, value in record.items():
+        _sha(value, f"{what}.{name}")
+
+
+def _check_bases(settings: Mapping) -> None:
+    bases, rehearsal = settings["bases"], settings["rehearsal"]
+    if type(rehearsal) is not bool:
+        raise SettingsError("rehearsal: true or false")
+    if not isinstance(bases, Mapping) or not bases or not set(bases) <= set(ids.BASES):
+        raise SettingsError(f"bases: {sorted(ids.BASES)}")
+    if not rehearsal and set(bases) != set(ids.BASES):
+        raise SettingsError(f"bases: both of {sorted(ids.BASES)} are registered")
+    for key, base in bases.items():
+        _keys(base, ("model_id", "revision", "files", "chat_template_sha256"), f"bases.{key}")
+        expected = (ids.TINY_MODEL_ID, ids.TINY_MODEL_REVISION)
+        if not rehearsal:
+            expected = (ids.BASES[key].model_id, ids.BASES[key].revision)
+        if (base["model_id"], base["revision"]) != expected:
+            raise SettingsError(f"bases.{key}: the model of this run is {expected}")
+        _shas(base["files"], f"bases.{key}.files")
+        if "tokenizer.json" not in base["files"]:
+            raise SettingsError(f"bases.{key}.files: tokenizer.json is missing")
+        _sha(base["chat_template_sha256"], f"bases.{key}.chat_template_sha256")
+
+
+def _check_worlds(settings: Mapping) -> None:
+    worlds, judging = settings["worlds"], settings["phase"] == JUDGEMENT
+    if not isinstance(worlds, Mapping) or not worlds:
+        raise SettingsError("worlds: world ids and their hashes")
+    registered = JUDGEMENT_WORLDS if judging else CAL_WORLDS
+    for name in worlds:
+        try:
+            world = ids.parse_world_id(name)
+        except ValueError as error:
+            raise SettingsError(f"worlds: {error}") from None
+        if name not in registered:
+            if (world.split == "main" and world.seed not in bank.JUDGEMENT_SEEDS) or (
+                world.split == "train"
+            ):
+                raise NotImplementedError(f"{LATER}: {name}")
+            raise SettingsError(f"worlds: {name} is not a world of the {settings['phase']} phase")
+    if not settings["rehearsal"] and set(worlds) != set(registered):
+        raise SettingsError(f"worlds: all of {registered}")
+
+
+def _check_general_text(settings: Mapping) -> None:
+    text = settings["general_text"]
+    _keys(text, ("sources", "sha256", "windows", "window_tokens"), "general_text")
+    if not isinstance(text["sources"], list) or not text["sources"]:
+        raise SettingsError("general_text.sources: a list of books")
+    for source in text["sources"]:
+        _keys(source, ("title", "repository", "commit"), "general_text.sources")
+        _text(source["title"], "general_text.sources.title")
+        _text(source["repository"], "general_text.sources.repository")
+        if not isinstance(source["commit"], str) or not _COMMIT.fullmatch(source["commit"]):
+            raise SettingsError("general_text.sources.commit: 40 hexadecimal digits")
+    if not settings["rehearsal"] and text["sources"] != GENERAL_TEXT_SOURCES:
+        raise SettingsError("general_text.sources: the two registered books and their commits")
+    if (text["windows"], text["window_tokens"]) != (limits.WINDOWS, limits.WINDOW_TOKENS):
+        raise SettingsError(
+            f"general_text: {limits.WINDOWS} windows of {limits.WINDOW_TOKENS} tokens"
+        )
+
+
+def _check_branch(settings: Mapping) -> None:
+    _keys(settings["branch"], ("site",), "branch")
+    if settings["branch"]["site"] != ids.SITE_DOWN_ALL_R8:
+        raise NotImplementedError(f"{LATER}: the branch {settings['branch']['site']!r}")
+    write = settings["write_settings"]
+    _keys(write, ids.WRITE_SETTING_KEYS, "write_settings")
+    if write["augmentation"] != "none" or write["write_method"] != "untrained":
+        raise NotImplementedError(f"{LATER}: augmentation and OL-1")
+    if write["eta"] is not None:
+        raise SettingsError("write_settings.eta: null, the step size is in `eta` for each cell")
+    try:
+        checked = ids.check_write_settings({**write, "eta": 1.0})
+    except ValueError as error:
+        raise SettingsError(str(error)) from None
+    if checked != (registered := ids.write_settings(eta=1.0)):
+        raise SettingsError(f"write_settings: the registered values are {registered}")
+    steps = settings["k"]
+    if settings["rehearsal"]:
+        valid = isinstance(steps, list) and steps and steps == [k for k in STEPS if k in steps]
+    else:
+        valid = steps == STEPS
+    if not valid or any(type(k) is not int for k in steps):
+        raise SettingsError(f"k: {STEPS}")
+
+
+def _check_eta(settings: Mapping) -> None:
+    chosen = settings["eta"]
+    _keys(chosen, settings["bases"], "eta")
+    for base, steps in chosen.items():
+        if steps == eta_rules.STOPPED_AT_GATE:
+            continue
+        _keys(steps, map(str, settings["k"]), f"eta.{base}")
+        for k, text in steps.items():
+            try:
+                value = Decimal(text) if isinstance(text, str) else None
+            except InvalidOperation:
+                value = None
+            if value is None or not value.is_finite() or value <= 0:
+                raise SettingsError(f"eta.{base}.{k}: a decimal string is required")
+            if text != eta_rules.decimal_text(value):
+                raise SettingsError(f"eta.{base}.{k}: write {eta_rules.decimal_text(value)}")
+    if not runnable_bases(settings):
+        raise SettingsError("eta: every base was stopped at the gate, there is nothing to judge")
+
+
+def _check_generation(settings: Mapping) -> None:
+    generation = settings["generation"]
+    _keys(generation, ("main_batch", "auxiliary_batch", "auxiliary_equivalence"), "generation")
+    batch = generation["auxiliary_batch"]
+    if type(generation["main_batch"]) is not int or generation["main_batch"] != 1:
+        raise SettingsError("generation.main_batch: the main questions are always asked one by one")
+    if type(batch) is not int or batch < 1:
+        raise SettingsError("generation.auxiliary_batch: a positive integer")
+    if generation["auxiliary_equivalence"] != equivalence(batch):
+        raise SettingsError(f"generation.auxiliary_equivalence: write {equivalence(batch)!r}")
+    if settings["decode"] != DECODE:
+        raise SettingsError(f"decode: {DECODE}")
+
+
+def equivalence(auxiliary_batch: int) -> str:
+    return SERIAL if auxiliary_batch == 1 else UNCHECKED_BATCH
+
+
+def check(settings: Mapping) -> None:
+    """형식을 검사한다. 이 라운드가 돌리지 않는 것을 고르면 NotImplementedError다."""
+    _keys(settings, KEYS, "settings")
+    if settings["format"] != SETTINGS_FORMAT:
+        raise SettingsError(f"format: {SETTINGS_FORMAT}")
+    if settings["phase"] not in (CALIBRATION, JUDGEMENT):
+        raise SettingsError(f"phase: {CALIBRATION} or {JUDGEMENT}")
+    _check_bases(settings)
+    _check_worlds(settings)
+    _shas(settings["word_lists"], "word_lists")
+    _check_general_text(settings)
+    _check_branch(settings)
+    _check_generation(settings)
+    _keys(settings["documents"], DOCUMENTS, "documents")
+    _shas(settings["documents"], "documents")
+    _sha(settings["code_sha256"], "code_sha256")
+    _keys(settings["libraries"], LIBRARY_ALLOWLIST, "libraries")
+    for name, version in settings["libraries"].items():
+        _text(version, f"libraries.{name}")
+    if settings["gpu"] is not None or not settings["rehearsal"]:
+        _text(settings["gpu"], "gpu")
+
+    hashes = {f"worlds.{name}": value for name, value in settings["worlds"].items()}
+    hashes["general_text.sha256"] = settings["general_text"]["sha256"]
+    if settings["phase"] == CALIBRATION:
+        if settings["eta"] is not None or settings["calibration_sha256"] is not None:
+            raise SettingsError("eta and calibration_sha256: null before the calibration")
+        hashes = {name: value for name, value in hashes.items() if value is not None}
+    else:
+        if settings["eta"] is None:
+            raise SettingsError("eta: the judgement phase needs the chosen step sizes")
+        _check_eta(settings)
+        hashes["calibration_sha256"] = settings["calibration_sha256"]
+    for name, value in hashes.items():
+        _sha(value, name)
+
+
+def runnable_bases(settings: Mapping) -> list[str]:
+    """판정 단계에서 돌리는 기반. 관문에 걸린 기반은 빠진다."""
+    return [b for b, steps in settings["eta"].items() if steps != eta_rules.STOPPED_AT_GATE]
+
+
+def require_base(settings: Mapping, base: str) -> None:
+    """이 기반의 실행을 시작해도 되는가. 관문에 걸린 기반이면 거부한다."""
+    if base not in settings["bases"]:
+        raise SettingsError(f"{base} is not in the settings")
+    if settings["phase"] == JUDGEMENT and base not in runnable_bases(settings):
+        raise SettingsError(f"{base}: {eta_rules.STOPPED_AT_GATE}. 판정 세계를 돌리지 않는다")
+
+
+# --- 파일 ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Settings:
+    record: dict
+    sha256: str  # 파일의 bytes 그대로에서 낸다
+
+
+def _unique(pairs):
+    record = dict(pairs)
+    if len(record) != len(pairs):
+        raise SettingsError("a key is repeated")
+    return record
+
+
+def _constant(text: str):
+    raise SettingsError(f"the file has {text}")
+
+
+def parse(payload: bytes) -> dict:
+    try:
+        return json.loads(payload, object_pairs_hook=_unique, parse_constant=_constant)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise SettingsError(f"not JSON: {error}") from None
+
+
+def load(path: str | os.PathLike) -> Settings:
+    payload = Path(path).read_bytes()
+    record = parse(payload)
+    check(record)
+    return Settings(record, hashlib.sha256(payload).hexdigest())
+
+
+# --- (가) 동기화된 커밋의 파일인가 ----------------------------------------------------------------
+
+
+def committed_problems(
+    paths: Iterable[str | os.PathLike], root: str | os.PathLike = codehash.REPO_ROOT
+) -> list[str]:
+    """설정 파일과 보정 결과 파일이 `root`의 커밋에 있는 것과 같은가. 같으면 빈 목록이다.
+
+    `.git`이 있으면 추적 중이고 HEAD의 내용과 같아야 한다. 없으면 `SYNC.json`의 files에 있고
+    sha256이 같아야 한다.
+    """
+    root = Path(root).resolve()
+    has_git = os.path.lexists(root / ".git")
+    if has_git:
+        tracked = set(codehash.git(root, "ls-files", "-z").decode("utf-8").split("\0"))
+    else:
+        try:
+            synced = read_record(root).get("files")
+        except CodeCheckError as error:
+            return [f"no .git and {error}"]
+        if not isinstance(synced, dict):
+            return ["no .git and the synced commit has no file list"]
+    problems = []
+    for given in paths:
+        path = (root / given).resolve()
+        try:
+            name = path.relative_to(root).as_posix()
+        except ValueError:
+            problems.append(f"{path.name} is outside the code folder")
+            continue
+        if not path.is_file():
+            problems.append(f"{name} is not a file")
+        elif has_git:
+            if name not in tracked:
+                problems.append(f"{name} is not tracked")
+                continue
+            try:
+                committed = codehash.git(root, "cat-file", "blob", f"HEAD:{name}")
+            except codehash.CodeHashError:
+                problems.append(f"{name} is not in HEAD")
+                continue
+            if committed != path.read_bytes():
+                problems.append(f"{name} differs from HEAD")
+        elif name not in synced:
+            problems.append(f"{name} is not in the synced commit")
+        elif synced[name] != sha256_file(path):
+            problems.append(f"{name} differs from the synced commit")
+    return problems
+
+
+# --- (나) 보정 결과와 η ------------------------------------------------------------------
+
+
+def calibration_problems(settings: Mapping, payload: bytes) -> list[str]:
+    """보정 결과 파일의 bytes가 설정의 sha256과 같고, 거기서 다시 셈한 η가 설정의 η와 같은가."""
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != settings["calibration_sha256"]:
+        return ["the calibration file is not the one in the settings"]
+    record = parse(payload)
+    if record.get("format") != CALIBRATION_FORMAT:
+        return [f"the calibration file is not in the format {CALIBRATION_FORMAT}"]
+    if record["rehearsal"] != settings["rehearsal"]:
+        return ["a rehearsal and a registered run do not share a calibration"]
+    problems = []
+    for base, written in settings["eta"].items():
+        if base not in record["bases"]:
+            problems.append(f"{base}: no calibration")
+            continue
+        try:
+            found = eta_rules.chosen_etas(
+                record["bases"][base], settings["k"], rehearsal=settings["rehearsal"]
+            )
+        except eta_rules.Incomplete as error:
+            problems.append(f"{base}: {error}")
+            continue
+        if isinstance(found, dict):
+            found = {str(k): text for k, text in found.items()}
+        if found != written:
+            problems.append(f"{base}: the calibration gives {found}, the settings have {written}")
+    return problems
+
+
+# --- 실제 파일과의 대조(순서 1) --------------------------------------------------------------
+
+
+def differs(what: str, registered, found) -> list[str]:
+    return [] if registered == found else [f"{what}이(가) 설정에 등록한 것과 다르다"]
+
+
+def source_problems(
+    settings: Mapping,
+    worlds_dir: str | os.PathLike,
+    general_text: str | os.PathLike,
+    root: str | os.PathLike = codehash.REPO_ROOT,
+) -> list[str]:
+    """등록 문서, 코드 경로, 낱말 목록, 세계, 일반 글의 실제 sha256이 설정과 같은가.
+
+    `worlds_dir`은 세계 폴더들이 바로 아래에 있는 폴더다. null로 남긴 값(보정 단계)은 견주지 않는다.
+    """
+    root = Path(root)
+    problems = []
+    for name, registered in settings["documents"].items():
+        problems += differs(Path(name).name, registered, sha256_file(root / name))
+    problems += differs(
+        "코드 경로의 내용 hash", settings["code_sha256"], codehash.code_sha256(root)
+    )
+    record = names.lists()[1]
+    actual = {name: record[name]["sha256"] for name in (names.WORDS, names.GIVEN_NAMES)}
+    problems += differs("낱말 목록", dict(settings["word_lists"]), actual)
+    for name, registered in settings["worlds"].items():
+        if registered is not None:
+            found = files.world_sha256(Path(worlds_dir) / name)
+            problems += differs(f"세계 {name}", registered, found)
+    if (registered := settings["general_text"]["sha256"]) is not None:
+        problems += differs("일반 글", registered, sha256_file(general_text))
+    return problems
+
+
+def weight_problems(settings: Mapping, base: str, folder: str | os.PathLike) -> list[str]:
+    """모델 폴더의 실제 파일이 설정에 적힌 것과 같은가. 가중치를 올리지 않는다."""
+    registered = settings["bases"][base]["files"]
+    folder = Path(folder)
+    found = {
+        path.name: sha256_file(path)
+        for path in folder.iterdir()
+        if path.is_file() and not path.name.startswith(".")
+    }
+    return differs(f"{base}의 가중치와 tokenizer 파일", dict(registered), found)
+
+
+def shard_problems(settings: Settings, base: str, config: Mapping, manifest: Mapping) -> list[str]:
+    """shard가 config.json과 manifest.json에 기록한 것이 설정과 같은가.
+
+    세계 hash는 세계가 있는 shard에서, 일반 글의 sha256은 적은 shard에서 견준다(`runs.py`).
+    """
+    record = settings.record
+    registered, model = record["bases"][base], config["model"]
+    environment = manifest["environment"]
+    pairs = [
+        ("설정", settings.sha256, config["settings_sha256"]),
+        ("코드 경로의 내용 hash", record["code_sha256"], config["code_sha256"]),
+        ("criteria.md", record["documents"][CRITERIA], config.get("criteria_sha256")),
+        ("toy_world_spec.md", record["documents"][SPEC], config.get("toy_world_spec_sha256")),
+        ("모델 id", registered["model_id"], model["id"]),
+        ("모델 revision", registered["revision"], model["revision"]),
+        ("가중치와 tokenizer 파일", dict(registered["files"]), model["files"]),
+        ("chat template", registered["chat_template_sha256"], model["chat_template_sha256"]),
+        ("수치의 종류", MODEL_DTYPES[record["write_settings"]["dtype"]], model["dtype"]),
+        (
+            "보조 생성의 묶음 크기",
+            record["generation"]["auxiliary_batch"],
+            config.get("question_batch", 1),
+        ),
+        ("라이브러리 판본", dict(record["libraries"]), environment["libraries"]),
+        ("GPU", record["gpu"], environment["gpu_model"]),
+    ]
+    return [text for pair in pairs for text in differs(*pair)]

@@ -1,0 +1,166 @@
+"""저장된 출력을 채점하고 칸마다 판정한다. 모델을 올리지 않는다.
+
+    python -m experiments.p1.spk1.judge score --worlds-dir <폴더> --out <파일> <run 폴더>...
+    python -m experiments.p1.spk1.judge judge --settings <파일> --worlds-dir <폴더>
+        --general-text <파일> [--calibration <파일>] [--weights <기반>=<모델 폴더>]...
+        --out <폴더> <run 폴더>...
+    python -m experiments.p1.spk1.judge eta --settings <파일> --worlds-dir <폴더>
+        --general-text <파일> [--out <파일>] <run 폴더>...
+
+- `score`: 답마다의 표지를 한 줄씩 적는다.
+- `judge`: 판정 단계의 shard를 모아 result.json과 tables.md를 만든다. 인스턴스가 바뀌었으면 run
+  폴더를 모두 준다. `--calibration`을 주면 설정과 맞는지 보고 관문에 걸린 조건을 결과에 적는다.
+  `--weights`를 주면 그 폴더의 파일의 sha256도 설정과 견준다(올리지 않는다). 주지 않으면 가중치는
+  shard가 적재할 때 기록한 sha256만 견주고, 어느 쪽이었는지를 result.json에 적는다.
+- `eta`: 보정 단계의 shard에서 다음에 돌릴 η나 고른 값을 표준 출력에 JSON으로 쓴다. 다 돌았으면
+  커밋할 보정 결과를 `--out`에 쓴다.
+
+종료 코드: `score`와 `judge`는 산출물을 냈으면 0이다(판정이 무엇인지와 상관없다). `eta`는 고르기가
+끝났으면 0, 더 돌릴 것이 있으면 3, 재는 쪽의 오류나 설정과의 어긋남으로 멈췄으면 1이다. 어느 것이나
+인자가 틀렸거나 파일을 읽을 수 없거나 형식에 맞지 않으면 2다. 산출물은 git 작업 트리 밖에만 쓰고 이미
+있는 파일에는 쓰지 않는다.
+
+임계값을 바꾸는 인자는 없다. 「SPK-1 전체」는 언제나 NOT RUN이다(criteria.md 5.1절).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from experiments.p1.spk1.common import rows
+from experiments.p1.spk1.common.codehash import CodeHashError
+from experiments.p1.spk1.common.shard import ShardError, check_output_root
+from experiments.p1.spk1.judge import eta, runs, settings, tables
+from experiments.p1.spk1.toy_world.files import json_bytes
+from fcl.runtime.manifest import ManifestError
+
+
+ERRORS = (
+    OSError, ValueError, KeyError, NotImplementedError, ShardError, CodeHashError, ManifestError
+)  # fmt: skip
+
+
+def _output(path: str) -> Path:
+    path = Path(path)
+    check_output_root(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def score(options) -> int:
+    found = runs.collect(options.run)
+    names = sorted({key.world for key in found.finished if key.world is not None})
+    worlds = runs.load_worlds(names, options.worlds_dir)
+    lines = map(json_bytes, runs.score_rows(worlds, found))
+    rows.create_once(_output(options.out), b"".join(lines))
+    return 0
+
+
+def _weights(chosen: settings.Settings, given: list[str]) -> dict[str, list[str]]:
+    """`<기반>=<모델 폴더>`들 -> 기반마다의 어긋난 것."""
+    found = {}
+    for one in given:
+        base, _, folder = one.partition("=")
+        if base not in chosen.record["bases"] or not folder or base in found:
+            raise settings.SettingsError(f"--weights: <base>=<folder> once a base, not {base!r}")
+        found[base] = settings.weight_problems(chosen.record, base, folder)
+    return found
+
+
+def judge(options) -> int:
+    out = check_output_root(options.out)
+    chosen = settings.load(options.settings)
+    if chosen.record["phase"] != settings.JUDGEMENT:
+        raise settings.SettingsError("the settings are not of the judgement phase")
+    calibration = None
+    if options.calibration is not None:
+        payload = Path(options.calibration).read_bytes()
+        if problems := settings.calibration_problems(chosen.record, payload):
+            raise settings.SettingsError("; ".join(problems))
+        calibration = settings.parse(payload)
+    problems = settings.source_problems(chosen.record, options.worlds_dir, options.general_text)
+    found = runs.collect(options.run)
+    worlds = runs.load_worlds(chosen.record["worlds"], options.worlds_dir)
+    weights = _weights(chosen, options.weights)
+    outcomes = runs.judge(chosen, worlds, found, problems, calibration, weights)
+    record = tables.result(chosen, outcomes, found, problems=problems, weights=weights)
+    out.mkdir(parents=True, exist_ok=True)
+    rows.create_once(out / "result.json", json_bytes(record, indent=1))
+    rows.create_once(out / "tables.md", tables.markdown(record).encode("utf-8"))
+    return 0
+
+
+def _eta_state(record: dict) -> tuple[dict, bool]:
+    """(표준 출력에 쓸 기반마다의 상태, 다 돌았는가)."""
+    shown, complete = {}, True
+    for base, found in record["bases"].items():
+        if found is None:
+            shown[base], complete = {"to_run": "base와 ctx"}, False
+            continue
+        shown[base] = {"gate": found["gate"]}
+        if found["gate"]["conditions"]:
+            shown[base]["state"] = eta.STOPPED_AT_GATE
+        if found["k"]:
+            to_run = {k: step["to_run"] for k, step in found["k"].items()}
+            shown[base]["to_run"] = to_run
+            shown[base]["eta"] = {k: step["chosen"] for k, step in found["k"].items()}
+            complete = complete and not any(to_run.values())
+    return shown, complete
+
+
+def choose_eta(options) -> int:
+    chosen = settings.load(options.settings)
+    if chosen.record["phase"] != settings.CALIBRATION:
+        raise settings.SettingsError("the settings are not of the calibration phase")
+    problems = settings.source_problems(chosen.record, options.worlds_dir, options.general_text)
+    found = runs.collect(options.run)
+    (world,) = runs.load_worlds(chosen.record["worlds"], options.worlds_dir).values()
+    if not problems:
+        try:
+            bases = runs.calibrate(chosen, world, found)
+        except eta.MeasurementError as error:
+            problems = [str(error)]
+    if problems:
+        print(json.dumps({"state": "stopped", "problems": problems}, ensure_ascii=False))
+        return 1
+    record = runs.calibration_file(chosen, world, bases)
+    shown, complete = _eta_state(record)
+    if complete and options.out is not None:
+        rows.create_once(_output(options.out), json_bytes(record, indent=1))
+    state = {"state": "chosen" if complete else "more", "bases": shown}
+    print(json.dumps(state, ensure_ascii=False, sort_keys=True))
+    return 0 if complete else 3
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m experiments.p1.spk1.judge",
+        description=__doc__.splitlines()[0],
+        allow_abbrev=False,
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, run in (("score", score), ("judge", judge), ("eta", choose_eta)):
+        command = commands.add_parser(name, allow_abbrev=False)
+        command.set_defaults(run_command=run)
+        command.add_argument("run", nargs="+", help="run 폴더")
+        command.add_argument("--worlds-dir", required=True, help="세계 폴더들이 있는 폴더")
+        command.add_argument("--out", required=name != "eta")
+        if name != "score":
+            command.add_argument("--settings", required=True)
+            command.add_argument("--general-text", required=True)
+        if name == "judge":
+            command.add_argument("--calibration")
+            command.add_argument("--weights", action="append", default=[], help="<기반>=<모델 폴더>")
+    options = parser.parse_args(argv)
+    try:
+        return options.run_command(options)
+    except ERRORS as error:
+        print(f"{type(error).__name__}: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
