@@ -121,20 +121,17 @@ _OPTIONS = {
 }
 _MODE = {"enum": list(READOUT_MODES)}
 
+# 꼴만 본다. 값의 범위는 `vocab.check_option_scores`가 정한다.
 LOGPROBS_BY_OPTION = nullable(
     _array(
         closed_object(
             {
-                "option_index": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": vocab.OPTION_COUNT - 1,
-                },
+                "option_index": {"type": "integer"},
                 # context, 질문, 「Answer:」 뒤에서 선택지 token들의 log 확률의 합
                 "ll_cond_sum": _NUMBER,
                 # 「Answer:」만 준 뒤의 합
                 "ll_prior_sum": _NUMBER,
-                "n_tokens": _POSITIVE,
+                "n_tokens": {"type": "integer"},
             }
         ),
         minItems=vocab.OPTION_COUNT,
@@ -394,11 +391,8 @@ def _check_payload(op: str, payload: Any) -> None:
 
 
 def _check_answer(answer: Mapping) -> None:
-    scores = answer.get("logprobs_by_option")
-    if scores is not None and {score["option_index"] for score in scores} != set(
-        range(vocab.OPTION_COUNT)
-    ):
-        raise FormatError("answer: logprobs_by_option must cover each option once")
+    if (scores := answer.get("logprobs_by_option")) is not None:
+        vocab.check_option_scores(scores)
     if answer["response_kind"] == "unavailable" and answer["answer_line"] is not None:
         raise FormatError("answer: an unavailable response has no answer line")
 
@@ -552,6 +546,17 @@ def _check_reply(request: Request, response: Response) -> None:
             for name in ("group", "arm", "device"):
                 if data[name] != payload[name]:
                     raise FormatError(f"response: the session's {name} is not the one asked for")
+        case "save" | "restore":
+            # 이름을 생략한 요청에는 runtime이 정한 저장본으로 답한다
+            if data["snapshot"] != payload.get("snapshot", data["snapshot"]):
+                raise FormatError("response: another snapshot was saved or restored")
+        case "models_check":
+            # base는 `local:<id>`나 `local:<id>@<revision>`이다. 뒤의 것만 revision을 고정한다.
+            model_id, _, revision = payload["base"].removeprefix("local:").partition("@")
+            if data["model"]["id"] != model_id:
+                raise FormatError("response: another model was checked")
+            if revision and data["model"]["revision"] != revision:
+                raise FormatError("response: another revision of the model was checked")
 
 
 def _check_scores(mode: str, answers: Collection[Mapping]) -> None:

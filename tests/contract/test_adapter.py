@@ -10,6 +10,7 @@ import hashlib
 import inspect
 import math
 from dataclasses import fields, replace
+from typing import get_args, get_type_hints
 
 import pytest
 
@@ -68,6 +69,14 @@ def test_session_spec_holds_the_session_start_payload():
     pinned = replace(spec, base=f"{START['base']}@{revision}")
     assert pinned.backend.revision == revision
     assert pinned.backend.model_id == "HuggingFaceTB/SmolLM2-135M-Instruct"
+
+
+def test_the_declared_budget_holds_a_fractional_wall_ms():
+    budget = {**START["budget"], "calls": 3, "wall_ms": 1000.5}
+    spec = SessionSpec(**Request("r", "session_start", {**START, "budget": budget}).payload)
+    assert spec.budget == budget
+    _, declared = get_args(get_type_hints(SessionSpec)["budget"])
+    assert {type(value) for value in budget.values()} <= set(get_args(declared))
 
 
 def test_source_piece_from_the_feed():
