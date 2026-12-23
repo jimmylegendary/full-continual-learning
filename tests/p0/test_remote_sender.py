@@ -601,9 +601,13 @@ def test_run_refuses_a_code_folder_that_differs_from_its_record(
     assert "code check failed" in error or "SYNC.json" in error
 
 
-def _wrapper(tmp_path, monkeypatch, record):
+def _wrapper(tmp_path, monkeypatch, record, files=None, links=None):
     code = tmp_path / "code"
     code.mkdir()
+    for name, text in (files or {}).items():
+        (code / name).write_text(text)
+    for name, target in (links or {}).items():
+        (code / name).symlink_to(target)
     if record is not None:
         (code / "SYNC.json").write_text(record)
     monkeypatch.chdir(code)
@@ -630,11 +634,17 @@ def test_wrapper_does_not_start_without_the_code_commit_and_hash(
 
 
 def test_wrapper_starts_with_a_readable_record(tmp_path, monkeypatch):
-    record = json.dumps({"commit": "a" * 40, "content_sha256": "b" * 64})
-    run, started, code = _wrapper(tmp_path, monkeypatch, record)
+    files, links = {"a.py": "x = 1\n"}, {"link.py": "a.py"}
+    hashes = {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()}
+    content = remote_codecheck.content_sha256(hashes, links)
+    record = json.dumps({
+        "schema_version": remote_codecheck.SYNC_SCHEMA_VERSION, "commit": "a" * 40,
+        "content_sha256": content, "files": hashes, "links": links,
+    })
+    run, started, code = _wrapper(tmp_path, monkeypatch, record, files, links)
     assert code == 0 and started.exists()
     start = json.loads((run / "events.jsonl").read_text().splitlines()[0])
-    assert start["code_commit"] == "a" * 40 and start["code_content_sha256"] == "b" * 64
+    assert start["code_commit"] == "a" * 40 and start["code_content_sha256"] == content
 
 
 # --- bootstrap 성공 표지 ----------------------------------------------------------
