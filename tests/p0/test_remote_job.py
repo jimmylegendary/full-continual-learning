@@ -1,4 +1,4 @@
-"""원격 실행 감싸개의 시험: run id 규칙, 프로세스 그룹, 끝 표지 `DONE`, 상태 조회.
+"""원격 실행 감싸개의 시험: 입구의 검사, 프로세스 그룹, 끝 표지 `DONE`, 상태 조회.
 
 감싸개와 명령은 실제 프로세스로 돈다(SSH와 네트워크 없음). 오류는 권한을 바꾸지 않고
 주입한다(root로 돌려도 결과가 같다). 시험이 띄운 프로세스는 `FCL_RUN_DIR`로 알아보고
@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from fcl.runtime import manifest
+from fcl.runtime.remote import codecheck
 from fcl.runtime.remote import cli as remote_cli
 from fcl.runtime.remote import connection as remote_connection
 from fcl.runtime.remote import job as remote_job
@@ -67,14 +68,20 @@ def no_process_left(tmp_path):
 
 @pytest.fixture(autouse=True)
 def code_folder(tmp_path, monkeypatch):
-    """감싸개는 작업 폴더의 `SYNC.json`에서 코드 commit과 내용 hash를 읽는다."""
-    record = {"commit": "a" * 40, "content_sha256": "b" * 64}
-    (tmp_path / "SYNC.json").write_text(json.dumps(record))
-    monkeypatch.chdir(tmp_path)
+    """감싸개의 작업 폴더. `SYNC.json`이 코드 commit과 파일별 hash를 적고 있다."""
+    folder = tmp_path / "code"
+    folder.mkdir()
+    (folder / "module.py").write_text("x = 1\n")
+    files = {"module.py": hashlib.sha256(b"x = 1\n").hexdigest()}
+    record = {"commit": "a" * 40, "content_sha256": codecheck.content_sha256(files, {}),
+              "files": files, "links": {}}
+    (folder / "SYNC.json").write_text(json.dumps(record))
+    monkeypatch.chdir(folder)
+    return folder
 
 
 @pytest.fixture
-def start(tmp_path, no_process_left):
+def start(tmp_path, code_folder, no_process_left):
     """감싸개를 분리 프로세스로 띄운다. 남아 있으면 SIGTERM, 그래도 남으면 SIGKILL."""
     wrappers = []
 
@@ -85,7 +92,7 @@ def start(tmp_path, no_process_left):
             process = subprocess.Popen(
                 [PY, "-m", JOB_MODULE, "run", "--run-dir", str(run), "--run-id", run_id,
                  *options, "--", *command],
-                cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                cwd=code_folder, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True,
                 env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
             )
@@ -232,6 +239,203 @@ def test_boundary_run_id_runs_from_start_to_done(start, run_id):
     assert (state["state"], state["status"]) == ("done", "OK")
 
 
+# --- 입구의 검사 ------------------------------------------------------------------
+# 거부는 종료 코드 2이고 아무것도 쓰지 않는다(`DONE`도 없다). 명령은 표지 파일을 만든다.
+
+
+def _snapshot(folder):
+    """폴더 아래의 이름과 내용. 폴더는 None, link는 대상이다."""
+    return {
+        str(path.relative_to(folder)):
+            os.readlink(path) if path.is_symlink()
+            else path.read_bytes() if path.is_file() else None
+        for path in folder.rglob("*")
+    }
+
+
+def _refused_here(tmp_path, run, run_id="r1", **options):
+    """`run_job`이 명령을 띄우지 않고 거부했고 run 폴더가 그대로인지 본다."""
+    before = _snapshot(run)
+    started = tmp_path / "started"
+    assert remote_job.run_job(run, run_id, ["touch", str(started)], **options) == 2
+    assert not started.exists() and _snapshot(run) == before
+
+
+@pytest.mark.parametrize("run_id", ["1.2.3.4", "r1.partial", ".x", "a" * 129, "a b",
+                                    "sk-" + "a" * 20])
+def test_run_job_refuses_a_bad_run_id(tmp_path, run_id):
+    run = tmp_path / "runs" / run_id  # 이름은 맞으므로 거부의 이유는 run id의 규칙뿐이다.
+    (run / "results").mkdir(parents=True)
+    _refused_here(tmp_path, run, run_id)
+
+
+def _empty_run(tmp_path):
+    run = tmp_path / "runs" / "r1"
+    (run / "results").mkdir(parents=True)
+    return run
+
+
+def test_run_job_refuses_a_run_folder_with_another_name(tmp_path):
+    _refused_here(tmp_path, _empty_run(tmp_path), "r2")
+
+
+@pytest.mark.parametrize("path", ["../x", "/nowhere/x", "a//b", "", ".", "a\nb"])
+def test_run_job_refuses_an_expected_output_outside_the_results(tmp_path, path):
+    _refused_here(tmp_path, _empty_run(tmp_path), expect=["ok", path])
+
+
+@pytest.mark.parametrize("name", ["grace_seconds", "linger_seconds"])
+@pytest.mark.parametrize("value", [-1.0, float("inf"), float("nan")])
+def test_run_job_refuses_a_wait_that_is_not_finite_or_is_negative(tmp_path, name, value):
+    _refused_here(tmp_path, _empty_run(tmp_path), **{name: value})
+
+
+@pytest.mark.parametrize("option", ["--grace-seconds", "--linger-seconds"])
+@pytest.mark.parametrize("value", ["-1", "inf", "nan", "x"])
+def test_the_command_line_refuses_the_same_waits(tmp_path, capsys, option, value):
+    run = _empty_run(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        remote_job.main(["run", "--run-dir", str(run), "--run-id", "r1",
+                         f"{option}={value}", "--", "true"])
+    assert stopped.value.code == 2 and f"argument {option}" in capsys.readouterr().err
+    assert list(run.iterdir()) == [run / "results"]
+
+
+def test_waits_of_zero_seconds_are_accepted(tmp_path):
+    run, code = _run_here(tmp_path, ["true"], grace_seconds=0, linger_seconds=0)
+    assert (code, manifest.read_done(run)["status"]) == (0, "OK")
+
+
+@pytest.mark.parametrize("target", ["folder", "nowhere"])
+def test_run_job_refuses_a_results_folder_that_is_a_link(tmp_path, target):
+    run = tmp_path / "runs" / "r1"
+    run.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    if target == "folder":
+        outside.mkdir()
+    (run / "results").symlink_to(outside)
+    _refused_here(tmp_path, run)
+    assert not outside.exists() or list(outside.iterdir()) == []
+
+
+def test_run_job_refuses_a_missing_run_folder(tmp_path):
+    started = tmp_path / "started"
+    assert remote_job.run_job(tmp_path / "runs" / "r1", "r1", ["touch", str(started)]) == 2
+    assert not started.exists() and not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize("signum", STOP_SIGNALS)
+def test_a_stop_signal_before_the_launch_keeps_the_command_from_starting(
+    tmp_path, monkeypatch, signum
+):
+    # 시작 이벤트를 쓰는 동안 신호가 온다. 띄웠다가 끝낸 것과 가리려고 띄우기도 센다.
+    real_append = remote_job.append_event
+    real_popen = subprocess.Popen
+    launched = []
+    command = ["touch", str(tmp_path / "started")]
+
+    def append_event(run_dir, event, at, **fields):
+        real_append(run_dir, event, at, **fields)
+        if event == "start":
+            os.kill(os.getpid(), signum)
+
+    def popen(argv, *args, **kwargs):
+        if argv == command:
+            launched.append(argv)
+        return real_popen(argv, *args, **kwargs)
+
+    monkeypatch.setattr(remote_job, "append_event", append_event)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    run, code = _run_here(tmp_path, command)
+    assert launched == [] and not (tmp_path / "started").exists()
+    done = manifest.read_done(run)
+    assert (code, done["status"]) == (1, "FAILED")
+    assert done["reason"] == f"terminated by signal {int(signum)}"
+    end = _events(run)[-1]
+    assert (end["event"], end["status"], end["reason"]) == ("end", "FAILED", done["reason"])
+
+
+# --- 이미 쓴 run 폴더 --------------------------------------------------------------
+
+
+def _wrapper_again(run, code_folder, command):
+    return subprocess.run(
+        [PY, "-m", JOB_MODULE, "run", "--run-dir", str(run), "--run-id", run.name, "--",
+         *command],
+        capture_output=True, text=True, timeout=60, cwd=code_folder, check=False,
+    )
+
+
+def test_a_second_wrapper_in_the_same_run_folder_changes_nothing(tmp_path, start, code_folder):
+    run, process = start(["sh", "-c", 'echo x > "$FCL_RESULTS_DIR/x"'])
+    assert process.wait(timeout=60) == 0
+    before = _snapshot(run)
+    assert {"pid", "DONE", "events.jsonl"} <= set(before)
+    started = tmp_path / "started"
+    second = _wrapper_again(run, code_folder, ["touch", str(started)])
+    assert second.returncode == 2 and "already" in second.stderr
+    assert not started.exists()
+    assert _snapshot(run) == before
+
+
+def test_a_second_wrapper_does_not_disturb_a_running_one(tmp_path, start, code_folder):
+    run, process = start(["sleep", "60"])
+    _wait_for((run / "events.jsonl").exists, "the start event")
+    before = _snapshot(run)
+    second = _wrapper_again(run, code_folder, ["touch", str(tmp_path / "started")])
+    assert second.returncode == 2 and not (tmp_path / "started").exists()
+    assert _snapshot(run) == before
+    assert remote_job.job_status(run, 0)["state"] == "running"
+
+
+@pytest.mark.parametrize("name", ["pid", "DONE", "events.jsonl"])
+@pytest.mark.parametrize("kind", ["file", "empty", "broken-link"])
+def test_any_earlier_record_refuses_the_run_folder(tmp_path, name, kind):
+    run = tmp_path / "runs" / "r1"
+    run.mkdir(parents=True)  # 결과 폴더도 새로 만들지 않는다.
+    if kind == "broken-link":
+        (run / name).symlink_to("nowhere")
+    else:
+        (run / name).write_text("earlier\n" if kind == "file" else "")
+    _refused_here(tmp_path, run)
+
+
+def test_a_pid_file_that_appears_after_the_check_is_not_replaced(tmp_path, monkeypatch):
+    run = _empty_run(tmp_path)
+    real = remote_job._set_subreaper
+
+    def late(on):
+        if on:
+            (run / "pid").write_text("another wrapper\n")
+        return real(on)
+
+    monkeypatch.setattr(remote_job, "_set_subreaper", late)
+    started = tmp_path / "started"
+    assert remote_job.run_job(run, "r1", ["touch", str(started)]) == 2
+    assert not started.exists()
+    assert _snapshot(run) == {"results": None, "pid": b"another wrapper\n"}
+
+
+def test_the_pid_file_appears_with_its_whole_content(tmp_path, monkeypatch):
+    # 보내는 쪽은 pid 파일이 생기는 순간 읽는다. 이름이 붙는 때의 내용을 본다.
+    published = []
+    real_link = os.link
+
+    def link(source, target, **options):
+        if Path(target).name == "pid":
+            assert not os.path.lexists(target)
+            published.append(Path(source).read_text())
+        return real_link(source, target, **options)
+
+    monkeypatch.setattr(os, "link", link)
+    run, code = _run_here(tmp_path, ["true"])
+    stat = Path(f"/proc/{os.getpid()}/stat").read_bytes()
+    starttime = int(stat.rpartition(b")")[2].split()[19])
+    assert code == 0 and published == [f"{os.getpid()} {starttime}\n"]
+    assert (run / "pid").read_text() == published[0]
+    assert set(_snapshot(run)) == {"pid", "results", "events.jsonl", "DONE"}
+
+
 # --- 프로세스 그룹 ---------------------------------------------------------------
 
 
@@ -353,17 +557,109 @@ def test_descendant_in_its_own_process_group_is_still_tracked(start):
     assert done["status"] == "INVALID"
 
 
-def test_a_process_that_survives_sigkill_does_not_block_done(tmp_path, monkeypatch):
+def _assert_no_list_was_made(run, status):
+    done = manifest.read_done(run)
+    assert done["status"] == status
+    assert done["outputs"] == {} and done["irregular"] == []
+    assert "did not end after SIGKILL" in done["reason"]
+    assert "results was not made" in done["reason"]
+    assert "expected output" not in done["reason"]
+    report = remote_jobs.check_fetched(run, "r1")
+    assert report["copy_ok"] is False and report["unexpected"] == ["x"]
+    return done
+
+
+@pytest.mark.parametrize("exit_code, status", [(0, "INVALID"), (3, "FAILED")])
+def test_a_process_that_survives_sigkill_ends_without_a_list_of_results(
+    tmp_path, monkeypatch, exit_code, status
+):
     # 커널에서 멈춘 프로세스는 만들 수 없어 남은 프로세스 목록을 주입한다.
     def stuck(session):
         return [remote_job._Process(session, "D", session, session, 1, 0)]
 
     monkeypatch.setattr(remote_job, "_session_members", stuck)
     monkeypatch.setattr(remote_job, "KILL_WAIT_SECONDS", 0.2)
-    run, code = _run_here(tmp_path, ["true"], grace_seconds=0.1, linger_seconds=0.1)
+    run, code = _run_here(
+        tmp_path, ["sh", "-c", f'echo x > "$FCL_RESULTS_DIR/x"; exit {exit_code}'],
+        grace_seconds=0.1, linger_seconds=0.1, expect=["absent"],
+    )
+    assert code == 1
+    assert _assert_no_list_was_made(run, status)["exit_code"] == exit_code
+
+
+def test_a_survivor_that_keeps_writing_leaves_no_list_of_results(tmp_path, monkeypatch):
+    # 신호가 듣지 않는 것을 주입한다. 프로세스는 실제로 살아서 결과를 계속 바꾼다.
+    monkeypatch.setattr(remote_job, "_signal_session", lambda *args: None)
+    monkeypatch.setattr(remote_job, "KILL_WAIT_SECONDS", 0.2)
+    loop = ('(while :; do echo x >> "$FCL_RESULTS_DIR/x"; sleep 0.05; done) &'
+            ' echo $! > "$FCL_RUN_DIR/child"')
+    try:
+        run, code = _run_here(tmp_path, ["sh", "-c", loop],
+                              grace_seconds=0.1, linger_seconds=0.1)
+        assert code == 1 and _alive(_written_pid(run / "child"))
+        _wait_for((run / "results" / "x").exists, "the writer")
+        _assert_no_list_was_made(run, "INVALID")
+    finally:
+        _kill_escaped(tmp_path)
+
+
+# --- 실행 뒤의 코드 대조 -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "command, count",
+    [
+        ("echo x > made", 1),
+        ("echo x > made; echo y >> module.py", 2),
+        ("rm module.py", 1),
+        ("ln -s module.py other", 1),
+        ('(sleep 0.5; echo x > made) & echo a > "$FCL_RESULTS_DIR/a"', 1),
+        ("printf ' ' >> SYNC.json; echo x > made", 1),
+    ],
+    ids=["added", "added-and-changed", "removed", "link", "late-descendant", "same-record"],
+)
+def test_a_command_that_changes_the_code_folder_is_not_ok(start, command, count):
+    run, process = start(["sh", "-c", command])
+    done = _done(run)
+    assert (done["status"], done["exit_code"]) == ("INVALID", 0)
+    assert "code folder changed" in done["reason"] and f"({count} " in done["reason"]
+    assert process.wait(timeout=20) == 1
+
+
+@pytest.mark.parametrize("command", ["rm SYNC.json", "echo '{}' > SYNC.json",
+                                     "tr a c < SYNC.json > n; cat n > SYNC.json; rm n"],
+                         ids=["removed", "broken", "another-record"])
+def test_a_command_that_changes_the_code_record_is_not_ok(start, command):
+    run, process = start(["sh", "-c", command])
+    done = _done(run)
+    assert done["status"] == "INVALID" and "code folder" in done["reason"]
+
+
+def test_a_command_that_writes_only_results_keeps_the_code_check_quiet(start):
+    run, process = start(["sh", "-c", 'cat module.py > "$FCL_RESULTS_DIR/copy"'])
+    done = _done(run)
+    assert (done["status"], done["reason"], list(done["outputs"])) == ("OK", None, ["copy"])
+
+
+def test_a_failing_command_that_changed_the_code_folder_reports_both(start):
+    run, process = start(["sh", "-c", "echo x > made; exit 3"])
+    done = _done(run)
+    assert (done["status"], done["exit_code"]) == ("FAILED", 3)
+    assert done["reason"].startswith("exit code 3; ") and "code folder" in done["reason"]
+
+
+@pytest.mark.parametrize("error", [OSError(5, "injected"), codecheck.CodeCheckError("injected"),
+                                   TypeError("injected")], ids=lambda e: type(e).__name__)
+def test_a_code_check_that_fails_is_not_ok(tmp_path, monkeypatch, capsys, error):
+    def differences(code_dir, record):
+        raise error
+
+    monkeypatch.setattr(remote_job, "differences", differences, raising=False)
+    run, code = _run_here(tmp_path, ["sh", "-c", 'echo x > "$FCL_RESULTS_DIR/x"'])
     done = manifest.read_done(run)
-    assert code == 1 and done["status"] == "INVALID"
-    assert "did not end after SIGKILL" in done["reason"]
+    assert (code, done["status"], list(done["outputs"])) == (1, "INVALID", ["x"])
+    assert "code folder" in done["reason"] and "injected" not in done["reason"]
+    assert "injected" in capsys.readouterr().err
 
 
 # --- 훑기가 놓친 프로세스 ----------------------------------------------------------
@@ -492,14 +788,21 @@ def test_a_zombie_left_in_the_group_and_an_escaped_session_do_not_hold_done(
         end = _events(run)[-1]
         assert end["waited_seconds"] < 5.0 and end["terminated_processes"] == 0
     finally:
+        _kill_escaped(tmp_path)
+
+
+def _kill_escaped(tmp_path):
+    """시험이 일부러 남긴 프로세스를 PID로 끝내고, 이 프로세스에 옮겨 온 자손을 거둔다."""
+
+    def none_left():
         for pid in _processes_of(tmp_path):
-            os.kill(pid, signal.SIGKILL)
-        _wait_for(lambda: not _processes_of(tmp_path), "the escaped process to end")
-        _reap_children()
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        return not _processes_of(tmp_path)
 
-
-def _reap_children():
-    """subreaper였던 동안 이 프로세스에 옮겨 온 자손을 거둔다."""
+    _wait_for(none_left, "the remaining processes to end")
     try:
         while os.waitpid(-1, os.WNOHANG)[0]:
             pass
@@ -621,6 +924,27 @@ def test_done_remains_when_the_normal_record_cannot_be_written(
     assert code == 1 and done["status"] == "FAILED" and done["run_id"] == "r1"
     assert done["reason"] and done["outputs"] == {}
     assert "injected" in capsys.readouterr().err
+    if broken == "normal-done":  # 정상 경로의 OK 이벤트 뒤에 DONE과 같은 끝이 한 줄 더 있다.
+        ends = [event for event in _events(run) if event["event"] == "end"]
+        assert [event["status"] for event in ends] == ["OK", "FAILED"]
+        assert _events(run)[-1] == ends[-1]
+        for key in ("exit_code", "status", "reason"):
+            assert ends[-1][key] == done[key]
+
+
+def test_an_end_event_is_not_added_to_a_done_that_was_written(tmp_path, monkeypatch):
+    # DONE은 쓰였는데 그 뒤에 오류가 났다. 기준 기록은 DONE이므로 다른 끝을 덧붙이지 않는다.
+    real_write = remote_job.write_done
+
+    def write_done(*args, **kwargs):
+        real_write(*args, **kwargs)
+        raise OSError(5, "injected: after the marker")
+
+    monkeypatch.setattr(remote_job, "write_done", write_done)
+    run, code = _run_here(tmp_path, ["true"])
+    assert code == 1 and manifest.read_done(run)["status"] == "OK"
+    assert [(e["event"], e.get("status")) for e in _events(run)] == [("start", None),
+                                                                    ("end", "OK")]
 
 
 @pytest.mark.parametrize("failures", [1, 1000])
@@ -643,6 +967,78 @@ def test_done_remains_and_the_command_stops_when_supervision_fails(
     assert code == 1 and done["status"] == "FAILED"
     assert done["reason"] == "wrapper error: RuntimeError"
     assert not _alive(_written_pid(run / "child"))
+
+
+# 자손은 자기 그룹을 만든다. 주 명령은 곧바로 끝나거나 함께 남는다.
+OTHER_GROUP = """
+import os, signal, time
+ready, told = os.pipe()
+if os.fork():
+    os.read(ready, 1)
+    if {stays}:
+        time.sleep(60)
+    os._exit(0)
+os.setpgid(0, 0)
+{setup}
+with open(os.environ['FCL_RUN_DIR'] + '/child', 'w') as stream:
+    stream.write(f'{{os.getpid()}}\\n')
+os.write(told, b'x')
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("stays", [False, True], ids=["command-ended", "command-running"])
+@pytest.mark.parametrize("failures", [1, 1000000], ids=["once", "always"])
+def test_cleanup_reaches_another_group_when_the_listing_fails(
+    tmp_path, monkeypatch, stays, failures
+):
+    # 첫 그룹이 비어도 자식이 남았다는 kernel의 답이 있으면 끝난 것이 아니다.
+    real = remote_job._session_members
+    calls = []
+
+    def broken(session):
+        calls.append(session)
+        if len(calls) <= failures:
+            raise RuntimeError("injected: cannot list processes")
+        return real(session)
+
+    monkeypatch.setattr(remote_job, "_session_members", broken)
+    child = tmp_path / "runs" / "r1" / "child"
+    if stays:  # 명령이 도는 동안의 오류. 자손이 자리를 잡은 뒤에 난다.
+        def poll(main_pid):
+            _written_pid(child)
+            raise RuntimeError("injected: supervision")
+
+        real_reap = remote_job._reap_orphans
+        monkeypatch.setattr(
+            remote_job, "_reap_orphans", lambda pid: poll(pid) if pid else real_reap(pid)
+        )
+    command = [PY, "-c", OTHER_GROUP.format(stays=stays, setup="")]
+    run, code = _run_here(tmp_path, command, grace_seconds=20.0)
+    ended = not _alive(_written_pid(child))  # 돌아온 때 이미 없어야 한다.
+    if not ended:
+        _kill_escaped(tmp_path)
+    assert ended
+    done = manifest.read_done(run)
+    assert (code, done["status"], done["reason"]) == (1, "FAILED", "wrapper error: RuntimeError")
+
+
+def test_cleanup_waits_the_grace_period_for_another_group_and_then_kills(
+    tmp_path, monkeypatch
+):
+    def broken(session):
+        raise RuntimeError("injected: cannot list processes")
+
+    monkeypatch.setattr(remote_job, "_session_members", broken)
+    command = [PY, "-c", OTHER_GROUP.format(
+        stays=False, setup="signal.signal(signal.SIGTERM, signal.SIG_IGN)")]
+    began = time.monotonic()
+    run, code = _run_here(tmp_path, command, grace_seconds=1.0)
+    waited = time.monotonic() - began
+    ended = not _alive(_written_pid(run / "child"))
+    if not ended:
+        _kill_escaped(tmp_path)
+    assert ended and 1.0 <= waited < 15.0
 
 
 def test_name_that_is_not_utf8_does_not_lose_done(start):

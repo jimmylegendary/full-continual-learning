@@ -4,6 +4,12 @@
 commit과 내용 hash를 읽지 못하면 명령을 띄우지 않고 FAILED로 끝낸다. 명령의 출력은 이
 프로세스의 stdout을 이어받아 `log.txt`에 쌓인다. 명령은 결과를 `$FCL_RESULTS_DIR`에
 쓴다. 인스턴스를 지우면 디스크가 사라지므로 `DONE`은 거짓이어도, 없어도 안 된다.
+기준 기록은 `DONE`이고 이벤트 기록(`events.jsonl`)은 경과다. 둘이 다르면 `DONE`을 따른다.
+
+입구의 거부는 종료 코드 2다. run id, 기대 경로, 기다리는 시간이 규칙에 맞지 않거나, run
+폴더가 없거나 이름이 run id와 다르거나, 결과 폴더가 폴더가 아니거나(link 포함), 이미 쓴
+run 폴더(`pid`, `DONE`, 이벤트 기록 가운데 하나라도 있다)면 명령을 띄우지 않는다. 폴더에
+아무것도 쓰지 않으므로 `DONE`도 남기지 않는다.
 
 수명의 단위: 명령은 새 세션과 그 첫 프로세스 그룹에서 띄운다. 세션에 남은 프로세스가
 없어야 끝난 것이다. 자손이 `timeout`이나 job control처럼 새 그룹을 만들어도 세션에
@@ -18,8 +24,13 @@ commit과 내용 hash를 읽지 못하면 명령을 띄우지 않고 FAILED로 �
   남아 있으면 SIGKILL을 보낸다. 상태는 FAILED다.
 - 주 명령이 끝났는데 남은 프로세스가 있으면 `--linger-seconds`(기본 30초)까지 스스로
   끝나기를 기다린다. 그 뒤에는 SIGTERM, 유예 뒤 SIGKILL로 끝내고 OK로 닫지 않는다.
-- 결과의 hash와 `DONE`은 남은 프로세스가 없어진 뒤에 만든다.
-- 시작 이벤트 뒤에는 어떤 예외가 나도 명령을 끝내고 FAILED인 `DONE`을 남긴다.
+- 명령을 띄우기 전에 이미 신호를 받았으면 띄우지 않고 FAILED로 닫는다.
+- 결과 목록은 세션에 프로세스가 남지 않은 것을 확인한 뒤에만 만든다. SIGKILL 뒤에도
+  남으면 목록을 비우고 그 사실을 이유에 적는다. 그 `DONE`은 회수의 대조를 통과하지 못한다
+  (결과 폴더가 빈 때는 견줄 것이 없지만 상태가 OK가 아니다).
+- 세션이 빈 뒤 작업 폴더(코드 폴더)를 `SYNC.json`과 한 번 더 대조한다. 명령이 상대 경로로
+  파일을 써서 코드가 바뀌었거나 대조하지 못하면 OK로 닫지 않는다.
+- 시작 이벤트 뒤에는 어떤 예외가 나도 명령을 끝내고 FAILED인 `DONE`과 끝 이벤트를 남긴다.
 
 한계:
 
@@ -27,9 +38,13 @@ commit과 내용 hash를 읽지 못하면 명령을 띄우지 않고 FAILED로 �
   않으며, `DONE`이 쓰인 뒤에도 결과를 바꿀 수 있다. 명령을 `setsid`로 시작해도 그렇다.
   그런 자손이 살아 있거나 subreaper가 되지 못하면(`prctl` 실패) kernel의 답을 쓸 수 없어
   훑기와 `killpg`로만 가린다. 그러면 fork하고 끝나기를 되풀이하는 프로세스를 놓칠 수 있다.
+- 감싸개가 오류로 끝날 때 프로세스 목록도 못 읽고 subreaper도 아니면 첫 그룹의 유무만
+  본다. 다른 그룹에 남은 자손은 놓친다.
 - SIGKILL로도 끝나지 않는 프로세스(커널에서 멈춘 것)는 `KILL_WAIT_SECONDS`만 기다리고
   OK가 아닌 `DONE`을 남긴다.
-- 감싸개가 SIGKILL로 죽거나 디스크에 쓸 수 없으면 `DONE`이 없다(상태 `lost`).
+- 감싸개가 SIGKILL로 죽거나 디스크에 쓸 수 없으면 `DONE`이 없다(상태 `lost`). `lost`는
+  감싸개가 없다는 뜻이지 명령이 멈췄다는 뜻이 아니다. 명령은 아직 돌고 있을 수 있다.
+- `pid`와 `DONE`은 hard link로 게시한다. run 폴더의 파일 시스템이 hard link를 지원해야 한다.
 """
 
 from __future__ import annotations
@@ -44,14 +59,17 @@ import subprocess
 import sys
 import time
 import traceback
-from collections.abc import Sequence
+from collections.abc import Sequence, Set
 from pathlib import Path
 from typing import NamedTuple
 
 from fcl.runtime.facts import host_state, utc_now
 from fcl.runtime.manifest import (
+    DONE_NAME,
+    EVENTS_NAME,
     IRREGULAR_KINDS,
     ManifestError,
+    _create_once,
     append_event,
     check_relpath,
     hash_outputs,
@@ -59,7 +77,7 @@ from fcl.runtime.manifest import (
     read_done,
     write_done,
 )
-from fcl.runtime.remote.codecheck import CodeCheckError, read_record
+from fcl.runtime.remote.codecheck import CodeCheckError, differences, read_record
 
 PID_NAME = "pid"
 LOG_NAME = "log.txt"
@@ -73,7 +91,10 @@ _PR_GET_CHILD_SUBREAPER = 37
 _MODULE = "fcl.runtime.remote.job"
 _STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 _LEFTOVER_REASON = "processes were still running after the command ended and were terminated"
-_SURVIVOR_REASON = "processes did not end after SIGKILL"
+_SURVIVOR_REASON = (
+    "processes did not end after SIGKILL and remain in the session, "
+    "so the list of results was not made"
+)
 _NO_CODE_REASON = "command not started: SYNC.json gives no code commit and content hash"
 
 
@@ -165,6 +186,20 @@ def _reap_orphans(main_pid: int | None) -> bool:
         return False
 
 
+def _own_children(session: int) -> list[_Process]:
+    """`/proc` 전체를 훑지 못할 때의 목록: `session`에 있는 이 프로세스의 직접 자식.
+
+    subreaper면 부모가 끝난 자손도 여기에 온다. 읽지 못하면 빈 목록이다.
+    """
+    own = os.getpid()
+    try:
+        pids = Path(f"/proc/{own}/task/{own}/children").read_text().split()
+    except OSError:
+        return []
+    found = (_read_process(int(pid)) for pid in pids)
+    return [process for process in found if process is not None and process.session == session]
+
+
 def _has_live_child_outside(session: int) -> bool:
     """이 프로세스의 살아 있는 자식 중 `session`을 떠난 것이 있는가."""
     own = os.getpid()
@@ -200,15 +235,22 @@ def _left_in_session(session: int, subreaper: bool) -> list[_Process] | None:
     return None
 
 
-def _signal_session(session: int, members: Sequence[_Process], signum: int) -> None:
-    """세션의 모든 프로세스 그룹에 신호를 보낸다. 첫 그룹의 번호는 세션 번호다."""
-    for group in {session, *(member.pgrp for member in members)}:
+def _signal_session(
+    session: int, members: Sequence[_Process], signum: int, skip: Set[int] = frozenset()
+) -> set[int]:
+    """세션의 모든 프로세스 그룹에 신호를 보낸다. 첫 그룹의 번호는 세션 번호다.
+
+    `skip`의 그룹에는 보내지 않는다. 보낸 그룹을 돌려준다.
+    """
+    groups = {session, *(member.pgrp for member in members)} - skip
+    for group in groups:
         try:
             os.killpg(group, signum)
         except ProcessLookupError:
             pass
         except OSError as error:
             print(f"cannot signal a process group: {error.strerror}", file=sys.stderr)
+    return groups
 
 
 class _Ending(NamedTuple):
@@ -274,41 +316,63 @@ def _session_is_gone(child: subprocess.Popen, subreaper: bool) -> bool:
         return False
     try:
         return _left_in_session(child.pid, subreaper) is None
-    except Exception:  # 목록을 못 읽으면 자식 유무와 첫 그룹만 본다.
-        if subreaper and not _reap_orphans(None):
-            return True
+    except Exception:  # 목록을 못 읽는다.
+        if subreaper:  # 자식이 하나도 없다는 kernel의 답만 끝으로 친다.
+            return not _reap_orphans(None)
         return not _group_exists(child.pid)
 
 
 def _terminate_session(child: subprocess.Popen, grace: float, subreaper: bool) -> None:
-    """감싸개가 오류로 끝나기 전에 명령을 끝낸다. 프로세스 목록을 못 읽어도 신호는 간다."""
+    """감싸개가 오류로 끝나기 전에 명령을 끝낸다. 프로세스 목록을 못 읽어도 신호는 간다.
+
+    목록을 못 읽으면 자기 자식만 보인다. 부모가 끝나야 넘어오는 자손이 있으므로, 기다리는
+    동안 새로 보이는 그룹에도 신호를 보낸다.
+    """
     for signum, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, KILL_WAIT_SECONDS)):
-        if _session_is_gone(child, subreaper):
-            return
-        try:
-            members = _live_members(child.pid)
-        except Exception:
-            members = []
-        _signal_session(child.pid, members, signum)
         deadline = time.monotonic() + wait
-        while time.monotonic() < deadline and not _session_is_gone(child, subreaper):
+        signalled: set[int] = set()
+        while not _session_is_gone(child, subreaper):
+            try:
+                members = _live_members(child.pid)
+            except Exception:
+                members = _own_children(child.pid)
+            signalled |= _signal_session(child.pid, members, signum, signalled)
+            if time.monotonic() >= deadline:
+                break
             time.sleep(_POLL_SECONDS)
+        else:
+            return
 
 
 # --- run --------------------------------------------------------------------
 
 
-def _code_facts(code_dir: Path) -> dict[str, str]:
-    """bootstrap이 남긴 SYNC.json에서 이 run의 코드 commit과 내용 hash를 읽는다.
-
-    읽지 못하면 빈 dict다.
-    """
+def _code_record() -> dict | None:
+    """작업 폴더의 SYNC.json. 이 run의 코드 commit과 내용 hash를 읽지 못하면 None이다."""
     try:
-        record = read_record(code_dir)
+        return read_record(Path.cwd())
     except CodeCheckError as error:
         print(error, file=sys.stderr, flush=True)
-        return {}
-    return {"code_commit": record["commit"], "code_content_sha256": record["content_sha256"]}
+        return None
+
+
+def _code_problem(record: dict) -> str | None:
+    """명령이 끝난 뒤의 작업 폴더가 시작 때의 기록과 다르면 그 이유.
+
+    폴더를 다시 묻는다. 도는 동안 폴더가 옮겨졌어도 명령이 쓰던 폴더를 본다.
+    """
+    try:
+        code_dir = Path.cwd()
+        found = differences(code_dir, record)
+        if read_record(code_dir) != record:
+            found.append("the code record itself")
+    except Exception as error:  # 대조하지 못한 코드도 그대로라고 할 수 없다.
+        print(f"code folder: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        return "code folder could not be compared with its record after the command"
+    if not found:
+        return None
+    print("\n".join(["code folder changed:", *found[:20]]), file=sys.stderr, flush=True)
+    return f"code folder changed while the command ran ({len(found)} entries differ)"
 
 
 def _report_unreadable(path: str | None, error: OSError) -> None:
@@ -323,6 +387,7 @@ def _verdict(
     missing: Sequence[str],
     expected: int,
     refusal: str | None = None,
+    code_problem: str | None = None,
 ) -> tuple[str, str | None]:
     """종료 상태와 이유. FAILED가 INVALID보다 앞선다."""
     problems = []
@@ -330,6 +395,8 @@ def _verdict(
         problems.append(_LEFTOVER_REASON)
     if ending.survivors:
         problems.append(_SURVIVOR_REASON)
+    if code_problem is not None:
+        problems.append(code_problem)
     if irregular:
         counts = {kind: sum(e["kind"] == kind for e in irregular) for kind in IRREGULAR_KINDS}
         listed = ", ".join(f"{kind}={count}" for kind, count in counts.items() if count)
@@ -353,15 +420,25 @@ def _verdict(
 def _write_fallback_done(
     run_dir: Path, run_id: str, child: subprocess.Popen | None, error: BaseException
 ) -> None:
-    """정상 경로가 실패했을 때의 최소한의 `DONE`. 결과 목록은 만들지 않는다."""
+    """정상 경로가 실패했을 때의 최소한의 `DONE`과 같은 내용의 끝 이벤트.
+
+    결과 목록은 만들지 않는다. `DONE`이 이미 있으면 그것이 기준이므로 더하지 않는다.
+    """
+    if os.path.lexists(run_dir / DONE_NAME):
+        return
     code = None if child is None else child.poll()
+    ending = {
+        "exit_code": 1 if code is None else code,
+        "status": "FAILED",
+        "reason": f"wrapper error: {type(error).__name__}",
+    }
+    finished_at = utc_now()
     try:
-        write_done(
-            run_dir, run_id=run_id, exit_code=1 if code is None else code, status="FAILED",
-            reason=f"wrapper error: {type(error).__name__}", finished_at=utc_now(), outputs={},
-        )
-    except FileExistsError:
-        pass  # 정상 DONE이 이미 쓰였다.
+        append_event(run_dir, "end", finished_at, **ending)
+    except Exception:  # 경과를 못 써도 `DONE`은 남긴다.
+        traceback.print_exc()
+    try:
+        write_done(run_dir, run_id=run_id, finished_at=finished_at, outputs={}, **ending)
     except Exception:
         traceback.print_exc()
 
@@ -379,15 +456,21 @@ def _run(
     results = run_dir / RESULTS_NAME
     child: subprocess.Popen | None = None
     try:
-        code = _code_facts(Path.cwd())
+        record = _code_record()
+        code = {} if record is None else {
+            "code_commit": record["commit"], "code_content_sha256": record["content_sha256"]
+        }
         append_event(run_dir, "start", utc_now(), pid=os.getpid(), host=host_state(), **code)
         environment = {
             **os.environ, "FCL_RUN_DIR": str(run_dir), "FCL_RESULTS_DIR": str(results)
         }
-        refusal = None if code else _NO_CODE_REASON
+        refusal = None if record else _NO_CODE_REASON
+        code_problem = None
         ending = _Ending(127, 0.0, 0, False, False)  # 명령을 띄우지 못한 때의 값
         if refusal:  # 어떤 코드였는지 남길 수 없는 결과는 만들지 않는다.
             print(refusal, file=sys.stderr, flush=True)
+        elif received:
+            print("command not started: a stop signal came first", file=sys.stderr, flush=True)
         else:
             try:
                 child = subprocess.Popen(
@@ -397,13 +480,17 @@ def _run(
                 print(f"command could not be started: {error.strerror}", file=sys.stderr)
             else:
                 ending = _supervise(child, received, grace, linger, subreaper)
-        outputs, irregular = hash_outputs(results, _report_unreadable)
-        missing = [path for path in expect if path not in outputs]
+        outputs, irregular, missing = {}, [], []
+        if not ending.survivors:  # 남은 프로세스가 계속 쓸 수 있는 폴더는 세지 않는다.
+            if child is not None:
+                code_problem = _code_problem(record)
+            outputs, irregular = hash_outputs(results, _report_unreadable)
+            missing = [path for path in expect if path not in outputs]
         if missing:
             print(f"expected output is missing: {missing}", file=sys.stderr, flush=True)
         status, reason = _verdict(
             ending, child is not None, received[0] if received else None,
-            irregular, missing, len(expect), refusal,
+            irregular, missing, len(expect), refusal, code_problem,
         )
         finished_at = utc_now()
         append_event(
@@ -426,6 +513,50 @@ def _run(
         return 1
 
 
+def _name_problem(run_dir: Path, run_id: str) -> str | None:
+    if not is_run_id(run_id):
+        return "run id: letters, digits, '_' and '-' only, at most 128, not a key"
+    if run_dir.resolve().name != run_id:
+        return "the run folder must be named after the run id"
+    return None
+
+
+def _check_seconds(value: float) -> float:
+    if not (math.isfinite(value) and value >= 0):
+        raise ValueError("use a number of seconds, 0 or more")
+    return value
+
+
+def _entry_problem(
+    run_dir: Path, run_id: str, seconds: Sequence[float], expect: Sequence[str]
+) -> str | None:
+    """명령을 띄우지 않고 거부할 이유. 폴더를 바꾸지 않는다."""
+    problem = _name_problem(run_dir, run_id)
+    if problem is not None:
+        return problem
+    try:
+        for value in seconds:
+            _check_seconds(value)
+        for path in expect:
+            check_relpath(path)
+    except ValueError as error:  # ManifestError도 ValueError다.
+        return str(error)
+    if not run_dir.is_dir():
+        return "the run folder does not exist"
+    for name in (PID_NAME, DONE_NAME, EVENTS_NAME):
+        if os.path.lexists(run_dir / name):
+            return f"the run folder was already used ({name} exists)"
+    results = run_dir / RESULTS_NAME
+    if os.path.lexists(results) and (results.is_symlink() or not results.is_dir()):
+        return "the results folder is a link or not a folder"
+    return None
+
+
+def _refuse(problem: str) -> int:
+    print(f"run refused, the command was not started: {problem}", file=sys.stderr, flush=True)
+    return 2
+
+
 def run_job(
     run_dir: Path,
     run_id: str,
@@ -435,11 +566,15 @@ def run_job(
     linger_seconds: float = DEFAULT_LINGER_SECONDS,
     expect: Sequence[str] = (),
 ) -> int:
-    """`run_dir`에서 `command`를 돌린다. OK면 0, 아니면 1.
+    """`run_dir`에서 `command`를 돌린다. OK면 0, 아니면 1. 입구에서 거부하면 2다.
 
     `expect`는 결과 폴더 안의 상대 경로다. 명령이 0으로 끝났는데 없으면 INVALID다.
+    거부는 `DONE`을 남기지 않고 run 폴더의 기존 파일도 바꾸지 않는다.
     """
     run_dir = run_dir.resolve()
+    problem = _entry_problem(run_dir, run_id, (grace_seconds, linger_seconds), expect)
+    if problem is not None:
+        return _refuse(problem)
     (run_dir / RESULTS_NAME).mkdir(exist_ok=True)
 
     received: list[int] = []
@@ -452,9 +587,10 @@ def run_job(
     subreaper = _set_subreaper(True)  # 명령을 띄우기 전이어야 한다.
     try:
         own = _read_process(os.getpid())
-        temporary = run_dir / (PID_NAME + ".tmp")
-        temporary.write_text(f"{own.pid} {own.starttime}\n")
-        os.replace(temporary, run_dir / PID_NAME)
+        try:  # 보내는 쪽은 이 파일이 생기는 순간 읽는다. 다 쓴 것을 한 번만 게시한다.
+            _create_once(run_dir / PID_NAME, f"{own.pid} {own.starttime}\n".encode(), 0o644)
+        except FileExistsError:
+            return _refuse(f"the run folder was already used ({PID_NAME} exists)")
         return _run(
             run_dir, run_id, command, received, grace_seconds, linger_seconds,
             list(dict.fromkeys(expect)), subreaper,
@@ -507,7 +643,10 @@ def _tail(path: Path, lines: int) -> list[str]:
 
 
 def job_status(run_dir: Path, tail: int) -> dict:
-    """state: missing, running, done, lost(프로세스도 DONE도 없다), invalid(DONE이 틀렸다)."""
+    """state: missing, running, done, lost(감싸개도 DONE도 없다), invalid(DONE이 틀렸다).
+
+    `lost`는 명령이 멈췄다는 뜻이 아니다. 감싸개만 죽고 명령은 돌고 있을 수 있다.
+    """
     status: dict = {"run_id": run_dir.name}
     if not run_dir.is_dir():
         return {**status, "state": "missing"}
@@ -537,10 +676,10 @@ def job_status(run_dir: Path, tail: int) -> dict:
 
 
 def _seconds(text: str) -> float:
-    value = float(text)
-    if not (math.isfinite(value) and value >= 0):
-        raise argparse.ArgumentTypeError("use a number of seconds, 0 or more")
-    return value
+    try:
+        return _check_seconds(float(text))
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a number of seconds, 0 or more") from None
 
 
 def _result_path(text: str) -> str:
@@ -575,10 +714,9 @@ def main(argv: list[str] | None = None) -> int:
     command = options.command[1:] if options.command[:1] == ["--"] else options.command
     if not command:
         parser.error("run needs a command after --")
-    if not is_run_id(options.run_id):
-        parser.error("run id: letters, digits, '_' and '-' only, at most 128, not a key")
-    if options.run_dir.resolve().name != options.run_id:
-        parser.error("--run-dir must be named after --run-id")
+    problem = _name_problem(options.run_dir, options.run_id)
+    if problem is not None:
+        parser.error(problem)
     return run_job(
         options.run_dir, options.run_id, command, grace_seconds=options.grace_seconds,
         linger_seconds=options.linger_seconds, expect=options.expect,
