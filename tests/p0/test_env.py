@@ -1415,3 +1415,31 @@ def test_remote_run_refuses_changed_code(instance, capsys):
     argv = ["run", *arguments, "--run-id", "job-4", "--", "true"]
     assert remote_cli.main(argv, environ={}, runner=runner) == 1
     assert not (root / "runs" / "job-4").exists()
+
+
+# --- 뒤 단위가 채울 빈 패키지 ------------------------------------------------------
+
+EMPTY_PACKAGES = ("fcl.bench.data", "fcl.bench.arms", "fcl.bench.audit", "fcl.runtime.backend")
+
+
+def _loaded_after(statement):
+    code = f"import sys\n{statement}\nprint(*sorted(sys.modules), sep='\\n')"
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60,
+        check=True,
+    )
+    return set(result.stdout.split())
+
+
+def test_importing_the_bench_package_loads_no_part_of_it():
+    loaded = _loaded_after("import fcl.bench")
+    assert "fcl.bench" in loaded
+    assert not loaded & {"fcl.bench.data", "fcl.bench.eval", "fcl.bench.audit", "fcl.bench.arms"}
+
+
+@pytest.mark.parametrize("name", EMPTY_PACKAGES)
+def test_the_empty_packages_can_be_imported_and_say_what_they_are_for(name):
+    loaded = _loaded_after(f"import {name}\nassert {name}.__doc__.strip()")
+    assert name in loaded
+    assert "torch" not in loaded
