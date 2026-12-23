@@ -210,7 +210,7 @@ class ScriptedModelDouble:
         return SimpleNamespace(logits=logits, past_key_values="cache")
 
 
-def scripted(script):
+def scripted(script, eos=(EOS,)):
     rows = []
     clock = SegmentClock("r1")
     clock.open("task", "in")
@@ -224,7 +224,7 @@ def scripted(script):
         model_max_context=100,
         weights_origin="random-init",
         shape=ModelShape(1, 1, 1.0, 1.0),
-        eos_token_ids=(EOS,),
+        eos_token_ids=eos,
     )
     return backend, model, rows
 
@@ -347,6 +347,49 @@ def test_bad_candidates_are_refused(rig, continuations):
     with pytest.raises(ContractError):
         rig.backend.loglik("D", continuations)
     assert rig.rows == []
+
+
+# --- token을 보는 자리: 모델을 부르지 않는다 ------------------------------------------------
+
+TEXTS = [PROMPT, "Kade reports to", " Bo", "glowed\n\nfroze", "가나다 — 7.5%", " "]
+
+
+@pytest.mark.parametrize("text", TEXTS)
+def test_encode_gives_the_tokens_the_model_would_get(rig, reference, text):
+    _, tokenizer = reference
+    forwards = []
+    hook = rig.backend._model.register_forward_hook(lambda *args: forwards.append(1))
+    framed = rig.backend.encode(text, template=True)
+    bare = rig.backend.encode(text, template=False)
+    counted = rig.backend.count_tokens(text)
+    hook.remove()
+    assert (forwards, rig.rows, rig.raws) == ([], [], [])
+    assert type(framed) is tuple and type(bare) is tuple
+    assert framed == tuple(ids_of(tokenizer, text)) and len(framed) == counted
+    assert bare == tuple(tokenizer(text, add_special_tokens=False)["input_ids"])
+    (score,) = rig.backend.loglik("Kade reports to", [text])
+    assert len(bare) == score.n_tokens
+    assert framed != bare
+
+
+def test_encode_refuses_what_the_calls_refuse(rig):
+    for text in ("", 3, None):
+        with pytest.raises(ContractError) as caught:
+            rig.backend.encode(text, template=False)
+        assert caught.value.code == errors.BAD_REQUEST
+    with pytest.raises(ContractError):
+        rig.backend.encode(3, template=True)
+    with pytest.raises(TypeError):
+        rig.backend.encode("a")  # 틀을 씌울지 말하지 않았다
+
+
+def test_the_stop_tokens_are_those_that_stop(rig, reference):
+    _, tokenizer = reference
+    assert rig.backend.stop_token_ids == (tokenizer.convert_tokens_to_ids("<|im_end|>"),)
+    backend, model, _ = scripted([MORE, DOUBLE, GLOWED], eos=(DOUBLE, EOS, DOUBLE))
+    assert backend.stop_token_ids == (EOS, DOUBLE)  # 겹치지 않고 오름차순이다
+    assert backend.generate("p", max_new_tokens=3).token_ids == (MORE, DOUBLE)
+    assert model.calls == 2
 
 
 def test_no_candidates_make_no_call(rig):

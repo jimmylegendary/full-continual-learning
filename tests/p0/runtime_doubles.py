@@ -85,6 +85,16 @@ class BackendDouble:
         self._meter = meter
         self._raw_sink = raw_sink
 
+    @property
+    def stop_token_ids(self):
+        return (TOKENS_OUT - 1,)  # 생성이 내는 마지막 token
+
+    def weights_sha256(self):
+        return HASH
+
+    def encode(self, text, *, template):
+        return tuple(range(len(text.split())))  # 이 대역에는 template이 없다
+
     def _report(self, call_kind, raw, **amounts):
         self.forwards += 1
         try:

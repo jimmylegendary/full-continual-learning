@@ -592,7 +592,7 @@ def decode_line(line: bytes) -> Any:
     if b"\n" in body:
         raise FormatError("a message is one line")
     record = parse_json(body)
-    json_bytes(record)  # 1e999와 짝 없는 surrogate는 읽히지만 다시 쓸 수 없다
+    json_bytes(record)  # 짝 없는 surrogate는 읽히지만 다시 쓸 수 없다(1e999는 읽기가 거부한다)
     return record
 
 

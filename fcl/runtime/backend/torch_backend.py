@@ -201,6 +201,11 @@ class TorchBackend:
     def shape(self) -> ModelShape:
         return self._shape
 
+    @property
+    def stop_token_ids(self) -> tuple[int, ...]:
+        """생성을 멈추는 종료 token(`eos_token_ids`로 받은 것). 오름차순이다."""
+        return tuple(sorted(self._eos))
+
     def weights_sha256(self) -> str:
         """메모리에 있는 기반 파라미터의 hash(KS-04, V0-18). 얹은 변화량은 들지 않는다.
 
@@ -232,6 +237,19 @@ class TorchBackend:
         if not ids:
             raise _refuse("the prompt has no tokens")
         return text, list(ids)
+
+    def _encode_continuation(self, continuation: str) -> list[int]:
+        """문맥 뒤에 이을 글의 token. template도 special token도 더하지 않는다."""
+        if not isinstance(continuation, str):
+            raise _refuse("a continuation is a string")
+        ids = list(self._tokenizer(continuation, add_special_tokens=False)["input_ids"])
+        if not ids:
+            raise _refuse("a continuation has no tokens")
+        return ids
+
+    def encode(self, text: str, *, template: bool) -> tuple[int, ...]:
+        """모델에 넣을 token. 참이면 prompt와 문맥의 것, 거짓이면 `loglik`의 후보의 것이다."""
+        return tuple(self._encode(text)[1] if template else self._encode_continuation(text))
 
     def _check_length(self, tokens_in: int, extra: int) -> None:
         if tokens_in + extra > self._spec.served_w:
@@ -380,11 +398,7 @@ class TorchBackend:
         text_in, context_ids = self._encode(context)
         encoded = []
         for continuation in continuations:
-            if not isinstance(continuation, str):
-                raise _refuse("a continuation is a string")
-            ids = list(self._tokenizer(continuation, add_special_tokens=False)["input_ids"])
-            if not ids:
-                raise _refuse("a continuation has no tokens")
+            ids = self._encode_continuation(continuation)
             self._check_length(len(context_ids), len(ids))
             encoded.append((continuation, ids))
 

@@ -6,6 +6,7 @@ import argparse
 import copy
 import inspect
 import itertools
+import json
 import math
 import random
 
@@ -1201,6 +1202,90 @@ def test_a_missing_world_hash_is_refused(worlds):
     del record["world_hash"]
     with pytest.raises(FormatError):
         scoring.check_result(record)
+
+
+# --- 옮긴 기록의 hash -------------------------------------------------------------------
+
+CARRIED = "c" * 64
+
+
+def _by_type(correct):
+    """한 과제 종류의 집계를 손으로 쓴 것. `correct`는 0이나 1이고 그 문항이 전부다."""
+    outcomes = ("INVALID", "confab", "correct", "format_fail", "hold_appropriate",
+                "hold_spurious", "unavailable", "wrong")  # fmt: skip
+    details = ("confab_hedged", "confab_nearest", "hold_askback", "hold_clean", "hold_estimate")
+    return {
+        "accuracy": 1.0 if correct else None,
+        "categories": {**dict.fromkeys(outcomes, 0), "correct": correct},
+        "correct": correct, "n": correct, "scored": correct,
+        "subcategories": dict.fromkeys(details, 0),
+        "wrong_types": {},
+    }  # fmt: skip
+
+
+# 문항 하나(F1-q3, revise)를 맞힌 결과의 레코드. 선택 자리가 생기기 전의 key가 전부다
+RESULT_WITHOUT_CARRIED = {
+    "schema_version": "fcl.score-result/v0",
+    "run_id": "run-1", "mode": "gen", "rendering": "obs", "status": "NOT RUN", "grade": 0,
+    "ledger_match": None, "invalid_reasons": [], "world_hash": WORLD_HASH,
+    "items": [{
+        "item_id": "F1-q3", "tier": "over2", "type": "revise", "subtype": "v-rule",
+        "category": "correct", "subcategory": None, "wrong_type": None, "values": ["froze"],
+        "retried": False, "has_nearest": False, "ask_back_hit": False,
+        "echoed_question_entity": False, "estimate_matches_nearest": False,
+        "hold_loose": False, "hold_strict": False, "hold_with_value": False,
+        "nearest_stale": False,
+    }],
+    "tiers": {"over2": {
+        "required": 1, "missing": [], "secondary": {"macro_accuracy": None},
+        "by_type": {name: _by_type(int(name == "revise")) for name in vocab.TASK_TYPES},
+        "askback": {
+            "answerable_scored": 1, "ask_back_rate": None, "askback_accuracy": None,
+            "confab_nearest_rate": None, "confab_rate": None, "estimate_rate": None,
+            "hedged_answer_rate": 0.0, "hedged_answers": 0, "hold_spurious": 0,
+            "hold_spurious_rate": 0.0,
+        },
+    }},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("given", [{}, {"carried_sha256": None}])
+def test_without_carried_items_the_result_file_has_the_same_bytes_as_before(
+    tmp_path, worlds, given
+):
+    result = run_scoring(state(**given), answers(worlds, {"F1-q3": "froze"}))
+    assert "carried_sha256" not in result
+    scoring.write_result(tmp_path / "result.json", result)
+    text = json.dumps(RESULT_WITHOUT_CARRIED, sort_keys=True, separators=(",", ":"))
+    assert (tmp_path / "result.json").read_bytes() == text.encode() + b"\n"
+
+
+def test_the_hash_of_the_carried_records_goes_into_the_result(tmp_path, worlds):
+    run = state(carried_sha256=CARRIED)
+    assert RunState("r", "gen", "obs", "NOT RUN", 0, world_hash=WORLD_HASH).carried_sha256 is None
+    result = run_scoring(run, answers(worlds, {"F1-q3": "froze"}))
+    assert result == {**RESULT_WITHOUT_CARRIED, "carried_sha256": CARRIED}
+    scoring.write_result(tmp_path / "result.json", result)
+    assert scoring.read_result(tmp_path / "result.json") == result
+
+
+def test_score_run_puts_the_carried_hash_into_the_result(worlds):
+    items, people = world_of(worlds, "F1")
+    for run, found in ((state(), None), (state(carried_sha256=CARRIED), CARRIED)):
+        result = scoring.score_run(run, items, [], people, tiers=("over2",))
+        assert result.get("carried_sha256") == found
+        assert ("carried_sha256" in result) is (found is not None)
+
+
+@pytest.mark.parametrize("value", ["", "ab" * 31, "AB" * 32, "zz" * 32, "ab" * 32 + "\n", 5])
+def test_a_bad_carried_hash_is_refused(worlds, value):
+    with pytest.raises(FormatError):
+        state(carried_sha256=value)
+    result = a_result(worlds)
+    scoring.check_result({**result, "carried_sha256": CARRIED})
+    for wrong in (value, None):  # 없는 것은 null이 아니라 key가 없는 것이다
+        with pytest.raises(FormatError):
+            scoring.check_result({**result, "carried_sha256": wrong})
 
 
 # --- 유한한 후보 점수 ------------------------------------------------------------------

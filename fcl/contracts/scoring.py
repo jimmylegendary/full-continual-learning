@@ -14,7 +14,8 @@
 `tiers/<칸>/missing`에 적고 n과 분모에 넣지 않으며 run은 INVALID다(사유
 `vocab.MISSING_ITEMS`). `base`처럼 앞 칸에서 물은 문항을 뒤 칸에서 다시 묻지 않는 방식(docs/18
 §8.1)도 뒤 칸의 예측이 있어야 한다: 앞 칸의 예측을 뒤 칸의 예측으로 옮기는 것은 예측 파일을
-쓰는 쪽의 일이고, 채점은 옮긴 예측을 뒤 칸의 정답으로 가른다.
+쓰는 쪽의 일이고, 채점은 옮긴 예측을 뒤 칸의 정답으로 가른다. 옮긴 문항이 있으면 결과에 옮긴
+기록 파일의 hash(`carried_sha256`)를 싣는다. 장부의 줄을 만들 때 옮긴 문항과 견준다(`ledger`).
 """
 
 from __future__ import annotations
@@ -231,7 +232,8 @@ class RunState:
 
     `invalid_reasons`가 하나라도 있거나 `ledger_match`가 False면(장부 불일치) run이 INVALID다.
     `world_hash`는 채점한 세계의 `files.world_hash`이고 필수다(기본값은 빠졌을 때도
-    FormatError를 내려는 것이다).
+    FormatError를 내려는 것이다). `carried_sha256`은 앞 칸의 예측을 옮긴 기록 파일의 bytes의
+    sha256이고, 옮긴 문항이 없으면 None이다. None이면 결과 레코드에 그 key가 없다.
     """
 
     run_id: str
@@ -242,12 +244,16 @@ class RunState:
     invalid_reasons: tuple[str, ...] = ()
     ledger_match: bool | None = None
     world_hash: str = ""
+    carried_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in SCORE_MODES or self.rendering not in vocab.RENDERINGS:
             raise FormatError("run state: unknown mode or rendering")
         if not isinstance(self.world_hash, str) or not _SHA256.fullmatch(self.world_hash):
             raise FormatError("run state: world_hash must be a sha256 in hex")
+        carried = self.carried_sha256
+        if carried is not None and not (isinstance(carried, str) and _SHA256.fullmatch(carried)):
+            raise FormatError("run state: carried_sha256 must be a sha256 in hex")
 
 
 @dataclass(frozen=True)
@@ -459,6 +465,8 @@ def aggregate(
         "items": results,
         "tiers": tiers,
     }
+    if run.carried_sha256 is not None:
+        record["carried_sha256"] = run.carried_sha256
     check_result(record)
     return record
 
@@ -599,7 +607,9 @@ _RESULT = compile_schema(
             "invalid_reasons": {"type": "array", "items": {"type": "string", "minLength": 1}},
             "items": {"type": "array", "items": _ITEM_RESULT},
             "tiers": closed_object({}, {tier: _TIER_SUMMARY for tier in vocab.TIERS}),
-        }
+        },
+        # 옮긴 기록 파일의 hash(`RunState.carried_sha256`). 옮긴 문항이 없으면 key가 없다.
+        {"carried_sha256": pattern(vocab.SHA256_PATTERN)},
     )
 )
 

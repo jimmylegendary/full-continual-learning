@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from fcl.contracts.adapter import arm_manifest_sha256
 from fcl.contracts.budget import budget_values
 from fcl.contracts.canon import hash_obj, parse_json, sha256_hex
 from fcl.contracts.errors import (
@@ -161,6 +162,34 @@ def test_what_the_manifest_says(tmp_path):
     assert environment["lock_sha256"] == sha256_hex((code_root() / "uv.lock").read_bytes())
     assert environment["env"] == records.select_env(os.environ)
     assert environment["threads"] >= 1
+
+
+class ArmAdapterDouble(doubles.AdapterDouble):
+    settings = {"name": "double", "max_new_tokens": 40, "search": {"k": 5}}
+
+    def arm_manifest(self):
+        return self.settings
+
+
+class OtherArmAdapterDouble(ArmAdapterDouble):
+    settings = {"name": "double", "max_new_tokens": 40, "search": {"k": 6}}
+
+
+def test_the_arm_settings_are_hashed_with_the_function_of_the_contract(tmp_path):
+    """군이 준 설정의 hash가 `session_start`의 응답과 run manifest에 있다. 설정이 다르면 다르다."""
+    found = []
+    for number, adapter in enumerate((ArmAdapterDouble, OtherArmAdapterDouble)):
+        root = tmp_path / str(number)
+        root.mkdir()
+        with running(config=world_config(1), adapter=adapter) as client:
+            started = client.ok("session_start", start_payload(root))
+        execution = records.read_manifest(root / "runs/r1")["execution"]
+        expected = arm_manifest_sha256(adapter().arm_manifest())
+        assert started["arm_manifest_sha256"] == execution["arm_manifest_sha256"] == expected
+        found.append(expected)
+    # hash용 정규 JSON을 손으로 쓴 것
+    by_hand = b'{"max_new_tokens":"40","name":"double","search":{"k":"5"}}'
+    assert found[0] == sha256_hex(by_hand) and found[0] != found[1]
 
 
 def test_random_weights_have_no_revision_in_the_manifest(tmp_path):

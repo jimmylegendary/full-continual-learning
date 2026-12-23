@@ -10,6 +10,9 @@ sealed 분할을 만들거나 읽는 모든 코드는 `verify_seal`을 거친다
 - `manifest_sha256`: 본문의 정규 JSON의 sha256. 이것이 「manifest hash」다.
 - `tag`: 그 hash를 올린 git tag나 commit의 이름. 이 모듈은 이름이 있는지만 본다. 공개
   저장소에 정말 있는지는 git으로 확인한다.
+
+확인된 봉인이 곧 그 세계의 봉인은 아니다. 세계 hash는 세계 manifest를 빼고 계산하므로, sealed
+세계를 읽는 코드는 `check_world_seal`로 세계 manifest에 적힌 봉인과 견준다.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -75,6 +79,26 @@ def verify_seal(path: str | os.PathLike, expected_hash: str) -> Seal:
     if seal.manifest_sha256 != expected_hash:
         raise SealError("the seal is not the expected one")
     return seal
+
+
+def check_world_seal(world_manifest: Mapping, seal: Seal) -> None:
+    """이 세계가 `seal`(`verify_seal`이 돌려준 봉인)의 sealed 세계인가. 아니면 SealError.
+
+    `world_manifest`는 `files.read_world_manifest`가 읽은 레코드다. 분할(`split`)이 sealed이고, 거기
+    적힌 봉인(`seal`)의 `manifest_sha256`이 확인된 봉인의 것이어야 한다. seed가 그 hash에서 나왔는지는
+    세계 manifest의 검사가 본다.
+    """
+    if world_manifest.get("split") != "sealed":
+        raise SealError(f"the world is of the split {world_manifest.get('split')!r}, not sealed")
+    named = world_manifest.get("seal")
+    if not isinstance(named, Mapping):
+        raise SealError("the world manifest names no seal")
+    found = named.get("manifest_sha256")
+    if found != seal.manifest_sha256:
+        raise SealError(
+            f"the world is of the seal {str(found)[:12]}, "
+            f"the verified one is {seal.manifest_sha256[:12]}"
+        )
 
 
 def derive_sealed_seed(seal_hash: str, i: int) -> int:

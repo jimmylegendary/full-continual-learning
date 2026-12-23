@@ -68,9 +68,10 @@ from fcl.contracts.adapter import (
     SessionSpec,
     StateChange,
     StateSize,
+    arm_manifest_sha256,
 )
 from fcl.contracts.budget import Budget
-from fcl.contracts.canon import hash_obj, json_bytes, parse_json, root_id, sha256_file
+from fcl.contracts.canon import json_bytes, parse_json, root_id, sha256_file
 from fcl.contracts.clock import SegmentClock
 from fcl.contracts.errors import (
     BUDGET_EXCEEDED,
@@ -129,14 +130,14 @@ def check_opened(asked: BackendSpec, backend: Backend) -> None:
 def arm_settings(adapter: GroupAdapter) -> tuple[Mapping, str]:
     """arm의 설정과 그 hash. runtime이 arm 설정을 얻는 유일한 자리다.
 
-    계약에 아직 자리가 없어 어댑터의 `arm_manifest()`를 이름으로 찾는다. JSON으로 쓸 수 있는
-    mapping이고 run manifest의 decode에 적을 `max_new_tokens`가 꼭 있어야 한다. `stop_rule`은
-    없으면 backend의 기본값이다.
+    계약의 `GroupAdapter.arm_manifest`를 부르고 hash는 계약의 `arm_manifest_sha256`으로 낸다. 설정에는
+    run manifest의 decode에 적을 `max_new_tokens`가 꼭 있어야 한다. `stop_rule`은 없으면 backend의
+    기본값이다.
     """
-    settings = getattr(adapter, "arm_manifest", dict)()
+    settings = adapter.arm_manifest()
     if not isinstance(settings, Mapping) or "max_new_tokens" not in settings:
         raise ContractError(INTERNAL, "the group gives no arm manifest with max_new_tokens")
-    return settings, hash_obj(settings)
+    return settings, arm_manifest_sha256(settings)
 
 
 class _WorkTime:
