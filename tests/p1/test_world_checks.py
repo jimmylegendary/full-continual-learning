@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from collections import Counter
 
 import pytest
 
@@ -294,8 +295,8 @@ def unpaired(drawn, context: int) -> int:
     return next(e for e in range(25) if (context, e) not in used)
 
 
-def spare(drawn, test=lambda name: True) -> str:
-    """그 세계가 쓸 수 있지만 쓰지 않은 이름."""
+def spare(drawn, test=lambda name: True, partner: str | None = None) -> str:
+    """그 세계가 쓸 수 있지만 쓰지 않은 이름. 비슷한 이름은 `partner` 하나와만 될 수 있다."""
     given = [*drawn.names.places, *(n for people in drawn.names.people for n in people)]
     found, _ = names.candidates("main", 2000, encoders())
     return next(
@@ -303,7 +304,7 @@ def spare(drawn, test=lambda name: True) -> str:
         for name in found
         if test(name)
         and not any(names.one_starts_the_other(name, g) for g in given)
-        and not any(names.similar(name, g, "main") for g in given)
+        and not any(names.similar(name, g, "main") for g in given if g != partner)
     )
 
 
@@ -524,6 +525,98 @@ def test_the_calibration_world_may_not_hold_similar_names():
     drawn.names.people[1][3] = names.similar_names(name, "cal")[0]
     found = check("CK-7", render(CAL, drawn))
     assert found["violations"]["similar_only_declared"] == 1
+
+
+# --- CK-7: 그 조건 하나만 깨뜨린 세계 ------------------------------------------------------------
+
+
+def _one_person_in_two_pairs() -> dict:
+    """(c0, c1)의 첫 쌍에서 c1 사람의 짝을 둘째 쌍의 c0 사람으로 바꾼다. 15쌍이 29명이 된다."""
+    drawn = parts()
+    pairs = drawn.design.similar
+    (_, (c, e)), ((a, x), _) = pairs[0], pairs[1]
+    shared = drawn.names.people[a][x]
+    alike = spare(drawn, lambda name: names.similar(name, shared, "main"), partner=shared)
+    rename(drawn, c, e, alike)
+    pairs[0] = ((a, x), (c, e))
+    assert len(pairs) == 15 and len({seat for pair in pairs for seat in pair}) == 29
+    return render(MAIN, drawn)
+
+
+def _one_job_three_times() -> dict:
+    """두 번 나오는 직업의 한 자리를 다른 두 번 나오는 직업에 준다. 조각 안의 둘은 그대로 다르다."""
+    drawn = parts()
+    rules = drawn.design.rules[0]
+    counts = Counter(job for pair in rules for job in pair)
+    held = [
+        {drawn.design.facts[0][e]["work"] for e in drawn.design.members(0, piece + 1)}
+        for piece in range(len(rules))
+    ]
+    piece, slot, job = next(
+        (piece, slot, job)
+        for piece, pair in enumerate(rules)
+        for slot, old in enumerate(pair)
+        for job in sorted(held[piece] - set(pair))
+        if counts[old] == counts[job] == 2
+    )
+    changed = list(rules[piece])
+    changed[slot] = job
+    rules[piece] = tuple(changed)
+    assert sorted(Counter(j for pair in rules for j in pair).values()) == [1] * 7 + [3]
+    assert all(one != two for one, two in rules)
+    return render(MAIN, drawn)
+
+
+def _one_job_twice_in_a_piece() -> dict:
+    """c0의 규칙 문장 두 개를 조각끼리 맞바꿔 한 조각의 두 문장이 같은 직업을 다루게 한다.
+
+    context의 직업별 횟수와 조각마다의 직업 보유자는 그대로다. 질문 파일은 고치지 않는다(그런 조각은
+    solo 2-hop 질문이 하나 줄어 생성기로 만들면 `shape`에도 걸린다).
+    """
+    records, context = world(), f"{MAIN}/c0"
+    read = checks.World(records)
+    rules = read.rules[context]
+    held = {
+        (fact.piece, fact.value)
+        for (where, _, relation), facts in read.facts.items()
+        if (where, relation) == (context, "work")
+        for fact in facts
+    }
+    there, moved = next(
+        (there, moved)
+        for here in rules
+        for there in rules
+        for moved in rules
+        if here.piece != there.piece
+        and here.value == there.value
+        and moved.piece == here.piece
+        and moved.value != here.value
+        and (there.piece, moved.value) in held
+        and moved.value not in {rule.value for rule in rules if rule.piece == there.piece}
+    )
+    pieces = by_id(records, "pieces.jsonl")
+    for old, new in ((moved, there), (there, moved)):
+        row = pieces[ids.piece_id(context, old.piece)]
+        row["text"] = row["text"].replace(old.read.text, new.read.text)
+    after = checks.World(records).rules[context]
+    assert sorted(Counter(rule.value for rule in after).values()) == [1] * 6 + [2] * 2
+    assert len({(rule.piece, rule.value) for rule in after}) == len(after) - 1
+    return records
+
+
+@pytest.mark.parametrize(
+    "condition,broken_world",
+    [
+        ("similar_places", _one_person_in_two_pairs),
+        ("rule_jobs", _one_job_three_times),
+        ("rule_jobs", _one_job_twice_in_a_piece),
+    ],
+)
+def test_ck7_catches_a_world_that_breaks_one_condition_only(condition, broken_world):
+    """다른 점검 줄이 대신 잡지 못하게, CK-7에 걸리는 것이 하나뿐인 세계를 만든다."""
+    found = check_only(checks.ck7, broken_world())
+    broken = {name: number for name, number in found["violations"].items() if number}
+    assert not found["passed"] and broken == {condition: 1}, found
 
 
 # --- CK-8, 9, 11 ---------------------------------------------------------------------------------
