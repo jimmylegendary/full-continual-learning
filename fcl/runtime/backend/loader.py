@@ -316,11 +316,13 @@ def open_backend(
     *,
     model_dir: str | Path | None = None,
     raw_sink: Callable[[dict], object] | None = None,
+    before_op: Callable[[], object] | None = None,
 ) -> TorchBackend:
     """`spec`의 모델을 로컬 파일에서 연다. 계량기 없이는 열 수 없다.
 
     `model_dir`을 주지 않으면 고정 모델을 Hugging Face의 로컬 cache에서 찾는다. `raw_sink`는
-    모델 연산마다 원시 출력 사전 하나를 받는다(`torch_backend`).
+    모델 연산마다 원시 출력 사전 하나를 받고, `before_op`는 모델 연산의 forward 앞마다 불려 받지
+    않을 때 예외를 낸다(`torch_backend`).
     """
     if meter is None:
         raise _refuse("a backend needs a meter")
@@ -360,4 +362,5 @@ def open_backend(
         eos_token_ids=_end_tokens(source, tokenizer, config, contents),
         determinism=determinism,
         raw_sink=raw_sink,
+        before_op=before_op,
     )

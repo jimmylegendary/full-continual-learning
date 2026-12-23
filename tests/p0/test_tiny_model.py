@@ -208,3 +208,24 @@ def test_greedy_generation_repeats_the_same_token_ids(loaded):
     ]
     assert len(runs[0]) == 24
     assert runs[0] == runs[1]
+
+
+def test_the_answer_depends_on_the_prompt(loaded):
+    """무작위 초기화 소형 모델. 답이 문맥을 타지 않으면 문맥을 잘못 넣는 결함이 시험을 지나간다."""
+    tokenizer, model = loaded
+    prompts = list(dict.fromkeys(tiny_model.default_corpus()))[:16]
+    assert len(prompts) == 16
+    outputs = set()
+    for prompt in prompts:
+        ids = tokenizer.apply_chat_template(
+            [{"role": "user", "content": prompt}], add_generation_prompt=True, return_tensors="pt"
+        )
+        output = model.generate(
+            ids,
+            attention_mask=torch.ones_like(ids),
+            do_sample=False,
+            max_new_tokens=8,
+            pad_token_id=tokenizer.pad_token_id,
+        )
+        outputs.add(tuple(output[0, ids.shape[1] :].tolist()))
+    assert len(outputs) >= 12

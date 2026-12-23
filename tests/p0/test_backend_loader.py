@@ -367,6 +367,30 @@ def test_a_model_not_in_the_cache_is_not_downloaded(monkeypatch, tmp_path):
     assert str(tmp_path) not in str(error)
 
 
+def test_the_cache_and_the_tokenizer_are_opened_from_local_files_only(hf_cache, monkeypatch):
+    """두 라이브러리의 진짜 함수를 부르되, 네트워크를 막는 인자를 받았는지 적는다."""
+    import huggingface_hub
+    import transformers
+
+    seen = []
+
+    def watch(owner, name):
+        original = getattr(owner, name)
+
+        def call(*args, **kwargs):
+            seen.append((name, kwargs.get("local_files_only")))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, call)
+
+    watch(huggingface_hub, "snapshot_download")
+    watch(transformers.AutoTokenizer, "from_pretrained")
+    meter, _ = recorder()
+    open_backend(spec(PINNED_TINY), meter)
+    assert {name for name, _ in seen} == {"snapshot_download", "from_pretrained"}
+    assert all(only is True for _, only in seen), seen
+
+
 # --- 장치, dtype, served W -----------------------------------------------------------
 
 

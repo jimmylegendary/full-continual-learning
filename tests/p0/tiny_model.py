@@ -8,6 +8,7 @@
   영어 문장 틀과 두음·모음·받침을 조합한 음절이라, 지어낸 두 음절 이름이 대체로 2~4
   token이 된다. chat template은 turn 하나를 `<|im_start|>role` … `<|im_end|>`로 감싼다.
 - 모델: `LlamaForCausalLM`, 층 2, hidden 32, 입력과 출력의 embedding 공유, 위치 한도 8,192.
+  층의 2차원 가중치는 초기값의 `LAYER_SCALE`배다. 답은 뜻이 없지만 문맥을 탄다.
 
 같은 seed, 같은 말뭉치, 같은 판의 라이브러리면 파일의 bytes가 같다.
 
@@ -37,6 +38,11 @@ MARKER_NAME = "RANDOM_INIT.json"
 MARKER_NOTE = "무작위 초기화 소형 모델, 종료 gate의 근거 아님"
 VOCAB_SIZE = 1536
 MAX_POSITIONS = 8192
+# 초기값(표준편차 0.02) 그대로면 층이 더하는 값이 embedding에 견주어 너무 작다. 출력 embedding이
+# 입력과 같은 행렬이라 마지막 token이 답을 정하고, 어떤 글을 넣어도 답이 같다. 그러면 문맥을 잘못
+# 넣는 결함을 시험이 보지 못한다. 배율 1, 4, 8, 10, 12, 16, 20을 seed 셋과 tokenizer 둘에서 재니
+# 서로 다른 글 30개의 답이 모두 다른 가장 작은 배율이 10이었다. embedding과 norm은 그대로 둔다.
+LAYER_SCALE = 10
 
 _SPECIAL = ("<|endoftext|>", "<|im_start|>", "<|im_end|>")
 _CHAT_TEMPLATE = (
@@ -144,6 +150,10 @@ def build_tiny_model(tokenizer_dir: str | Path, out_dir: str | Path, seed: int) 
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
         model = LlamaForCausalLM(config)
+    with torch.no_grad():
+        for weight in model.model.layers.parameters():
+            if weight.ndim == 2:
+                weight.mul_(LAYER_SCALE)
     out_dir = Path(out_dir)
     model.save_pretrained(out_dir)
     tokenizer.save_pretrained(out_dir)

@@ -2,7 +2,8 @@
 
 모델은 **무작위 초기화 소형 모델**이다. 이 시험이 보이는 것은 호출의 정확성이지 답의 품질이
 아니다. 기대값은 backend를 거치지 않고 transformers로 따로 연 같은 파일의 모델에서 계산한다.
-멈춤 규칙은 출력 token을 정해 둔 대역(`ScriptedModelDouble`)으로 본다.
+블록 안의 token 수와 횟수는 손으로 센 것이다. 멈춤 규칙은 출력 token을 정해 둔 대역
+(`ScriptedModelDouble`)으로 본다.
 """
 
 from __future__ import annotations
@@ -20,7 +21,12 @@ from fcl.contracts.adapter import BackendSpec, LowRankDelta
 from fcl.contracts.canon import json_bytes
 from fcl.contracts.clock import SegmentClock
 from fcl.contracts.errors import ContractError
-from fcl.contracts.ledger import ModelShape, check_row, estimate_tflop
+from fcl.contracts.ledger import (
+    ModelShape,
+    check_row,
+    estimate_autograd_tflop,
+    estimate_tflop,
+)
 from fcl.contracts.meter import MeterContext, MeterRecorder
 from fcl.runtime.backend import arch
 from fcl.runtime.backend.loader import open_backend
@@ -49,7 +55,7 @@ def reference(tiny_dir):
 class Rig:
     """backend, 계량기의 행, 원시 출력."""
 
-    def __init__(self, tiny_dir, *, served_w=8192, meter=None, raw=True):
+    def __init__(self, tiny_dir, *, served_w=8192, meter=None, raw=True, raw_sink=None, **given):
         self.rows: list[dict] = []
         self.raws: list[dict] = []
         clock = SegmentClock("r1")
@@ -60,8 +66,14 @@ class Rig:
             BackendSpec(TINY, None, "cpu", "float32", served_w),
             self.recorder if meter is None else meter(self.recorder),
             model_dir=tiny_dir,
-            raw_sink=self.raws.append if raw else None,
+            raw_sink=(raw_sink or self.raws.append) if raw else None,
+            **given,
         )
+        # 모델 통째와 층의 forward를 모두 센다. 층이 하나라도 돌면 연산을 한 것이다
+        self.forwards: list[str] = []
+        model = self.backend._model
+        for name, module in [("whole", model), *model.model.named_modules()]:
+            module.register_forward_hook(lambda *args, name=name: self.forwards.append(name))
 
 
 @pytest.fixture
@@ -407,6 +419,7 @@ def test_the_raw_sink_gets_one_record_of_each_model_operation(rig, reference):
     generated, scored = rig.raws
     assert generated == {
         "call_kind": "generate",
+        "prompt_sha256": sha(PROMPT),
         "input_sha256": sha(templated(tokenizer, PROMPT)),
         "tokens_in": result.tokens_in,
         "token_ids": list(result.token_ids),
@@ -416,6 +429,7 @@ def test_the_raw_sink_gets_one_record_of_each_model_operation(rig, reference):
     }
     assert scored == {
         "call_kind": "loglik",
+        "prompt_sha256": sha("Kade reports to"),
         "input_sha256": sha(templated(tokenizer, "Kade reports to")),
         "tokens_in": len(ids_of(tokenizer, "Kade reports to")),
         "continuation_sha256": sha(" Bo"),
@@ -424,6 +438,129 @@ def test_the_raw_sink_gets_one_record_of_each_model_operation(rig, reference):
     }
     for raw in rig.raws:
         json_bytes(raw)
+
+
+def test_the_raw_records_name_the_text_that_was_given(rig):
+    """template을 적용하기 전의 글이다. 적용한 뒤의 글의 hash와 다르다."""
+    again = PROMPT + " Answer with one line."
+    rig.backend.generate(PROMPT, max_new_tokens=2)
+    rig.backend.generate(again, max_new_tokens=2, retry_index=1)
+    rig.backend.loglik("Kade reports to", [" Bo", " Ko", " d"])
+    given = [(raw["call_kind"], raw["prompt_sha256"]) for raw in rig.raws]
+    assert given == [
+        ("generate", sha(PROMPT)),
+        ("generate", sha(again)),
+        *[("loglik", sha("Kade reports to"))] * 3,
+    ]
+    assert all(raw["prompt_sha256"] != raw["input_sha256"] for raw in rig.raws)
+
+
+def every_operation(backend) -> dict:
+    """모델을 부르는 네 가지 길."""
+
+    def block():
+        with backend.autograd() as model:
+            model(input_ids=torch.tensor([[3, 4]]))
+
+    return {
+        "generate": lambda: backend.generate(PROMPT, max_new_tokens=2),
+        "loglik": lambda: backend.loglik("Kade reports to", [" Bo", " Ko"]),
+        "hidden": lambda: backend.activations("Kade", hidden=[0]),
+        "train": block,
+    }
+
+
+def test_every_operation_is_metered_before_its_raw_record(tiny_dir):
+    log: list[tuple[str, str]] = []
+
+    class LoggingMeter:
+        def __init__(self, recorder):
+            self.recorder = recorder
+
+        def call(self, call_kind, **fields):
+            log.append(("row", call_kind))
+            self.recorder.call(call_kind, **fields)
+
+    rig = Rig(
+        tiny_dir, meter=LoggingMeter, raw_sink=lambda raw: log.append(("raw", raw["call_kind"]))
+    )
+    for call in every_operation(rig.backend).values():
+        call()
+    kinds = ["generate", "loglik", "loglik", "hidden", "train"]
+    assert log == [(what, kind) for kind in kinds for what in ("row", "raw")]
+
+
+@pytest.mark.parametrize("kind", ["generate", "loglik", "hidden", "train"])
+def test_the_error_of_the_meter_comes_before_that_of_the_raw_sink(tiny_dir, kind):
+    seen = []
+
+    def failing(raw):
+        seen.append(raw["call_kind"])
+        raise OSError("the disk is full")
+
+    rig = Rig(tiny_dir, meter=lambda recorder: RaisingMeter(recorder, 1), raw_sink=failing)
+    with pytest.raises(ContractError) as caught:
+        every_operation(rig.backend)[kind]()
+    assert caught.value.code == errors.BUDGET_EXCEEDED
+    assert seen == [kind]  # 원시 기록도 시도했다
+    rig = Rig(tiny_dir, raw_sink=failing)
+    with pytest.raises(OSError, match="disk"):
+        every_operation(rig.backend)[kind]()
+    assert [row["call_kind"] for row in rig.rows] == [kind]
+
+
+# --- 연산을 받는 때 --------------------------------------------------------------------
+
+
+class Gate:
+    """`before_op`의 대역. 닫혀 있으면 센 다음 거부한다."""
+
+    def __init__(self):
+        self.open, self.refused, self.asked = True, 0, 0
+
+    def __call__(self):
+        self.asked += 1
+        if not self.open:
+            self.refused += 1
+            raise ContractError(errors.BAD_REQUEST, "not now")
+
+
+@pytest.mark.parametrize("kind", ["generate", "loglik", "hidden", "train"])
+def test_an_operation_that_is_not_accepted_runs_nothing(tiny_dir, kind):
+    gate = Gate()
+    rig = Rig(tiny_dir, before_op=gate)
+    gate.open = False
+    with pytest.raises(ContractError, match="not now"):
+        every_operation(rig.backend)[kind]()
+    assert (rig.rows, rig.raws, rig.forwards, gate.refused) == ([], [], [], 1)
+    gate.open = True  # 거부가 backend를 망가뜨리지 않는다
+    every_operation(rig.backend)[kind]()
+    assert rig.rows and rig.forwards
+
+
+def test_every_forward_of_a_block_is_asked_for(tiny_dir):
+    gate = Gate()
+    rig = Rig(tiny_dir, before_op=gate)
+    with rig.backend.autograd() as model:
+        assert gate.asked == 1  # 들어갈 때
+        model(input_ids=torch.tensor([[3, 4]]))
+        gate.open = False
+        with pytest.raises(ContractError, match="not now"):
+            model(input_ids=torch.tensor([[3, 4, 5]]))
+    (row,) = rig.rows
+    assert (row["n_forward"], row["tokens_in_logical"]) == (1, 2)
+    assert rig.forwards.count("whole") == 1
+
+
+def test_what_makes_no_forward_is_not_asked_for(tiny_dir):
+    gate = Gate()
+    rig = Rig(tiny_dir, before_op=gate)
+    gate.open = False
+    assert rig.backend.loglik("D", []) == ()
+    rig.backend.count_tokens(PROMPT)
+    rig.backend.encode(PROMPT, template=True)
+    rig.backend.weights_sha256()
+    assert gate.asked == 0
 
 
 def test_without_a_raw_sink_nothing_happens(tiny_dir):
@@ -521,10 +658,13 @@ def test_a_training_step_is_one_row_and_leaves_the_base_weights(rig, reference):
     check_row(row)
     assert (row["call_kind"], row["n_forward"], row["n_backward"]) == ("train", 1, 1)
     assert (row["tokens_in_logical"], row["tokens_out"]) == (len(ids), 0)
-    assert row["tflop_est"] == estimate_tflop(backend.shape, len(ids), 0, 1)
+    # forward 하나와 backward 하나: 계약의 어림에서 backward는 forward의 2배다
+    assert row["tflop_est"] == pytest.approx(
+        3 * estimate_tflop(backend.shape, len(ids), 0, 1), rel=1e-12
+    )
     assert rig.raws == [
         {"call_kind": "train", "input_sha256": None, "tokens_in": len(ids), "n_forward": 1,
-         "n_backward": 1}
+         "n_backward": 1, "grad_tokens_in": len(ids), "grad_n_forward": 1}
     ]  # fmt: skip
     json_bytes(rig.raws[0])
 
@@ -570,6 +710,80 @@ def test_forwards_and_backwards_are_counted(rig):
     ]
 
 
+def one_step(model):
+    loss_of(model, [3, 4, 5]).backward()
+
+
+def teacher_and_student(model):
+    with torch.no_grad():
+        model(input_ids=torch.tensor([[3, 4, 5, 6, 7]]))
+    loss_of(model, [3, 4]).backward()
+
+
+def two_backwards(model):
+    loss = loss_of(model, [3, 4, 5])
+    loss.backward(retain_graph=True)
+    loss.backward()
+
+
+def no_backward(model):
+    loss_of(model, [3, 4, 5])
+
+
+def two_rows_at_once(model):
+    model(input_ids=torch.tensor([[3, 4, 5], [6, 7, 8]])).logits.sum().backward()
+
+
+def gradient_from_a_hook(model):
+    """gradient를 끈 forward 안의 hook이 다시 켰다. 어느 forward의 것인지 몰라 전부로 센다."""
+
+    def add(module, args, output):
+        with torch.enable_grad():
+            return output + torch.zeros(1, requires_grad=True)
+
+    hook = model.lm_head.register_forward_hook(add)
+    with torch.no_grad():
+        logits = model(input_ids=torch.tensor([[3, 4, 5]])).logits
+    hook.remove()
+    logits.sum().backward()
+
+
+@pytest.mark.parametrize(
+    ("step", "tokens", "n_forward", "grad_tokens", "grad_n_forward", "n_backward"),
+    [
+        (one_step, 3, 1, 3, 1, 1),
+        (teacher_and_student, 7, 2, 2, 1, 1),
+        (two_backwards, 3, 1, 3, 1, 2),
+        (no_backward, 3, 1, 3, 1, 0),
+        (two_rows_at_once, 6, 1, 6, 1, 1),
+        (gradient_from_a_hook, 3, 1, 3, 1, 1),
+    ],
+)
+def test_forwards_with_gradient_are_counted_apart(
+    rig, step, tokens, n_forward, grad_tokens, grad_n_forward, n_backward
+):
+    rig.backend.attach_delta("d", factors())
+    with rig.backend.autograd() as model:
+        step(model)
+    (row,), (raw,) = rig.rows, rig.raws
+    check_row(row)
+    counted = {"tokens_in": tokens, "n_forward": n_forward, "n_backward": n_backward,
+               "grad_tokens_in": grad_tokens, "grad_n_forward": grad_n_forward}  # fmt: skip
+    assert raw == {"call_kind": "train", "input_sha256": None, **counted}
+    assert (row["tokens_in_logical"], row["n_forward"], row["n_backward"]) == (
+        tokens, n_forward, n_backward
+    )  # fmt: skip
+    assert row["tflop_est"] == estimate_autograd_tflop(rig.backend.shape, **counted)
+    if not n_backward:  # backward가 없으면 forward만의 값이다
+        assert row["tflop_est"] == estimate_tflop(rig.backend.shape, 3, 0, 1)
+
+
+def test_an_empty_block_is_a_row_without_work(rig):
+    with rig.backend.autograd():
+        pass
+    assert (rig.rows[0]["n_forward"], rig.rows[0]["tflop_est"]) == (0, 0.0)
+
+
 def test_a_backward_that_starts_inside_a_layer_is_counted(rig):
     backend = rig.backend
     backend.attach_delta("d", factors())
@@ -608,6 +822,68 @@ def test_the_model_cannot_be_called_outside_the_backend(rig):
         model(input_ids=torch.tensor([[1]]))
     with pytest.raises(ContractError, match="only through the backend"):
         model.model(input_ids=torch.tensor([[1]]))
+
+
+HIDDEN = torch.zeros(1, 2, 32)  # [줄, token, 은닉 차원]
+PARTS = {
+    "layer": lambda m: m.model.layers[0](
+        HIDDEN, position_embeddings=(torch.ones(1, 2, 8), torch.zeros(1, 2, 8))
+    ),
+    "mlp": lambda m: m.model.layers[1].mlp(HIDDEN),
+    "lm_head": lambda m: m.lm_head(HIDDEN),
+    "embedding": lambda m: m.model.embed_tokens(torch.tensor([[1, 2]])),
+    "body": lambda m: m.model(input_ids=torch.tensor([[1, 2]])),
+    "forward": lambda m: m.model.layers[1].mlp.down_proj.forward(torch.zeros(1, 2, 64)),
+}
+
+
+@pytest.mark.parametrize("part", PARTS)
+def test_a_part_of_the_model_is_not_called_by_itself(rig, reference, part):
+    PARTS[part](reference[0])  # 이 호출은 감싸지 않은 모델에서는 된다
+    with rig.backend.autograd() as model:
+        with pytest.raises(ContractError, match="only through the backend") as caught:
+            PARTS[part](model)
+        assert caught.value.code == errors.BAD_REQUEST
+        with torch.no_grad(), pytest.raises(ContractError, match="only through the backend"):
+            PARTS[part](model)
+        assert rig.forwards == []
+        model(input_ids=torch.tensor([[1, 2]]))  # 통째 forward 안에서는 모두 불린다
+    with pytest.raises(ContractError, match="only through the backend"):
+        PARTS[part](model)
+    assert rig.forwards.count("whole") == 1
+    assert [row["tokens_in_logical"] for row in rig.rows] == [2]
+
+
+def test_a_forward_of_a_block_is_as_long_as_the_served_window(tiny_dir):
+    rig = Rig(tiny_dir, served_w=5)
+
+    def refused(model, **inputs):
+        before = list(rig.forwards)
+        with pytest.raises(ContractError, match="never cut") as caught:
+            model(**inputs)
+        assert caught.value.code == errors.BAD_REQUEST and rig.forwards == before
+
+    with rig.backend.autograd() as model:
+        model(input_ids=torch.tensor([[1, 2, 3, 4, 5]]))
+        model(input_ids=torch.tensor([[1, 2, 3], [4, 5, 6]]))  # 합은 6이지만 한 줄은 3이다
+        model(inputs_embeds=torch.zeros(1, 5, 32))
+        cache = model(input_ids=torch.tensor([[1, 2, 3]]), use_cache=True).past_key_values
+        refused(model, input_ids=torch.tensor([[1, 2, 3, 4, 5, 6]]))
+        refused(model, input_ids=torch.tensor([[1, 2, 3, 4, 5, 6]] * 2))
+        refused(model, inputs_embeds=torch.zeros(1, 6, 32))
+        # cache 뒤에 잇는 forward의 길이는 지나간 것까지다
+        refused(model, input_ids=torch.tensor([[4, 5, 6]]), past_key_values=cache)
+        model(input_ids=torch.tensor([[4, 5]]), past_key_values=cache)
+    (row,) = rig.rows  # 5 + 6 + 5 + 3 + 2
+    assert (row["n_forward"], row["tokens_in_logical"]) == (5, 21)
+
+
+def test_a_forward_without_a_batch_of_inputs_is_refused(rig):
+    with rig.backend.autograd() as model:
+        for inputs in ({}, {"input_ids": torch.tensor([1, 2])}):
+            with pytest.raises(ContractError, match="batch dimension"):
+                model(**inputs)
+    assert rig.forwards == []
 
 
 def test_backward_after_the_block_is_refused(rig):

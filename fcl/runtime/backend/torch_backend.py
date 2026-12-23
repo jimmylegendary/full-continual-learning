@@ -1,9 +1,15 @@
 """계약의 `adapter.Backend`를 PyTorch Llama 계열 모델로 구현한다.
 
 **모델을 부르는 길.** `generate`, `loglik`, `activations`와 `autograd` 블록뿐이다. 그 밖의 길로
-모델을 부르면 BAD_REQUEST다. 모든 연산은 만들 때 받은 계량기에 그 직후 기록한다(`loglik`은
-후보마다). 계량기가 낸 예외는 잡지 않는다. 기록이 예외를 내도 그 연산의 원시 출력은
-`raw_sink`에 준 뒤에 예외를 올린다. 문항을 묶어 돌리지 않는다.
+모델을 부르면 BAD_REQUEST다. 블록 안에서도 부를 수 있는 것은 모델 통째다: 부분 모듈(층, mlp,
+lm_head, embedding, 몸통)을 통째 forward 밖에서 직접 부르면 거부한다. 그 연산은 세어지지 않기
+때문이다. gradient checkpointing도 같은 까닭으로 되지 않는다(backward가 층을 다시 부른다). 모든
+연산은 만들 때 받은 계량기에 그 직후 기록한다(`loglik`은 후보마다). 기록이 예외를 내도 그 연산의
+원시 출력은 `raw_sink`에 주고 계량기의 예외를 올린다. 문항을 묶어 돌리지 않는다.
+
+**받는 때.** `before_op`를 주면 forward 앞에서 부르고 그 예외를 그대로 올린다(`autograd`는 블록에
+들어갈 때와 블록 안의 forward마다). 세션은 여기에 「지금 모델 연산을 받는가」를 묻는 함수를 준다
+(`runtime/meter.py`). 주지 않으면 묻지 않는다.
 
 **KV cache.** 호출 사이에 cache를 남기지 않는다(`generate` 안에서만 쓰고 버린다). 그래서
 `kv_cache_tokens`는 늘 0이고, 변화량을 얹고 바꾸고 떼는 것과 `autograd`를 나가기의 「cache를
@@ -19,10 +25,14 @@ cache를 남기는 backend가 cache를 버린다는 증거가 아니다. cache�
 입력(`tokens_in_logical`)은 template을 적용한 문맥의 token 수이고 `count_tokens(context)`와
 같으며, 출력(`tokens_out`)은 후보의 token 수다. 둘을 더하면 모델이 지나간 길이가 된다(모델에
 넣는 것은 후보의 마지막 token을 뺀 것이다). `autograd` 행의 입력은 블록 안 forward가 받은 token의
-합이고 출력은 0이다.
+합이고 출력은 0이다. 블록 안의 forward도 한 줄의 길이가 served W를 넘지 못한다.
 
-**FLOPs.** 계약의 `estimate_tflop`을 그대로 쓴다. 그 식은 forward의 것이라 `autograd` 행의
-어림에는 backward의 연산량이 들어 있지 않다(계약에 backward의 식이 없다).
+**FLOPs.** 계약의 `estimate_tflop`을, `autograd` 행은 `estimate_autograd_tflop`을 그대로 쓴다.
+뒤의 것에 줄 수로 gradient를 켠 forward의 token과 횟수를 따로 센다(원시 기록의 `grad_tokens_in`,
+`grad_n_forward`). 켰는지는 forward에 들어갈 때의 `torch.is_grad_enabled()`로 본다.
+
+**원시 기록의 글.** 생성과 채점의 줄에는 받은 글(template을 적용하기 전)의 hash `prompt_sha256`과
+모델에 넣은 글(적용한 뒤)의 hash `input_sha256`이 함께 있다.
 
 **결정성(KS-06).** `enable_determinism`이 켜고 무엇을 켰는지 돌려준다. 스레드 수와 고정 코어는
 runtime의 일이다. 확인한 장치는 CPU뿐이다.
@@ -33,13 +43,15 @@ runtime의 일이다. 확인한 장치는 CPU뿐이다.
 
 from __future__ import annotations
 
+import functools
 import hashlib
+import inspect
 import json
 import math
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 import torch
@@ -55,7 +67,12 @@ from fcl.contracts.adapter import (
 )
 from fcl.contracts.canon import sha256_hex
 from fcl.contracts.errors import BAD_REQUEST, INTERNAL, ContractError
-from fcl.contracts.ledger import BACKWARD_KINDS, ModelShape, estimate_tflop
+from fcl.contracts.ledger import (
+    BACKWARD_KINDS,
+    ModelShape,
+    estimate_autograd_tflop,
+    estimate_tflop,
+)
 from fcl.contracts.protocol import ABILITIES as PROTOCOL_ABILITIES
 from fcl.runtime.backend.lowrank import DeltaStack
 from fcl.runtime.manifest import STOP_RULES
@@ -122,6 +139,8 @@ class _Autograd:
     def __init__(self):
         self.n_forward = 0
         self.tokens = 0
+        self.grad_n_forward = 0  # 그 가운데 gradient를 켠 것
+        self.grad_tokens = 0
         self.backward_tasks: set[int] = set()
         self.closed = False
 
@@ -147,6 +166,7 @@ class TorchBackend:
         eos_token_ids: Iterable[int] = (),
         determinism: Mapping | None = None,
         raw_sink: Callable[[dict], object] | None = None,
+        before_op: Callable[[], object] | None = None,
     ):
         self._model = model
         self._tokenizer = tokenizer
@@ -159,13 +179,15 @@ class TorchBackend:
         self._eos = frozenset(eos_token_ids)
         self._determinism = dict(determinism or {})
         self._raw_sink = raw_sink
+        self._before_op = before_op
         self._device = torch.device(spec.device)
         self._deltas = DeltaStack(model)
         self._internal_depth = 0
+        self._whole_depth = 0  # 모델 통째의 forward 안인가
         self._autograd: _Autograd | None = None
-        inner = getattr(model, "model", None)
-        if isinstance(inner, torch.nn.Module):
-            inner.register_forward_pre_hook(self._guard_forward, with_kwargs=True)
+        if isinstance(model, torch.nn.Module):
+            for module in model.modules():
+                self._guard(module, whole=module is model)
 
     # --- 속성 -------------------------------------------------------------------
 
@@ -276,6 +298,11 @@ class TorchBackend:
     def _tensor(self, ids: Sequence[int]):
         return torch.tensor([list(ids)], dtype=torch.long, device=self._device)
 
+    def _ask(self) -> None:
+        """forward 앞. 지금 모델 연산을 받지 않으면 `before_op`가 예외를 낸다."""
+        if self._before_op is not None:
+            self._before_op()
+
     def _report(
         self,
         call_kind: str,
@@ -289,9 +316,13 @@ class TorchBackend:
         tflop_est: float | None = None,
         retry_index: int = 0,
     ) -> None:
-        """계량기에 행 하나를 적고, `raw_sink`에 원시 출력을 준다(적기가 실패해도 준다)."""
+        """계량기에 행 하나를 적고, `raw_sink`에 원시 출력을 준다(적기가 실패해도 준다).
+
+        둘 다 실패하면 계량기의 예외가 올라간다. 예산을 넘긴 것이 원시 기록의 실패에 가리면 안 된다.
+        """
         if tflop_est is None:
             tflop_est = estimate_tflop(self._shape, tokens_in, tokens_out)
+        record = {"call_kind": call_kind, **raw}
         try:
             self._meter.call(
                 call_kind,
@@ -303,9 +334,13 @@ class TorchBackend:
                 tflop_est=tflop_est,
                 retry_index=retry_index,
             )
-        finally:
+        except BaseException:
             if self._raw_sink is not None:
-                self._raw_sink({"call_kind": call_kind, **raw})
+                with suppress(Exception):
+                    self._raw_sink(record)
+            raise
+        if self._raw_sink is not None:
+            self._raw_sink(record)
 
     def generate(
         self,
@@ -329,6 +364,7 @@ class TorchBackend:
         text_in, ids = self._encode(prompt)
         self._check_length(len(ids), max_new_tokens)
         until_newline = stop_rule == STOP_RULES[0]
+        self._ask()
 
         token_ids: list[int] = []
         tops: list[tuple[tuple[int, float], ...]] = []
@@ -361,6 +397,7 @@ class TorchBackend:
         if until_newline:
             text = text.split("\n", 1)[0]
         raw = {
+            "prompt_sha256": sha256_hex(prompt.encode()),
             "input_sha256": sha256_hex(text_in.encode()),
             "tokens_in": len(ids),
             "token_ids": token_ids,
@@ -402,9 +439,13 @@ class TorchBackend:
             self._check_length(len(context_ids), len(ids))
             encoded.append((continuation, ids))
 
-        input_sha256 = sha256_hex(text_in.encode())
+        hashes = {
+            "prompt_sha256": sha256_hex(context.encode()),
+            "input_sha256": sha256_hex(text_in.encode()),
+        }
         scores = []
         for continuation, ids in encoded:
+            self._ask()
             start = time.perf_counter_ns()
             with self._internal():
                 output = self._model(
@@ -418,7 +459,7 @@ class TorchBackend:
                 ll_sum = float(chosen.double().sum())
             wall_ms = (time.perf_counter_ns() - start) / 1_000_000
             raw = {
-                "input_sha256": input_sha256,
+                **hashes,
                 "tokens_in": len(context_ids),
                 "continuation_sha256": sha256_hex(continuation.encode()),
                 "ll_sum": _finite_or_none(ll_sum),
@@ -451,6 +492,7 @@ class TorchBackend:
                 raise _refuse(f"a layer is a number from 0 to {len(layers) - 1}")
         text_in, ids = self._encode(text)
         self._check_length(len(ids), 0)
+        self._ask()
 
         states, inputs, handles = {}, {}, []
 
@@ -491,21 +533,54 @@ class TorchBackend:
 
     # --- autograd ---------------------------------------------------------------
 
-    def _guard_forward(self, module, args, kwargs) -> None:
-        """backend를 거치지 않는 forward를 막고, `autograd` 안의 forward를 센다."""
-        if self._internal_depth:
-            return
+    def _guard(self, module: Module, *, whole: bool) -> None:
+        """`module.forward`를 감싸 backend를 거치지 않는 호출을 막고 블록 안의 forward를 센다.
+
+        hook이 아니라 `forward`를 감싸므로 `module(x)`와 `module.forward(x)`가 같다.
+        """
+        forward = module.forward
+        parameters = inspect.signature(forward)
+
+        @functools.wraps(forward)
+        def part(*args, **kwargs):
+            if not (self._whole_depth or self._internal_depth):
+                raise _refuse(
+                    "a part of the model runs only through the backend or inside a forward of "
+                    "the whole model"
+                )
+            return forward(*args, **kwargs)
+
+        @functools.wraps(forward)
+        def whole_model(*args, **kwargs):
+            if not self._internal_depth:
+                self._enter_block_forward(parameters.bind(*args, **kwargs).arguments)
+            self._whole_depth += 1
+            try:
+                return forward(*args, **kwargs)
+            finally:
+                self._whole_depth -= 1
+
+        module.forward = whole_model if whole else part
+
+    def _enter_block_forward(self, arguments: Mapping) -> None:
+        """블록 안의 forward 하나를 모델에 넣기 앞에서 거르고 센다."""
         block = self._autograd
         if block is None:
             raise _refuse("the model is called only through the backend or inside autograd")
-        ids = kwargs.get("input_ids", args[0] if args else None)
-        if ids is None:
-            embeds = kwargs["inputs_embeds"]
-            tokens = embeds.shape[0] * embeds.shape[1]
-        else:
-            tokens = ids.numel()
+        given = arguments.get("input_ids")
+        if given is None:
+            given = arguments.get("inputs_embeds")
+        if given is None or given.ndim < 2:
+            raise _refuse("a forward takes input_ids or inputs_embeds with a batch dimension")
+        batch, length = given.shape[:2]
+        past = arguments.get("past_key_values")
+        self._check_length(length + (0 if past is None else past.get_seq_length()), 0)
+        self._ask()
         block.n_forward += 1
-        block.tokens += tokens
+        block.tokens += batch * length
+        if torch.is_grad_enabled():
+            block.grad_n_forward += 1
+            block.grad_tokens += batch * length
 
     def _watch_backward(self, block: _Autograd) -> list:
         """gradient가 지나는 출력마다 hook을 걸어 backward를 센다."""
@@ -538,11 +613,15 @@ class TorchBackend:
         블록 밖에서 backward하면 BAD_REQUEST다. 블록은 겹치지 않는다. `call_kind`는 train 또는
         sleep이다. 블록 안에서 부른 `generate`, `loglik`, `activations`는 자기 행을 따로 갖고 이
         블록의 셈에 들지 않는다.
+
+        블록은 그것을 연 호출(군의 method) 안에서 닫는다. 행은 닫을 때 적으므로, 열어 둔 채 돌아간
+        블록의 forward는 그 요청의 장부에 없다.
         """
         if call_kind not in BACKWARD_KINDS:
             raise _refuse(f"call_kind of autograd is one of {list(BACKWARD_KINDS)}")
         if self._autograd is not None:
             raise _refuse("autograd blocks do not nest")
+        self._ask()
         block = _Autograd()
         handles = self._watch_backward(block)
         self._autograd = block
@@ -559,14 +638,24 @@ class TorchBackend:
             self._model.zero_grad(set_to_none=True)
             wall_ms = (time.perf_counter_ns() - start) / 1_000_000
             backward = len(block.backward_tasks)
-            flops = 0.0
-            if block.n_forward:
-                flops = estimate_tflop(self._shape, block.tokens, 0, block.n_forward)
+            if backward and not block.grad_n_forward:
+                # 군의 hook이 gradient를 끈 forward 안에서 다시 켰다. 어느 것인지 몰라 전부로 본다.
+                block.grad_n_forward, block.grad_tokens = block.n_forward, block.tokens
+            flops = estimate_autograd_tflop(
+                self._shape,
+                tokens_in=block.tokens,
+                n_forward=block.n_forward,
+                grad_tokens_in=block.grad_tokens,
+                grad_n_forward=block.grad_n_forward,
+                n_backward=backward,
+            )
             raw = {
                 "input_sha256": None,  # 넣은 것은 블록 안의 일이라 글이 없다
                 "tokens_in": block.tokens,
                 "n_forward": block.n_forward,
                 "n_backward": backward,
+                "grad_tokens_in": block.grad_tokens,
+                "grad_n_forward": block.grad_n_forward,
             }
             self._report(
                 call_kind,
