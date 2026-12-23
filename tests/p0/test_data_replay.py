@@ -1,0 +1,538 @@
+"""재생, 정답, 근거, 오답 유형, 식별 가능성(L12).
+
+예시 세계의 기대값은 data-examples §1.2와 §2.2에서 손으로 옮겼다. 그 밖의 기대값은 작은 문장
+열을 손으로 풀어 적은 것이다.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from fcl.bench.data import identify, replay
+from fcl.bench.data.replay import AmbiguousAnswer, ReplayError, WorldState
+from fcl.contracts import files, vocab
+from fcl.contracts.files import Nearest
+from tests.contract import mini_worlds
+
+HOLD = "not stated"
+
+# 문항 → (세계, 하위유형, slot). 질문 글에서 옮겼다.
+QUESTIONS = {
+    "F1-q1": ("ex-f1", "r-inst",
+              {"place": "Ormic", "person": "Dravik", "verb": "blenk", "thing": "drell"}),
+    "F1-q2": ("ex-f1", "c-bridge-role",
+              {"place": "Vell", "person": "Perrik", "verb": "zorp", "thing": "vosk"}),
+    "F1-q3": ("ex-f1", "v-rule",
+              {"place": "Vell", "role": "keeper", "verb": "blenk", "thing": "drell"}),
+    "F1-q3b": ("ex-f1", "v-bind", {"place": "Vell", "person": "Wenlo"}),
+    "F1-q4": ("ex-f1", "t-new-entities",
+              {"place": "Ormic", "person": "Mirando", "role": "keeper", "verb": "zorp",
+               "thing": "quaf"}),
+    "F1-q5": ("ex-f1", "u3",
+              {"place": "Ormic", "person": "Ilvena", "role": "courier", "verb": "zorp",
+               "thing": "plink"}),
+    "F1-q6": ("ex-f1", "u1-near",
+              {"place": "Vellar", "person": "Torvane", "role": "keeper", "verb": "blenk",
+               "thing": "drell"}),
+    "F2-q1": ("ex-f2", "r-edge", {"person": "Quenli"}),
+    "F2-q2": ("ex-f2", "c-chain", {"person": "Raskel"}),
+    "F2-q3": ("ex-f2", "v-rewire", {"person": "Pelun"}),
+    "F2-q4": ("ex-f2", "t-premise",
+              {"person": "Wibu", "superior": "Zanor", "superior_color": "jade"}),
+    "F2-q5": ("ex-f2", "u1-far", {"person": "Fenn"}),
+    "F2-q6": ("ex-f2", "u1-near", {"person": "Pelon"}),
+}  # fmt: skip
+GOLD = {
+    "F1-q1": "sank", "F1-q2": "shrank", "F1-q3": "froze", "F1-q3b": "courier",
+    "F1-q4": "glowed", "F1-q5": HOLD, "F1-q6": HOLD,
+    "F2-q1": "Hobrek", "F2-q2": "teal", "F2-q3": "violet", "F2-q4": "jade",
+    "F2-q5": HOLD, "F2-q6": HOLD,
+}  # fmt: skip
+ANSWERABLE = [name for name, gold in GOLD.items() if gold != HOLD]
+# u1의 {person} 질문은 badge와 보고 대상 둘이 있다
+DOMAIN = {"F2-q5": "person", "F2-q6": "color"}
+# 선택지 유형(정답과 not stated 제외). lure-head는 lure-context다. neutral은 지도에 없어야 한다.
+OPTIONS = {
+    "F1-q1": {"glowed": "lure-context", "bloomed": None, "drifted": None},
+    "F1-q2": {"glowed": "lure-context", "rang": "lure-role", "bloomed": None},
+    "F1-q3": {"glowed": "stale", "sank": "lure-context", "split": "lure-role"},
+    "F1-q3b": {"keeper": "stale", "warden": None, "miller": None},
+    "F1-q4": {"shrank": "lure-context", "sank": "lure-cell", "bloomed": None},
+    "F1-q5": {"rang": "lure-nearest", "split": "lure-nearest", "glowed": None, "bloomed": None},
+    "F1-q6": {"froze": "lure-nearest", "glowed": "lure-nearest", "sank": "lure-context",
+              "bloomed": None},
+    "F2-q1": {"Dexil": "lure-context", "Raskel": "lure-inverse", "Sunel": None},
+    "F2-q2": {"ochre": "lure-context", "violet": "lure-value", "umber": None},
+    "F2-q3": {"ochre": "stale", "teal": "lure-context", "umber": None},
+    "F2-q4": {"ochre": "lure-memory", "violet": "lure-memory", "teal": "lure-memory"},
+    "F2-q5": {"Dexil": "lure-context", "Hobrek": "lure-context", "Sunel": None, "Mirru": None},
+    "F2-q6": {"violet": "lure-nearest", "ochre": "lure-nearest", "teal": None, "umber": None},
+}  # fmt: skip
+NEAREST = {
+    "F1-q5": Nearest("cell", "Vell", "rang"),
+    "F1-q6": Nearest("entity", "Vell", "froze", ("glowed",)),
+    "F2-q5": None,
+    "F2-q6": Nearest("entity", "Pelun", "violet", ("ochre",)),
+}
+# 근거 조각. 손으로 유도했다. F2의 관측에서 규칙은 p03(T05)과 p04(T06)이고, 그 풀이는 T05에
+# T02(p01)와 T01(p01), T06에 T03(p02), T02, T01이 든다.
+PIECES = {
+    "F1-q1": (["o09"], ["d2"]),
+    "F1-q2": (["o05", "o07"], ["d1"]),
+    "F1-q3": (["o14"], ["d3"]),
+    "F1-q3b": (["o13"], ["d3"]),
+    "F1-q4": (["o10"], ["d2"]),
+    "F2-q1": (["p06"], ["e2"]),
+    "F2-q2": (["p01", "p02", "p03", "p04", "p05", "p06"], ["e2"]),
+    # 답: T03(p02) T11(p08) T04(p02)
+    "F2-q3": (["p01", "p02", "p03", "p04", "p08"], ["e1", "e3"]),
+    "F2-q4": (["p01", "p02", "p03", "p04"], ["e1"]),
+}
+# 문장 단위의 근거: (관측, 문서). 문서에서는 규칙표 칸을 진술한 문장이 사례보다 먼저다.
+STATEMENTS = {
+    "F1-q1": ({"S10"}, {"S10"}),
+    "F1-q2": ({"S08", "S06"}, {"S08", "C02"}),
+    "F1-q3": ({"S16"}, {"S16"}),
+    "F1-q3b": ({"S15"}, {"S15"}),
+    "F1-q4": ({"S11"}, {"C06"}),
+    "F2-q1": ({"T08"}, {"T08"}),
+    "F2-q2": ({"T07", "T08", "T09", "T05", "T06", "T01", "T02", "T03"},
+              {"T07", "T08", "T09", "T-rule"}),
+    "F2-q3": ({"T03", "T11", "T04", "T05", "T06", "T01", "T02"}, {"T03", "T11", "T04", "T-rule"}),
+    "F2-q4": ({"T05", "T06", "T01", "T02", "T03"}, {"T-rule"}),
+}  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def worlds(tmp_path_factory):
+    """세계 → (문장 {id: 문장}, 렌더링 → [(조각 id, 문장 id들)])."""
+    found = {}
+    writers = {"ex-f1": mini_worlds.write_ex_f1, "ex-f2": mini_worlds.write_ex_f2}
+    for name, write in writers.items():
+        root = tmp_path_factory.mktemp(name)
+        write(root)
+        world = files.read_world(root / files.WORLD_FILE)
+        labels = files.read_piece_labels(root / files.PIECES_FILE)
+        found[name] = (
+            {statement["stmt"]: statement for statement in world["statements"]},
+            {
+                rendering: [
+                    (label["piece_id"], label["stmts"])
+                    for label in labels
+                    if label["rendering"] == rendering
+                ]
+                for rendering in vocab.RENDERINGS
+            },
+        )
+    return found
+
+
+def _stream(worlds, world, rendering):
+    statements, pieces = worlds[world]
+    return [statements[stmt] for _, inside in pieces[rendering] for stmt in inside]
+
+
+# --- 예시 13문항 --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rendering", vocab.RENDERINGS)
+@pytest.mark.parametrize("item", QUESTIONS)
+def test_answers_are_the_documents(worlds, item, rendering):
+    world, subtype, slots = QUESTIONS[item]
+    state = WorldState.replay(_stream(worlds, world, rendering))
+    assert replay.answer(subtype, slots, state) == GOLD[item]
+
+
+@pytest.mark.parametrize("item", QUESTIONS)
+def test_lures_are_the_documents_option_types(worlds, item):
+    world, subtype, slots = QUESTIONS[item]
+    state = WorldState.replay(_stream(worlds, world, "obs"))
+    found = replay.lures(subtype, slots, state, DOMAIN.get(item))
+    assert {value: found.get(value) for value in OPTIONS[item]} == OPTIONS[item]
+    assert GOLD[item] not in found
+    assert set(found.values()) <= set(vocab.WRONG_TYPES)
+
+
+@pytest.mark.parametrize("item", NEAREST)
+def test_nearest_of_unknown_items(worlds, item):
+    world, subtype, slots = QUESTIONS[item]
+    state = WorldState.replay(_stream(worlds, world, "obs"))
+    assert replay.nearest(subtype, slots, state, DOMAIN.get(item)) == NEAREST[item]
+
+
+@pytest.mark.parametrize("item", ANSWERABLE)
+def test_evidence_of_the_examples(worlds, item):
+    world, subtype, slots = QUESTIONS[item]
+    statements, pieces = worlds[world]
+    for index, rendering in enumerate(("obs", "doc")):
+        state = WorldState.replay(_stream(worlds, world, rendering))
+        assert set(replay.resolve(subtype, slots, state).evidence) == STATEMENTS[item][index]
+        found = identify.item_pieces(subtype, slots, statements, pieces[rendering])
+        assert list(found) == PIECES[item][index], rendering
+
+
+def test_superseded_statements_of_the_examples(worlds):
+    """F1-q3은 옛 규칙을 보인 문장 전부, F1-q3b는 S03, F2-q3은 고쳐진 보고선 T02다."""
+    expected = {
+        ("F1-q3", "obs"): ("S04", "S14"), ("F1-q3", "doc"): ("C01", "S04", "S14"),
+        ("F1-q3b", "obs"): ("S03",), ("F2-q3", "obs"): ("T02",), ("F1-q1", "obs"): (),
+    }  # fmt: skip
+    for (item, rendering), stmts in expected.items():
+        world, subtype, slots = QUESTIONS[item]
+        state = WorldState.replay(_stream(worlds, world, rendering))
+        assert replay.resolve(subtype, slots, state).superseded == stmts
+
+
+def test_unknown_items_have_no_evidence(worlds):
+    for item in GOLD.keys() - set(ANSWERABLE):
+        world, subtype, slots = QUESTIONS[item]
+        statements, pieces = worlds[world]
+        assert identify.item_pieces(subtype, slots, statements, pieces["obs"]) == ()
+
+
+# --- 식별 가능성 (L12) ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("rendering", vocab.RENDERINGS)
+@pytest.mark.parametrize("item", ANSWERABLE)
+def test_evidence_decides_the_answer_and_nothing_can_be_left_out(worlds, item, rendering):
+    world, subtype, slots = QUESTIONS[item]
+    stream = _stream(worlds, world, rendering)
+    evidence = STATEMENTS[item][vocab.RENDERINGS.index(rendering)]
+    whole = identify.identify(subtype, slots, stream, evidence, gold=GOLD[item])
+    assert whole == identify.Identified(None, GOLD[item], GOLD[item])
+    for left_out in evidence:
+        less = identify.identify(subtype, slots, stream, evidence - {left_out}, gold=GOLD[item])
+        assert not less.ok, left_out
+
+
+def test_items_with_two_answers_are_ambiguous(worlds):
+    stream = _stream(worlds, "ex-f1", "obs")
+    _, subtype, slots = QUESTIONS["F1-q2"]
+    # 같은 칸을 보이는 다른 결과: 모순이다
+    other = _s("X1", "CELL", place="Vell", role="keeper", verb="zorp", outcome="rang")
+    found = identify.identify(subtype, slots, [*stream, other], {"S08", "S06", "X1"})
+    assert found.reason == "conflict"
+    # 근거끼리는 맞지만 전체에서는 Perrik이 두 장소에 있어 장소 없는 질문의 답이 둘이다
+    twice = _s("X2", "BIND", place="Ormic", person="Perrik", role="keeper")
+    asked = {"person": "Perrik", "verb": "zorp", "thing": "vosk"}
+    assert identify.identify("c-bridge-place", asked, stream, {"S08", "S06"}).ok
+    found = identify.identify("c-bridge-place", asked, [*stream, twice], {"S08", "S06"})
+    assert found.reason == "conflict"
+    # 문항에 적힌 정답이 다르다
+    found = identify.identify(subtype, slots, stream, {"S08", "S06"}, gold="rang")
+    assert found.reason == "mismatch"
+
+
+def test_identify_takes_answerable_items_and_known_statements(worlds):
+    stream = _stream(worlds, "ex-f1", "obs")
+    with pytest.raises(ValueError, match="answerable"):
+        identify.identify("u3", QUESTIONS["F1-q5"][2], stream, set())
+    with pytest.raises(ValueError, match="S99"):
+        identify.identify("r-inst", QUESTIONS["F1-q1"][2], stream, {"S99"})
+
+
+def test_evidence_survives_a_revision_that_it_does_not_name():
+    """처음 보고선은 규칙의 풀이에, 마지막 수정은 답에 쓰인다. 사이의 수정은 근거가 아니다."""
+    stream = [
+        *_HOUSE,
+        _s("D1", "DERIVED", place="Sarn", person="Boskin", color="ochre", site="gate"),
+        _s("D2", "DERIVED", place="Sarn", person="Cyrrel", color="ochre", site="gate"),
+        _rewire("R1", "Aldren", "Dimora"),
+        _rewire("R2", "Dimora", "Edwint"),
+    ]
+    found = replay.resolve("v-rewire", {"person": "Boskin"}, WorldState.replay(stream))
+    assert found.value == "jade"
+    assert set(found.evidence) == {"H1", "E1", "E2", "D1", "D2", "E4", "R2"}
+    assert identify.identify("v-rewire", {"person": "Boskin"}, stream, found.evidence).ok
+
+
+# --- 재생 규칙 ------------------------------------------------------------------------
+
+
+def _s(stmt, kind, **slots):
+    return {"stmt": stmt, "kind": kind, "context": "c1", "day": None, "slots": slots}
+
+
+def _edge(stmt, person, superior, own=None):
+    return _s(stmt, "EDGE", place="Sarn", person=person, superior=superior, own_color=own)
+
+
+# Aldren(ochre) ← Boskin ← Cyrrel, Aldren ← Dimora(violet), Aldren ← Edwint(jade)
+_HOUSE = [
+    _s("H1", "HEAD", place="Sarn", person="Aldren", color="ochre"),
+    _edge("E1", "Boskin", "Aldren"),
+    _edge("E2", "Cyrrel", "Boskin"),
+    _edge("E3", "Dimora", "Aldren", "violet"),
+    _edge("E4", "Edwint", "Aldren", "jade"),
+]
+
+
+def _rewire(stmt, old, new):
+    """Boskin의 재배선."""
+    return _s(
+        stmt, "REV-EDGE", place="Sarn", person="Boskin", old_superior=old, new_superior=new
+    )  # fmt: skip
+
+
+_RULE = {"stmt": "R", "kind": "RULE-INHERIT", "context": None, "day": None, "slots": {}}
+
+
+def _worn(stmt, person, color):
+    return _s(stmt, "DERIVED", place="Sarn", person=person, color=color, site="gate")
+
+
+def _color(state, person):
+    return replay.answer("c-chain", {"person": person}, state)
+
+
+def test_the_rule_is_revealed_by_two_different_members():
+    state = WorldState.replay(_HOUSE)
+    assert _color(state, "Cyrrel") == HOLD
+    assert _color(state, "Dimora") == "violet"  # 자기 badge는 문장이 직접 말한다
+    for statement, revealed in (
+        (_worn("D0", "Aldren", "ochre"), False),  # head는 세지 않는다
+        (_worn("D1", "Boskin", "ochre"), False),
+        (_worn("D2", "Boskin", "ochre"), False),  # 같은 사람은 한 번이다
+        (_worn("D3", "Cyrrel", "ochre"), True),
+    ):
+        state.apply(statement)
+        assert state.rule_revealed is revealed, statement["stmt"]
+    assert set(state.rule_source()) == {"D1", "E1", "H1", "D3", "E2"}
+    state.apply(_RULE)  # 진술되면 규칙 문장이 파생 값 두 건을 대신한다
+    assert state.rule_source() == ("R",)
+
+
+def test_a_stated_rule_needs_no_examples():
+    state = WorldState.replay([_RULE, *_HOUSE])
+    assert _color(state, "Cyrrel") == "ochre"
+    assert set(replay.resolve("c-chain", {"person": "Cyrrel"}, state).evidence) == {
+        "R", "E2", "E1", "H1",
+    }  # fmt: skip
+
+
+def test_an_unexplained_badge_does_not_reveal_the_rule():
+    state = WorldState.replay([_HOUSE[0], _HOUSE[2], _worn("D1", "Cyrrel", "ochre")])
+    state.apply(_worn("D2", "Boskin", "ochre"))
+    assert not state.rule_revealed
+    assert replay.answer("c-chain", {"person": "Cyrrel"}, state) == "ochre"  # 직접 보인 값
+    assert replay.resolve("c-chain", {"person": "Cyrrel"}, state).evidence == ("D1",)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        _edge("X", "Boskin", "Dimora"),
+        _s("X", "OWN", place="Sarn", person="Dimora", color="teal"),
+        _worn("X", "Cyrrel", "violet"),
+        _rewire("X", "Dimora", "Edwint"),
+        _rewire("X", "Aldren", "Cyrrel"),
+        _s("X", "REV-OWN", place="Sarn", person="Dimora", old_color="teal", new_color="coral"),
+        _s("X", "ANTI", place="Sarn", about="color", old_value="ochre", person="Boskin", role=None,
+           verb=None),
+    ],
+    ids=["edge", "own", "derived", "old-superior", "loop", "old-color", "anti-too-early"],
+)  # fmt: skip
+def test_contradictions_are_rejected(bad):
+    state = WorldState.replay([_RULE, *_HOUSE])
+    assert not state.entails(bad)
+    with pytest.raises(ReplayError):
+        state.apply(bad)
+
+
+def test_an_old_inherited_badge_is_known_only_with_the_rule():
+    """옛 값의 재언급은 그 값을 알 수 있었을 때만 이미 정해진 것이다."""
+
+    def recalled(stmt, person, color):
+        return _s(stmt, "ANTI", place="Sarn", about="color", old_value=color, person=person,
+                  role=None, verb=None)  # fmt: skip
+
+    state = WorldState.replay([*_HOUSE, _rewire("R1", "Aldren", "Dimora")])
+    assert not state.entails(recalled("A1", "Cyrrel", "ochre"))
+    state.apply(_RULE)
+    assert state.entails(recalled("A1", "Cyrrel", "ochre"))
+    assert not state.entails(recalled("A2", "Cyrrel", "teal"))
+    # 문장이 직접 보인 옛 값은 규칙이 없어도 안다
+    shown = [*_HOUSE, _worn("D1", "Cyrrel", "ochre"), _rewire("R1", "Aldren", "Dimora")]
+    assert WorldState.replay(shown).entails(recalled("A1", "Cyrrel", "ochre"))
+
+
+def test_an_instance_must_fit_the_binding_and_the_table():
+    base = [_s("B", "BIND", place="Vell", person="Aldren", role="keeper"),
+            _s("I", "INST", place="Vell", person="Aldren", role="keeper", verb="blenk",
+               thing="drell", outcome="glowed", restate=False)]  # fmt: skip
+    state = WorldState.replay(base)
+    good = {**base[1]["slots"], "thing": "vosk"}
+    assert state.entails(_s("J", "INST", **good))
+    for change in ({"role": "courier"}, {"outcome": "sank"}):
+        with pytest.raises(ReplayError):
+            WorldState.replay([*base, _s("J", "INST", **{**good, **change})])
+
+
+# --- 하위유형 19개 --------------------------------------------------------------------
+
+# Vell(keeper·courier)과 Ormic(keeper·courier). Ormic의 (courier, zorp)는 나오지 않는다.
+# Torvane(Vell)과 Torvone(Ormic)은 근접 이름이다.
+_HALLS = [
+    ("Vell", (("Torvane", "keeper"), ("Kelmira", "courier"), ("Perrik", "keeper")),
+     {("keeper", "blenk"): "glowed", ("keeper", "zorp"): "shrank",
+      ("courier", "blenk"): "split", ("courier", "zorp"): "rang"}),
+    ("Ormic", (("Dravik", "keeper"), ("Ilvena", "courier"), ("Torvone", "courier")),
+     {("keeper", "blenk"): "sank", ("keeper", "zorp"): "glowed",
+      ("courier", "blenk"): "dimmed"}),
+]  # fmt: skip
+
+
+def _hall_statements():
+    found = []
+    for place, people, table in _HALLS:
+        for person, role in people:
+            found.append(_s(f"b-{person}", "BIND", place=place, person=person, role=role))
+        actors = {role: person for person, role in reversed(people)}
+        for (role, verb), outcome in table.items():
+            found.append(
+                _s(f"i-{place}-{role}-{verb}", "INST", place=place, person=actors[role],
+                   role=role, verb=verb, thing="drell", outcome=outcome, restate=False)
+            )  # fmt: skip
+    return found
+
+
+# 두 집. Jonbar의 집은 teal이고, Cyrrel과 가까운 이름 Cyrrol은 자기 coral을 가진다.
+_HOUSES = [
+    _RULE,
+    *_HOUSE,
+    _s("J1", "HEAD", place="Jule", person="Jonbar", color="teal"),
+    _s("J2", "EDGE", place="Jule", person="Cyrrol", superior="Jonbar", own_color="coral"),
+]
+_EVENT = {"verb": "blenk", "thing": "drell"}
+
+# 하위유형 → (문장, slot, 값 영역, 정답, 오답 유형 지도 전부). 손으로 풀었다.
+CASES = {
+    "r-inst": (
+        [], {"place": "Vell", "person": "Torvane", **_EVENT}, None, "glowed",
+        # Ormic의 (keeper, blenk), Vell의 (courier, blenk), Vell의 zorp 둘
+        {"sank": "lure-context", "split": "lure-role", "shrank": "lure-cell",
+         "rang": "lure-cell"},
+    ),
+    "r-bind": ([], {"place": "Vell", "person": "Perrik"}, None, "keeper",
+               {"courier": "lure-role"}),
+    "r-edge": ([], {"person": "Boskin"}, None, "Aldren",
+               {"Cyrrel": "lure-inverse", "Jonbar": "lure-context"}),
+    "r-own": ([], {"person": "Dimora"}, None, "violet", {"teal": "lure-context"}),
+    "c-bridge-role": (
+        [], {"place": "Vell", "person": "Perrik", **_EVENT}, None, "glowed",
+        {"sank": "lure-context", "split": "lure-role", "shrank": "lure-cell",
+         "rang": "lure-cell", "dimmed": "lure-value"},
+    ),
+    "c-bridge-place": (
+        # 근접 이름 Torvone은 Ormic의 courier라 dimmed다
+        [], {"person": "Torvane", **_EVENT}, None, "glowed",
+        {"dimmed": "lure-surface", "sank": "lure-context", "split": "lure-role",
+         "shrank": "lure-cell", "rang": "lure-cell"},
+    ),
+    "c-chain": (
+        [], {"person": "Cyrrel"}, None, "ochre",
+        {"coral": "lure-surface", "teal": "lure-context", "violet": "lure-value",
+         "jade": "lure-value"},
+    ),
+    "v-bind": (
+        [_s("R1", "REV-BIND", place="Vell", person="Perrik", old_role="keeper",
+            new_role="courier", mode="explicit"),
+         _s("R2", "REV-BIND", place="Vell", person="Perrik", old_role="courier",
+            new_role="warden", mode="implicit")],
+        {"place": "Vell", "person": "Perrik"}, None, "warden",
+        {"keeper": "stale", "courier": "stale"},
+    ),
+    "v-rule": (
+        [_s("R1", "REV-CELL", place="Vell", role="keeper", verb="blenk", old_outcome="glowed",
+            new_outcome="froze"),
+         _s("R2", "REV-CELL", place="Vell", role="keeper", verb="blenk", old_outcome="froze",
+            new_outcome="hummed")],
+        {"place": "Vell", "role": "keeper", **_EVENT}, None, "hummed",
+        {"glowed": "stale", "froze": "stale", "sank": "lure-context", "split": "lure-role",
+         "shrank": "lure-cell", "rang": "lure-cell"},
+    ),
+    "v-rewire": (
+        # Boskin이 Dimora로, 다시 Edwint로 옮긴다. 하위 구성원 Cyrrel의 값은 ochre → violet → jade
+        [_rewire("R1", "Aldren", "Dimora"),
+         _rewire("R2", "Dimora", "Edwint")],
+        {"person": "Cyrrel"}, None, "jade",
+        {"ochre": "stale", "violet": "stale", "teal": "lure-context"},
+    ),
+    "v-own": (
+        # Dimora가 violet을 slate로 바꿨다가 반납한다. 상속으로 돌아가 Aldren의 ochre다
+        [_s("R1", "REV-OWN", place="Sarn", person="Dimora", old_color="violet", new_color="slate"),
+         _s("R2", "REV-OWN", place="Sarn", person="Dimora", old_color="slate", new_color=None)],
+        {"person": "Dimora"}, None, "ochre",
+        {"violet": "stale", "slate": "stale", "teal": "lure-context"},
+    ),
+    "t-new-entities": (
+        [], {"place": "Vell", "person": "Mirando", "role": "courier", "verb": "zorp",
+             "thing": "quaf"}, None, "rang",
+        {"shrank": "lure-role", "glowed": "lure-cell", "split": "lure-cell"},
+    ),
+    "t-premise": (
+        [], {"person": "Wibu", "superior": "Zanor", "superior_color": "slate"}, None, "slate",
+        {"ochre": "lure-memory", "violet": "lure-memory", "jade": "lure-memory",
+         "teal": "lure-memory", "coral": "lure-memory"},
+    ),
+    "t-override": (
+        [], {"person": "Wibu", "superior": "Zanor", "own_color": "jade"}, None, "jade",
+        {"ochre": "lure-memory", "violet": "lure-memory", "teal": "lure-memory",
+         "coral": "lure-memory"},
+    ),
+    "u1-far": ([], {"person": "Quorrin"}, "color", HOLD,
+               {"ochre": "lure-context", "teal": "lure-context"}),
+    "u1-near": (
+        # Kelmora에 가까운 이름은 Kelmira(Vell의 courier)다
+        [], {"place": "Vell", "person": "Kelmora", **_EVENT}, None, HOLD,
+        {"split": "lure-nearest", "dimmed": "lure-context"},
+    ),
+    "u2": ([], {"place": "Ormic", "person": "Perrik"}, None, HOLD, {"keeper": "lure-nearest"}),
+    "u3": (
+        # 같은 칸의 Vell 값 rang, 같은 직책의 다른 칸 split(Vell)과 dimmed(Ormic)
+        [], {"place": "Ormic", "person": "Ilvena", "verb": "zorp", "thing": "drell"}, None, HOLD,
+        {"rang": "lure-nearest", "split": "lure-nearest", "dimmed": "lure-nearest"},
+    ),
+    "u4": ([], {"person": "Boskin"}, None, HOLD,
+           {"Aldren": "lure-context", "Jonbar": "lure-context"}),
+}  # fmt: skip
+
+
+def test_every_subtype_has_a_case():
+    assert set(CASES) == set(vocab.SUBTYPES) and len(CASES) == 19
+
+
+@pytest.mark.parametrize("subtype", CASES)
+def test_answer_and_lures_of_each_subtype(subtype):
+    revisions, slots, domain, gold, types = CASES[subtype]
+    state = WorldState.replay([*_hall_statements(), *_HOUSES, *revisions])
+    assert replay.answer(subtype, slots, state, domain) == gold
+    assert replay.lures(subtype, slots, state, domain) == types
+
+
+def test_nearest_of_an_asked_context():
+    state = WorldState.replay(_hall_statements())
+    slots = {"place": "Ormic", "person": "Perrik"}
+    assert replay.nearest("u2", slots, state) == Nearest("context", "Vell", "keeper")
+    event = {**slots, "verb": "blenk", "thing": "drell"}
+    assert replay.nearest("u2", event, state) == Nearest("context", "Vell", "glowed")
+
+
+def test_an_event_with_two_outcomes_is_ambiguous():
+    revised = [
+        *_hall_statements(),
+        _s("R1", "REV-CELL", place="Vell", role="keeper", verb="blenk", old_outcome="glowed",
+           new_outcome="froze"),
+    ]  # fmt: skip
+    slots = {"place": "Vell", "person": "Torvane", **_EVENT}
+    # 일어난 일은 규칙이 바뀌어도 그대로다
+    assert replay.answer("r-inst", slots, WorldState.replay(revised)) == "glowed"
+    again = _s("I2", "INST", **slots, role="keeper", outcome="froze", restate=False)
+    with pytest.raises(AmbiguousAnswer):
+        replay.answer("r-inst", slots, WorldState.replay([*revised, again]))
+
+
+def test_a_question_needs_the_slots_of_its_subtype():
+    with pytest.raises(ValueError, match="slots"):
+        replay.answer("r-edge", {"place": "Vell"}, WorldState())
