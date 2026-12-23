@@ -212,6 +212,8 @@ def test_a_v0_record_is_read_but_not_written(tmp_path):
         ("execution.session_budget", SESSION_BUDGET),
         ("execution.arm_manifest_sha256", H),
         ("execution.contract_version", "fcl.contracts/v0"),
+        ("execution.readout_mode", "gen"),
+        ("execution.device", "cpu"),
         ("execution.decode.stop_rule", "eos-only"),
         ("reproduction", REPRODUCTION),
         ("thresholds_version", "thr-v1"),
@@ -430,6 +432,8 @@ GOOD = {
     "data.reference_tokenizer_sha256": [H],
     "execution.arm_manifest_sha256": [H],
     "execution.contract_version": ["fcl.contracts/v0"],
+    "execution.readout_mode": ["gen", "choice-gen", "choice-pmi"],
+    "execution.device": ["cpu", "cuda", "cuda:0", "cuda:12"],
     "execution.decode.stop_rule": ["newline-after-text", "eos-only"],
     "reproduction": [REPRODUCTION, {**REPRODUCTION, "levels": {"KS": 3}, "base": "m",
                                     "grad": "second-order", "scale": "0.001"}],
@@ -445,6 +449,8 @@ BAD = {
     "data.reference_tokenizer_sha256": ["a" * 63, "A" * 64, None],
     "execution.arm_manifest_sha256": ["abc", None],
     "execution.contract_version": ["fcl.contracts/v9", "v0", None],
+    "execution.readout_mode": ["choice", "GEN", "", None],
+    "execution.device": ["mps", "cuda:", "cuda:100", "CPU", "", None],
     "execution.decode.stop_rule": ["newline", "eos", None],
     "reproduction": [
         {**REPRODUCTION, "levels": {"KS": 4}},
@@ -518,6 +524,8 @@ def test_the_build_function_takes_every_new_field(tmp_path):
         session_budget=SESSION_BUDGET,
         arm_manifest_sha256=H,
         contract_version="fcl.contracts/v0",
+        readout_mode="choice-pmi",
+        device="cuda:0",
         reproduction=REPRODUCTION,
         thresholds_version="thr-v1",
         branch=BRANCH,
@@ -525,6 +533,8 @@ def test_the_build_function_takes_every_new_field(tmp_path):
     assert record["execution"]["session_budget"] == SESSION_BUDGET
     assert record["execution"]["arm_manifest_sha256"] == H
     assert record["execution"]["contract_version"] == "fcl.contracts/v0"
+    assert record["execution"]["readout_mode"] == "choice-pmi"
+    assert record["execution"]["device"] == "cuda:0"
     assert record["reproduction"] == REPRODUCTION
     assert record["thresholds_version"] == "thr-v1"
     assert record["branch"] == BRANCH
@@ -532,8 +542,32 @@ def test_the_build_function_takes_every_new_field(tmp_path):
     # 주지 않은 것은 key가 없다.
     plain = _built()
     assert not {"reproduction", "thresholds_version", "branch"} & set(plain)
-    assert not {"session_budget", "arm_manifest_sha256", "contract_version"} & set(
-        plain["execution"])
+    assert not {"session_budget", "arm_manifest_sha256", "contract_version", "readout_mode",
+                "device"} & set(plain["execution"])
+
+
+@pytest.mark.parametrize("given", [{}, {"readout_mode": None, "device": None}])
+def test_without_the_optional_fields_the_manifest_has_the_same_bytes_as_before(tmp_path, given):
+    """손으로 적은 `V0_RECORD`의 값으로 만든다. 다른 것은 판의 이름과, 주지 않은 값의 null 셋이다."""
+    old = json.loads(V0_RECORD)
+    names = ("code", "environment", "model", "data")
+    execution = dict(old["execution"])
+    del execution["order_file_sha256"]
+    record = manifest.build_manifest(
+        run_id=old["run_id"], created_at=old["created_at"], **{name: old[name] for name in names},
+        **execution.pop("seeds"), **execution, **given,
+    )
+    manifest.write_manifest(tmp_path, record)
+    expected = {**old, "schema_version": "fcl.run-manifest/v1", "parent_run_id": None,
+                "intent": None, "product": None}
+    text = json.dumps(expected, sort_keys=True, separators=(",", ":"))
+    assert (tmp_path / manifest.MANIFEST_NAME).read_bytes() == text.encode() + b"\n"
+
+
+@pytest.mark.parametrize("given", [{"readout_mode": "choice"}, {"device": "mps"}])
+def test_the_build_function_refuses_an_unknown_readout_mode_or_device(given):
+    with pytest.raises(manifest.ManifestError):
+        _built(**given)
 
 
 def test_the_library_record_takes_tokenizers_when_the_facts_have_it():
@@ -583,7 +617,8 @@ def test_a_new_flag_rejects(tmp_path, flag, value):
 
 SHA_EVENT_FIELDS = (
     "root_id", "state_digest", "metrics_sha256", "source_ledger_sha256", "manifest_sha256",
-    "bundle_sha256",
+    "bundle_sha256", "weights_sha256", "predictions_sha256", "calls_sha256", "reasks_sha256",
+    "events_sha256",
 )
 EVENT_GOOD = {
     "boot_id": ["0f8fad5b-d9cb-469f-a165-70867728950e", "0123456789abcdef" * 2],
@@ -597,6 +632,11 @@ EVENT_GOOD = {
     "contaminated": [True, False],
     "count": [0, 7],
     "snapshot": ["s-1"],
+    "error_code": [
+        "UNSUPPORTED_OP", "GROUP_NOT_AVAILABLE", "ARM_NOT_AVAILABLE", "FEED_NOT_CLOSED",
+        "FEED_CLOSED", "REVISION_MISMATCH", "STATE_MUTATED", "STATE_LOCKED", "BUDGET_EXCEEDED",
+        "LEDGER_MISMATCH", "CLOCK_MISMATCH", "SEAL_INVALID", "BAD_REQUEST", "INTERNAL",
+    ],
     **{name: [H] for name in SHA_EVENT_FIELDS},
 }
 EVENT_BAD = {
@@ -611,6 +651,7 @@ EVENT_BAD = {
     "contaminated": [0, "no", None],
     "count": [-1, 1.5, True, None],
     "snapshot": ["../x", "a.b", None],
+    "error_code": ["NO_SUCH_CODE", "bad_request", "", None, 1, "BAD_REQUEST: a message"],
     **{name: ["a" * 63, "A" * 64, "sha256:" + H, None] for name in SHA_EVENT_FIELDS},
 }
 
@@ -620,6 +661,8 @@ def test_the_event_tables_cover_every_new_field():
         "boot_id", "segment", "tier", "input_index", "piece_id", "root_id", "item_id",
         "state_bytes", "state_digest", "rebuild", "contaminated", "count", "snapshot",
         "metrics_sha256", "source_ledger_sha256", "manifest_sha256", "bundle_sha256",
+        "weights_sha256", "predictions_sha256", "calls_sha256", "reasks_sha256", "events_sha256",
+        "error_code",
     }  # fmt: skip
     assert set(EVENT_GOOD) == set(EVENT_BAD) == new
     assert new <= set(manifest.EVENT_FIELD_ALLOWLIST)
@@ -640,6 +683,20 @@ def test_an_event_field_rejects(tmp_path, name, value):
         manifest.append_event(tmp_path, "state", "2026-12-23T00:00:00Z", **{name: value})
     assert not (tmp_path / manifest.EVENTS_NAME).exists()
     assert not isinstance(value, str) or len(value) < 4 or value not in str(caught.value)
+
+
+def test_a_failed_question_is_an_event_with_its_code(tmp_path):
+    at = "2026-12-23T00:00:00Z"
+    failed = {"tier": "near", "item_id": "F1-q3", "error_code": "UNSUPPORTED_OP"}
+    manifest.append_event(tmp_path, "ask-failed", at, **failed)
+    line = (tmp_path / manifest.EVENTS_NAME).read_text(encoding="utf-8")
+    assert line == (
+        '{"at":"2026-12-23T00:00:00Z","error_code":"UNSUPPORTED_OP","event":"ask-failed",'
+        '"item_id":"F1-q3","tier":"near"}\n'
+    )
+    with pytest.raises(manifest.ManifestError, match="error_code"):
+        manifest.append_event(tmp_path, "ask-failed", at, **{**failed, "error_code": "REFUSED"})
+    assert (tmp_path / manifest.EVENTS_NAME).read_text(encoding="utf-8") == line
 
 
 # --- arm 이름의 원본 ------------------------------------------------------------------

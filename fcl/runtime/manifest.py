@@ -141,6 +141,8 @@
 | 세션 예산(계약의 여섯 항목) | 선택(key를 뺄 수 있음) | manifest.execution.session_budget |
 | arm manifest hash | 선택(key를 뺄 수 있음) | manifest.execution.arm_manifest_sha256 |
 | 계약의 판 | 선택(key를 뺄 수 있음) | manifest.execution.contract_version |
+| run의 읽기 방식 | 선택(key를 뺄 수 있음) | manifest.execution.readout_mode |
+| 장치 | 선택(key를 뺄 수 있음) | manifest.execution.device |
 | 출력 파일 hash 목록 | 다른 산출물 | DONE.outputs |
 | 종료 상태(OK, INVALID, FAILED) | 다른 산출물 | DONE.status |
 | 종료 이유 | 다른 산출물 | DONE.reason |
@@ -210,7 +212,7 @@ import jsonschema
 
 from fcl.contracts import CONTRACT_VERSION, canon, registry, vocab
 from fcl.contracts.budget import Budget
-from fcl.contracts.errors import ContractError, FormatError
+from fcl.contracts.errors import ERROR_CODES, ContractError, FormatError
 from fcl.contracts.protocol import BUDGET_SCHEMA, OPS
 
 MANIFEST_SCHEMA_VERSION = "fcl.run-manifest/v1"
@@ -348,6 +350,12 @@ EVENT_VALUE_FORMATS = {
     "source_ledger_sha256": _HEX_SHA256,
     "manifest_sha256": _HEX_SHA256,
     "bundle_sha256": _HEX_SHA256,
+    "weights_sha256": _HEX_SHA256,
+    "predictions_sha256": _HEX_SHA256,
+    "calls_sha256": _HEX_SHA256,
+    "reasks_sha256": _HEX_SHA256,
+    "events_sha256": _HEX_SHA256,
+    "error_code": {"enum": list(ERROR_CODES)},
 }
 EVENT_FIELD_ALLOWLIST = (
     "pid",
@@ -635,6 +643,9 @@ def _v1_schema() -> dict:
                     "arm_manifest_sha256": _HEX_SHA256,
                     # 판을 올리면 앞 판을 이 목록에 남겨 옛 기록을 계속 읽는다.
                     "contract_version": {"enum": [CONTRACT_VERSION]},
+                    "readout_mode": {"enum": list(vocab.READOUT_MODES)},
+                    # `model`이 아니라 여기에 둔다: 장치가 다른 것은 다른 모델이 아니다
+                    "device": _PLACEMENT["device"],
                 },
                 {
                     "seeds": _more(
@@ -944,6 +955,8 @@ def build_manifest(
     session_budget: Mapping | None = None,
     arm_manifest_sha256: str | None = None,
     contract_version: str | None = None,
+    readout_mode: str | None = None,
+    device: str | None = None,
     reproduction: Mapping | None = None,
     thresholds_version: str | None = None,
     branch: Mapping | None = None,
@@ -988,6 +1001,10 @@ def build_manifest(
         execution["arm_manifest_sha256"] = arm_manifest_sha256
     if contract_version is not None:
         execution["contract_version"] = contract_version
+    if readout_mode is not None:
+        execution["readout_mode"] = readout_mode
+    if device is not None:
+        execution["device"] = device
     if reproduction is not None:
         manifest["reproduction"] = dict(reproduction)
     if thresholds_version is not None:
