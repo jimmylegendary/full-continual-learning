@@ -60,7 +60,7 @@ def test_isolation_is_applied_before_test_modules_import_libraries():
     assert str(Path.home()).startswith(root + os.sep)
 
 
-@pytest.mark.parametrize("command", ["fcl", "fcl-runtime", "fcl-eval"])
+@pytest.mark.parametrize("command", ["fcl", "fcl-eval"])
 @pytest.mark.parametrize("args", [[], ["--help"]])
 def test_console_script_places_exit_2_with_notice(command, args):
     result = subprocess.run(

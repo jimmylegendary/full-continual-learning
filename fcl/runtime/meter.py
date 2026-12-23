@@ -1,0 +1,178 @@
+"""세션의 계량기: 계약의 기록기를 감싸 행을 바로 파일에 쓰고 여섯 상한의 누적을 본다.
+
+행을 만드는 것은 계약의 `MeterRecorder`와 `SegmentClock`이다. 여기서는 그 행을 받아 셋을 한다.
+
+1. `metrics.jsonl`에 바로 쓴다(`write_row`).
+2. 메모리의 목록 `rows`에도 둔다. run을 닫을 때 파일과 견주는 쪽이 이것이다. 파일을 다시 읽어
+   채우지 않는다.
+3. 여섯 항목(calls, tokens_in, tokens_out, state_bytes, tool_calls, wall_ms)의 정확한 누적을
+   계약의 `budget`과 같은 뜻으로 쌓아 상한과 견준다.
+
+**예산은 넘기기 전에 막지 못한다. 넘긴 뒤의 다음을 막는다.** 연산의 양은 연산이 끝나야 알므로,
+상한을 넘긴 연산은 이미 돌았고 그 행은 장부에 남는다. 그 기록에서 BUDGET_EXCEEDED를 올려 같은
+요청의 다음 연산을 forward 앞에서 막고, 뒤의 요청은 `check_request`가 받은 자리에서 막는다. 예외를
+기록기의 메서드가 돌아온 뒤에 올리는 것은 넘긴 행의 `call_index`가 쓰인 번호로 남아야 하기
+때문이다. 군이 예외를 삼키고 모델을 또 부르면 그 연산은 돌고 행으로 남는다: 계약의 backend에는
+forward 앞에서 계량기에 묻는 자리가 없다. 세션이 그 요청도 오류로 끝낸다. 상한을 넘긴 run이
+INVALID인지는 채점이 장부에서 판정한다.
+
+견주는 때는 행을 낸 직후와 요청을 받은 직후다. wall은 닫힌 구간의 합에 지금 열린 구간의 지난
+시간을 더한 값이다. 열린 과제 구간에는 요청을 기다린 시간도 든다(장부의 segment 행은 마지막 답에서
+끝난다).
+
+manifest를 봉인하기 전(`allow_rows` 전)에 온 행은 거부하고 센다. 군이 여는 중에 모델을 부르고
+예외를 삼켜도 세션이 그것을 알 수 있다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from fractions import Fraction
+
+from fcl.contracts import vocab
+from fcl.contracts.adapter import StateSize
+from fcl.contracts.budget import Budget
+from fcl.contracts.clock import SegmentClock
+from fcl.contracts.errors import BUDGET_EXCEEDED, INTERNAL, ContractError
+from fcl.contracts.ledger import MODEL_OP_KINDS, exact, shown
+from fcl.contracts.meter import MeterContext, MeterRecorder
+
+
+class BudgetMeter:
+    """`adapter.Meter`의 구현. 세션 하나에 하나다.
+
+    `on_exceeded(항목들)`은 처음 넘겼을 때 한 번 불린다. `write_raw`는 원시 출력 한 줄을 받는다.
+    """
+
+    def __init__(
+        self,
+        clock: SegmentClock,
+        budget: Budget,
+        context: MeterContext,
+        *,
+        write_row: Callable[[Mapping], object],
+        write_raw: Callable[[Mapping], object],
+        on_exceeded: Callable[[tuple[str, ...]], object],
+    ):
+        self.clock = clock
+        self.rows: list[dict] = []
+        self.exceeded: tuple[str, ...] = ()  # 넘긴 항목. 한 번 넘기면 그대로다
+        self.refused_rows = 0  # 봉인 앞에 와서 거부한 행
+        self._allowed = False
+        self._limits = {
+            name: exact(limit) for name, limit in vars(budget).items() if limit is not None
+        }
+        self._used = dict.fromkeys(vocab.BUDGET_KEYS, Fraction())
+        self._write_row = write_row
+        self._write_raw = write_raw
+        self._on_exceeded = on_exceeded
+        self._last_call: dict | None = None
+        self._recorder = MeterRecorder(clock, self._emit, context)
+        self.using = self._recorder.using
+        self.feeding = self._recorder.feeding
+
+    def allow_rows(self) -> None:
+        self._allowed = True
+
+    # --- adapter.Meter --------------------------------------------------------------
+
+    def call(self, call_kind: str, **amounts) -> None:
+        self._last_call = None
+        self._recorder.call(call_kind, **amounts)
+        self._judge()
+
+    def tool_call(self, tool: str, **amounts) -> None:
+        """모델 연산이 아니라 raw_sink가 불리지 않는다. 원시 기록의 줄을 여기서 쓴다."""
+        self._last_call = None
+        self._recorder.tool_call(tool, **amounts)
+        self.raw_sink({"call_kind": "tool", "tool": tool})
+        self._judge()
+
+    def state(self, size: StateSize) -> None:
+        self._recorder.state(size)
+        self._judge()
+
+    def store_move(self, **amounts) -> None:
+        self._recorder.store_move(**amounts)
+        self._judge()
+
+    def write_step(self, call_kind: str, *, steps: int = 1) -> None:
+        self._recorder.write_step(call_kind, steps=steps)
+        self._judge()
+
+    # --- 원시 출력 -------------------------------------------------------------------
+
+    def raw_sink(self, raw: Mapping) -> None:
+        """방금 낸 call 행의 번호와 문맥의 id를 붙여 넘긴다. 행이 없는 연산의 것은 버린다."""
+        row, self._last_call = self._last_call, None
+        if row is not None:
+            own = {name: row[name] for name in ("call_index", "item_or_piece_id")}
+            self._write_raw({**raw, **own})
+
+    # --- 구간과 예산 ------------------------------------------------------------------
+
+    def close_segment(self) -> dict:
+        """열린 구간을 닫고 segment 행을 낸다. 상한은 견주기만 한다: `raise_if_exceeded`를 뒤에
+        부른다. 구간의 끝은 연산이 아니고, 닫은 뒤에 할 일이 남은 요청이 있다."""
+        row = self.clock.close()
+        self._emit(row)
+        self._compare()
+        return row
+
+    def check_request(self) -> None:
+        """요청을 받은 직후. 넘겼으면 BUDGET_EXCEEDED."""
+        self._judge()
+
+    def raise_if_exceeded(self) -> None:
+        if self.exceeded:
+            raise ContractError(
+                BUDGET_EXCEEDED, f"over the limit of {', '.join(self.exceeded)}"
+            )
+
+    def used(self) -> dict:
+        """닫힌 구간까지의 사용량. 계약의 `budget_values`와 같은 꼴이다."""
+        return {name: shown(value) for name, value in self._used.items()}
+
+    # ------------------------------------------------------------------------------
+
+    def _emit(self, row: dict) -> None:
+        if not self._allowed:
+            self.refused_rows += 1
+            raise ContractError(INTERNAL, "nothing is metered before the manifest is sealed")
+        self._write_row(row)
+        self.rows.append(row)
+        self._count(row)
+
+    def _count(self, row: Mapping) -> None:
+        """`budget._exact_values`와 같은 뜻으로 한 행을 더한다."""
+        used, kind = self._used, row["row_type"]
+        if kind == "call":
+            self._last_call = dict(row)
+            if row["call_kind"] in MODEL_OP_KINDS:
+                used["calls"] += 1
+                used["tokens_in"] += row["tokens_in_logical"]
+                used["tokens_out"] += row["tokens_out"]
+            elif row["call_kind"] == "tool":
+                used["tool_calls"] += 1
+        elif kind == "state":
+            used["state_bytes"] = max(used["state_bytes"], Fraction(row["state_bytes"]))
+        elif kind == "segment":
+            used["wall_ms"] += exact(row["wall_ms"])
+
+    def _compare(self) -> None:
+        if self.exceeded:
+            return
+        used = dict(self._used)
+        try:
+            start = self.clock.current.start
+        except ContractError:  # 열린 구간이 없다
+            pass
+        else:
+            used["wall_ms"] += exact(self.clock.elapsed_ms(start))
+        self.exceeded = tuple(name for name, limit in self._limits.items() if used[name] > limit)
+        if self.exceeded:
+            self._on_exceeded(self.exceeded)
+
+    def _judge(self) -> None:
+        self._compare()
+        self.raise_if_exceeded()
