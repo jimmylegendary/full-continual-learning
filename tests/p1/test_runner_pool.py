@@ -232,8 +232,17 @@ def altered(*lines: str) -> str:
 
 
 SLOW = "shards.Runner.run = lambda self, name: time.sleep(600)"
+# 대조 shard의 자식은 다른 자식이 일감을 받은 뒤에 죽는다. 먼저 죽으면 다른 자식이 뜨기도 전에 정리된다.
 DIES = """
-shards.Runner.run = lambda self, name: os._exit(7) if 'control' in name else time.sleep(600)
+def run(self, name):
+    started = self.out / 'started'
+    if 'control' not in name:
+        started.touch()
+        time.sleep(600)
+    while not started.exists():
+        time.sleep(0.05)
+    os._exit(7)
+shards.Runner.run = run
 """
 
 
