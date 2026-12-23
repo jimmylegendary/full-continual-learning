@@ -915,7 +915,8 @@ def append_ledger(data: bytes, row: Mapping) -> bytes:
 
 
 def append_ledger_file(path: str | os.PathLike, row: Mapping) -> None:
-    """파일에 한 행을 덧붙인다. 있던 bytes는 다시 쓰지 않는다."""
+    """파일에 한 행을 덧붙인다. 있던 bytes는 다시 쓰지 않는다. 거부할 행은 파일에 손대기 전에 거부한다."""
+    append_ledger(b"", row)  # 행만의 검사. 연 뒤에 거부하면 새 경로에 빈 장부가 남는다.
     with open(path, "a+b") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         stream.seek(0)

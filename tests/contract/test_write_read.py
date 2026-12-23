@@ -83,18 +83,28 @@ def test_the_numbers_of_a_metrics_row(column):
     assert ledger.parse_metrics(ledger.encode_row(row)) == [row]
 
 
-def test_an_existing_ledger_is_not_changed_by_a_refused_row(tmp_path):
+def _ledger_row(**changes) -> dict:
     row = dict.fromkeys(name for name in ledger.LEDGER_COLUMNS if name != "prev_row_sha256")
     row.update(
         run_id="r1", phase="p0", layer=ledger.LAYERS[0], group="melete", base="m", arm="base",
         world_hash="0" * 64, rendering="obs", status=ledger.RUN_STATUSES[0],
         manifest_sha256="0" * 64,
     )  # fmt: skip
+    return {**row, **changes}
+
+
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
+def test_a_ledger_row_with_a_refused_number(tmp_path, existing):
     path = tmp_path / "ledger.tsv"
-    ledger.append_ledger_file(path, row)
-    _refused_without_touching(
-        path, lambda: ledger.append_ledger_file(path, {**row, "run_id": "r2", "tflop_total": 1e23})
-    )
+    if existing:
+        ledger.append_ledger_file(path, _ledger_row())
+    for value in (1e23, 1e30, float(2**60), -1e23):
+        row = _ledger_row(run_id="r2", tflop_total=value)
+        _refused_without_touching(path, lambda row=row: ledger.append_ledger_file(path, row))
+    ledger.append_ledger_file(path, _ledger_row(run_id="r2", state_bytes_end=LONG))
+    rows = ledger.verify_ledger(path.read_bytes())
+    assert [row["run_id"] for row in rows] == (["r1", "r2"] if existing else ["r2"])
+    assert rows[-1]["state_bytes_end"] == LONG
 
 
 @pytest.mark.parametrize("existing", [True, False], ids=["existing", "new"])
