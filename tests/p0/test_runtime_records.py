@@ -538,16 +538,17 @@ def break_a_raw_line(run):
 @pytest.mark.parametrize(
     "damage, name",
     [
-        (change_the_item, "metrics.jsonl: "),
-        (swap_two_calls, "metrics.jsonl: "),
-        (drop_a_raw_line, "outputs/calls.jsonl: "),
-        (swap_the_raw_lines, "outputs/calls.jsonl: "),
-        (change_the_item_of_a_raw_line, "outputs/calls.jsonl: "),
-        (change_the_kind_of_a_raw_line, "outputs/calls.jsonl: "),
-        (break_a_raw_line, "outputs/calls.jsonl: "),
+        (change_the_item, "metrics.jsonl"),
+        (swap_two_calls, "metrics.jsonl"),
+        (drop_a_raw_line, "outputs/calls.jsonl"),
+        (swap_the_raw_lines, "outputs/calls.jsonl"),
+        (change_the_item_of_a_raw_line, "outputs/calls.jsonl"),
+        (change_the_kind_of_a_raw_line, "outputs/calls.jsonl"),
+        (break_a_raw_line, "outputs/calls.jsonl"),
     ],
 )
 def test_the_rows_and_the_raw_lines_are_compared_one_by_one(tmp_path, damage, name, on_shutdown):
+    """파일의 내용을 보는 대조가 앞이고, 줄을 하나씩 보는 자기 점검의 까닭이 뒤에 남는다."""
     with running(config=world_config(1, on_shutdown=on_shutdown)) as client:
         client.ok("session_start", start_payload(tmp_path))
         client.feed(1)
@@ -556,9 +557,9 @@ def test_the_rows_and_the_raw_lines_are_compared_one_by_one(tmp_path, damage, na
         client.ask("i2")
         damage(tmp_path / "runs/r1")
         client.ok("shutdown")
-    end = done(tmp_path)
-    assert end["status"] == "INVALID" and end["reason"].startswith(name)
-    assert events(tmp_path, "suspend") == []
+    changed, *more = reasons_of(tmp_path)
+    assert changed == f"{name} is not the one this run wrote"
+    assert any(reason.startswith(f"{name}: ") for reason in more)
 
 
 class ReadingAdapterDouble(doubles.AdapterDouble):
@@ -814,6 +815,177 @@ def test_a_run_that_was_not_touched_ends_as_before(tmp_path, on_shutdown):
         assert not (tmp_path / "runs/r1/DONE").exists()
     else:
         assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+# --- 덧붙이는 기록 파일의 내용 ------------------------------------------------------------------------
+
+TEXTS = ("Who rang?", "Who sank?", "Who froze?")
+
+
+def ask_three(client, texts=TEXTS):
+    """i1을 두 번(둘째는 재질문이다), i2를 한 번 묻는다."""
+    for item_id, text in zip(("i1", "i1", "i2"), texts, strict=True):
+        client.ask(item_id, text)
+
+
+@contextmanager
+def recorded(root, on_shutdown, *, resumed=False, texts=TEXTS):
+    """세 번 물은 세션. 나갈 때 shutdown을 보낸다. `resumed`면 중단했다가 이어받은 세션이다."""
+    if resumed:
+        with running(config=world_config(1, on_shutdown="suspend")) as client:
+            client.ok("session_start", start_payload(root))
+            client.feed(1)
+            client.ok("end_feed")
+            ask_three(client, texts)
+            client.ok("shutdown")
+        assert events(root)[-1]["event"] == "suspend"
+    with running(config=world_config(1, on_shutdown=on_shutdown)) as client:
+        client.ok("session_start", start_payload(root))
+        if resumed:
+            client.ok("restore")
+        else:
+            client.feed(1)
+        client.ok("end_feed")
+        if not resumed:
+            ask_three(client, texts)
+        client.run = root / "runs/r1"
+        yield client
+        client.ok("shutdown")
+
+
+@pytest.fixture(scope="module")
+def other_calls(tmp_path_factory):
+    """같은 차례와 종류와 문항의 호출을 다른 글로 한 run의 calls.jsonl."""
+    root = tmp_path_factory.mktemp("other")
+    with recorded(root, "close", texts=("Who hid?", "Who ran?", "Who fell?")):
+        pass
+    assert done(root)["status"] == "OK"
+    return (root / "runs/r1/outputs/calls.jsonl").read_bytes()
+
+
+def change_once(path, old, new):
+    data = path.read_bytes()
+    assert data.count(old) >= 1 and old != new
+    path.write_bytes(data.replace(old, new, 1))
+
+
+def lose_the_events(client, other):
+    """지운 파일을 다음 이벤트가 다시 만든다."""
+    (client.run / "events.jsonl").unlink()
+    client.ask("i3")
+    assert "asked" in [line["event"] for line in lines(client.run / "events.jsonl")]
+
+
+def change_the_first_time(client, other):
+    first = lines(client.run / "events.jsonl")[0]
+    assert (first["event"], first["at"]) == ("start", doubles.UTC)
+    change_once(client.run / "events.jsonl", b"T01:00:00Z", b"T02:00:00Z")
+
+
+def change_a_reask(client, other):
+    change_once(client.run / "outputs/reasks.jsonl", b'"glowed"', b'"froze"')
+
+
+def take_the_calls_of_another_run(client, other):
+    path = client.run / "outputs/calls.jsonl"
+    mine, theirs = lines(path), [json.loads(line) for line in other.splitlines()]
+    places = [
+        [(line["call_index"], line["call_kind"], line["item_or_piece_id"]) for line in found]
+        for found in (mine, theirs)
+    ]
+    assert places[0] == places[1] and mine != theirs
+    path.write_bytes(other)
+
+
+def drop_the_last_newline(client, other):
+    path = client.run / "outputs/calls.jsonl"
+    data = path.read_bytes()
+    assert data.endswith(b"}\n")
+    path.write_bytes(data[:-1])
+
+
+def turn_the_first_index_into_true(client, other):
+    change_once(client.run / "outputs/calls.jsonl", b'"call_index":1,', b'"call_index":true,')
+
+
+def reorder_the_keys_of_a_row(client, other):
+    path = client.run / "metrics.jsonl"
+    first, *rest = path.read_bytes().splitlines(keepends=True)
+    row = json.loads(first)
+    turned = json.dumps(dict(reversed(row.items())), separators=(",", ":")).encode() + b"\n"
+    assert turned != first and json.loads(turned) == row
+    path.write_bytes(turned + b"".join(rest))
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["one process", "resumed"])
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize(
+    "damage, name",
+    [
+        (lose_the_events, "events.jsonl"),
+        (change_the_first_time, "events.jsonl"),
+        (change_a_reask, "outputs/reasks.jsonl"),
+        (take_the_calls_of_another_run, "outputs/calls.jsonl"),
+        (drop_the_last_newline, "outputs/calls.jsonl"),
+        (turn_the_first_index_into_true, "outputs/calls.jsonl"),
+        (reorder_the_keys_of_a_row, "metrics.jsonl"),
+    ],
+)
+def test_a_record_with_other_contents_makes_the_run_invalid(
+    tmp_path, other_calls, damage, name, on_shutdown, resumed
+):
+    """다시 읽는 자기 점검이 지나치는 것들이다. 이은 run은 앞 프로세스가 쓴 것까지 본다."""
+    with recorded(tmp_path, on_shutdown, resumed=resumed) as client:
+        suspensions = len(events(tmp_path, "suspend"))
+        assert suspensions == resumed
+        damage(client, other_calls)
+    left = 0 if damage is lose_the_events else suspensions
+    assert len(events(tmp_path, "suspend")) == left  # 이 세션은 중단하지 않았다
+    assert events(tmp_path)[-1]["event"] == "end"
+    end = done(tmp_path)
+    assert (end["status"], end["reason"]) == (
+        "INVALID", f"{name} is not the one this run wrote"
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_a_record_changed_after_the_restore_is_seen_with_the_new_lines(tmp_path, on_shutdown):
+    """이은 세션이 스스로 쓴 줄이 바뀐다. 앞 프로세스의 것은 그대로다."""
+    with recorded(tmp_path, on_shutdown, resumed=True) as client:
+        client.ask("i1", "Who called?")
+        path = client.run / "outputs/reasks.jsonl"
+        kept, mine = path.read_bytes().splitlines(keepends=True)
+        assert json.loads(mine)["ask_index"] == 3
+        path.write_bytes(kept + mine.replace(b'"glowed"', b'"froze"'))
+        assert path.read_bytes() != kept + mine
+    assert done(tmp_path)["reason"] == "outputs/reasks.jsonl is not the one this run wrote"
+
+
+def test_a_run_of_two_tiers_with_reasks_goes_through_three_processes(tmp_path):
+    """손대지 않은 run은 칸 둘, 재질문, 두 번의 중단을 거쳐도 OK다."""
+    for number, on_shutdown in enumerate(["suspend", "suspend", "close"]):
+        with running(config=world_config(1, 2, on_shutdown=on_shutdown)) as client:
+            client.ok("session_start", start_payload(tmp_path))
+            if number == 0:
+                client.feed(1)
+            else:
+                client.ok("restore")
+            client.ok("end_feed")
+            if number == 2:
+                client.feed(2, reopen=True)
+                client.ok("end_feed")
+            ask_three(client)
+            client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+    assert [event["event"] for event in events(tmp_path)].count("suspend") == 2
+    # 칸 in에서 i1을 네 번, i2를 두 번, 칸 near에서 i1을 두 번 물었다
+    asked_again = [
+        (line["item_id"], line["tier"], line["ask_index"])
+        for line in lines(tmp_path / "runs/r1/outputs/reasks.jsonl")
+    ]
+    assert asked_again == [
+        ("i1", "in", 2), ("i1", "in", 3), ("i1", "in", 4), ("i2", "in", 2), ("i1", "near", 2)
+    ]  # fmt: skip
 
 
 # --- 자리 -----------------------------------------------------------------------------------------

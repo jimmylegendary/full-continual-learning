@@ -29,8 +29,14 @@ state를 확인하지 못한 질문에는 없다), `state-mutated`,
 **닫을 때 다시 보는 파일.** 세션이 닫는 일을 시작하기 앞에 `manifest.json`이 봉인한 것과 같은지,
 이벤트와 장부와 `outputs/`의 세 파일이 일반 파일로 있는지 본다(`changed_files`). 닫으면서 이벤트를
 덧붙이고 예측을 통째로 다시 쓰므로 뒤에 보면 없어진 파일이 새로 생겨 있다. link와 폴더는 없는 것과
-같다. 어긋난 run은 중단하지 않고 `DONE`이 INVALID다. **한계:** 도중에 없어졌다가 덧붙이는 쓰기가
-다시 만든 파일은 여기서 있는 것으로 보인다.
+같다. 어긋난 run은 중단하지 않고 `DONE`이 INVALID다.
+
+덧붙이는 네 파일(`events.jsonl`, `metrics.jsonl`, `outputs/calls.jsonl`, `outputs/reasks.jsonl`)은
+내용까지 본다. 줄을 쓸 때마다 파일별 sha256을 이어 두고, 그때 파일을 한 번 읽어 견준다. 자기 점검이
+보지 않는 것(값이 같고 글이 다른 줄, 번호와 종류와 id만 같은 남의 줄, 빠진 줄바꿈)과, 도중에 없어졌다가
+다음 쓰기가 다시 만든 파일이 여기서 드러난다. 쓰지 못한 줄은 들지 않는다. 이은 run은 이을 때 읽은
+내용(`events.jsonl`은 중단 줄까지)에서 이어 간다. `outputs/predictions.jsonl`은 닫을 때 통째로 다시
+쓰므로 내용을 보지 않는다.
 
 **쓰지 못한 줄.** 이벤트, 장부, `outputs/`의 줄을 쓰지 못하면 `faults`에 남고 예외가 올라간다. 그런
 run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤트 자체를 쓰지 못하면 `DONE`도 없다.
@@ -48,6 +54,7 @@ run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤�
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import operator
 import os
 import stat
@@ -60,7 +67,7 @@ from pathlib import Path
 from fcl.contracts import CONTRACT_VERSION, ledger, scoring
 from fcl.contracts.adapter import SessionSpec
 from fcl.contracts.budget import budget_values
-from fcl.contracts.canon import json_bytes, parse_json, sha256_hex
+from fcl.contracts.canon import json_bytes, parse_json, sha256_file, sha256_hex
 from fcl.contracts.errors import (
     LEDGER_MISMATCH,
     REVISION_MISMATCH,
@@ -82,6 +89,8 @@ _SUSPENDED_FILES = {
     "calls_sha256": CALLS_NAME,
     "reasks_sha256": REASKS_NAME,
 }
+# 줄을 덧붙이기만 하는 파일
+_APPENDED_FILES = (records.EVENTS_NAME, METRICS_NAME, CALLS_NAME, REASKS_NAME)
 # 오염의 기준(KS-10의 제안값): 10초 평균 CPU·메모리 압박 0.1, 가용 메모리 8GB. 압박은 기계가
 # 보고한 `some avg10`의 수(백분율) 그대로 견준다. 잰 값이 이벤트에 남으므로 기준이 바뀌면 다시
 # 판정할 수 있다.
@@ -236,6 +245,7 @@ class Suspension:
     rows: list[dict]  # `metrics.jsonl`의 행
     asks: Counter  # (문항, 칸)마다 물은 횟수
     predictions: list[scoring.Prediction]
+    written: Mapping[str, hashlib._Hash]  # 파일마다 읽은 내용 전부의 sha256. 이은 쪽이 이어 간다
 
 
 def read_suspension(run_dir: Path) -> Suspension:
@@ -263,15 +273,18 @@ def read_suspension(run_dir: Path) -> Suspension:
         manifest = records.read_manifest(run_dir, last["manifest_sha256"])
     except (OSError, records.ManifestError):
         raise changed(records.MANIFEST_NAME) from None
-    if sha256_hex(b"".join(lines[:-1])) != last.get("events_sha256"):
+    read = hashlib.sha256(b"".join(lines[:-1]))
+    if read.hexdigest() != last.get("events_sha256"):
         raise changed(records.EVENTS_NAME)
-    bodies = {}
+    read.update(lines[-1])
+    bodies, written = {}, {records.EVENTS_NAME: read}
     for field, name in _SUSPENDED_FILES.items():
         try:
             bodies[name] = (run_dir / name).read_bytes()
         except OSError:
             raise changed(name) from None
-        if sha256_hex(bodies[name]) != last.get(field):
+        written[name] = hashlib.sha256(bodies[name])
+        if written[name].hexdigest() != last.get(field):
             raise changed(name)
     events = [parse_json(line) for line in lines]
     return Suspension(
@@ -280,6 +293,7 @@ def read_suspension(run_dir: Path) -> Suspension:
         rows=ledger.parse_metrics(bodies[METRICS_NAME]),
         asks=Counter((e["item_id"], e["tier"]) for e in events if e["event"] == "asked"),
         predictions=scoring.read_predictions(run_dir / scoring.PREDICTIONS_FILE),
+        written=written,
     )
 
 
@@ -303,6 +317,11 @@ class RunRecorder:
             (item.item_id, item.tier): item for item in (resumed.predictions if resumed else ())
         }
         self._held: list[Callable[[], object]] | None = [] if resumed else None
+        # 덧붙이는 파일마다 이 run이 쓴 줄 전부의 sha256
+        self._written = {
+            name: resumed.written[name].copy() if resumed else hashlib.sha256()
+            for name in _APPENDED_FILES
+        }
 
     def seal(self, manifest: Mapping, *, host: Mapping, **fields) -> None:
         """`manifest.json`을 쓰고 봉인한 다음 첫 이벤트와 빈 파일들을 만든다.
@@ -343,10 +362,12 @@ class RunRecorder:
 
         def write() -> None:
             try:
+                line = json_bytes({"event": name, "at": at, **fields}) + b"\n"
                 records.append_event(self.run_dir, name, at, **fields)
             except Exception:
                 self.faults.append(f"a line of {records.EVENTS_NAME} could not be written")
                 raise
+            self._written[records.EVENTS_NAME].update(line)
 
         self._do(write)
 
@@ -359,6 +380,7 @@ class RunRecorder:
             except (FormatError, OSError):
                 self.faults.append(f"a line of {name} could not be written")
                 raise
+            self._written[name].update(line)
 
         self._do(write)
 
@@ -404,7 +426,8 @@ class RunRecorder:
             raise
 
     def changed_files(self) -> list[str]:
-        """봉인한 manifest가 그대로이고 기록 파일이 모두 있는가. 어긋난 파일마다의 까닭을 준다.
+        """봉인한 manifest가 그대로이고 기록 파일이 모두 있으며, 덧붙이는 네 파일의 내용이 이 run이
+        쓴 줄 그대로인가. 어긋난 파일마다의 까닭을 준다.
 
         닫는 쪽이 run 폴더에 무엇을 쓰기 앞에 부른다. link는 따라가지 않는다.
         """
@@ -422,11 +445,20 @@ class RunRecorder:
                 return False
             return True
 
+        def is_written(name: str) -> bool:
+            try:
+                return sha256_file(self.run_dir / name) == self._written[name].hexdigest()
+            except OSError:
+                return False
+
         found = []
         if not (is_file(records.MANIFEST_NAME) and is_sealed()):
             found.append(f"{records.MANIFEST_NAME} is not the one that was sealed")
-        kept = (records.EVENTS_NAME, *_SUSPENDED_FILES.values())
-        found += [f"{name} is missing or not a plain file" for name in kept if not is_file(name)]
+        for name in (records.EVENTS_NAME, *_SUSPENDED_FILES.values()):
+            if not is_file(name):
+                found.append(f"{name} is missing or not a plain file")
+            elif name in self._written and not is_written(name):
+                found.append(f"{name} is not the one this run wrote")
         return found
 
     def finish(

@@ -902,6 +902,40 @@ def test_the_other_items_stop_too(tmp_path, budget, adapter, item):
     assert len(calls(metrics(tmp_path))) == 1
 
 
+@pytest.mark.parametrize(
+    "limit, unwritten, code",
+    [(1, True, BUDGET_EXCEEDED), (1, False, BUDGET_EXCEEDED), (None, True, INTERNAL)],
+)
+def test_a_tool_call_fails_in_the_order_of_a_model_operation(tmp_path, limit, unwritten, code):
+    """둘째 도구 호출이 상한을 넘기거나, 그 원시 줄 하나를 쓰지 못한다. 겹치면 예산의 것을 올린다."""
+    path = tmp_path / "runs/r1/outputs/calls.jsonl"
+    with running(config=world_config(1), adapter=doubles.ToolAdapterDouble) as client:
+        ready(client, tmp_path, {"tool_calls": limit})
+        client.ask("i1")
+        path.chmod(0o444 if unwritten else 0o644)
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == code
+        path.chmod(0o644)
+        client.ok("shutdown")
+
+    def places(records):
+        return [(r["call_index"], r["call_kind"], r["item_or_piece_id"]) for r in records]
+
+    # 행은 늘 남는다. 그 뒤의 생성은 하지 않았다
+    whole = [(1, "tool", "i1"), (2, "generate", "i1"), (3, "tool", "i2")]
+    assert places(calls(metrics(tmp_path))) == whole
+    assert places(lines(path)) == (whole[:2] if unwritten else whole)
+    exceeded = [event["reason"] for event in events(tmp_path, "budget-exceeded")]
+    assert exceeded == (["tool_calls"] if limit else [])
+    end = done(tmp_path)
+    if unwritten:
+        assert end["status"] == "INVALID"
+        assert "a line of outputs/calls.jsonl could not be written" in end["reason"].split("; ")
+        # 쓰지 못한 줄은 파일의 내용을 보는 대조에 들지 않는다
+        assert "is not the one this run wrote" not in end["reason"]
+    else:
+        assert (end["status"], end["reason"]) == ("OK", None)
+
+
 def test_the_state_size_stops_the_next_piece(tmp_path):
     with running(config=world_config(3)) as client:
         client.ok("session_start", start_payload(tmp_path, budget={"state_bytes": 8}))
@@ -1281,6 +1315,27 @@ def test_a_group_does_not_work_while_it_opens(tmp_path, reach, where, quiet, use
         assert client.ok("status")["state"] == "before_session"
     assert not (tmp_path / "runs").exists() and not (tmp_path / "state/r1").exists()
     assert opener.backends[0].forwards == 0
+
+
+@pytest.mark.parametrize("where", ["open_session", "capabilities", "arm_manifest", "state_digest"])
+def test_a_write_step_while_the_group_opens_is_refused_by_itself(tmp_path, reach, where):
+    """봉인하기 전의 행은 어차피 쓸 수 없어 바깥의 결과만으로는 `write_step`이 거부했는지 모른다. 그래서
+    군이 받은 오류의 코드를 본다."""
+    codes = []
+
+    def step(self):
+        try:
+            self.meter.write_step("train")
+        except ContractError as error:
+            codes.append(error.code)
+            raise
+
+    reach(where, step)
+    with running(config=world_config(1), adapter=Reaching) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert client.ok("status")["state"] == "before_session"
+    assert codes == [BAD_REQUEST]
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "state/r1").exists()
 
 
 def test_a_group_that_hides_the_refusal_behind_another_error_is_found(tmp_path, reach):

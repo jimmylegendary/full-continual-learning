@@ -12,21 +12,25 @@ import os
 import subprocess
 import sys
 import weakref
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from fcl.contracts.adapter import BackendSpec
-from fcl.contracts.canon import sha256_hex
+from fcl.contracts.canon import root_id, sha256_hex
 from fcl.contracts.errors import (
     BAD_REQUEST,
+    BUDGET_EXCEEDED,
     FEED_CLOSED,
     FEED_NOT_CLOSED,
     GROUP_NOT_AVAILABLE,
     INTERNAL,
     REVISION_MISMATCH,
+    STATE_LOCKED,
     UNSUPPORTED_OP,
+    ContractError,
 )
 from fcl.runtime.backend.loader import open_backend
 from fcl.runtime.config import read_config
@@ -363,6 +367,293 @@ def test_the_four_ways_to_the_real_model_are_closed_outside_the_window(
         with running(config=read_config(tiny), adapter=adapter, open_backend=opener) as client:
             assert client.refused("session_start", payload) == INTERNAL
         assert ran == [] and not (root / "runs").exists()
+
+
+# --- 닫지 않은 autograd 블록 --------------------------------------------------------------------
+
+# 아래는 모두 무작위 초기화 소형 모델의 실제 backend로 돈다. 군이 블록에 손으로 들어가 token 둘과 셋의
+# forward를 한 번씩 한다. 그래서 닫힌 블록의 행은 forward 2, token 5다.
+
+
+class HandEnteringAdapterDouble(doubles.ReachingAdapterDouble):
+    """`where`에서 블록에 손으로 들어가 forward를 두 번 하고 닫지 않는다. 그 뒤는 `after`가 정한다.
+
+    세션의 thread는 gradient를 끄고 시작한다: 켜진 것이 torch의 처음이라 켜 두면 되돌렸는지 보이지 않는다.
+    `grads`는 state digest를 잴 때마다의 gradient 설정이다. `text`가 있으면 그 글의 질문에서만 들어간다.
+    `late`이면 다음 state digest에서 스스로 닫는다.
+    """
+
+    after = staticmethod(lambda self: None)
+    text = ""
+    late = False
+    grads: list
+
+    def open_session(self, spec, backend, meter):
+        import torch
+
+        torch.set_grad_enabled(False)
+        super().open_session(spec, backend, meter)
+
+    def ask(self, asked, mode):
+        if self.text in asked.question:
+            return super().ask(asked, mode)
+        return doubles.AdapterDouble.ask(self, asked, mode)
+
+    def reach(self):
+        import torch
+
+        self.block = self.backend.autograd()
+        model = self.block.__enter__()
+        for ids in ([3, 4], [5, 6, 7]):
+            model(input_ids=torch.tensor([ids]))
+        self.after(self)
+
+    def state_digest(self):
+        import torch
+
+        if self.late and hasattr(self, "block"):
+            self.block.__exit__(None, None, None)
+        self.grads.append(torch.is_grad_enabled())
+        return super().state_digest()
+
+
+ROOT = root_id("p1", "Piece 1.")
+ASKED = {**question("i2"), "mode": "gen"}
+OPEN_CALLS = {
+    "feed_piece": ("experience_add", {"pieces": [piece(2)], "reopen": True}),
+    "end_feed": ("end_feed", {}),
+    "retract_source": ("source_retract", {"root_id": ROOT, "reopen": True}),
+    "replace_source": (
+        "source_replace", {"root_id": ROOT, "text": "Another.", "reopen": True}
+    ),
+    "ask": ("ask", ASKED),
+}  # fmt: skip
+
+
+@pytest.fixture
+def left_open(tiny, tmp_path, monkeypatch):
+    """질문 하나를 마친 세계 없는 세션을 연다. `at`은 그 뒤에 블록을 연 채 둘 method다."""
+    adapter = HandEnteringAdapterDouble
+    monkeypatch.setattr(adapter, "grads", [], raising=False)
+    opened = []
+
+    def opener(*args, **kwargs):
+        opened.append(open_backend(*args, **kwargs))
+        return opened[-1]
+
+    @contextmanager
+    def session(at, *, on_shutdown="close", budget=None, **settings):
+        payload = start_payload(
+            tmp_path, base=f"local:{TINY}", seeds={"world_seed": None}, budget=budget
+        )
+        config = replace(read_config(tiny), on_shutdown=on_shutdown)
+        with running(config=config, adapter=adapter, open_backend=opener) as client:
+            client.ok("session_start", payload)
+            client.feed(1)
+            client.ok("end_feed")
+            client.ask("i1")
+            if at == "end_feed":
+                client.feed(2, reopen=True)
+            client.hooks = lambda: sum(len(m._forward_hooks) for m in opened[0]._model.modules())
+            for name, value in {"where": at, **settings}.items():
+                monkeypatch.setattr(adapter, name, value)
+            yield client
+
+    return session
+
+
+def blocks_of(root):
+    """autograd 블록의 행과 원시 줄. 서로 짝이 맞는다."""
+    rows = [row for row in doubles.metrics(root) if row.get("call_kind") == "train"]
+    raw = [line for line in doubles.lines(root / "runs/r1/outputs/calls.jsonl")
+           if line["call_kind"] == "train"]  # fmt: skip
+    assert [r["call_index"] for r in rows] == [line["call_index"] for line in raw]
+    return rows, raw
+
+
+def reasons_of(root, method):
+    """INVALID로 끝난 run의 까닭들. 넣다 만 조각에는 state 행이 없어 장부의 까닭이 하나 더 붙는다."""
+    end = doubles.done(root)
+    assert end["status"] == "INVALID"
+    *reasons, last = end["reason"].split("; ")
+    if method != "feed_piece":
+        return [*reasons, last]
+    assert last.startswith("metrics: ") and "one state row for each input" in last
+    return reasons
+
+
+def one_open_block(root):
+    (row,), (raw,) = blocks_of(root)
+    assert (row["n_forward"], row["n_backward"], row["tokens_in_logical"]) == (2, 0, 5)
+    assert (raw["n_forward"], raw["n_backward"], raw["tokens_in"]) == (2, 0, 5)
+    return row
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("method", OPEN_CALLS)
+def test_a_block_left_open_ends_the_session(left_open, tmp_path, method, on_shutdown):
+    """무작위 초기화 소형 모델. 군이 스스로는 끝내 닫지 않는다."""
+    op, payload = OPEN_CALLS[method]
+    with left_open(method, on_shutdown=on_shutdown) as client:
+        hooks = client.hooks()
+        assert client.refused(op, payload) == INTERNAL
+        one_open_block(tmp_path)  # 응답 앞에 이미 적혔다
+        assert client.hooks() == hooks
+        client.ok("status")
+        assert HandEnteringAdapterDouble.grads[-1] is False
+        for other in (op, "save", "end_feed"):
+            assert client.refused(other, payload if other == op else {}) == INTERNAL
+        client.ok("shutdown")
+    row = one_open_block(tmp_path)
+    segment = "task" if method == "ask" else "feed"
+    assert row["segment"] == segment
+    kinds = [(r["row_type"], r.get("segment")) for r in doubles.metrics(tmp_path)]
+    place = doubles.metrics(tmp_path).index(row)
+    assert ("segment", segment) in kinds[place:]  # 그 구간이 열려 있을 때 적었다
+    assert doubles.events(tmp_path, "suspend") == []
+    assert reasons_of(tmp_path, method) == [
+        f"the group call {method} in {op} ended with an autograd block open"
+    ]
+
+
+def test_a_question_that_leaves_a_block_open_has_no_answer(left_open, tmp_path):
+    """무작위 초기화 소형 모델."""
+    with left_open("ask") as client:
+        assert client.refused("ask", ASKED) == INTERNAL
+        client.ok("shutdown")
+    row = one_open_block(tmp_path)
+    assert (row["item_or_piece_id"], row["ask_index"]) == ("i2", 1)
+    first, second = doubles.events(tmp_path, "asked")
+    assert (first["item_id"], second["item_id"]) == ("i1", "i2")
+    assert "state_digest" in first and "state_digest" not in second
+    assert doubles.events(tmp_path, "ask-failed") == []
+    predictions = doubles.lines(tmp_path / "runs/r1/outputs/predictions.jsonl")
+    assert [line["item_id"] for line in predictions] == ["i1"]
+
+
+def test_a_block_left_open_inside_a_batch_stops_the_batch(left_open, tmp_path):
+    """무작위 초기화 소형 모델. 세 문항 가운데 둘째가 연 채 끝난다."""
+    questions = [question("i2"), question("i3", "What was left open?"), question("i4")]
+    with left_open("ask", text="left open") as client:
+        assert client.refused("task_batch", {"questions": questions, "mode": "gen"}) == INTERNAL
+        client.ok("shutdown")
+    assert one_open_block(tmp_path)["item_or_piece_id"] == "i3"
+    assert [e["item_id"] for e in doubles.events(tmp_path, "asked")] == ["i1", "i2", "i3"]
+    assert doubles.events(tmp_path, "ask-failed") == []
+    predictions = doubles.lines(tmp_path / "runs/r1/outputs/predictions.jsonl")
+    assert [line["item_id"] for line in predictions] == ["i1", "i2"]
+    assert doubles.done(tmp_path)["reason"] == (
+        "the group call ask in task_batch ended with an autograd block open"
+    )
+
+
+def _fail(self):
+    raise RuntimeError("the adapter broke")
+
+
+def _refuse(self):
+    raise ContractError(STATE_LOCKED, "not this time")
+
+
+@pytest.mark.parametrize("method", OPEN_CALLS)
+@pytest.mark.parametrize("after", [_fail, _refuse])
+def test_the_open_block_comes_before_the_error_of_the_call(left_open, tmp_path, method, after):
+    """무작위 초기화 소형 모델. 블록을 연 채 다른 예외로 끝난다."""
+    op, payload = OPEN_CALLS[method]
+    with left_open(method, after=staticmethod(after)) as client:
+        response = client.send(op, payload)
+        assert response.error.code == INTERNAL and "autograd block open" in response.error.message
+        client.ok("shutdown")
+    one_open_block(tmp_path)
+    assert doubles.events(tmp_path, "ask-failed") == []
+    assert reasons_of(tmp_path, method) == [
+        f"the group call {method} in {op} ended with an autograd block open"
+    ]
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("method", ["feed_piece", "ask"])
+@pytest.mark.parametrize("where", ["closing the block", "inside the call"])
+def test_an_open_block_over_the_budget_is_still_an_internal_error(
+    left_open, tmp_path, method, where, on_shutdown
+):
+    """무작위 초기화 소형 모델. 블록의 행이 상한을 넘기거나, 블록 안의 생성이 먼저 넘긴다."""
+    op, payload = OPEN_CALLS[method]
+    settings = {}
+    if where == "inside the call":
+        settings["after"] = staticmethod(
+            lambda self: self.backend.generate("Look back.", max_new_tokens=2)
+        )
+    with left_open(method, budget={"calls": 1}, on_shutdown=on_shutdown, **settings) as client:
+        assert client.refused(op, payload) == INTERNAL
+        assert client.refused(op, payload) == INTERNAL
+        client.ok("shutdown")
+    one_open_block(tmp_path)
+    assert [e["reason"] for e in doubles.events(tmp_path, "budget-exceeded")] == ["calls"]
+    assert doubles.events(tmp_path, "suspend") == []
+    assert reasons_of(tmp_path, method) == [
+        "over the budget of calls",
+        f"the group call {method} in {op} ended with an autograd block open",
+    ]
+
+
+@pytest.mark.parametrize("method", ["end_feed", "ask"])
+def test_a_group_that_closes_its_block_too_late_adds_nothing(
+    left_open, tmp_path, monkeypatch, method
+):
+    """무작위 초기화 소형 모델. 세션이 이미 닫은 블록을 군이 다음 state digest에서 닫는다."""
+    op, payload = OPEN_CALLS[method]
+    with left_open(method) as client:
+        assert client.refused(op, payload) == INTERNAL
+        before = blocks_of(tmp_path)
+        monkeypatch.setattr(HandEnteringAdapterDouble, "late", True)
+        client.ok("status")
+        assert blocks_of(tmp_path) == before
+        assert HandEnteringAdapterDouble.grads[-1] is False
+        client.ok("shutdown")
+    one_open_block(tmp_path)
+
+
+def _raise_inside(self):
+    import torch
+
+    with self.backend.autograd() as model:
+        model(input_ids=torch.tensor([[3, 4]]))
+        raise ContractError(STATE_LOCKED, "not this time")
+
+
+def _close_properly(self):
+    import torch
+
+    with self.backend.autograd() as model:
+        model(input_ids=torch.tensor([[3, 4]]))
+
+
+def test_a_block_that_an_exception_closed_keeps_the_code_of_the_exception(
+    left_open, tmp_path, monkeypatch
+):
+    """무작위 초기화 소형 모델. 보통의 `with`이다. 세션은 이어지고 run은 온전하다."""
+    with left_open("ask", reach=_raise_inside) as client:
+        assert client.refused("ask", ASKED) == STATE_LOCKED
+        monkeypatch.setattr(HandEnteringAdapterDouble, "reach", _close_properly)
+        client.ask("i3")
+        client.ok("shutdown")
+    rows, raw = blocks_of(tmp_path)
+    assert [(r["item_or_piece_id"], r["n_forward"]) for r in rows] == [("i2", 1), ("i3", 1)]
+    assert [line["n_forward"] for line in raw] == [1, 1]
+    (failed,) = doubles.events(tmp_path, "ask-failed")
+    assert (failed["item_id"], failed["error_code"]) == ("i2", STATE_LOCKED)
+    assert (doubles.done(tmp_path)["status"], doubles.done(tmp_path)["reason"]) == ("OK", None)
+
+
+def test_a_question_over_the_budget_in_a_closed_block_is_as_before(left_open, tmp_path):
+    """무작위 초기화 소형 모델. 군이 닫은 블록의 행이 상한을 넘겼다. 세션을 끝낼 까닭은 아니다."""
+    with left_open("ask", budget={"calls": 1}, reach=_close_properly) as client:
+        assert client.refused("ask", ASKED) == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    rows, raw = blocks_of(tmp_path)
+    assert (len(rows), len(raw)) == (1, 1)
+    assert (doubles.done(tmp_path)["status"], doubles.done(tmp_path)["reason"]) == ("OK", None)
 
 
 # --- 명령 ---------------------------------------------------------------------------------------

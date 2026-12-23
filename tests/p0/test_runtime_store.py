@@ -55,6 +55,7 @@ from tests.p0.runtime_doubles import (
 )
 
 ROOTS = {n: root_id(f"p{n}", f"Piece {n}.") for n in range(1, 6)}
+CHANGED_LEDGER = "the source ledger in the state folder is not the one this session wrote"
 
 
 @pytest.fixture
@@ -365,7 +366,7 @@ def test_an_abandoned_folder_keeps_what_was_there_and_is_free_again(tmp_path):
     StateStore(folder).release()  # 잠금은 풀렸다
 
 
-# --- 저장하기 앞에 다시 읽는 source ledger ------------------------------------------------
+# --- 저장과 복원 앞에 다시 읽는 source ledger ---------------------------------------------
 
 
 def _without_its_last_line(path):
@@ -399,9 +400,7 @@ def test_nothing_is_saved_from_a_ledger_that_was_changed(tmp_path, damage, on_sh
     assert len(events(tmp_path, "save")) == 1 and events(tmp_path, "suspend") == []
     end = done(tmp_path)
     assert end["status"] == "INVALID"
-    assert end["reason"] == (  # 거부가 둘이어도 까닭은 하나다
-        "the source ledger in the state folder is not the one this session wrote"
-    )
+    assert end["reason"] == CHANGED_LEDGER  # 거부가 둘이고 닫을 때 또 봐도 까닭은 하나다
 
 
 # --- 저장본과 bundle manifest ----------------------------------------------------------
@@ -632,9 +631,47 @@ def test_a_snapshot_that_does_not_fit_the_source_ledger_is_not_restored(
     assert done(tmp_path)["status"] == "OK"
 
 
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("after_task", [False, True])
+@pytest.mark.parametrize("damage", [_without_its_last_line, _with_another_text])
+def test_nothing_is_restored_over_a_ledger_that_was_changed(
+    tmp_path, monkeypatch, damage, after_task, on_shutdown
+):
+    """저장본은 온전하고 source ledger의 파일만 다르다."""
+    restored = []
+    monkeypatch.setattr(CountingRestoreAdapterDouble, "restored", restored, raising=False)
+    config = world_config(2, on_shutdown=on_shutdown)
+    with running(config=config, adapter=CountingRestoreAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        client.feed(2)
+        if after_task:
+            client.ok("end_feed")
+            client.ask("i1")
+        damage(tmp_path / "state/r1/source_ledger.jsonl")
+        before = client.ok("status"), contents(tmp_path)
+        back = {"snapshot": "s1", "reopen": True}
+        assert client.refused("restore", back) == LEDGER_MISMATCH
+        assert client.refused("restore", back) == LEDGER_MISMATCH
+        assert (client.ok("status"), contents(tmp_path)) == before and restored == []
+        if not after_task:
+            client.ok("end_feed")
+        client.ask("i2")  # 세션은 이어지고 열린 구간도 그대로다
+        client.ok("shutdown")
+    assert segments(metrics(tmp_path)) == [
+        ("prep", None, 0), ("feed", "in", 2), ("task", "in", 1 + after_task)
+    ]  # fmt: skip
+    assert events(tmp_path, "restore") == events(tmp_path, "suspend") == []
+    end = done(tmp_path)
+    assert (end["status"], end["reason"]) == ("INVALID", CHANGED_LEDGER)
+
+
 def test_a_snapshot_is_compared_with_the_ledger_after_the_older_checks(session, tmp_path):
-    """기반이나 arm이 다른 저장본은 전과 같은 코드로 거부한다."""
+    """기반이나 arm이 다른 저장본은 전과 같은 코드로 거부한다. source ledger의 파일이 달라졌어도 같다."""
     session.ok("save", {"snapshot": "s1"})
+    _without_its_last_line(tmp_path / "state/r1/source_ledger.jsonl")
+    assert session.refused("restore", {"snapshot": "s9"}) == BAD_REQUEST  # 없는 저장본
     path = tmp_path / "state/r1/snapshots/s1.json"
     edit(path, _of_another_run)
     edit(path, lambda record: record.update(base_model_revision="e" * 40))
@@ -1052,6 +1089,55 @@ def test_an_end_of_a_feed_after_a_restore_has_its_size(tmp_path, monkeypatch):
     end = done(tmp_path)
     assert end["status"] == "INVALID"
     assert end["reason"] == "end_feed changed a state that was fed to the end"
+
+
+def test_every_snapshot_says_whether_the_feed_was_ended(tmp_path):
+    """요청마다 바로 뒤에 저장한다. 과제 뒤의 것들은 세션의 상태만으로는 알 수 없다."""
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+
+        def after(op, payload=None):
+            client.ok(op, payload)
+            client.ok("save", {"snapshot": "now"})
+            return json.loads((tmp_path / "state/r1/snapshots/now.json").read_bytes())["feed_ended"]
+
+        assert after("experience_add", {"pieces": [piece(1), piece(2)]}) is False
+        assert after("end_feed") is True
+        assert after("ask", {**question("i1"), "mode": "gen"}) is True
+        back = {"root_id": ROOTS[1], "text": "Another.", "reopen": True}
+        assert after("source_replace", back) is False
+        assert after("end_feed") is True
+        assert after("ask", {**question("i1"), "mode": "gen"}) is True
+        assert after("source_retract", {"root_id": ROOTS[2], "reopen": True}) is False
+        assert after("end_feed") is True
+        assert after("ask", {**question("i1"), "mode": "gen"}) is True
+        client.ok("save", {"snapshot": "ended"})
+        assert after("restore", {"snapshot": "ended", "reopen": True}) is True
+        # 이미 있는 조각만 보낸 요청은 넣은 것이 없다
+        given = {**piece(1), "text": "Another."}
+        assert after("experience_add", {"pieces": [given]}) is True
+        assert after("end_feed") is True
+        assert after("ask", {**question("i1"), "mode": "gen"}) is True
+        assert after("experience_add", {"pieces": [piece(3)], "reopen": True}) is False
+        assert after("end_feed") is True
+        client.ask("i1")
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+def test_a_run_closed_right_after_going_back_to_an_ended_feed_is_invalid(tmp_path):
+    """저장본의 투입은 끝났지만, 복원이 연 투입 구간을 끝내지 않았다."""
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "s1"})
+        client.ask("i1")
+        client.ok("restore", {"snapshot": "s1", "reopen": True})
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == (
+        "INVALID", "the feed was not ended"
+    )  # fmt: skip
 
 
 def test_a_snapshot_of_an_ended_feed_stays_ended_until_something_is_fed(tmp_path):

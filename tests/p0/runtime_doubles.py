@@ -146,6 +146,9 @@ class BackendDouble:
 
     activations = autograd = attach_delta = replace_delta = detach_delta = _absent
 
+    def watch_blocks(self):
+        return lambda: False  # 블록이 없는 대역이라 열린 블록도 없다
+
     def drop_kv_cache(self):
         pass
 
@@ -434,9 +437,25 @@ class ReachingAdapterDouble(DiffAdapterDouble):
         self._enter("state_digest")
         return super().state_digest()
 
+    def feed_piece(self, piece):
+        self._enter("feed_piece")
+        return super().feed_piece(piece)
+
     def end_feed(self):
         self._enter("end_feed")
         return super().end_feed()
+
+    def retract_source(self, root_id, remaining):
+        self._enter("retract_source")
+        return super().retract_source(root_id, remaining)
+
+    def replace_source(self, root_id, replacement, remaining):
+        self._enter("replace_source")
+        return super().replace_source(root_id, replacement, remaining)
+
+    def ask(self, question, mode):
+        self._enter("ask")
+        return super().ask(question, mode)
 
     def save(self, directory):
         self._enter("save")

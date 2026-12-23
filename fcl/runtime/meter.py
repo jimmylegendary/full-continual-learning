@@ -16,6 +16,10 @@
 (`check_op`)은 부를 수 있는 때인지만 보고 예산은 보지 않는다. 세션이 그 요청도 오류로 끝낸다.
 상한을 넘긴 run이 INVALID인지는 채점이 장부에서 판정한다.
 
+원시 출력의 줄은 예산만 넘긴 연산의 것도 남는다. 행을 낸 뒤의 실패(예산)와 원시 줄을 쓰지 못한 실패가
+겹치면 앞의 것이 올라간다: 예산을 넘긴 것이 기록의 실패에 가리면 안 된다. 모델 연산은 backend가 그
+차례를 지키고 도구 호출은 여기의 `tool_call`이 지킨다.
+
 견주는 때는 행을 낸 직후와 요청을 받은 직후다. wall은 닫힌 구간의 합에 지금 열린 구간의 지난
 시간을 더한 값이다. 요청을 받은 직후에 열려 있는 과제 구간은 세션이 마지막 답의 때까지만 세게
 한다: 장부의 segment 행이 거기서 끝나므로, 그 뒤에 쉰 시간으로 막으면 장부만으로 하는 판정과
@@ -38,7 +42,7 @@ manifest를 봉인하기 전(`allow_rows` 전)에 온 행도 거부하고 센다
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from fractions import Fraction
 
 from fcl.contracts import vocab
@@ -127,12 +131,22 @@ class BudgetMeter:
         self._judge()
 
     def tool_call(self, tool: str, **amounts) -> None:
-        """모델 연산이 아니라 raw_sink가 불리지 않는다. 원시 기록의 줄을 여기서 쓴다."""
+        """모델 연산이 아니라 raw_sink가 불리지 않는다. 원시 기록의 줄을 여기서 쓴다.
+
+        행이나 예산의 예외가 있으면 원시 줄까지 쓴 뒤에 그것을 올린다. 둘 다 실패하면 원시 줄의
+        실패가 아니라 그것이다(backend의 `_report`와 같은 차례다).
+        """
         self.check_op()
         self._last_call = None
-        self._recorder.tool_call(tool, **amounts)
-        self.raw_sink({"call_kind": "tool", "tool": tool})
-        self._judge()
+        raw = {"call_kind": "tool", "tool": tool}
+        try:
+            self._recorder.tool_call(tool, **amounts)
+            self._judge()
+        except BaseException:
+            with suppress(Exception):
+                self.raw_sink(raw)
+            raise
+        self.raw_sink(raw)
 
     def state(self, size: StateSize) -> None:
         self._recorder.state(size)

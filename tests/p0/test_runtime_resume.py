@@ -420,12 +420,14 @@ def not_suspended(root):
     return end["reason"]
 
 
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
 @pytest.mark.parametrize("saved", [False, True])
 @pytest.mark.parametrize("damage", [_drop_the_last_line, _change_a_text])
-def test_a_run_whose_source_ledger_was_changed_is_not_suspended(tmp_path, damage, saved):
-    """다음 프로세스가 이을 수 없는 run이다. 저장본이 이미 있어도 그렇고, 없으면 만들지도 않는다."""
+def test_a_run_whose_source_ledger_was_changed_is_invalid(tmp_path, damage, saved, on_shutdown):
+    """다음 프로세스가 이을 수 없는 run이다. 저장본이 이미 있어도 그렇고, 없으면 만들지도 않는다.
+    끝내는 설정에서도, 한 번도 저장하지 않았어도 닫을 때 본다."""
     folder = tmp_path / "state/r1"
-    with running(config=suspending(2)) as client:
+    with running(config=world_config(2, on_shutdown=on_shutdown)) as client:
         client.ok("session_start", start_payload(tmp_path))
         client.feed(1, 2)
         client.ok("end_feed")
@@ -529,6 +531,128 @@ def test_a_run_suspended_after_its_task_may_be_closed_after_the_restore(tmp_path
         assert client.ok("status")["state"] == "feed_open"
         client.ok("shutdown")
     assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+def feed_ended(root):
+    """마지막 중단 이벤트가 가리키는 저장본의 값."""
+    name = events(root, "suspend")[-1]["snapshot"]
+    return json.loads((root / f"state/r1/snapshots/{name}.json").read_bytes())["feed_ended"]
+
+
+def test_a_feed_that_was_never_ended_is_seen_after_a_resumption(tmp_path):
+    """질문 뒤의 철회가 다시 연 투입이다. 이은 세션은 복원만 하고 닫아 투입 구간이 없다."""
+    with running(config=suspending(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("source_retract", {"root_id": root_id("p2", "Piece 2."), "reopen": True})
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["event"] == "suspend" and feed_ended(tmp_path) is False
+    with running(config=world_config(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("shutdown")
+    check_metrics(metrics(tmp_path), complete=True)  # 장부만 보면 온전하다
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == (
+        "INVALID", "the feed was not ended"
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("op", ["source_replace", "source_retract", "experience_add"])
+def test_a_change_over_the_limit_leaves_the_feed_not_ended(tmp_path, monkeypatch, op):
+    """과제 뒤의 요청이 군의 일을 마친 다음 크기 상한에 걸린다. 세션의 상태는 투입 닫힘에 머문다."""
+    limit = {"state_bytes": 20}
+    longer = {"root_id": root_id("p2", "Piece 2."), "text": "A longer piece."}  # 8 + 15
+    payload = {
+        "source_replace": longer,
+        "source_retract": {"root_id": longer["root_id"]},
+        "experience_add": {"pieces": [{**piece(3), "text": "Another"}]},  # 16 + 7
+    }[op]
+    # 철회는 state를 줄이므로 줄지 않는 군으로 본다: 남은 것 옆에 만든 글을 둔다
+    if op == "source_retract":
+        adapter = HoardingAdapterDouble
+    else:
+        adapter = doubles.AdapterDouble
+    config = suspending(2, 3)
+    with running(config=config, adapter=adapter) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=limit))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ask("i1")
+        assert client.refused(op, {**payload, "reopen": True}) == BUDGET_EXCEEDED
+        assert client.ok("status")["state"] == "feed_closed"
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["event"] == "suspend" and feed_ended(tmp_path) is False
+    with running(config=world_config(2, 3), adapter=adapter) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=limit))
+        assert client.refused("restore") == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert end["reason"].startswith("over the budget of state_bytes; the feed was not ended")
+
+
+class HoardingAdapterDouble(doubles.AdapterDouble):
+    """철회할 때 15 bytes의 만든 글을 남긴다."""
+
+    def retract_source(self, root_id, remaining):
+        super().retract_source(root_id, remaining)
+        self.pieces.append(doubles.GeneratedText("s" * 15))
+        return self._change()
+
+
+def test_a_run_that_was_never_fed_has_no_feed_to_end(tmp_path):
+    """조각을 하나도 받지 않은 run의 까닭은 과제가 없는 칸뿐이다."""
+    suspend_before_feed(tmp_path)
+    assert feed_ended(tmp_path) is False
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "the feed was not ended" not in end["reason"]
+
+
+def test_a_session_without_a_world_may_be_closed_after_an_open_feed(tmp_path):
+    payload = start_payload(tmp_path, seeds={"world_seed": None})
+    with running(config=doubles.RunConfig(on_shutdown="suspend")) as client:
+        client.ok("session_start", payload)
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(2, reopen=True)
+        client.ok("shutdown")
+    assert feed_ended(tmp_path) is False
+    with running(config=doubles.RunConfig()) as client:
+        client.ok("session_start", payload)
+        client.ok("restore")
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+def test_the_end_of_a_feed_that_keeps_the_state_is_saved_anew(tmp_path):
+    """이 군의 end_feed는 state를 바꾸지 않는다. 열린 투입의 저장본과 다른 것은 투입이 끝난 것뿐이다."""
+    with running(config=suspending(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        saved = client.ok("save", {"snapshot": "open"})
+        client.ok("end_feed")
+        client.ok("shutdown")
+    (last,) = events(tmp_path, "suspend")
+    assert last["state_digest"] == saved["state_digest"] and last["snapshot"] != "open"
+    assert feed_ended(tmp_path) is True
+    with running(config=world_config(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert segments(rows) == [
+        ("prep", None, 0), ("feed", "in", 2), ("prep", None, 0), ("task", "in", 1)
+    ]  # fmt: skip
+    assert done(tmp_path)["status"] == "OK"
 
 
 # --- 잇기 전의 대조 --------------------------------------------------------------------
@@ -825,6 +949,50 @@ def test_a_first_restore_that_is_refused_leaves_the_run_suspended(tmp_path, monk
         client.ask("i1")
         client.ok("shutdown")
     assert done(tmp_path)["status"] == "OK"
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("damage", [_drop_the_last_line, _change_a_text])
+def test_a_source_ledger_changed_before_the_first_restore_leaves_the_run_suspended(
+    tmp_path, monkeypatch, damage, on_shutdown
+):
+    """이은 세션이 여는 때의 대조를 지난 다음에 바뀐다. 다음에 잇는 시작도 그것을 거부한다."""
+    suspend_after_task(tmp_path)
+    reached = []
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", "restore")
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", lambda self: reached.append(1))
+    config = world_config(2, 3, on_shutdown=on_shutdown)
+    with running(config=config, adapter=doubles.ReachingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        damage(tmp_path / "state/r1/source_ledger.jsonl")
+        before, status = contents(tmp_path), client.ok("status")
+        assert client.refused("restore") == LEDGER_MISMATCH
+        assert client.refused("restore") == LEDGER_MISMATCH
+        assert client.ok("status") == status and reached == []
+        client.ok("shutdown")
+    assert contents(tmp_path) == before and "runs/r1/DONE" not in before
+    with running(config=config) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == LEDGER_MISMATCH
+    assert contents(tmp_path) == before
+
+
+def test_a_source_ledger_put_back_before_the_first_restore_is_continued(tmp_path):
+    """복원을 기다리는 동안의 거부는 run에 아무것도 남기지 않는다."""
+    suspend_after_task(tmp_path)
+    source = tmp_path / "state/r1/source_ledger.jsonl"
+    honest = source.read_bytes()
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        _drop_the_last_line(source)
+        assert client.refused("restore") == LEDGER_MISMATCH
+        source.write_bytes(honest)
+        assert client.ok("restore")["pieces"] == 2
+        client.ok("end_feed")
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
 
 
 def test_a_snapshot_of_another_run_is_not_restored_after_the_first_restore(tmp_path):

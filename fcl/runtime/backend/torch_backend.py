@@ -11,6 +11,11 @@ lm_head, embedding, 몸통)을 통째 forward 밖에서 직접 부르면 거부�
 들어갈 때와 블록 안의 forward마다). 세션은 여기에 「지금 모델 연산을 받는가」를 묻는 함수를 준다
 (`runtime/meter.py`). 주지 않으면 묻지 않는다.
 
+**닫지 않은 블록.** `autograd`의 행과 원시 줄은 블록을 닫을 때 적는다. 군이 블록에 손으로 들어가 닫지
+않고 돌아가면 그 안의 forward가 장부에 없고 hook과 gradient 설정이 남는다. 그래서 세션은 군의 호출마다
+앞에서 `watch_blocks`를 부르고, 호출이 끝나면 받은 함수로 열린 블록을 닫는다. 이것은 runtime 안의
+약속이고 계약의 `Backend`에는 없다. 닫는 일은 한 번뿐이다: 뒤에 군이 스스로 닫아도 아무 일도 없다.
+
 **KV cache.** 호출 사이에 cache를 남기지 않는다(`generate` 안에서만 쓰고 버린다). 그래서
 `kv_cache_tokens`는 늘 0이고, 변화량을 얹고 바꾸고 떼는 것과 `autograd`를 나가기의 「cache를
 버린다」는 저절로 성립한다. 상한: 계약의 `check_delta_drops_kv_cache`를 통과하지만, 그 통과는
@@ -51,7 +56,7 @@ import math
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 
 import torch
@@ -133,16 +138,31 @@ def _count(value: object, what: str, *, least: int) -> int:
     return value
 
 
-class _Autograd:
-    """`autograd` 블록 하나에서 센 것."""
+class _Autograd(AbstractContextManager):
+    """`autograd` 블록 하나와 거기서 센 것. 한 번 들어가고 한 번 닫힌다.
 
-    def __init__(self):
+    군이 이 객체를 놓아도 열린 블록은 backend가 들고 있어 저절로 닫히지 않는다.
+    """
+
+    def __init__(self, backend: TorchBackend, call_kind: str):
+        self._backend = backend
+        self.call_kind = call_kind
+        self.start = 0
+        self.grad_before = False  # 들어갈 때의 gradient 설정
+        self.handles: list = []
         self.n_forward = 0
         self.tokens = 0
         self.grad_n_forward = 0  # 그 가운데 gradient를 켠 것
         self.grad_tokens = 0
         self.backward_tasks: set[int] = set()
+        self.entered = False
         self.closed = False
+
+    def __enter__(self) -> Module:
+        return self._backend._open_block(self)
+
+    def __exit__(self, *failure) -> None:
+        self._backend._close_block(self)
 
 
 class TorchBackend:
@@ -605,8 +625,7 @@ class TorchBackend:
         watched += [m for m in self._model.modules() if isinstance(m, torch.nn.Linear)]
         return [module.register_forward_hook(watch) for module in watched]
 
-    @contextmanager
-    def autograd(self, call_kind: str = "train") -> Iterator[Module]:
+    def autograd(self, call_kind: str = "train") -> AbstractContextManager[Module]:
         """gradient가 흐르는 모델을 내준다. 나갈 때 call 행 하나를 적는다(예외로 나가도 적는다).
 
         기반 파라미터에는 gradient가 없다. 블록 밖에서 forward를 부르거나 블록 안의 forward를
@@ -614,59 +633,90 @@ class TorchBackend:
         sleep이다. 블록 안에서 부른 `generate`, `loglik`, `activations`는 자기 행을 따로 갖고 이
         블록의 셈에 들지 않는다.
 
-        블록은 그것을 연 호출(군의 method) 안에서 닫는다. 행은 닫을 때 적으므로, 열어 둔 채 돌아간
-        블록의 forward는 그 요청의 장부에 없다.
+        블록은 그것을 연 호출(군의 method) 안에서 닫는다. 연 채 끝난 호출의 블록은 세션이 닫고
+        (`watch_blocks`) 그 요청은 INTERNAL이다.
         """
-        if call_kind not in BACKWARD_KINDS:
+        return _Autograd(self, call_kind)
+
+    def _open_block(self, block: _Autograd) -> Module:
+        if block.call_kind not in BACKWARD_KINDS:
             raise _refuse(f"call_kind of autograd is one of {list(BACKWARD_KINDS)}")
         if self._autograd is not None:
             raise _refuse("autograd blocks do not nest")
+        if block.entered:
+            raise _refuse("an autograd block is entered once")
         self._ask()
-        block = _Autograd()
-        handles = self._watch_backward(block)
+        block.entered = True
+        block.handles = self._watch_backward(block)
+        block.grad_before = torch.is_grad_enabled()
         self._autograd = block
-        start = time.perf_counter_ns()
-        try:
-            with torch.enable_grad():
-                yield self._model
-        finally:
-            self._autograd = None
-            block.closed = True
-            for handle in handles:
-                handle.remove()
-            self._model.requires_grad_(False)
-            self._model.zero_grad(set_to_none=True)
-            wall_ms = (time.perf_counter_ns() - start) / 1_000_000
-            backward = len(block.backward_tasks)
-            if backward and not block.grad_n_forward:
-                # 군의 hook이 gradient를 끈 forward 안에서 다시 켰다. 어느 것인지 몰라 전부로 본다.
-                block.grad_n_forward, block.grad_tokens = block.n_forward, block.tokens
-            flops = estimate_autograd_tflop(
-                self._shape,
-                tokens_in=block.tokens,
-                n_forward=block.n_forward,
-                grad_tokens_in=block.grad_tokens,
-                grad_n_forward=block.grad_n_forward,
-                n_backward=backward,
-            )
-            raw = {
-                "input_sha256": None,  # 넣은 것은 블록 안의 일이라 글이 없다
-                "tokens_in": block.tokens,
-                "n_forward": block.n_forward,
-                "n_backward": backward,
-                "grad_tokens_in": block.grad_tokens,
-                "grad_n_forward": block.grad_n_forward,
-            }
-            self._report(
-                call_kind,
-                raw,
-                tokens_in=block.tokens,
-                tokens_out=0,
-                wall_ms=wall_ms,
-                n_forward=block.n_forward,
-                n_backward=backward,
-                tflop_est=flops,
-            )
+        block.start = time.perf_counter_ns()
+        torch.set_grad_enabled(True)
+        return self._model
+
+    def _close_block(self, block: _Autograd) -> None:
+        """블록을 닫고 행과 원시 줄을 적는다. 이미 닫힌 블록이면 아무것도 바꾸지 않는다."""
+        if self._autograd is not block:
+            return
+        self._autograd = None
+        block.closed = True
+        torch.set_grad_enabled(block.grad_before)
+        for handle in block.handles:
+            handle.remove()
+        self._model.requires_grad_(False)
+        self._model.zero_grad(set_to_none=True)
+        wall_ms = (time.perf_counter_ns() - block.start) / 1_000_000
+        backward = len(block.backward_tasks)
+        if backward and not block.grad_n_forward:
+            # 군의 hook이 gradient를 끈 forward 안에서 다시 켰다. 어느 것인지 몰라 전부로 본다.
+            block.grad_n_forward, block.grad_tokens = block.n_forward, block.tokens
+        flops = estimate_autograd_tflop(
+            self._shape,
+            tokens_in=block.tokens,
+            n_forward=block.n_forward,
+            grad_tokens_in=block.grad_tokens,
+            grad_n_forward=block.grad_n_forward,
+            n_backward=backward,
+        )
+        raw = {
+            "input_sha256": None,  # 넣은 것은 블록 안의 일이라 글이 없다
+            "tokens_in": block.tokens,
+            "n_forward": block.n_forward,
+            "n_backward": backward,
+            "grad_tokens_in": block.grad_tokens,
+            "grad_n_forward": block.grad_n_forward,
+        }
+        self._report(
+            block.call_kind,
+            raw,
+            tokens_in=block.tokens,
+            tokens_out=0,
+            wall_ms=wall_ms,
+            n_forward=block.n_forward,
+            n_backward=backward,
+            tflop_est=flops,
+        )
+
+    def watch_blocks(self) -> Callable[[], bool]:
+        """군의 호출 하나 앞에서 부른다. 돌려주는 함수는 그 호출이 끝난 뒤, 구간을 닫기 앞에 부른다.
+
+        그 함수는 열려 있는 블록이 있으면 닫고 참을 준다. gradient 설정은 블록에 들어갈 때가 아니라
+        호출 앞의 것으로 되돌린다: 군이 설정을 바꾼 안쪽에서 블록에 들어갔을 수 있다. 닫으면서 적다가
+        난 예외(예산, 쓰기의 실패)는 올리지 않는다: 계량기와 기록기에 이미 남고, 세션은 어차피 그
+        요청을 오류로 끝낸다.
+        """
+        grad_before = torch.is_grad_enabled()
+
+        def close_open_block() -> bool:
+            block = self._autograd
+            if block is None:
+                return False
+            with suppress(Exception):
+                self._close_block(block)
+            torch.set_grad_enabled(grad_before)
+            return True
+
+        return close_open_block
 
     # --- 변화량과 KV cache ------------------------------------------------------
 

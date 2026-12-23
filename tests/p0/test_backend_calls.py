@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import math
+from contextlib import suppress
 from types import SimpleNamespace
 
 import pytest
@@ -901,6 +903,108 @@ def test_blocks_do_not_nest_and_take_a_training_kind(rig):
         with pytest.raises(ContractError, match="nest"), rig.backend.autograd():
             pass
     assert [r["call_kind"] for r in rig.rows] == ["train"]
+
+
+# --- 닫지 않은 autograd 블록 ---------------------------------------------------------------
+
+
+def hooks_on(backend) -> int:
+    """모델과 층에 걸려 있는 forward hook의 수. 시험이 건 것도 든다."""
+    return sum(len(module._forward_hooks) for module in backend._model.modules())
+
+
+@pytest.fixture
+def grad_off():
+    """gradient를 끈 thread에서 시작한다. 켜 둔 채가 pytest의 처음이라 되돌렸는지 보이지 않는다."""
+    with torch.no_grad():
+        yield
+
+
+def test_a_block_left_open_is_closed_once(rig, grad_off):
+    backend = rig.backend
+    hooks = hooks_on(backend)
+    close_open_block = backend.watch_blocks()
+    block = backend.autograd()
+    model = block.__enter__()
+    for ids in ([3, 4], [5, 6, 7]):
+        model(input_ids=torch.tensor([ids]))
+    model.lm_head.weight.requires_grad_(True)
+    loss_of(model, [8]).backward()
+    assert (rig.rows, rig.raws) == ([], []) and hooks_on(backend) > hooks
+
+    assert close_open_block() is True
+    (row,), (raw,) = rig.rows, rig.raws
+    # 손으로 센 것: forward 셋(2 + 3 + 1 token), backward 하나
+    check_row(row)
+    assert (row["call_kind"], row["n_forward"], row["n_backward"]) == ("train", 3, 1)
+    assert (raw["n_forward"], raw["n_backward"], raw["tokens_in"]) == (3, 1, 6)
+    assert hooks_on(backend) == hooks and not torch.is_grad_enabled()
+    assert all(p.grad is None and not p.requires_grad for p in model.parameters())
+    with pytest.raises(ContractError, match="only through the backend"):
+        model(input_ids=torch.tensor([[3]]))
+
+    # 뒤에 스스로 닫아도, 다시 물어도 아무 일이 없다
+    assert block.__exit__(None, None, None) is None and close_open_block() is False
+    assert (len(rig.rows), len(rig.raws)) == (1, 1) and not torch.is_grad_enabled()
+    with backend.autograd() as model:  # 다음 블록은 평소대로다
+        block.__exit__(None, None, None)  # 옛 블록이 새 블록을 닫지 않는다
+        model(input_ids=torch.tensor([[3]]))
+    assert [row["n_forward"] for row in rig.rows] == [3, 1]
+
+
+def test_a_block_closed_by_the_group_leaves_nothing_to_close(rig):
+    for failing in (False, True):
+        close_open_block = rig.backend.watch_blocks()
+        with suppress(RuntimeError), rig.backend.autograd() as model:
+            loss_of(model, [3, 4])
+            if failing:
+                raise RuntimeError("boom")
+        assert close_open_block() is False
+    assert [row["n_forward"] for row in rig.rows] == [1, 1]
+
+
+def test_the_gradient_setting_goes_back_to_that_before_the_call(rig):
+    """블록에 들어갈 때의 설정이 아니다: 군이 `no_grad` 안에서 들어갔을 수 있다."""
+    for before in (True, False):
+        with torch.set_grad_enabled(before):
+            close_open_block = rig.backend.watch_blocks()
+            torch.set_grad_enabled(not before)
+            rig.backend.autograd().__enter__()
+            assert close_open_block() is True
+            assert torch.is_grad_enabled() is before
+
+
+def test_a_block_nobody_holds_stays_open_until_it_is_closed(rig):
+    close_open_block = rig.backend.watch_blocks()
+    rig.backend.autograd().__enter__()(input_ids=torch.tensor([[3, 4]]))
+    gc.collect()
+    assert rig.rows == []
+    assert close_open_block() is True
+    assert [row["n_forward"] for row in rig.rows] == [1]
+
+
+def test_what_fails_while_an_open_block_is_closed_is_not_raised(tiny_dir):
+    """예산과 쓰기의 실패는 계량기와 기록기가 안다. 닫는 일은 끝까지 한다."""
+
+    def failing(raw):
+        raise OSError("the disk is full")
+
+    for given in ({"meter": lambda recorder: RaisingMeter(recorder, 1)}, {"raw_sink": failing}):
+        rig = Rig(tiny_dir, **given)
+        hooks = hooks_on(rig.backend)
+        close_open_block = rig.backend.watch_blocks()
+        rig.backend.autograd().__enter__()
+        assert close_open_block() is True and close_open_block() is False
+        assert hooks_on(rig.backend) == hooks
+
+
+def test_a_block_is_entered_once(rig):
+    block = rig.backend.autograd()
+    with block:
+        pass
+    with pytest.raises(ContractError, match="once"), block:
+        pass
+    assert len(rig.rows) == 1
 
 
 def test_the_recorded_flops_follow_the_contract_formula(rig):
