@@ -94,7 +94,7 @@ def test_one_step_equals_the_dense_reference(math_attention, length, a_scale, b_
             assert relative(new - old, want - old) < 1e-9  # 갱신량도 같다
 
 
-@pytest.mark.parametrize("limit", [1e-4, 0.1])
+@pytest.mark.parametrize("limit", [1e-4, 0.02])
 def test_other_clip_limits_equal_the_dense_reference(math_attention, limit):
     built = model(torch.float64, scale=12)
     with attach(built) as attachment:
@@ -263,7 +263,7 @@ def test_a_nan_in_the_updated_tensors_returns_the_updated_state(monkeypatch, ste
 
 def test_a_rising_but_finite_loss_is_not_a_divergence():
     built, attachment = lively()
-    _, record = write_steps(built, attachment, attachment.state, tokens(), 5, 100.0)
+    _, record = write_steps(built, attachment, attachment.state, tokens(), 5, 1000.0)
     assert any(later > earlier for earlier, later in zip(record.losses, record.losses[1:]))
     assert not record.diverged and record.diverged_step is None
     assert len(record.losses) == 5

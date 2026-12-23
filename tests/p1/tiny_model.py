@@ -8,6 +8,14 @@ merge를 만든 작은 BPE이고, chat template은 ChatML 꼴이며 system 메�
 문구를 넣는다. 같은 seed면 파일마다의 bytes가 같다. 네트워크와 실제 모델 파일을 읽지
 않는다.
 
+초기화의 크기: 층 안의 2차원 가중치에만 초기값에 `LAYER_WEIGHT_GAIN`(6)을 곱한다.
+embedding(묶인 lm_head 포함)은 곱하지 않는다. 곱하지 않으면 층의 출력이 residual의
+embedding에 묻혀, greedy 답이 질문과 문맥에 관계없이 같은 token의 되풀이이고 답을 견주는
+시험이 모두 헛통과한다. seed 0의 질문 16개 가운데 서로 다른 답은 1배에서 1개, 4배에서
+13개, 6배에서 16개이고, 두 문맥에 따라 답이 다른 질문은 1배 0개, 4배 6개, 6배 16개다.
+12배까지 키우면 답은 갈리지만 쓰기(k=3, η=1.0)가 바꾸는 답이 6배의 7개에서 2개로 준다.
+성질은 test_tiny_model.py가 지킨다. 이 수는 학습하지 않은 모델의 배선 확인일 뿐이다.
+
 tokenizer의 모양(시험이 기대는 것):
 
 - 판정 두음과 보정 두음의 음절(받침 `m`은 빼고)과, 아래 글의 낱말은 token 하나다. 그래서
@@ -32,6 +40,7 @@ from experiments.p1.spk1.common.shard import check_output_root
 
 CARD_NAME = "tiny_model.json"
 DESCRIPTION = "무작위 초기화 소형 모델"
+LAYER_WEIGHT_GAIN = 6.0  # 층 안의 2차원 가중치의 초기값에 곱한다(위의 「초기화의 크기」)
 
 PAD_TOKEN = "<|endoftext|>"
 BOS_TOKEN = "<|im_start|>"
@@ -157,6 +166,10 @@ def build_model(vocab_size: int, seed: int) -> LlamaForCausalLM:
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(seed)
         model = LlamaForCausalLM(config)
+    with torch.no_grad():
+        for parameter in model.model.layers.parameters():
+            if parameter.ndim == 2:
+                parameter.mul_(LAYER_WEIGHT_GAIN)
     model.generation_config = GenerationConfig(
         bos_token_id=config.bos_token_id,
         eos_token_id=config.eos_token_id,
