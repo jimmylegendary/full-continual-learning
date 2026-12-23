@@ -781,6 +781,75 @@ def test_a_group_does_not_work_while_it_is_saved_or_compared(tmp_path, reach, wh
     assert len(calls(metrics(tmp_path))) == opener.backends[0].forwards == 3
 
 
+class FailingAskAdapterDouble(Reaching):
+    """질문마다 모델을 부른 뒤 실패한다."""
+
+    def ask(self, asked, mode):
+        self.backend.generate("What happened?", max_new_tokens=4)
+        raise ValueError(asked.item_id)
+
+
+def test_the_window_closes_when_a_question_fails(tmp_path, reach):
+    reach("save", USES["generate"])
+    opener = OpenBackendDouble()
+    with running(
+        config=world_config(1), adapter=FailingAskAdapterDouble, open_backend=opener
+    ) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        assert client.refused("ask", {**question("i1"), "mode": "gen"}) == INTERNAL
+        before = traces_of(tmp_path, opener)
+        assert before[0] == 1
+        assert client.refused("save") == BAD_REQUEST
+        assert traces_of(tmp_path, opener) == before
+
+
+class WeightsAtOpeningAdapterDouble(doubles.AdapterDouble):
+    """여는 중에 기반 가중치를 바꾼다."""
+
+    def open_session(self, spec, backend, meter):
+        super().open_session(spec, backend, meter)
+        backend.weights = "1" * 64
+
+
+def test_the_weights_are_read_before_the_group_opens(tmp_path):
+    with running(config=world_config(1), adapter=WeightsAtOpeningAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    first, last = events(tmp_path)[0], events(tmp_path)[-1]
+    assert (first["weights_sha256"], last["weights_sha256"]) == (doubles.HASH, "1" * 64)
+    end = done(tmp_path)
+    assert (end["status"], end["reason"]) == (
+        "INVALID", "the base weights changed during the session"
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_weights_that_cannot_be_read_at_the_end_make_the_run_invalid(tmp_path, on_shutdown):
+    def unreadable():
+        raise OSError("the device is gone")
+
+    opener = OpenBackendDouble()
+    config = world_config(1, on_shutdown=on_shutdown)
+    with running(config=config, open_backend=opener) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        opener.backends[0].weights_sha256 = unreadable
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert (end["status"], end["reason"]) == (
+        "INVALID", "the base weights could not be read (OSError)"
+    )  # fmt: skip
+    assert events(tmp_path)[-1]["event"] == "end"
+    assert "weights_sha256" not in events(tmp_path)[-1]
+
+
 @pytest.mark.parametrize("use", ["generate", "tool_call"])
 def test_a_restore_that_uses_the_model_is_refused(tmp_path, reach, use):
     """한 프로세스 안의 투입 구간. 실패한 복원과 같은 처리다."""
