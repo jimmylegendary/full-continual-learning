@@ -1,0 +1,163 @@
+"""M6의 gradient와 M5의 일의 단위. 무작위 초기화 소형 모델(fp64)로 한다(증거가 아니다).
+
+2차 미분은 원래 목적함수의 중앙 차분과, 1차 근사는 안쪽 갱신량을 기준점의 값으로 고정한
+함수의 중앙 차분과 견준다. 차분의 방향은 seed 0의 정규 난수를 단위 길이로 만든 것이고
+간격은 1e-4다.
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+from torch.nn.attention import SDPBackend, sdpa_kernel
+
+from experiments.p1.n2 import child, common, outer
+from experiments.p1.spk1.common import lm
+from fcl.model.fast.attach import attach
+from tests.p1.test_fast_common import model, tokenizer
+
+STEP = 1e-4
+
+
+@pytest.fixture
+def math_attention():
+    """fp64 비교는 SDPA의 math backend로 한다(eager의 softmax는 fp32다)."""
+    with sdpa_kernel(SDPBackend.MATH):
+        yield
+
+
+@pytest.fixture(scope="module")
+def inputs():
+    return common.fixed_inputs(common.allowed_ids(tokenizer()))
+
+
+@pytest.fixture
+def built(inputs):
+    """(모델, 가지, A0, log step 크기, 에피소드)."""
+    built_model = model(torch.float64, scale=4).requires_grad_(False)
+    attachment = attach(built_model)
+    a0, log_eta = outer.start_values(attachment)
+    return built_model, attachment, a0, log_eta, outer.episode(inputs, 3)
+
+
+def direction(a0) -> list[torch.Tensor]:
+    generator = torch.Generator().manual_seed(0)
+    found = [torch.randn(a.shape, generator=generator, dtype=a.dtype) for a in a0]
+    length = torch.sqrt(sum((v**2).sum() for v in found))
+    return [v / length for v in found]
+
+
+def central(function, a0, towards) -> float:
+    def at(sign):
+        return float(function([a + sign * STEP * v for a, v in zip(a0, towards)]))
+
+    return (at(1) - at(-1)) / (2 * STEP)
+
+
+def along(gradients, towards) -> float:
+    return float(sum((g * v).sum() for g, v in zip(gradients, towards)))
+
+
+def test_the_episodes_are_896_and_384_tokens(inputs):
+    big, small = outer.episode(inputs, 3), outer.episode(inputs, 1)
+    assert (big.tokens, small.tokens) == (896, 384)
+    assert [len(p) for p in big.pieces] == [256] * 3 and len(big.question) == 128
+    assert len(big.general) == len(small.general) == 256
+
+
+def test_second_order_matches_the_central_difference_of_the_objective(math_attention, built):
+    net, attachment, a0, log_eta, one = built
+    loss, grad_a0, grad_eta = outer.outer_gradients(
+        net, attachment, a0, log_eta, one, first_order=False
+    )
+
+    def objective(changed):
+        state = outer.written_state(
+            net, attachment, outer.initial_state(attachment, changed), log_eta, one
+        )
+        return outer.objective(net, attachment, state, one)
+
+    assert float(objective(a0)) == pytest.approx(loss, rel=1e-12)
+    towards = direction(a0)
+    analytic = along(grad_a0, towards)
+    assert abs(analytic) > 1e-7
+    assert central(objective, a0, towards) == pytest.approx(analytic, rel=1e-3)
+    assert grad_eta.shape == log_eta.shape and grad_eta.abs().sum() > 0
+
+
+def test_first_order_matches_the_central_difference_with_frozen_inner_updates(
+    math_attention, built
+):
+    net, attachment, a0, log_eta, one = built
+    loss, grad_a0, _ = outer.outer_gradients(net, attachment, a0, log_eta, one, first_order=True)
+    start = outer.initial_state(attachment, a0)
+    written = outer.written_state(net, attachment, start, log_eta, one)
+    change = {path: (a - start[path][0], b - start[path][1]) for path, (a, b) in written.items()}
+
+    def frozen(changed):
+        state = {
+            path: (a + change[path][0], start[path][1] + change[path][1])
+            for path, a in zip(attachment.paths, changed)
+        }
+        return outer.objective(net, attachment, state, one)
+
+    assert float(frozen(a0)) == pytest.approx(loss, rel=1e-12)
+    towards = direction(a0)
+    analytic = along(grad_a0, towards)
+    assert abs(analytic) > 1e-7
+    assert central(frozen, a0, towards) == pytest.approx(analytic, rel=1e-3)
+
+
+def test_one_outer_step_moves_only_a0_and_the_log_step_size(math_attention, built):
+    net, attachment, a0, log_eta, one = built
+    assert common.M6_INNER_STEP == 0.1 and common.M6_OUTER_LR == 0.001
+    assert common.M6_KL_WEIGHT == 1.0
+    assert torch.allclose(log_eta.exp(), torch.full_like(log_eta, 0.1))
+    weights = [p.clone() for p in net.parameters()]
+    _, grad_a0, grad_eta = outer.outer_gradients(
+        net, attachment, a0, log_eta, one, first_order=False
+    )
+    new_a0, new_eta, _ = outer.outer_step(net, attachment, a0, log_eta, one, first_order=False)
+    for old, new, grad in zip(a0, new_a0, grad_a0):
+        assert torch.equal(new, old - 0.001 * grad)
+    assert torch.equal(new_eta, log_eta - 0.001 * grad_eta)
+    assert all(p.grad is None for p in net.parameters())
+    assert all(torch.equal(p, q) for p, q in zip(net.parameters(), weights))
+    assert all(torch.equal(outer.initial_state(attachment, a0)[path][1], torch.zeros_like(b))
+               for path, (_, b) in attachment.state.items())  # fmt: skip
+
+
+def test_the_two_methods_are_compared_with_one_attention_before_any_update(built):
+    net, attachment, a0, log_eta, one = built
+    with sdpa_kernel(SDPBackend.MATH):
+        found = outer.compare(net, attachment, one)
+    assert found["calls"] == [
+        {"method": "first", "attention": "sdpa", "outer_updates_before": 0},
+        {"method": "second", "attention": "sdpa", "outer_updates_before": 0},
+    ]
+    assert found["valid"] and found["relative_difference"] > 1e-3
+    assert found["g1_norm"] > 0 and found["g2_norm"] > 0
+    assert found["eta_first_norm"] > 0 and found["eta_second_norm"] > 0
+
+
+def test_a_unit_of_the_parallel_item_is_twenty_single_generations(inputs, tmp_path):
+    from tests.p1 import tiny_model
+
+    tiny_model.build(tmp_path / "tiny", 0)
+    loaded = lm.load_base(tmp_path / "tiny")
+    attachment = attach(loaded.model)
+    counters = lm.Counters()
+    child.unit(
+        loaded,
+        attachment,
+        inputs["pieces"][:256],
+        common.questions_of(inputs, 20),
+        child._write_question_ids(20),
+        counters,
+    )
+    found = counters.record()["judgement"]
+    assert list(found) == ["main"]
+    assert found["main"]["generate_calls"] == found["main"]["questions"] == 20  # 모두 batch 1
+    assert found["main"]["new_tokens"] == 20 * 16
+    # 단위가 끝나면 빈 가지다
+    assert all(torch.equal(b, torch.zeros_like(b)) for _, b in attachment.state.values())
