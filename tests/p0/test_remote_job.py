@@ -1185,7 +1185,7 @@ def test_a_wrapper_error_before_the_command_says_nothing_about_processes(tmp_pat
 def test_the_limits_of_the_cleanup_are_documented():
     text = " ".join(remote_job.__doc__.split())
     assert "직접 자식 목록을 둘 다 읽지 못하면 다른 그룹으로 옮겨 간 자손에게는 신호가 가지 않는다" in text
-    kept, not_kept = " ".join(remote.__doc__.split()).split("지키지 않는 것:")
+    kept, not_kept = " ".join(remote.__doc__.split()).split("지키지 않는 것(한계):")
     assert "남아 있거나 끝났는지 확인하지 못했으면 이유에 적는다" in kept
     assert "프로세스 목록 두 가지(`/proc` 전체와 직접 자식 목록)를 모두 읽지 못하는 경우" in not_kept
 
