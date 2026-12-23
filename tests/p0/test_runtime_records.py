@@ -514,6 +514,20 @@ def swap_the_raw_lines(run):
     (run / "outputs/calls.jsonl").write_bytes(data[1] + data[0])
 
 
+def change_the_item_of_a_raw_line(run):
+    data = (run / "outputs/calls.jsonl").read_bytes()
+    assert data.count(b'"item_or_piece_id":"i2"') == 1
+    data = data.replace(b'"item_or_piece_id":"i2"', b'"item_or_piece_id":"i1"')
+    (run / "outputs/calls.jsonl").write_bytes(data)
+
+
+def change_the_kind_of_a_raw_line(run):
+    data = (run / "outputs/calls.jsonl").read_bytes()
+    assert data.count(b'"call_kind":"generate"') == 2
+    data = data.replace(b'"call_kind":"generate"', b'"call_kind":"loglik"', 1)
+    (run / "outputs/calls.jsonl").write_bytes(data)
+
+
 def break_a_raw_line(run):
     data = (run / "outputs/calls.jsonl").read_bytes().splitlines(keepends=True)
     (run / "outputs/calls.jsonl").write_bytes(data[0] + b"[]\n")
@@ -527,6 +541,8 @@ def break_a_raw_line(run):
         (swap_two_calls, "metrics.jsonl: "),
         (drop_a_raw_line, "outputs/calls.jsonl: "),
         (swap_the_raw_lines, "outputs/calls.jsonl: "),
+        (change_the_item_of_a_raw_line, "outputs/calls.jsonl: "),
+        (change_the_kind_of_a_raw_line, "outputs/calls.jsonl: "),
         (break_a_raw_line, "outputs/calls.jsonl: "),
     ],
 )
