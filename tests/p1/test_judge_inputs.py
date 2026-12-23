@@ -760,16 +760,27 @@ def test_a_question_without_its_answer_is_refused(tmp_path):
         loaded(records, tmp_path)
 
 
-@pytest.mark.parametrize("change", ["a piece without its text", "two contexts"])
-def test_a_world_without_all_its_pieces_is_refused(change, tmp_path):
+@pytest.mark.parametrize(
+    "change, numbers",
+    [
+        ("a piece without its text", (47, 48)),
+        ("a piece that is not in the plan", (48, 47)),
+        ("two contexts", (12, 12)),
+    ],
+)
+def test_a_world_without_all_its_pieces_is_refused(change, numbers, tmp_path):
     if change == "two contexts":
         from tests.p1.test_runner_files import reduce
 
         records = reduce(W, (0, 4))
     else:
         records = real_world(W)
-        records["pieces.jsonl"].pop()
-    with pytest.raises(runs.RunError, match=f"세계 {W}: 조각이 .*모두 48개다"):
+        if change == "a piece without its text":
+            records["pieces.jsonl"].pop()
+        else:
+            assert records["plan.json"]["context_pieces"][f"{W}/c0"].pop() == f"{W}/c0/r1"
+    why = "세계 {}: 조각이 pieces.jsonl에 {}개, plan.json에 {}개다. .*모두 48개다"
+    with pytest.raises(runs.RunError, match=why.format(W, *numbers)):
         loaded(records, tmp_path)
 
 

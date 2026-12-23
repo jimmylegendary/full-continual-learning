@@ -107,10 +107,12 @@ def world_problems(world: World) -> list[str]:
     numbers = range(1, ids.CORRECTION_NUMBER + 1)
     pieces = {context: [ids.piece_id(context, n) for n in numbers] for context in contexts}
     total = len(contexts) * len(numbers)
-    if world.plan["context_pieces"] != pieces or set(world.texts) != set(sum(pieces.values(), [])):
+    planned = world.plan["context_pieces"]
+    if planned != pieces or set(world.texts) != set(sum(pieces.values(), [])):
         return [
-            f"조각이 {len(world.texts)}개다. 등록한 것은 context {len(contexts)}개의 원래 조각 다섯과 "
-            f"정정 조각 하나, 모두 {total}개다"
+            f"조각이 pieces.jsonl에 {len(world.texts)}개, plan.json에 {sum(map(len, planned.values()))}"
+            f"개다. 등록한 것은 context {len(contexts)}개의 원래 조각 다섯과 정정 조각 하나, 모두 "
+            f"{total}개다"
         ]
     solo = [piece for listed in pieces.values() for piece in listed[: ids.ORIGINAL_PIECES]]
     problems = []
