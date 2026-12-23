@@ -1,8 +1,8 @@
 """중단과 이어하기의 시험: 새 프로세스의 복원, 중단의 자기 점검, 잇기 전의 대조, 이어지는 장부.
 
-모두 시험용 어댑터와 backend(이름에 Double)로 돈다. 모델이 없으므로 통과는 「arm이 돈다」는
-증거가 아니다. 프로세스가 갈리는 것 자체를 보는 시험은 자식 프로세스를 띄우고, 나머지는 `serve`를
-두 번 부른다(이은 세션의 clock_id는 그때도 새것이다).
+모두 시험용 어댑터(이름에 Double)로 돌고, 무작위 초기화 소형 모델을 여는 시험 하나 말고는 backend도
+시험용이다. 통과는 「arm이 돈다」는 증거가 아니다. 프로세스가 갈리는 것 자체를 보는 시험은 자식
+프로세스를 띄우고, 나머지는 `serve`를 두 번 부른다(이은 세션의 clock_id는 그때도 새것이다).
 """
 
 from __future__ import annotations
@@ -24,7 +24,9 @@ from fcl.contracts.errors import (
 )
 from fcl.contracts.ledger import check_metrics
 from fcl.contracts.vocab import HOLD_ANSWER
+from fcl.runtime.recorder import append_run_line
 from tests.p0 import runtime_doubles as doubles
+from tests.p0 import tiny_model
 from tests.p0.runtime_doubles import (
     CODE,
     DOUBLE_RUNTIME,
@@ -172,6 +174,39 @@ def test_another_base_model_does_not_take_the_state(tmp_path, opened):
     with running(config=suspending(2, 3), open_backend=OpenBackendDouble(**changes)) as client:
         assert client.refused("session_start", payload) == REVISION_MISMATCH
     assert contents(tmp_path) == before
+
+
+def test_the_real_backend_goes_on_only_with_the_same_random_weights(tmp_path):
+    """실제 loader가 준 파일 hash로 같은 모델인지 본다. 답에는 뜻이 없다."""
+    tokenizer = tiny_model.build_tiny_tokenizer(
+        tiny_model.default_corpus()[:400], tmp_path / "tokenizer", 700
+    )
+    for seed in (0, 1):
+        tiny_model.build_tiny_model(tokenizer, tmp_path / f"model-{seed}", seed)
+    base = f"local:fcl-tests/tiny@{'0' * 40}"
+    payload = start_payload(tmp_path, base=base, seeds={"world_seed": None})
+
+    def opened(seed, on_shutdown):
+        config = doubles.RunConfig(str(tmp_path / f"model-{seed}"), on_shutdown)
+        return running(config=config, open_backend=None)
+
+    with opened(0, "suspend") as client:
+        client.ok("session_start", payload)
+        client.feed(1)
+        client.ok("end_feed")
+        answer = client.ask("i1")
+        client.ok("shutdown")
+    before = contents(tmp_path)
+    with opened(1, "close") as client:
+        assert client.refused("session_start", payload) == REVISION_MISMATCH
+    assert contents(tmp_path) == before
+    with opened(0, "close") as client:
+        client.ok("session_start", payload)
+        client.ok("restore")
+        client.ok("end_feed")
+        assert client.ask("i1") == answer
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
 
 
 # --- 중단 ------------------------------------------------------------------------------
@@ -579,6 +614,37 @@ def test_a_run_suspended_after_a_task_goes_on_to_the_next_tier(tmp_path):
     assert after.startswith(predictions) and after.count(b"\n") == 3
     raw = lines(tmp_path / "runs/r1/outputs/calls.jsonl")
     assert [line["call_index"] for line in raw] == [1, 2, 3, 4, 5, 6, 7]
+    assert done(tmp_path)["status"] == "OK"
+    # 두 프로세스의 run도 원장에서는 한 줄이다
+    line = append_run_line(tmp_path / "ledger.tsv", tmp_path / "runs/r1", phase="P0-1")
+    assert (line["status"], line["tiers"], line["task_calls"]) == ("OK", "in,near", 7)
+
+
+def test_a_run_suspended_in_the_second_tier_goes_on_there(tmp_path):
+    with running(config=suspending(1, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(2, reopen=True)
+        client.ok("shutdown")
+    with running(config=suspending(1, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.feed(3)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    # 모든 칸을 마친 run은 복원만 하고 닫는다
+    with running(config=world_config(1, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert segments(rows) == [
+        ("prep", None, 0), ("feed", "in", 1), ("task", "in", 1), ("feed", "near", 1),
+        ("prep", None, 0), ("feed", "near", 1), ("task", "near", 1), ("prep", None, 0),
+    ]  # fmt: skip
     assert done(tmp_path)["status"] == "OK"
 
 

@@ -23,6 +23,7 @@ from fcl.contracts.errors import (
     FEED_CLOSED,
     INTERNAL,
     LEDGER_MISMATCH,
+    REVISION_MISMATCH,
     STATE_LOCKED,
     ContractError,
 )
@@ -358,6 +359,26 @@ def test_a_damaged_snapshot_is_not_restored(session, tmp_path, damage, code):
     assert session.refused("restore", {"snapshot": "s1"}) == code
     assert session.digest() == digest
     session.ok("end_feed")  # 세션은 그대로 이어진다
+
+
+@pytest.mark.parametrize(
+    "old, new, code",
+    [
+        (REVISION, "e" * 40, REVISION_MISMATCH),
+        (f'"model.safetensors":"{HASH}"', f'"model.safetensors":"{"b" * 64}"', REVISION_MISMATCH),
+        ('"arm":"ctx-full"', '"arm":"base"', BAD_REQUEST),
+    ],
+)
+def test_a_snapshot_of_another_base_or_arm_is_not_restored(session, tmp_path, old, new, code):
+    session.ok("save", {"snapshot": "s1"})
+    path = tmp_path / "state/r1/snapshots/s1.json"
+    data = path.read_text()
+    assert data.count(old) == 1
+    path.write_text(data.replace(old, new))
+    digest = session.digest()
+    assert session.refused("restore", {"snapshot": "s1"}) == code
+    assert session.digest() == digest
+    session.ok("end_feed")
 
 
 # --- 같은 세션의 복원 ------------------------------------------------------------------
