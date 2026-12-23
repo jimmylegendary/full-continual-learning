@@ -16,6 +16,7 @@ torch의 자료형은 import하지 않고 글로만 적는다(`Tensor`, `Module`
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -181,8 +182,10 @@ class SessionSpec:
 
 
 class Meter(Protocol):
-    """장부에 적는 유일한 길. 인자의 이름은 `metrics.jsonl` 행의 열과 같고, `call_kind`는
-    `vocab.CALL_KINDS`의 이름이다.
+    """장부에 적는 유일한 길. 메서드 한 번이 `metrics.jsonl`의 행 하나가 된다. 행의 종류는
+    call, segment, state, store, write의 다섯이고 segment 행은 이 메서드들이 만들지 않는다.
+    인자의 이름은 그 행의 열(도구 호출은 `ext`의 key)과 같고, `call_kind`는 `vocab.CALL_KINDS`의
+    이름이다.
 
     예산 상한에서 멈추게 한 실행에서는 어느 메서드든 ContractError(BUDGET_EXCEEDED)를 낼 수
     있다. 군은 이것을 잡지 않는다.
@@ -201,18 +204,28 @@ class Meter(Protocol):
         tflop_est: float | None = None,
         retry_index: int = 0,
     ) -> None:
-        """모델 연산 한 건(call 행). backend만 부른다.
+        """모델 연산 한 건 → call 행 하나. backend만 부른다.
 
         `tokens_in_logical`은 모델이 받은 길이 전부이고, KV cache가 재사용한 수는 빼지 않고
-        `tokens_cache_read`에 따로 적는다(docs/18 §5.1). backward가 있으면 `tflop_est`가
-        꼭 있어야 한다(docs/22 C3).
+        `tokens_cache_read`에 따로 적는다(docs/18 §5.1). 행의 `tokens_in_uncached`는
+        `tokens_in_logical − tokens_cache_read`다. 문항이나 조각의 id, probe 여부, origin,
+        요청한 모델과 응답한 모델, context 한도는 인자가 아니고 기록하는 쪽의 문맥에서 채운다.
+        backward가 있으면 `tflop_est`가 꼭 있어야 한다(docs/22 C3).
         """
 
     def write_step(self, call_kind: str, *, steps: int = 1) -> None:
-        """파라미터나 변화량을 실제로 고친 횟수. `call_kind`는 train 또는 sleep이다."""
+        """파라미터나 변화량을 실제로 고친 횟수 → write 행 하나.
+
+        `call_kind`는 train 또는 sleep이고 `steps`는 고친 횟수다. write 행은
+        「모델 연산 전체 수」와 「답 생성 요청 수」의 어느 쪽에도 세지 않는다.
+        """
 
     def store_move(self, *, source: str, target: str, moved_bytes: int, wall_ms: float) -> None:
-        """store 항목이 층(protocol.STORE_LAYERS) 사이를 옮긴 것."""
+        """store 항목이 층(protocol.STORE_LAYERS) 사이를 옮긴 것 → store 행 하나.
+
+        행의 열은 `source`, `target`, `moved_bytes`, `wall_ms`다. store 행은
+        「모델 연산 전체 수」와 「답 생성 요청 수」의 어느 쪽에도 세지 않는다.
+        """
 
     def tool_call(
         self,
@@ -223,10 +236,21 @@ class Meter(Protocol):
         wall_ms: float,
         denied: bool = False,
     ) -> None:
-        """도구 호출 한 건(call 행, call_kind는 tool). LLM 호출로 세지 않는다."""
+        """도구 호출 한 건 → call 행 하나. call_kind는 tool이고 token 칸은 0이다.
+
+        도구 이름, 인자 bytes, 결과 bytes, 거부 여부는 확장 칸 `ext`의 `tool`, `argument_bytes`,
+        `result_bytes`, `denied`에 적는다. 거부된 호출도 시도 한 건이므로 도구 호출 수에 센다.
+        LLM 호출로 세지 않는다.
+        """
 
     def state(self, size: StateSize) -> None:
-        """조각을 넣은 뒤의 state 크기(state 행). runtime이 부른다."""
+        """조각 하나를 넣은 뒤의 state 크기 → state 행 하나. runtime이 부른다.
+
+        `StateSize`의 여섯 값 `state_bytes`, `files`, `index_items`, `records`, `summary_tokens`,
+        `store_bytes`를 모두 적는다. 어느 입력인지는 runtime이 정해 둔 문맥에서 채운다:
+        `input_index`(그 feed 구간에서 몇 번째로 넣은 입력인지, 1부터), `root_id`(입력의 내용
+        hash), `piece_id`(없으면 null. 사용자의 답처럼 세계의 조각이 아닌 입력).
+        """
 
 
 # --- backend ----------------------------------------------------------------------
@@ -347,11 +371,24 @@ def check_delta_drops_kv_cache(
 
     어긋나면 AssertionError다. 두 변화량은 점수를 서로 다르게 바꾸는 것이어야 한다.
     점수가 그대로면 남은 cache를 가려낼 수 없으므로 통과가 아니라 ValueError다.
+
+    NaN과 무한대는 어떤 비교도 걸리지 않게 하므로 통과가 될 수 없다. `tolerance`,
+    두 변화량의 `scale`, 점수 가운데 유한하지 않은 것이 있으면 AssertionError다. 음수
+    `tolerance`는 ValueError다.
     """
     name = "kv-cache-check"
+    if not math.isfinite(tolerance):
+        raise AssertionError("the tolerance is not finite")
+    if tolerance < 0:
+        raise ValueError("the tolerance must not be negative")
+    if not (math.isfinite(delta.scale) and math.isfinite(replacement.scale)):
+        raise AssertionError("a delta's scale is not finite")
 
     def score() -> float:
-        return backend.loglik(context, [continuation])[0].ll_sum
+        value = backend.loglik(context, [continuation])[0].ll_sum
+        if not math.isfinite(value):
+            raise AssertionError("the score is not finite")
+        return value
 
     changes = {
         "attach_delta": lambda: backend.attach_delta(name, delta),
@@ -378,17 +415,38 @@ def check_delta_drops_kv_cache(
 STATE_DIGEST_VERSION = "fcl.state-digest/v0"
 
 
-def _digest_part(value: Any) -> Any:
+def _digest_part(value: Any, previous: list[str | None] | None = None) -> Any:
+    """hash_obj에 넣을 JSON 값. 조각, 생성한 글, bytes는 표지(`piece`, `generated`, `bytes`)를
+    가진 객체가 되고 일반 mapping은 모두 `map` 안에 들어간다. 그래서 어떤 mapping도 특수
+    자료형을 흉내 낼 수 없다.
+
+    `previous`는 지금 읽는 가장 바깥 목록에서 마지막으로 나온 세션을 담는다(조각이 아직
+    없으면 빈 목록). 목록 밖이면 None이다.
+    """
     if isinstance(value, SourcePiece):
-        return {"root_id": value.root_id, "kind": value.kind, "text": value.text}
+        # 세션 없이 직접 넣은 글은 세션을 시작하지 않고, 앞뒤의 경계를 가리지도 않는다.
+        new_session = not previous or value.session not in (None, previous[0])
+        if previous is not None and (not previous or value.session is not None):
+            previous[:] = [value.session]
+        return {
+            "piece": {
+                "root_id": value.root_id,
+                "kind": value.kind,
+                "text": value.text,
+                "new_session": new_session,
+            }
+        }
     if isinstance(value, GeneratedText):
-        return {"generated": value.text, "root_ids": list(value.root_ids)}
+        return {"generated": {"text": value.text, "root_ids": list(value.root_ids)}}
     if isinstance(value, (bytes, bytearray, memoryview)):
-        return {"sha256": sha256_hex(bytes(value))}
+        return {"bytes": sha256_hex(bytes(value))}
     if isinstance(value, Mapping):
-        return {key: _digest_part(item) for key, item in value.items()}
+        # key 순으로 읽어야 조각의 경계가 mapping의 순서에 달리지 않는다
+        items = sorted(value.items(), key=lambda item: str(item[0]))
+        return {"map": {key: _digest_part(item, previous) for key, item in items}}
     if isinstance(value, (list, tuple)):
-        return [_digest_part(item) for item in value]
+        previous = [] if previous is None else previous
+        return [_digest_part(item, previous) for item in value]
     return value  # 다른 자료형은 hash_obj가 거부한다
 
 
@@ -396,13 +454,18 @@ def digest_state(parts: Mapping[str, Any]) -> str:
     """이름 붙은 부분들로 이루어진 state의 digest. `GroupAdapter.state_digest`가 쓴다.
 
     넣는 것은 답에 영향을 주는 것 전부다: 버퍼의 본문, 조각의 논리적 순서(`ctx-full`은
-    순서대로 prompt를 만든다), 요약, 색인, 파일의 내용, 변화량. 순서가 뜻을 갖는 것은
-    목록으로, 이름으로 찾는 것은 mapping으로 준다. 목록의 순서는 digest를 바꾸고 mapping의
-    순서는 바꾸지 않는다.
+    순서대로 prompt를 만든다)와 세션의 경계(Sleep과 묶음 처리에 쓴다), 요약, 색인, 파일의
+    내용, 변화량. 순서가 뜻을 갖는 것은 목록으로, 이름으로 찾는 것은 mapping으로 준다.
+    목록의 순서는 digest를 바꾸고 mapping의 순서는 바꾸지 않는다.
 
-    넣지 않는 것은 시각과 관리용 순번이다. `SourcePiece`는 그대로 넣으면 된다: root_id,
-    kind, 본문만 읽고 `received_at`, `ledger_index`, 세션과 그 안의 순번은 읽지 않는다. 다른
-    값에 든 시각, 순번, 경로, 사용 횟수의 기록은 넣는 쪽이 뺀다.
+    넣지 않는 것은 시각과 관리용 순번, 세션의 이름이다. `SourcePiece`는 그대로 넣으면 된다:
+    root_id, kind, 본문, 그리고 새 세션의 첫 조각인지만 읽고 `received_at`, `ledger_index`,
+    세션의 이름, `seq`는 읽지 않는다. 새 세션인지는 `session`이 앞에서 마지막으로 나온
+    세션과 다른가로 정한다. 세션이 없는 조각(사용자가 바로 넣은 글)은 새 세션을 시작하지
+    않고 앞뒤 세션의 견줌을 끊지도 않는다. 목록의 첫 조각은 늘 새 세션이다. 견줌은 가장
+    바깥 목록 하나 안에서만 이어진다(그 안의 목록과 mapping을 따라가고, `parts`의 값마다
+    새로 시작한다). 그러므로 논리적 순서의 조각은 목록 하나에 담는다. 다른 값에 든 시각,
+    순번, 경로, 사용 횟수의 기록은 넣는 쪽이 뺀다.
 
     값은 JSON 값, bytes(텐서와 파일), `SourcePiece`, `GeneratedText`와 이것들의 목록이나
     mapping이다. 텐서는 모양과 dtype도 함께 준다.
