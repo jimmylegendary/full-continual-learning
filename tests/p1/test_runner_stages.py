@@ -421,6 +421,19 @@ def test_another_world_text_or_weights_are_refused(judging, real, tmp_path, caps
     assert code == 2 and "s360의 가중치와 tokenizer 파일이(가)" in error
 
 
+@pytest.mark.parametrize("name, what", [("gpu", "GPU"), ("libraries", "라이브러리 판본")])
+def test_another_machine_than_the_registered_one_is_refused(
+    name, what, judging, monkeypatch, capsys
+):
+    """돌린 뒤에 채점이 모두 INVALID로 보게 될 실행을 시작하지 않는다."""
+    _, call = judging
+    machine = {"libraries": LIBRARIES, "gpu": GPU}
+    other = {"libraries": {**LIBRARIES, "torch": "2.0.0"}, "gpu": "Another GPU"}
+    monkeypatch.setattr(stages, "_machine", lambda: {**machine, name: other[name]})
+    code, error = call(capsys)
+    assert code == 2 and f"{what}이(가) 설정에 등록한 것과 다르다" in error
+
+
 def test_a_changed_tracked_file_is_refused(judging, capsys):
     """설정과 무관한 문서라도 그렇다."""
     root, call = judging

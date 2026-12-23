@@ -3,6 +3,7 @@
 **모델에 묻기 전에** 모든 대조를 마친다(`prepare`). 하나라도 어긋나면 `Refused`이고 자식을 띄우지 않는다.
 
 - 설정의 형식과 단계, 등록 문서·코드·낱말 목록·세계·일반 글·가중치의 sha256
+- 이 기계의 라이브러리 판본과 GPU(다르면 채점이 그 shard를 모두 INVALID로 본다)
 - 세계를 같은 seed로 다시 만들어 낸 hash, 세계의 점검 결과, 일반 글 구간의 길이
 - 실제 기반: 추적 파일이 바뀌지 않은 작업 트리. 판정 단계에서는 설정과 보정 결과가 커밋된 파일인가
 - 판정 단계: 설정의 η가 보정 결과에서 다시 셈한 것과 같은가
@@ -59,6 +60,7 @@ COMMIT_CHECKED = "커밋된 파일과 같다"
 COMMIT_SKIPPED = "리허설이라 건너뛰었다"
 COMMIT_NOT_ASKED = "보정 단계라 보지 않는다"
 CALIBRATION_NAME = "calibration.json"
+MACHINE = {"libraries": "라이브러리 판본", "gpu": "GPU"}
 
 
 class Refused(ValueError):
@@ -116,6 +118,15 @@ def tree_problems(root: Path) -> list[str]:
     else:
         found = differences(root, read_record(root))
     return [f"추적 파일이 바뀐 작업 트리다: {found[:5]}"] if found else []
+
+
+def _machine() -> dict:
+    """이 기계의 라이브러리 판본과 GPU. shard의 manifest와 같은 곳에서 읽는다."""
+    from fcl.runtime.facts import collect_facts
+
+    facts = collect_facts()
+    gpus = facts["gpus"]
+    return {"libraries": dict(facts["libraries"]), "gpu": gpus[0]["name"] if gpus else None}
 
 
 def tokenizer_folders(record: Mapping, folders: Mapping[str, str]) -> dict[str, str]:
@@ -250,6 +261,8 @@ def prepare(options, phase: str) -> Prepared:
     problems += formats.source_problems(record, options.worlds_dir, options.general_text, ROOT)
     for base in bases:
         problems += formats.weight_problems(record, base, folders[base])
+    for name, found in _machine().items():
+        problems += formats.differs(MACHINE[name], record[name], found)
     if problems:
         raise Refused("; ".join(problems))
     windows = general_text.read(options.general_text, rehearsal=options.rehearsal)
@@ -262,7 +275,7 @@ def prepare(options, phase: str) -> Prepared:
         raise Refused("; ".join(problems))
     if options.resume_run is not None:
         report = shard.copy_finished(results_dir, options.resume_run, run, subdir=subdir)
-        print(json.dumps({"copied": report.copied, "present": report.present}), flush=True)
+        print(json.dumps(vars(report)), flush=True)
 
     job = {
         "settings": str(Path(options.settings).resolve()),
@@ -401,15 +414,6 @@ def _bases(folders: Mapping[str, str], rehearsal: bool) -> dict:
             ).hexdigest(),
         }
     return found
-
-
-def _machine() -> dict:
-    """이 기계의 라이브러리 판본과 GPU. shard의 manifest와 같은 곳에서 읽는다."""
-    from fcl.runtime.facts import collect_facts
-
-    facts = collect_facts()
-    gpus = facts["gpus"]
-    return {"libraries": dict(facts["libraries"]), "gpu": gpus[0]["name"] if gpus else None}
 
 
 def _sources(options, worlds: Iterable[str]) -> dict:
