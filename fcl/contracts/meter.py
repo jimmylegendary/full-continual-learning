@@ -7,7 +7,7 @@
 
 | `Meter`의 메서드 | 행 |
 |---|---|
-| call | call. `tokens_in_uncached`는 `tokens_in_logical − tokens_cache_read` |
+| call | call. `tokens_in_uncached`는 `tokens_in_logical − tokens_cache_read`. tool은 거부한다 |
 | tool_call | call. `call_kind`는 tool, token 칸은 0, 내역은 `ext`에 |
 | state | state. `StateSize`의 여섯 값과 어느 입력인지 |
 | store_move | store |
@@ -239,6 +239,12 @@ class MeterRecorder:
         tflop_est: float | None = None,
         retry_index: int = 0,
     ) -> None:
+        """모델 연산이나 임베딩 한 건. 도구 호출은 `tool_call`로만 적는다(아니면 BAD_REQUEST).
+
+        과제 구간에서 probe가 아닌 loglik은 문맥에 문항 id가 있어야 한다(`ledger.check_row`).
+        """
+        if call_kind == "tool":
+            raise ContractError(BAD_REQUEST, "a tool call is recorded with tool_call")
         self._write(
             call_row(
                 self._stamp(),

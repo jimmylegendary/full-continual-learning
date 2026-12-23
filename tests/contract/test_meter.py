@@ -224,6 +224,8 @@ def test_call_and_tool_rows_share_one_count_and_the_other_rows_have_none():
         lambda w: w.state(StateSize()),  # 투입 구간인데 어느 입력인지 모른다
         lambda w: w.state(StateSize(state_bytes=-1)),
         lambda w: w.tool_call("", argument_bytes=0, result_bytes=0, wall_ms=0),
+        lambda w: w.call("tool", tokens_in_logical=100, tokens_out=22, wall_ms=1),
+        lambda w: w.call("tool", tokens_in_logical=0, tokens_out=0, wall_ms=1, n_forward=0),
     ],
 )
 def test_a_refused_row_is_not_written_and_uses_no_number(attempt):
@@ -233,6 +235,52 @@ def test_a_refused_row_is_not_written_and_uses_no_number(attempt):
     assert rows == []
     writer.call("generate", tokens_in_logical=1, tokens_out=1, wall_ms=1)
     assert rows[0]["call_index"] == 1
+
+
+def test_a_tool_call_has_its_own_method():
+    writer, rows, _ = recorder()
+    with pytest.raises(ContractError, match="tool_call"):
+        writer.call("tool", tokens_in_logical=0, tokens_out=0, wall_ms=1)
+    writer.call("embed", tokens_in_logical=7, tokens_out=0, wall_ms=1)  # 임베딩은 call로 적는다
+    assert [row["call_kind"] for row in rows] == ["embed"]
+
+
+def test_a_task_loglik_call_needs_its_item():
+    writer, rows, _ = recorder(MeterContext(), segment="task")
+
+    def ask():
+        writer.call("loglik", tokens_in_logical=9, tokens_out=1, wall_ms=1)
+
+    with raises_code(BAD_REQUEST):
+        ask()
+    assert (rows, writer.next_call_index) == ([], 1)
+    with writer.using(probe=True):
+        ask()
+    with writer.using(item_or_piece_id="q1"):
+        ask()
+    found = [(row["item_or_piece_id"], row["probe"]) for row in rows]
+    assert found == [(None, True), ("q1", False)]
+    writer, rows, _ = recorder(MeterContext())  # 투입 구간
+    ask()
+    assert len(rows) == 1
+
+
+def test_no_call_escapes_every_limit():
+    """모델 연산은 calls에, 도구 호출은 tool_calls에 걸린다. 꾸민 도구 행은 장부가 거부한다."""
+    writer, rows, timer = recorder(MeterContext())
+    rows.append(timer.close())
+    timer.open("task", "in")
+    writer.tool_call("ls", argument_bytes=1, result_bytes=2, wall_ms=1)
+    rows.append(timer.close())
+    none = {"calls": 0, "tokens_in": 0, "tokens_out": 0}
+    assert budget.check_budget(rows, none).status == "통과"
+    assert budget.check_budget(rows, {**none, "tool_calls": 0}).status == "초과"
+    forged = [
+        {**row, "tokens_in_logical": 100, "tokens_out": 22} if row["row_type"] == "call" else row
+        for row in rows
+    ]
+    with raises_code(BAD_REQUEST):
+        budget.check_budget(forged, none)
 
 
 def test_a_row_that_could_not_be_written_uses_no_number():

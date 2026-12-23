@@ -87,7 +87,7 @@ def _ledger_row(**changes) -> dict:
     row = dict.fromkeys(name for name in ledger.LEDGER_COLUMNS if name != "prev_row_sha256")
     row.update(
         run_id="r1", phase="p0", layer=ledger.LAYERS[0], group="melete", base="m", arm="base",
-        world_hash="0" * 64, rendering="obs", status=ledger.RUN_STATUSES[0],
+        world_hash="0" * 64, rendering="obs", status="FAILED",  # 빈 열은 OK인 줄에 둘 수 없다
         manifest_sha256="0" * 64,
     )  # fmt: skip
     return {**row, **changes}
