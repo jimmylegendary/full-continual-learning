@@ -134,15 +134,16 @@
 ### C4 채점을 부르는 방법
 
 - 정해진 곳: docs/18 §3.5, data-spec §8. 코드: [scoring.py](/home/jimmy/repos/full-continual-learning/fcl/contracts/scoring.py), [matching.py](/home/jimmy/repos/full-continual-learning/fcl/contracts/matching.py), [prompt.py](/home/jimmy/repos/full-continual-learning/fcl/contracts/prompt.py), [askback.py](/home/jimmy/repos/full-continual-learning/fcl/contracts/askback.py). `fcl-eval score` 명령의 본체는 아직 없다(인자, 레코드, 채점 함수 `score_run`까지 있다).
-- 채점은 runtime과 다른 프로세스다: `fcl-eval score --run-dir … --oracle-dir … --mode …`. runtime은 정답 폴더의 경로를 받지 않는다. 모델 역할 전용 채점은 같은 정답 폴더를 읽는 확장 명령으로 둔다.
+- 채점은 runtime과 다른 프로세스다: `fcl-eval score --run-dir … --oracle-dir … --mode …`. runtime은 정답 폴더의 경로를 받지 않는다. `--oracle-dir`은 세계 폴더의 `oracle/`을 가리키고, 채점기는 그 상위 폴더를 세계 폴더로 읽는다(문항, 이름, 칸마다의 문항, 세계 hash). 폴더의 이름이 `oracle`이 아니거나 상위가 세계 폴더가 아니면 인자 오류다(명령의 본체와 함께 만든다). 모델 역할 전용 채점은 같은 정답 폴더를 읽는 확장 명령으로 둔다.
 - **입력**은 run 폴더의 `outputs/predictions.jsonl`이다. (문항, 칸)마다 한 줄이고, 재질문했으면 그 답을 채점한다. 예측 레코드는 `logprobs_by_option`과 `ask_back_struct`의 key가 꼭 있어야 한다(null 가능). ask 응답에서는 두 key를 뺄 수 있으므로 옮길 때 null로 채운다.
 - **결과 레코드**(`result.json`)에는 `run_id`, `world_hash`, 읽기 방식, 렌더링, `status`와 `grade`(판정하는 쪽이 준다), `ledger_match`, `invalid_reasons`, 문항마다의 결과 `items`, 칸마다의 `tiers`가 있다. `tiers/<칸>`은 `by_type`, `askback`, `secondary`(종류를 합친 값은 여기에만), `required`(물어야 할 문항 수), `missing`(빠진 문항 id)이다. 칸끼리는 합치지 않는다. `askback`에는 답 가능 문항에서 값 하나를 답하면서 보류 문구를 붙인 답의 수와 비율(`hedged_answers`, `hedged_answer_rate`. 분모는 채점한 답 가능 문항 수)이 있다. 정답률은 그대로 두고 여기에서만 드러낸다(§5의 C4 줄).
 - `by_type/<종류>`의 `n`은 받은 예측 수, `scored`는 정답률의 분모(`n`에서 unavailable과 INVALID를 뺀 수. 형식 실패와 답 가능 문항의 보류는 분모에 남는다), `correct`는 정답 수다(되묻기 문항은 옳은 보류의 수).
 - **채점의 판정용 경로는 `score_run`이다.** 그 세계의 문항 레코드 전부, 예측, 그 세계의 사람 이름, run이 돈 칸의 이름을 받는다. 칸마다 물어야 할 문항은 `files.cell_item_ids`로 스스로 구하고, 예측마다 그 칸의 정답으로 가른 뒤 집계한다. 매칭 결과를 밖에서 받지 않으므로 다른 칸의 정답으로 얻은 판정이 섞일 수 없다. `aggregate`는 매칭 결과를 믿는 낮은 층의 함수이고 판정에 직접 쓰지 않는다.
 - 예측이 빠진 문항이 하나라도 있으면 run이 INVALID이고 사유는 `MISSING_ITEMS`다. 답하지 못한 문항도 `unavailable`로 줄을 남긴다. `score_run`이 오류로 치는 것: 그 칸에서 묻지 않는 문항의 예측, run이 돌지 않은 칸의 예측, 같은 (문항, 칸)의 예측 둘, 물을 문항이 없는 칸, id가 같은 문항 레코드 둘, 값 영역이 사람 이름인 문항의 선택지가 받은 사람 이름에 없는 것(다른 세계의 이름). `status`가 PASS인데 빠진 문항이나 다른 INVALID 사유가 있어도 오류다: 판정하는 쪽은 채점 전에 PASS를 줄 수 없다.
+- **판정의 값.** 결과 상태(PASS, FAIL, INCONCLUSIVE, BLOCKED, NOT RUN)는 미리 정한 조건에 대한 판정이고 등급은 주장 단위로 준다([08-evaluation.md](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md) §8, [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §3). `fcl-eval score`는 그런 조건을 갖고 있지 않으므로 판정하지 않는다: 모든 결과에 NOT RUN과 등급 0을 적고 인자로 바꿀 수 없다. run을 근거로 쓸 수 있는지는 결과 상태가 아니라 따로 드러낸다(INVALID 사유, `ledger_match`, 가중치의 출처, 코드 상태). 사전에 등록한 기준으로 판정하는 실험처럼 조건을 가진 쪽은 `RunState`에 그 값을 준다. 주장 단위의 판정을 보고서에 싣는 방법은 P0-2의 보고 단계에서 정한다(§5).
 - **문항 결과의 자기 일관성.** 결과 레코드의 문항마다 범주, 하위 구분, 값의 수, 표지가 매칭 규칙의 갈래 하나와 맞아야 한다(갈래의 표는 `scoring.py`에 있다). 맞지 않는 결과 레코드는 `check_result`가 거부하고, 결과를 쓰고 읽는 함수와 장부 줄을 만드는 함수가 모두 그것을 부른다.
 - **앞 칸의 예측 옮기기.** `base`와 `oracle-ctx`는 앞 칸에서 물은 문항을 뒤 칸에서 다시 묻지 않는다(docs/18 §8.1). 그 문항의 요청(prompt와 생성 설정)이 앞 칸과 byte 단위로 같을 때만 앞 칸의 예측을 뒤 칸의 예측으로 옮기고, 다르면 그 칸에서 다시 묻고 호출로 센다. 채점은 뒤 칸의 예측이 있어야 하고(없으면 빠진 문항이다) 옮긴 예측을 뒤 칸의 정답으로 가른다.
-- 옮긴 예측을 두는 자리: runtime이 쓰는 `outputs/predictions.jsonl`에는 넣지 않는다. 그 파일은 runtime이 실제로 받은 답만 담고, run이 끝날 때 hash가 굳는다. 실행기가 run이 끝난 뒤 run 폴더에 옮긴 기록(문항, 칸, 가져온 칸)을 따로 남긴다. 채점기는 옮긴 줄마다 두 칸의 요청을 세계 파일에서 다시 만들어 byte 단위로 같은지 확인한 뒤 앞 칸의 예측을 뒤 칸의 예측으로 놓고 채점하고, 결과에 그 기록의 sha256을 싣는다. 어긋나면 그 run은 INVALID다. 한 칸의 문항이 모두 옮길 수 있는 것이면 옮기지 않고 그 칸에서 모두 다시 묻는다(과제 구간에는 질문이 하나 이상 있어야 하고, 장부는 결과의 칸이 과제 구간이 있는 칸과 같기를 요구한다). 장부 줄을 만들 때는 옮긴 문항을 `carried`로 밝힌다(C3). 옮기는 코드와 그 기록의 형식은 아직 없다(다음 작업에서 만든다).
+- 옮긴 예측을 두는 자리: runtime이 쓰는 `outputs/predictions.jsonl`에는 넣지 않는다. 그 파일은 runtime이 실제로 받은 답만 담고, run이 끝날 때 hash가 굳는다. 실행기가 run이 끝난 뒤 run 폴더에 옮긴 기록(문항, 칸, 가져온 칸)을 따로 남긴다. 채점기는 옮긴 줄마다 두 칸의 요청을 세계 파일에서 다시 만들어 byte 단위로 같은지 확인한 뒤 앞 칸의 예측을 뒤 칸의 예측으로 놓고 채점하고, 결과에 그 기록의 sha256을 싣는다(결과 레코드의 선택 key `carried_sha256`. 옮긴 문항이 없으면 key가 없다). 어긋나면 그 run은 INVALID다. 한 칸의 문항이 모두 옮길 수 있는 것이면 옮기지 않고 그 칸에서 모두 다시 묻는다(과제 구간에는 질문이 하나 이상 있어야 하고, 장부는 결과의 칸이 과제 구간이 있는 칸과 같기를 요구한다). 장부 줄을 만들 때는 옮긴 문항을 `carried`로 밝힌다(C3). 옮긴 문항이 있는데 결과에 `carried_sha256`이 없거나 그 반대면 장부 줄을 만들지 않는다(`LEDGER_MISMATCH`). 「가져온 칸」은 runtime이 그 문항을 실제로 물은 칸이다(옮겨서 생긴 중간 칸이 아니다). 결과의 그 key와 장부의 그 대조는 정해졌고 코드에 아직 없다(채점 명령을 만드는 작업의 첫 단위). 옮기는 코드와 그 기록의 파일은 같은 작업에서 만든다.
 - 선택 모드에서는 선택지 안의 값만 답으로 센다. 단, 되묻기 문항의 보류에 붙은 추측은 선택지 밖의 값도 센다. 그래서 가까운 개체의 이름 없이 값을 붙인 보류는 생성 모드와 같이 confab(`confab_hedged`)이다.
 - `ledger_match`는 null일 수 있다(장부 대조 전). false면 run이 INVALID다(`LEDGER_MISMATCH`). 판정용 채점기는 통과에 true를 요구한다(다음 작업에서 만든다).
 - 종료 코드는 0(채점함), 1(채점기 오류), 2(인자나 입력 형식), 3(INVALID. `result.json`은 쓴다)이다.
@@ -168,6 +169,7 @@
 | `models_check`, `status`, `shutdown` | 없음(runtime이 처리한다) |
 
 - state를 바꾸는 메서드는 `StateChange`(크기와 기록)를 돌려주고 runtime이 크기를 적는다. 새로 넣은 것이 없는 `end_feed`는 state를 바꾸지 않는다. 철회·교체 뒤의 digest는 빈 state에 남은 조각을 차례로 넣은 것과 같다(생성물이 있는 arm의 비결정성은 따로 표시한다).
+- **arm manifest.** 군은 arm의 설정을 JSON으로 쓸 수 있는 값으로 내놓는다(`arm_manifest`. `open_session` 뒤에 부른다. 예: prompt 틀의 hash, 최대 출력 token, 멈춤 규칙, 재질문 상한). runtime은 그것을 정규 JSON으로 쓴 bytes의 sha256을 `session_start` 응답과 run manifest의 `arm_manifest_sha256`에 싣는다. hash를 내는 함수는 계약에 하나만 두고 runtime, 채점, 시험이 같이 쓴다. 채점 쪽이 설정을 다시 만들 수 있는 군(지금은 transformer)은 그 함수로 다시 계산해 run의 값과 견준다. 정해졌고 코드에 아직 없다(채점 명령을 만드는 작업의 첫 단위): 지금 프로토콜은 그 hash를 응답에 요구하지만 어댑터에 그것을 주는 자리가 없다.
 - backend(`Backend`): `spec`, `abilities`, `model_record`, `count_tokens`, `generate`, `loglik`, `activations`, `autograd`, `attach_delta`, `replace_delta`, `detach_delta`, `kv_cache_tokens`, `drop_kv_cache`. 계량기를 받아야 열리고(`OpenBackend`) 모델 호출을 스스로 적는다. 모듈을 직접 쓰는 자리는 `autograd` 하나다. 임베딩 메서드는 아직 없다. 정해졌고 코드에 아직 없는 것(다음 작업에서 넣는다): backend가 모델의 최대 context 길이(`model_max_context`)와 가중치의 출처(`weights_origin`. 고정한 revision의 가중치인지 무작위 초기화인지. 값은 `vocab.WEIGHTS_ORIGINS`)를 밝힌다. 무작위 초기화로 돈 run은 manifest에 그렇게 남는다. 그런 run은 경로만 확인하는 리허설이고 판정용 결과가 아니다.
 - 계량기(`Meter`)의 메서드는 다섯이다: `call`, `write_step`, `store_move`, `tool_call`, `state`. 행과의 대응은 C3의 표다. 어느 문항이나 조각인지는 runtime이 문맥으로 정하므로 군이 적지 않는다. 군은 BUDGET_EXCEEDED를 잡지 않는다.
 - state digest(`digest_state`)는 답에 영향을 주는 것 전부를 덮는다: 본문, 논리적 순서, 세션 경계의 패턴(어느 조각이 새 세션의 첫 조각인가), 자료형 표지(조각, 생성한 글, bytes, 일반 mapping을 구별한다). 시각, 관리용 순번, 세션의 이름은 넣지 않는다. 논리적 순서의 조각은 목록 하나에 담는다. 다른 값에 든 시각·경로·순번은 군이 뺀다.
@@ -213,6 +215,9 @@
 | C2 계약 요청 | 새 조각 없이 칸을 넘기는 요청(`reopen: true`인 `end_feed`). 넣기로 정했고(C2) 코드에 아직 없다 | 다음 작업(같은 단위) |
 | C3 계약 요청 | 옮긴 문항이 더 작은 칸에서 물은 문항인지의 대조와, 점수가 적힌 줄의 `result_sha256`. 넣기로 정했고(C3) 코드에 아직 없다 | 다음 작업(같은 단위) |
 | C5 계약 요청 | backend가 밝히는 `model_max_context`와 `weights_origin`. 넣기로 정했고(C5) 코드에 아직 없다 | 다음 작업(같은 단위) |
+| C4 계약 요청 | 결과 레코드의 선택 key `carried_sha256`과, 옮긴 문항이 있는 줄이 그 key를 가졌는지의 장부 대조. 넣기로 정했고(C4) 코드에 아직 없다 | 채점 명령을 만드는 작업의 첫 단위 |
+| C5 계약 요청 | 군이 arm의 설정을 내놓는 메서드(`arm_manifest`)와 그 hash를 내는 함수. 넣기로 정했고(C5) 코드에 아직 없다 | 채점 명령을 만드는 작업의 첫 단위 |
+| C4 | 주장 단위의 판정(결과 상태와 등급)을 보고서에 싣는 방법. 지금 `fcl-eval score`는 판정하지 않고 NOT RUN과 등급 0만 적는다 | P0-2의 보고 단계 |
 | C5 계약 요청 | 생성 결과(`Generation`)에 상위 k log-prob와 멈춤 규칙을 싣는 자리. 코드에 아직 없다 | 넣을지와 꼴을 정해야 한다 |
 | C3 계약 요청 | 철회·교체로 state를 다시 만든 뒤의 크기를 장부에 싣는 행. 투입 구간의 `state` 행은 입력마다 하나뿐이라 지금은 자리가 없다 | 넣을지와 꼴을 정해야 한다 |
 | C2·C3 미룸 | 세션 예산(`protocol.BUDGET_SCHEMA`의 여섯 항목)과 run manifest의 예산 schema를 하나로 맞추는 것 | 정하지 않음 |
@@ -228,3 +233,4 @@
 | 2026-12-23 | 처음 씀. 두 계획 작성 쪽의 초안(2026-12-08)과 서로의 검토를 합침. 코드 위치 D-23 (a)는 USER 2026-12-23 승인 |
 | 2026-12-23 | 계약 코드(`fcl/contracts/`)와 계약 시험(`tests/contract/`)이 생겼다. 그에 맞춰 공통 절을 더하고 C1~C5에 코드로 정해진 것을 적었다. run과 칸의 관계, 장부의 행 다섯 종류, 완전성과 예산의 판정을 정했다. §5에 계약 요청과 미룬 것, 계약 검사의 알려진 빈 곳을 더했다 |
 | 2026-12-23 | 계약 수리. 독립 검토에서 나온 빈 곳을 코드에서 닫고 본문을 맞췄다: 쓰기와 읽기가 같은 수를 받는 것, 이름의 검사, 후보 점수의 값 규칙, 응답 대조(저장본, 모델과 revision), 호출 행의 규칙, 구간 번호의 연속, 장부 줄 하나의 검사, 물은 문항과 채점한 문항의 대조, 정확한 예산 비교, 판정용 채점 경로(`score_run`)와 문항 결과의 자기 일관성, 보류 문구를 붙인 답의 수와 비율. 옮긴 예측을 두는 자리를 정했다(C4). 다음 작업에서 코드에 넣을 계약 추가 넷을 먼저 적었다(C2 둘, C3, C5. §5) |
+| 2026-12-23 | 채점 명령을 만들기 전에 정한 것을 적었다: `--oracle-dir`의 뜻, 채점 명령은 판정하지 않는다는 것(NOT RUN과 등급 0), 옮긴 기록의 hash를 결과가 싣는 key와 장부의 대조(C4), 군이 arm의 설정을 내놓는 메서드와 그 hash(C5). 뒤의 둘은 코드에 아직 없다(§5) |
