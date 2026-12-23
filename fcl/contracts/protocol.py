@@ -209,7 +209,7 @@ _CHANGE_WITH_DIGEST = {"state_digest": _SHA256, **_CHANGE}
 class OpClass(StrEnum):
     STATE = "state"  # state를 바꾼다
     ANSWER = "answer"  # state를 바꾸지 않고 답을 낸다
-    END_FEED = "end-feed"  # 투입의 끝 신호
+    END_FEED = "end-feed"  # 투입의 끝 신호. `reopen: true`이면 빈 투입을 열고 닫는다
     ADMIN = "admin"
 
 
@@ -223,6 +223,9 @@ class Op:
     capability: str | None = None
 
 
+_REOPEN = {"reopen": {"type": "boolean"}}  # 닫힌 투입을 다시 연다(`next_state`)
+
+
 def _state_op(
     required: Mapping[str, dict],
     data: Mapping[str, dict],
@@ -230,8 +233,8 @@ def _state_op(
     optional: Mapping[str, dict] | None = None,
     capability: str | None = None,
 ) -> Op:
-    """state를 바꾸는 op는 모두 `reopen`을 받는다(`next_state`)."""
-    payload = closed_object(required, {**(optional or {}), "reopen": {"type": "boolean"}})
+    """state를 바꾸는 op는 모두 `reopen`을 받는다. 그 밖에는 `end_feed`만 받는다."""
+    payload = closed_object(required, {**(optional or {}), **_REOPEN})
     return Op(OpClass.STATE, payload, closed_object(data), capability)
 
 
@@ -289,7 +292,9 @@ OPS: Mapping[str, Op] = {
             "state_size": _STATE_SIZE,
         },
     ),
-    "end_feed": Op(OpClass.END_FEED, _EMPTY, closed_object(_CHANGE_WITH_DIGEST)),
+    "end_feed": Op(
+        OpClass.END_FEED, closed_object({}, _REOPEN), closed_object(_CHANGE_WITH_DIGEST)
+    ),
     "ask": Op(
         OpClass.ANSWER,
         closed_object({**_QUESTION, "mode": _MODE}, _OPTIONS),
@@ -542,21 +547,22 @@ def _check_reply(request: Request, response: Response) -> None:
         case "source_retract" | "source_replace":
             if data["retracted_root_id"] != payload["root_id"]:
                 raise FormatError("response: another source was retracted")
-        case "session_start":
-            for name in ("group", "arm", "device"):
-                if data[name] != payload[name]:
-                    raise FormatError(f"response: the session's {name} is not the one asked for")
+        case "session_start" | "models_check":
+            # 다른 자리에 올린 모델의 수는 다른 조건의 것이다. models_check는 군과 arm을 받지
+            # 않고 자리(장치, dtype, served W)는 줬을 때만 견준다.
+            for name in ("group", "arm", *_PLACEMENT):
+                if name in payload and data[name] != payload[name]:
+                    raise FormatError(f"response: the {name} is not the one asked for")
+            # base는 `local:<id>`나 `local:<id>@<revision>`이다. 뒤의 것만 revision을 고정한다.
+            model_id, _, revision = payload["base"].removeprefix("local:").partition("@")
+            if data["model"]["id"] != model_id:
+                raise FormatError("response: it is about another model")
+            if revision and data["model"]["revision"] != revision:
+                raise FormatError("response: it is about another revision of the model")
         case "save" | "restore":
             # 이름을 생략한 요청에는 runtime이 정한 저장본으로 답한다
             if data["snapshot"] != payload.get("snapshot", data["snapshot"]):
                 raise FormatError("response: another snapshot was saved or restored")
-        case "models_check":
-            # base는 `local:<id>`나 `local:<id>@<revision>`이다. 뒤의 것만 revision을 고정한다.
-            model_id, _, revision = payload["base"].removeprefix("local:").partition("@")
-            if data["model"]["id"] != model_id:
-                raise FormatError("response: another model was checked")
-            if revision and data["model"]["revision"] != revision:
-                raise FormatError("response: another revision of the model was checked")
 
 
 def _check_scores(mode: str, answers: Collection[Mapping]) -> None:
@@ -629,12 +635,11 @@ _ROWS: Mapping[str, tuple[State | str, State | str, State | str]] = {
 TRANSITIONS: Mapping[tuple[State, str], State | str] = {
     (state, op): cell for op, row in _ROWS.items() for state, cell in zip(State, row, strict=True)
 }
-# `reopen: true`와 능력 표시 `reopen_feed`가 함께 있을 때 투입 닫힘의 칸을 대신한다
+# `reopen: true`와 능력 표시 `reopen_feed`가 함께 있을 때 투입 닫힘의 칸을 대신한다. state를
+# 바꾸는 op는 투입을 다시 열고, end_feed는 새 조각이 없는 다음 칸의 투입을 열고 닫는다.
 REOPEN_TRANSITIONS: Mapping[tuple[State, str], State] = {
-    (State.FEED_CLOSED, name): State.FEED_OPEN
-    for name, op in OPS.items()
-    if op.cls is OpClass.STATE
-}
+    (_CLOSED, name): _OPEN for name, op in OPS.items() if op.cls is OpClass.STATE
+} | {(_CLOSED, "end_feed"): _CLOSED}
 
 
 def next_state(
@@ -644,6 +649,11 @@ def next_state(
 
     `capabilities`는 군이 표시한 능력의 이름들이고 세션 전에는 비어 있다. restore 뒤에는
     저장할 때의 상태와 무관하게 투입 열림이다. 과제로 가려면 end_feed를 다시 보낸다.
+
+    투입이 닫힌 뒤에는 payload의 `reopen: true`와 능력 `reopen_feed`가 함께 있어야 다시 넣는다.
+    다음 칸에 새 조각이 있으면 experience_add로 열고 end_feed로 닫는다. 새 조각이 없으면
+    `reopen: true`인 end_feed 하나가 빈 투입을 열고 닫으므로 상태는 투입 닫힘 그대로다. 투입이
+    열려 있을 때는 `reopen`의 값이 아무것도 바꾸지 않는다.
     """
     state = State(state)
     needed = _op(op).capability
