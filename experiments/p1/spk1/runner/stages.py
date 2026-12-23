@@ -22,6 +22,9 @@
 문서가 비워 둔 것과 여기서 정한 것:
 
 - 계획한 shard가 모두 OK일 때만 채점한다. 일부만 돌았으면 남은 shard를 적고 끝낸다.
+- 채점에는 설정의 모든 기반의 모델 폴더가 있어야 한다. 보정 단계에서 걸려 돌지 않는 기반도 그렇다.
+  폴더를 받지 않은 기반이 있으면 shard만 돌고 채점하지 않은 까닭을 stage.json에 적는다. 두 폴더가
+  있는 곳에서 채점 명령을 따로 돌린다.
 - 리허설(무작위 초기화 소형 모델)은 두 기반 가운데 `TINY_SLOT` 하나의 자리에서 돈다. 실행의 이름이
   기반 둘의 이름만 받기 때문이다. 산출물에는 `random-init-tiny`와 `counts_as_evidence: false`가 적힌다.
 - 보정한 코드와 지금 코드의 내용 hash가 다른 것은 막지 않고 알린다. 등록 문서가 정하지 않았다.
@@ -55,6 +58,7 @@ ROOT = codehash.REPO_ROOT
 TINY = "tiny"
 TINY_SLOT = "s135"
 PAST_THE_GATE = "리허설이라 관문 뒤의 경로도 돈다"
+NOT_SCORED = "모델 폴더(--base-dir)를 받지 않은 기반이 있어 채점하지 않았다"
 # 설정과 보정 결과가 커밋된 파일인가를 어떻게 했나
 COMMIT_CHECKED = "커밋된 파일과 같다"
 COMMIT_SKIPPED = "리허설이라 건너뛰었다"
@@ -543,12 +547,17 @@ def judge(options) -> int:
     if failed or left:
         summary(prepared, whole, failed=failed, remaining=left, scored=False)
         return 1 if failed else 0
+    weights = prepared.job["base_dirs"]
+    if missing := [base for base in prepared.record["bases"] if base not in weights]:
+        note = f"{NOT_SCORED}: {', '.join(missing)}"
+        summary(prepared, whole, failed=[], remaining=[], scored=False, note=note)
+        return 0
     code, _ = pool.judge(
         "judge", "--settings", prepared.job["settings"],
         "--worlds-dir", prepared.job["worlds_dir"],
         "--general-text", prepared.job["general_text"],
         "--calibration", str(Path(options.calibration).resolve()),
-        *(f"--weights={base}={folder}" for base, folder in prepared.folders.items()),
+        *(f"--weights={base}={folder}" for base, folder in weights.items()),
         "--out", str(prepared.out / "judge"), str(prepared.out),
     )  # fmt: skip
     summary(prepared, whole, failed=failed, remaining=[], scored=code == 0)

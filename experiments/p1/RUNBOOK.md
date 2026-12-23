@@ -146,6 +146,7 @@ git commit -m "SPK-1 첫 부분의 판정 실행 설정" -- experiments/p1/spk1/
 .venv/bin/python -m experiments.p1.remote launch --run-id <judge-id> --results-dir <results> --expect judge/result.json -- python -m experiments.p1.spk1.runner judge --settings experiments/p1/spk1/settings/settings-judgement.json --worlds-dir ../../runs/<world-id>/results/worlds --general-text experiments/p1/spk1/general_text/<general-text-file> --base-dir s135=<s135-model> --base-dir s360=<s360-model> --procs <p> --threads <t>
 ```
 
+- 두 기반의 `--base-dir`를 모두 준다. 보정에서 걸려 돌지 않는 기반의 것도 준다. 채점이 설정의 모든 기반의 모델 폴더를 견주기 때문이다. 받지 않은 기반이 있으면 shard는 돌지만 채점하지 않고 까닭을 `stage.json`의 `note`에 적는다. 그때는 (g)의 명령으로 채점한다.
 - 예산 때문에 빼야 하면 README.md 8절의 순서(누적 판독의 틀린 조각, 같은 표면, 누적 판독)에서 앞의 몇 개를 띄우기 전에 `--skip-optional <1|2|3>`으로 정한다. 뺀 것은 결과에 적힌다. 끊긴 뒤에 이어 돌 때도 같은 값을 준다.
 - 끊겼을 때(같은 인스턴스): 새 run id로 `--resume-run <앞 judge-id>`를 더해 띄운다. 끝난 shard는 복사하고 덜 끝난 것은 다시 돈다.
 - 인스턴스가 바뀌었을 때: 끝난 shard 폴더를 옮기지 않는다. 거둔 run 폴더에서 남은 shard를 뽑는다.
@@ -166,19 +167,20 @@ git commit -m "SPK-1 첫 부분의 판정 실행 설정" -- experiments/p1/spk1/
   - 이어 띄운 run의 `log.txt`에 `"copied"` 줄이 없으면 복사를 마치기 전에 멈춘 것이라 shard를 돌지 않았다. 채점에도 다음 `--resume-run`에도 그 run 대신 바로 앞 run을 준다.
   - 다른 인스턴스에서 돈 run(`--shards`)은 함께 준다. 그 인스턴스에서도 이어 띄웠으면 마찬가지로 마지막 run 하나다.
   - (f)의 `plan --remaining-from`에도 같은 규칙을 쓰고, 그때 준 폴더를 여기에도 준다.
+- 모델 폴더: `<s135-folder>`, `<s360-folder>`는 이 명령을 부르는 곳에 있는 두 기반의 모델 snapshot 폴더다. 파일의 sha256을 설정과 견주기만 하고 올리지 않는다. 보정에서 걸린 기반의 것도 준다. 하나라도 주지 않으면 `judge`는 판정하지 않는다(종료 코드 2). host에 두 폴더가 없으면 인스턴스를 끝내기 전에 그 인스턴스에서 원격 run으로 `judge`를 부른다. 그때 모델 폴더는 `<s135-model>`과 `<s360-model>`, 세계와 run 폴더는 `../../runs/<run id>/results`의 것이고 `--out`은 그 run의 결과 폴더 안이다.
 - 모델 호출: 없다.
 - 출력: `<results>/scores.jsonl`, `<results>/rejudge/`의 `result.json`, `tables.md`.
 
 ```bash
 .venv/bin/python -m experiments.p1.spk1.judge score --worlds-dir <results>/<world-id>/results/worlds --out <results>/scores.jsonl <results>/<judge-id>/results
-.venv/bin/python -m experiments.p1.spk1.judge judge --settings experiments/p1/spk1/settings/settings-judgement.json --worlds-dir <results>/<world-id>/results/worlds --general-text experiments/p1/spk1/general_text/<general-text-file> --calibration experiments/p1/spk1/settings/calibration.json --out <results>/rejudge <results>/<judge-id>/results
+.venv/bin/python -m experiments.p1.spk1.judge judge --settings experiments/p1/spk1/settings/settings-judgement.json --worlds-dir <results>/<world-id>/results/worlds --general-text experiments/p1/spk1/general_text/<general-text-file> --calibration experiments/p1/spk1/settings/calibration.json --weights s135=<s135-folder> --weights s360=<s360-folder> --out <results>/rejudge <results>/<judge-id>/results
 cmp <results>/<judge-id>/results/judge/tables.md <results>/rejudge/tables.md
 diff <results>/<judge-id>/results/judge/result.json <results>/rejudge/result.json
 ```
 
 - 끊겼을 때: 채점 도구는 이미 있는 파일을 덮어쓰지 않는다. `score`의 `--out` 파일이 있거나 `judge`의 `--out` 폴더에 `result.json`이 있으면 `FileExistsError`(종료 코드 2)로 끝난다. 지우지 말고 새 이름(`<results>/scores-2.jsonl`, `<results>/rejudge-2`)을 `--out`에 준다.
 - 인스턴스가 바뀌어 폴더가 여럿이면 `results` 폴더(`<results>/<judge-id>/results <results-2>/<judge-id-2>/results`)를 끝에 나란히 준다. 그때는 인스턴스의 판정이 없으므로 다른 `--out`으로 두 번 판정해 견준다.
-- 사람이 하는 일: `tables.md`는 같아야 하고 `result.json`에서 다른 줄은 `weights_compared`뿐이어야 한다(host에는 가중치가 없다). `--weights`를 줄 수 있으면 그것도 같다. 다른 값이 있으면 결과를 쓰지 않는다.
+- 사람이 하는 일: `tables.md`와 `result.json`이 모두 같아야 한다. 다른 값이 있으면 결과를 쓰지 않는다.
 
 ## (h) 보고
 

@@ -12,8 +12,11 @@ DIVERGED, UNSEEN, FINITE = "diverged", "unseen", "finite"
 
 
 def write_diverged(meta: Mapping | None) -> bool:
-    """(a). meta가 없으면 알 수 없으므로 거짓이다."""
-    return meta is not None and meta["diverged"]
+    """(a). meta가 없으면 알 수 없으므로 거짓이다.
+
+    참도 거짓도 아닌 값은 shard를 읽을 때 순서 1의 문제가 된다(`runs.py`).
+    """
+    return meta is not None and meta.get("diverged") is True
 
 
 def branch_status(

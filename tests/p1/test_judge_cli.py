@@ -61,6 +61,11 @@ class Stage:
                 "bases": {base: _calibrated(dict.fromkeys(STEPS, "0.1")) for base in BASES},
             },
         )  # fmt: skip
+        self.folders = {base: root / "models" / base for base in BASES}
+        for base, folder in self.folders.items():
+            folder.mkdir(parents=True)
+            (folder / "model.safetensors").write_text(f"{base} weights")
+            (folder / "tokenizer.json").write_text("tokenizer")
         self.settings = self.save("settings.json")
         maker = Maker(self.settings)
         self.controls = {base: root / "runs" / f"control-{base}" for base in BASES}
@@ -89,16 +94,20 @@ class Stage:
             found += [self.run(kind, base, k) for kind, k in zip(given.split(), STEPS)]
         return found
 
-    def judge(self, out: Path, runs, *extra) -> tuple[dict, str]:
+    def judge(self, out: Path, runs, *extra, weights=None) -> tuple[dict, str]:
         """명령줄로 판정한다. (result.json, tables.md)."""
-        code = command.main(self.argv(out, runs, *extra))
+        code = command.main(self.argv(out, runs, *extra, weights=weights))
         assert code == 0
         return json.loads((out / "result.json").read_bytes()), (out / "tables.md").read_text()
 
-    def argv(self, out: Path, runs, *extra) -> list[str]:
+    def argv(self, out: Path, runs, *extra, weights=None) -> list[str]:
+        """`weights`는 기반 -> 모델 폴더. 주지 않으면 설정의 두 기반을 모두 준다."""
+        given = self.folders if weights is None else weights
         return [
             "judge", "--settings", str(self.settings), "--worlds-dir", str(self.worlds),
-            "--general-text", str(self.text), "--out", str(out), *map(str, extra), *map(str, runs),
+            "--general-text", str(self.text), "--out", str(out),
+            *(f"--weights={base}={folder}" for base, folder in given.items()),
+            *map(str, extra), *map(str, runs),
         ]  # fmt: skip
 
 
@@ -281,13 +290,26 @@ def test_the_weights_that_are_given_are_compared(stage, tmp_path):
     (folder / "model.safetensors").write_text("s135 weights")
     (folder / "tokenizer.json").write_text("tokenizer")
     runs = stage.runs(s135="good", s360="good")
-    record, _ = stage.judge(tmp_path / "same", runs, "--weights", f"s135={folder}")
+    given = {**stage.folders, "s135": folder}
+    record, _ = stage.judge(tmp_path / "same", runs, weights=given)
     assert record["cells"][0]["judgement"] == "예비 성공"
-    compared = {"s135": "모델 폴더의 파일과 shard의 기록", "s360": "shard의 기록"}
-    assert record["weights_compared"] == compared
+    assert record["weights_compared"] == dict.fromkeys(BASES, "모델 폴더의 파일과 shard의 기록")
     (folder / "model.safetensors").write_text("other weights")
-    record, _ = stage.judge(tmp_path / "other", runs, "--weights", f"s135={folder}")
+    record, _ = stage.judge(tmp_path / "other", runs, weights=given)
     assert [record["cells"][n]["judgement"] for n in (0, 3)] == ["INVALID", "예비 성공"]
+
+
+@pytest.mark.parametrize("given", [(), ("s135",), ("s360",)])
+def test_a_registered_run_is_not_judged_without_the_weights_of_every_base(
+    given, stage, tmp_path, capsys
+):
+    """돈 기반의 것만 주어도 판정하지 않는다."""
+    out, runs = tmp_path / "out", stage.runs(s135="good")
+    argv = stage.argv(out, runs, weights={base: stage.folders[base] for base in given})
+    assert command.main(argv) == 2
+    missing = [base for base in BASES if base not in given]
+    error = capsys.readouterr().err
+    assert f"--weights is missing for {missing}" in error and not out.exists()
 
 
 def test_the_result_does_not_depend_on_the_order_of_the_run_folders(stage, tmp_path):
@@ -334,8 +356,10 @@ def test_wrong_arguments_and_unreadable_inputs_give_exit_code_2(stage, tmp_path,
     runs = stage.runs(s135="good")
     out = tmp_path / "out"
     assert command.main(stage.argv(out, [tmp_path / "none"])) == 2
-    assert command.main(stage.argv(out, runs, "--weights", f"s1700={tmp_path}")) == 2
-    assert command.main(stage.argv(out, runs, "--weights", "s135")) == 2
+    for given in ((f"s1700={tmp_path}",), ("s135",), (f"s135={stage.folders['s135']}",) * 2):
+        weights = [f"--weights={one}" for one in given]
+        assert command.main(stage.argv(out, runs, *weights, weights={})) == 2
+        assert "--weights: <base>=<folder> once a base" in capsys.readouterr().err
     other = save(tmp_path / "other.json", json.loads(stage.calibration.read_bytes()))
     other.write_text(other.read_text() + "\n")
     assert command.main(stage.argv(out, runs, "--calibration", other)) == 2
@@ -348,7 +372,7 @@ def test_wrong_arguments_and_unreadable_inputs_give_exit_code_2(stage, tmp_path,
 def test_a_command_refuses_the_settings_of_the_other_phase(stage, calibrating, tmp_path, capsys):
     maker, runs, _ = calibrating
     out = tmp_path / "out"
-    argv = stage.argv(out, stage.runs(s135="good"))
+    argv = stage.argv(out, stage.runs(s135="good"), weights={})
     assert command.main(["eta", *argv[1:]]) == 2
     assert "not of the calibration phase" in capsys.readouterr().err
     argv = stage.argv(out, [runs])

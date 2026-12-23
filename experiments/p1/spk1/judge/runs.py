@@ -17,25 +17,41 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
 
 - 등록 문서, 코드 경로, 낱말 목록, 세계, 일반 글의 실제 hash가 설정과 다르다: 모든 칸
 - 모델 폴더의 실제 파일이 설정과 다르다(폴더를 주었을 때): 그 기반의 칸
-- shard가 기록한 값이 설정과 다르다. 함수 보존 점검이 실패했거나 기록이 없다. 복원 검사가
-  실패했다(발산한 가지의 「건너뜀(발산)」은 실패가 아니다). DONE이 INVALID이고 다시 돌아 끝난 것이
-  없다: 그 shard를 쓰는 칸. control과 일반 글 shard는 그 기반의 모든 칸이 쓴다
+- 다음 가운데 하나인 shard를 쓰는 칸. control과 일반 글 shard는 그 기반의 모든 칸이 쓴다
+    - DONE이 INVALID이고 다시 돌아 끝난 것이 없다
+    - 기록한 값이 설정과 다르다. 함수 보존 점검이 실패했거나 기록이 없다
+    - 세계의 plan.json이 적은 일반 글을 잴 조각이 등록한 것(`TEXT_PIECES`)과 다르다
+    - 답 행이 그 shard의 조건(control은 base와 ctx, write는 write와 wrong)이 아니다. 답 행의 가지가
+      그 (질문, 판독, 조건)이 읽을 가지가 아니다. 생성하지 않았다고 적은 행도 견준다
+    - 일반 글 행을 읽을 수 없다(같은 구간이 두 번인 것도 든다). 그 shard의 가지가 아닌 것의 행이
+      있다. 행이 있는 가지에 32구간이 한 번씩 있지 않다. 일반 글 shard에 빈 가지의 행이 없다
+    - meta.json의 기반 가중치가 등록한 `.safetensors` 파일 전부의 이름과 sha256이 아니다. 기반의
+      revision, 쓰기 설정, 코드가 설정과 다르다. `diverged`가 참도 거짓도 아니다
+    - 복원 검사가 실패했다(발산한 가지의 「건너뜀(발산)」은 실패가 아니다). meta.json에
+      `restore_check`가 없거나, 텐서를 저장하는 가지인데 null이다(저장하지 않는 가지는 null이다)
+    - 답이나 일반 글 행이 있는 가지에 meta.json이 없다. 같은 context의 앞 snapshot이 발산해 만들지
+      않은 누적 가지에 「생성하지 않음」 행만 있는 것은 정상이다
 
-끝나지 않은 그 밖의 shard는 출력이 없는 것이다(유효하지 않은 조각, 보지 못한 가지). 어느 세계의
-write shard도 시작한 적이 없는 칸은 NOT RUN이다.
+보정(`calibrate`)은 같은 shard의 문제를 `MeasurementError`로 낸다. 세계 폴더의 조각과 질문의 수가
+등록한 것과 다르면 읽지 않는다(`load_worlds`의 `RunError`).
+
+끝나지 않은 그 밖의 shard는 출력이 없는 것이다(유효하지 않은 조각, 보지 못한 가지). 쓴 가지에 일반 글
+행이 하나도 없으면 재지 않은 것이다(순서 9). 어느 세계의 write shard도 시작한 적이 없는 칸은
+NOT RUN이다.
 """
 
 from __future__ import annotations
 
 import json
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 
 from experiments.p1.spk1.common import ids, rows, shard
+from experiments.p1.spk1.judge import divergence, limits, readings, rules, score, stats
 from experiments.p1.spk1.judge import eta as eta_rules
-from experiments.p1.spk1.judge import readings, rules, score, stats
 from experiments.p1.spk1.judge import settings as formats
 from experiments.p1.spk1.judge.cell import (
     Cell,
@@ -43,6 +59,7 @@ from experiments.p1.spk1.judge.cell import (
     WorldInput,
     observe,
     observe_world,
+    own_branches,
 )
 from experiments.p1.spk1.judge.score import World
 from experiments.p1.spk1.judge.settings import Settings
@@ -53,16 +70,105 @@ from fcl.runtime import manifest as runtime
 SKIPPED_DIVERGED = "건너뜀(발산)"
 FUNCTION_CHECK = "function_check.json"
 
+# 세계에 있어야 하는 것(toy_world_spec.md 4, 6, 8절).
+CONTEXTS = {"main": 8, "cal": 2}
+BUNDLE = 5  # 본 판정 질문의 묶음(조각 × 관계) 하나
+# (판독, 종류) -> 질문의 수. 조각 직후는 원래 조각마다, 누적은 context마다다.
+QUESTIONS = {
+    ("solo", "diff"): 20,
+    ("solo", "same"): 20,
+    ("solo", "hop2"): 2,
+    ("v5", "diff"): 100,
+    ("v5", "hop2"): 25,
+    ("v6", "revise"): 10,
+    ("v6", "keep"): 10,
+}
+# 조각 직후 가지의 일반 글을 재는 (context 번호, 조각 번호). 판정 세계에서는 텐서를 저장하는 조각 직후
+# 가지이기도 하다(toy_world_spec.md 9.4절). 보정 세계의 가지는 저장하지 않는다.
+TEXT_PIECES = {
+    "main": {(c, c % ids.ORIGINAL_PIECES + 1) for c in range(CONTEXTS["main"])},
+    "cal": {(0, 1), (0, 3), (1, 2), (1, 4)},
+}
+CONTROL_CONDITIONS, WRITE_CONDITIONS = ("base", "ctx"), ("write", "wrong")
+
 
 class RunError(ValueError):
-    """run 폴더의 내용으로 판정할 수 없다."""
+    """run 폴더나 세계 폴더의 내용으로 판정할 수 없다."""
 
 
-# --- 읽기 ----------------------------------------------------------------------------
+# --- 세계 ----------------------------------------------------------------------------
+
+
+def world_problems(world: World) -> list[str]:
+    """세계의 조각과 질문이 등록한 수대로 있는가. 채점하기 전에 본다."""
+    contexts = [
+        ids.context_id(world.id, n) for n in range(CONTEXTS[ids.parse_world_id(world.id).split])
+    ]
+    numbers = range(1, ids.CORRECTION_NUMBER + 1)
+    pieces = {context: [ids.piece_id(context, n) for n in numbers] for context in contexts}
+    total = len(contexts) * len(numbers)
+    if world.plan["context_pieces"] != pieces or set(world.texts) != set(sum(pieces.values(), [])):
+        return [
+            f"조각이 {len(world.texts)}개다. 등록한 것은 context {len(contexts)}개의 원래 조각 다섯과 "
+            f"정정 조각 하나, 모두 {total}개다"
+        ]
+    solo = [piece for listed in pieces.values() for piece in listed[: ids.ORIGINAL_PIECES]]
+    problems = []
+    for (reading, kind), count in QUESTIONS.items():
+        found = dict.fromkeys(solo if reading == "solo" else contexts, 0)
+        registered = count * len(found)
+        for question in world.asked.get((reading, kind), ()):
+            place = ids.parse_question_id(question).context
+            if reading == "solo":
+                place = world.questions[question]["pieces"]["solo"][0]
+            found[place] = found.get(place, 0) + 1
+        if wrong := [f"{place} {n}개" for place, n in found.items() if n != count]:
+            problems.append(
+                f"{reading}의 {kind} 질문이 {sum(found.values())}개다. 등록한 수는 {registered}개다"
+                f"(한 곳에 {count}개가 아닌 것: {', '.join(wrong)})"
+            )
+    bundles = Counter(
+        (piece, world.oracle[question]["bundle_id"])
+        for piece, questions in world.main.items()
+        for question in questions
+    )
+    for piece in solo:
+        for relation in ids.RELATIONS:
+            bundle = ids.bundle_id(piece, relation)
+            if bundles[piece, bundle] != BUNDLE:
+                problems.append(
+                    f"묶음 {bundle}의 질문이 {bundles[piece, bundle]}개다. 등록한 수는 {BUNDLE}개다"
+                )
+    return problems
 
 
 def load_worlds(names: Iterable[str], worlds_dir: str | Path) -> dict[str, World]:
-    return {name: World(files.read_records(Path(worlds_dir) / name)) for name in names}
+    """세계 id -> 세계. 구성이 등록한 것과 다르면 `RunError`다."""
+    worlds = {}
+    for name in names:
+        worlds[name] = World(files.read_records(Path(worlds_dir) / name))
+        if problems := world_problems(worlds[name]):
+            raise RunError(f"세계 {name}: {'; '.join(problems)}")
+    return worlds
+
+
+def _numbered(world: World, places: Iterable[tuple[int, int]]) -> set[str]:
+    return {ids.piece_id(ids.context_id(world.id, c), number) for c, number in places}
+
+
+def _plan_problems(world: World) -> list[str]:
+    """plan.json의 일반 글을 잴 조각이 등록한 것과 같은가."""
+    registered = _numbered(world, TEXT_PIECES[ids.parse_world_id(world.id).split])
+    planned = set(world.plan["general_text_pieces"])
+    if planned == registered:
+        return []
+    return [
+        "plan.json의 일반 글을 잴 조각이 등록한 것과 다르다"
+        f"(빠진 것 {sorted(registered - planned)}, 더 있는 것 {sorted(planned - registered)})"
+    ]
+
+
+# --- 읽기 ----------------------------------------------------------------------------
 
 
 def _rows(results: Path, name: str, kind: str) -> list[dict]:
@@ -105,31 +211,101 @@ def restore_passed(meta: Mapping) -> bool:
     check = meta["restore_check"]
     if check is None:
         return True
-    skipped = check["logits"] == SKIPPED_DIVERGED and meta["diverged"]
+    skipped = check["logits"] == SKIPPED_DIVERGED and divergence.write_diverged(meta)
     same = check["content_sha256"] is True and (check["logits"] is True or skipped)
     return same and check["passed"] is True
 
 
-def _meta_problems(settings: Settings, base: str, write_hash: str, metas: Mapping) -> list[str]:
+def _meta_problems(
+    settings: Settings, base: str, write_hash: str, metas: Mapping, stored: set[str]
+) -> list[str]:
+    """`stored`는 텐서를 저장하는 가지의 id다."""
     registered = settings.record["bases"][base]
+    weights = {n: sha for n, sha in registered["files"].items() if n.endswith(".safetensors")}
     problems = []
     for branch, meta in metas.items():
-        weights = meta["base_weights_sha256"]
-        known = registered["files"]
-        same_weights = (
-            all(known.get(name) == digest for name, digest in weights.items())
-            if isinstance(weights, Mapping)
-            else weights in known.values()
-        )
-        if not same_weights or meta["base_model_revision"] != registered["revision"]:
+        if not weights or meta["base_weights_sha256"] != weights:
+            problems.append(f"{branch}: 가지의 기반 가중치가 설정에 등록한 것과 다르다")
+        if meta["base_model_revision"] != registered["revision"]:
             problems.append(f"{branch}: 가지의 기반이 설정에 등록한 것과 다르다")
         if meta["write_settings_sha256"] != write_hash:
             problems.append(f"{branch}: 가지의 쓰기 설정이 설정에 등록한 것과 다르다")
         if meta["code_sha256"] != settings.record["code_sha256"]:
             problems.append(f"{branch}: 가지를 만든 코드가 설정에 등록한 것과 다르다")
-        if not restore_passed(meta):
+        if type(meta.get("diverged")) is not bool:
+            problems.append(f"{branch}: meta.json의 diverged가 참도 거짓도 아니다")
+        if "restore_check" not in meta or (branch in stored and meta["restore_check"] is None):
+            problems.append(f"{branch}: 복원 검사의 기록이 없다")
+        elif not restore_passed(meta):
             problems.append(f"{branch}: 복원 검사가 실패했다")
     return problems
+
+
+def _stored(world: World, own: Mapping[tuple[str, str], str]) -> set[str]:
+    """텐서를 저장하는 가지: 판정 세계의 누적 전부와, 일반 글을 재는 조각 직후 가지."""
+    if ids.parse_world_id(world.id).split != "main":
+        return set()
+    solo = {(ids.context_id(world.id, c), f"solo-p{n}") for c, n in TEXT_PIECES["main"]}
+    return {
+        branch for place, branch in own.items() if place in solo or place[1].startswith("v")
+    }
+
+
+def _own_answers(
+    world: World, own: Mapping, conditions: tuple[str, ...], answers: Iterable[Mapping]
+) -> tuple[list[dict], list[str]]:
+    """(이 shard의 답 행, 아닌 행의 까닭). `own`은 (context id, 가지의 판독) -> 가지 id다."""
+    kept, wrong = [], Counter()
+    for row in answers:
+        question, reading, condition = row["question_id"], row["reading"], row["condition"]
+        if condition not in conditions:
+            wrong[f"이 shard의 조건이 아닌 {condition} 답"] += 1
+            continue
+        # 묻지 않는 질문은 채점(`score.grade`)이 거부한다.
+        asked = question in world.questions and reading in world.questions[question]["pieces"]
+        if condition in WRITE_CONDITIONS and asked:
+            expected = own[world.branch_place(question, reading, condition)]
+            if row["branch_id"] != expected:
+                wrong[f"{expected}의 {condition} 답인데 가지가 {row['branch_id']}인 것"] += 1
+                continue
+        kept.append(row)
+    return kept, [f"{what}: {count}행" for what, count in sorted(wrong.items())]
+
+
+def _own_text(
+    branches: Iterable[str | None], found: Iterable[Mapping]
+) -> tuple[list[dict], list[str]]:
+    """(이 shard의 일반 글 행, 문제). `branches`는 행이 있을 수 있는 가지고 null은 빈 가지다."""
+    by_branch, branches = defaultdict(list), set(branches)
+    for row in found:
+        by_branch[row["branch_id"]].append(row)
+    kept, problems = [], []
+    for branch, listed in sorted(by_branch.items(), key=lambda item: item[0] or ""):
+        name = branch or "빈 가지"
+        if branch not in branches:
+            problems.append(f"일반 글: 이 shard의 것이 아닌 {name}의 행이 {len(listed)}개다")
+            continue
+        kept += listed
+        if sorted(row["window"] for row in listed) != list(range(limits.WINDOWS)):
+            problems.append(f"일반 글: {name}에 {limits.WINDOWS}구간이 한 번씩 있지 않다")
+    return kept, problems
+
+
+def _unrecorded(own: Mapping, metas: Mapping, answers: Iterable, general_text: Iterable):
+    """답이나 일반 글 행이 있는데 meta.json이 없는 가지의 문제.
+
+    앞 snapshot이 발산해 만들지 않은 누적 가지는 「생성하지 않음」 행만 있고 meta.json이 없다.
+    """
+    made = {row["branch_id"] for row in general_text}
+    made |= {row["branch_id"] for row in answers if row["not_generated"] is None}
+    skipped = {row["branch_id"] for row in answers}
+    for (context, reading), branch in own.items():
+        after_diverged = reading.startswith("v") and any(
+            divergence.write_diverged(metas.get(own[context, f"v{n}"]))
+            for n in range(1, int(reading[1:]))
+        )
+        if branch not in metas and (branch in made or (branch in skipped and not after_diverged)):
+            yield f"{branch}: 답이나 일반 글 행이 있는데 meta.json이 없다"
 
 
 def _function_problems(results: Path, required: bool) -> list[str]:
@@ -140,8 +316,13 @@ def _function_problems(results: Path, required: bool) -> list[str]:
     return [] if passed else ["함수 보존 점검이 실패했다"]
 
 
-def read_shard(settings: Settings, key: shard.Key, record: shard.Record, eta: str | None):
-    """shard 하나를 읽고 설정과 견준다. `eta`는 write shard가 써야 하는 η의 글자다."""
+def read_shard(
+    settings: Settings, key: shard.Key, record: shard.Record, eta: str | None, world: World | None
+) -> ShardData:
+    """shard 하나를 읽고 설정과 세계에 등록한 것과 견준다.
+
+    `eta`는 write shard가 써야 하는 η의 글자다. `world`는 일반 글 shard에서만 null이다.
+    """
     results, config = record.path / shard.RESULTS_NAME, record.config
     registered = settings.record
     problems = formats.shard_problems(settings, key.base, config, record.manifest)
@@ -150,23 +331,47 @@ def read_shard(settings: Settings, key: shard.Key, record: shard.Record, eta: st
     if text is not None and key.kind != "control":
         name = "world_sha256" if key.kind == "general-text" else "general_text_sha256"
         problems += formats.differs("일반 글", text, config.get(name))
-    if key.world is not None and (world := registered["worlds"].get(key.world)) is not None:
-        problems += formats.differs(f"세계 {key.world}", world, config["world_sha256"])
+    if key.world is not None and (digest := registered["worlds"].get(key.world)) is not None:
+        problems += formats.differs(f"세계 {key.world}", digest, config["world_sha256"])
     problems += _function_problems(results, required=key.kind != "general-text")
     data = ShardData(record, problems)
-    data.general_text = _rows(results, "general_text.jsonl", "general_text")
-    if key.kind != "general-text":
-        data.answers = _answers(results)
+    try:
+        text_rows = _rows(results, "general_text.jsonl", "general_text")
+    except rows.RowError as error:
+        text_rows = []
+        problems.append(f"일반 글 행을 읽을 수 없다: {error}")
+    if key.kind == "general-text":
+        data.general_text, wrong = _own_text([None], text_rows)
+        problems += wrong
+        if not data.general_text:
+            problems.append("일반 글: 빈 가지의 행이 없다")
+    else:
+        problems += _plan_problems(world)
+    if key.kind == "control":
+        data.answers, wrong = _own_answers(world, {}, CONTROL_CONDITIONS, _answers(results))
+        problems += wrong
     if key.kind == "write":
         write = {**registered["write_settings"], "eta": float(eta)}
+        write_hash = ids.write_settings_hash(write)
         problems += formats.differs("쓰기 설정", write, config.get("write_settings"))
+        own = _own_branches(world, key, write_hash)
         data.metas = _metas(results)
         data.recall = _rows(results, "recall.jsonl", "recall")
-        problems += _meta_problems(
-            settings, key.base, ids.write_settings_hash(write), data.metas
-        )
+        data.answers, wrong = _own_answers(world, own, WRITE_CONDITIONS, _answers(results))
+        data.general_text, wrong_text = _own_text(own.values(), text_rows)
+        problems += [
+            *_meta_problems(settings, key.base, write_hash, data.metas, _stored(world, own)),
+            *wrong,
+            *wrong_text,
+            *_unrecorded(own, data.metas, data.answers, data.general_text),
+        ]
     data.problems = [f"{record.shard_id}: {problem}" for problem in problems]
     return data
+
+
+def _own_branches(world: World, key: shard.Key, write_hash: str) -> dict[tuple[str, str], str]:
+    source = WorldInput(world, world.plan["seeds"]["init_seed"], write_hash)
+    return own_branches(Cell(key.base, key.k), source)
 
 
 # --- 모으기 --------------------------------------------------------------------------
@@ -294,7 +499,7 @@ def judge(
     def read(key: shard.Key, eta: str) -> ShardData:
         if key in shared:
             return shared[key]
-        data = read_shard(settings, key, runs.finished[key], eta)
+        data = read_shard(settings, key, runs.finished[key], eta, worlds.get(key.world))
         if key.kind != "write":
             shared[key] = data
         return data
@@ -321,14 +526,24 @@ def judge(
 
 
 def score_rows(worlds: Mapping[str, World], runs: Runs) -> Iterator[dict]:
-    """shard의 답마다의 표지. `label`은 발산까지 반영한 것이고 `answer_label`은 출력만 본 것이다."""
+    """shard의 답마다의 표지. `label`은 발산까지 반영한 것이고 `answer_label`은 출력만 본 것이다.
+
+    답 행이 그 shard의 것이 아니면 `RunError`다.
+    """
     for key in sorted(runs.finished, key=lambda key: runs.finished[key].shard_id):
         if key.kind == "general-text":
             continue
         record, world = runs.finished[key], worlds[key.world]
         results, writing = record.path / shard.RESULTS_NAME, key.kind == "write"
         write_hash = ids.write_settings_hash(record.config["write_settings"]) if writing else ""
-        answers = _answers(results)
+        answers, wrong = _own_answers(
+            world,
+            _own_branches(world, key, write_hash) if writing else {},
+            WRITE_CONDITIONS if writing else CONTROL_CONDITIONS,
+            _answers(results),
+        )
+        if wrong:
+            raise RunError(f"{record.shard_id}: {'; '.join(wrong)}")
         seen = observe_world(
             Cell(key.base, key.k or 1),
             WorldInput(
@@ -376,7 +591,8 @@ def calibrate(settings: Settings, world: World, runs: Runs) -> dict:
             continue
 
         def read(key: shard.Key, eta: str | None = None) -> ShardData:
-            data = read_shard(settings, key, runs.finished[key], eta)
+            shard_world = None if key.world is None else world
+            data = read_shard(settings, key, runs.finished[key], eta, shard_world)
             if data.problems:
                 raise eta_rules.MeasurementError("; ".join(data.problems))
             return data

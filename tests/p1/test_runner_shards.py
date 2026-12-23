@@ -509,13 +509,21 @@ def test_a_diverged_branch_does_not_change_the_others(diverged, whole):
     )
 
 
-def test_the_judge_counts_the_diverged_branches(diverged, whole, small, tmp_path):
-    """발산한 조각 직후 가지 하나. 그 가지의 질문은 `write` 20개, 이웃의 `wrong` 20개가 형식 실패다."""
-    place, path = small
+def test_the_judge_counts_the_diverged_branches(full, tmp_path):
+    """발산한 조각 직후 가지 하나. 그 가지의 질문은 `write` 20개, 이웃의 `wrong` 20개가 형식 실패다.
+
+    채점은 등록한 구성의 세계만 받으므로 줄이지 않은 세계의 write shard를 다시 돈다. 누적도 두 context에서
+    발산해, 만들지 않은 snapshot의 질문이 「생성하지 않음」으로 적혀 있다. 실행기가 적는 모양 그대로다.
+    """
+    keep_memory()
+    place, once = full
+    path = place.root / "settings/settings.json"
+    diverged = Recorded(place, path, tmp_path / "diverged", [WRITE], broken=BROKEN)
+    assert diverged.outcomes[WRITE].status == "OK"
     out = tmp_path / "judge"
     control = tmp_path / "control"
     for name in (TEXT, CONTROL):
-        shutil.copytree(whole.out / name, control / name)
+        shutil.copytree(once / name, control / name)
     argv = ["judge", "--settings", path, "--worlds-dir", place.worlds, "--general-text", place.text,
             "--calibration", path.parent / "calibration.json", "--out", out, control,
             diverged.out]  # fmt: skip
@@ -524,8 +532,13 @@ def test_the_judge_counts_the_diverged_branches(diverged, whole, small, tmp_path
     branch = places(branch_metas(diverged.out, WRITE))[f"{MAIN}/c0", "solo-p1"]["branch_id"]
     assert cell["problems"] == []
     assert cell["branches"]["diverged_ids"] == [branch] and cell["branches"]["diverged"] == 1
-    assert (cell["branches"]["planned"], cell["branches"]["unseen"]) == (10, 0)
-    assert cell["ppl"]["left_out"]["diverged"] == [branch] and cell["ppl"]["averaged"] == 1
+    assert (cell["branches"]["planned"], cell["branches"]["unseen"]) == (40, 0)
+    assert cell["ppl"]["left_out"]["diverged"] == [branch] and cell["ppl"]["averaged"] == 7
+    assert cell["pairs"] == 20
+    skipped = Counter(row["condition"] for row in answers(diverged.out, WRITE)
+                      if row["not_generated"] and kind(row) == "diff")  # fmt: skip
+    # 누적 v5: 발산한 두 context의 write 100개씩과, 그 이웃의 wrong 100개씩
+    assert skipped == {"write": 20 + 200, "wrong": 20 + 200}
 
 
 def test_a_calibration_shard_asks_only_the_main_questions(tmp_path):

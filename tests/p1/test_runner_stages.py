@@ -293,17 +293,20 @@ def test_a_registered_run_needs_a_gpu(real, monkeypatch, tmp_path, capsys):
 # --- 판정 단계: 커밋된 설정 ------------------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def committed(passed, tmp_path_factory) -> Path:
+def commit_settings(calibrated: Calibrated, root: Path) -> Path:
     """설정과 보정 결과를 함께 커밋한 저장소."""
-    root = tmp_path_factory.mktemp("committed")
     with pytest.MonkeyPatch.context() as patch:
-        here(patch, passed.real.code)
-        assert passed.judgement_settings(root / "set") == 0
-    shutil.copytree(passed.real.code, root / "code")
+        here(patch, calibrated.real.code)
+        assert calibrated.judgement_settings(root / "set") == 0
+    shutil.copytree(calibrated.real.code, root / "code")
     shutil.copytree(root / "set", root / "code" / SETTINGS)
     commit(root / "code")
     return root / "code"
+
+
+@pytest.fixture(scope="module")
+def committed(passed, tmp_path_factory) -> Path:
+    return commit_settings(passed, tmp_path_factory.mktemp("committed"))
 
 
 def commit(root: Path) -> None:
@@ -343,6 +346,33 @@ def test_the_committed_settings_are_run_and_judged(committed, real, tmp_path, mo
     assert {c["eta"] for c in result["cells"]} == {"0.1", "1", "100"}
     stage = json.loads((tmp_path / "run/stage.json").read_bytes())
     assert stage["committed_settings"] == "커밋된 파일과 같다" and stage["scored"] is True
+
+
+@pytest.mark.parametrize("given", [BASES, ("s135",)])
+def test_the_judgement_needs_the_folder_of_the_stopped_base_too(
+    given, one_stopped, real, tmp_path, monkeypatch
+):
+    """s360은 관문에 걸려 돌지 않는다. 그 폴더가 있으면 채점에 건네고, 없으면 채점하지 않는다."""
+    root = commit_settings(one_stopped, tmp_path)
+    here(monkeypatch, root)
+    fake, asked = FakePool(root, lambda one, eta: {}), []
+    monkeypatch.setattr(pool, "run", fake)
+    original = pool.judge
+    monkeypatch.setattr(pool, "judge", lambda *argv: asked.append(argv) or original(*argv))
+    folders = {base: real.folders[base] for base in given}
+    path, out = root / SETTINGS / "settings-judgement.json", tmp_path / "run"
+    assert command.main(real.argv("judge", out, "--settings", path, folders=folders)) == 0
+    assert fake.ran == plan.judgement_shards(["s135"], MAIN, [1, 3, 10])
+    stage = json.loads((out / "stage.json").read_bytes())
+    assert stage["finished_shards"] == 13 and stage["failed"] == stage["remaining"] == []
+    if given == BASES:
+        (argv,) = asked
+        weights = [one for one in argv if one.startswith("--weights")]
+        assert weights == [f"--weights={base}={real.folders[base]}" for base in BASES]
+        assert stage["scored"] is True and (out / "judge/result.json").is_file()
+    else:
+        assert asked == [] and not (out / "judge").exists() and stage["scored"] is False
+        assert "--base-dir" in stage["note"] and stage["note"].endswith("채점하지 않았다: s360")
 
 
 def test_settings_outside_a_commit_are_refused(judging, tmp_path, capsys):

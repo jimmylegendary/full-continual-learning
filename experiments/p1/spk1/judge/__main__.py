@@ -2,22 +2,25 @@
 
     python -m experiments.p1.spk1.judge score --worlds-dir <폴더> --out <파일> <run 폴더>...
     python -m experiments.p1.spk1.judge judge --settings <파일> --worlds-dir <폴더>
-        --general-text <파일> [--calibration <파일>] [--weights <기반>=<모델 폴더>]...
+        --general-text <파일> [--calibration <파일>] --weights <기반>=<모델 폴더>...
         --out <폴더> <run 폴더>...
     python -m experiments.p1.spk1.judge eta --settings <파일> --worlds-dir <폴더>
         --general-text <파일> [--out <파일>] <run 폴더>...
 
-- `score`: 답마다의 표지를 한 줄씩 적는다.
+- `score`: 답마다의 표지를 한 줄씩 적는다. 답 행이 그 shard의 것이 아니면 적지 않고 끝낸다.
 - `judge`: 판정 단계의 shard를 모아 result.json과 tables.md를 만든다. 인스턴스가 바뀌었으면 run
   폴더를 모두 준다. `--calibration`을 주면 설정과 맞는지 보고 관문에 걸린 조건을 결과에 적는다.
-  `--weights`를 주면 그 폴더의 파일의 sha256도 설정과 견준다(올리지 않는다). 주지 않으면 가중치는
-  shard가 적재할 때 기록한 sha256만 견주고, 어느 쪽이었는지를 result.json에 적는다.
+  `--weights`는 그 폴더의 파일의 sha256을 설정과 견준다(올리지 않는다). 설정의 기반마다 한 번씩
+  주어야 하고, 보정 단계에서 걸린 기반도 마찬가지다. 하나라도 없으면 판정하지 않는다. 리허설에서는
+  주지 않아도 된다. 그때는 shard가 적재할 때 기록한 sha256만 견주고, 기반마다 어느 쪽이었는지를
+  result.json에 적는다.
 - `eta`: 보정 단계의 shard에서 다음에 돌릴 η나 고른 값을 표준 출력에 JSON으로 쓴다. 다 돌았으면
   커밋할 보정 결과를 `--out`에 쓴다.
 
 종료 코드: `score`와 `judge`는 산출물을 냈으면 0이다(판정이 무엇인지와 상관없다). `eta`는 고르기가
 끝났으면 0, 더 돌릴 것이 있으면 3, 재는 쪽의 오류나 설정과의 어긋남으로 멈췄으면 1이다. 어느 것이나
-인자가 틀렸거나 파일을 읽을 수 없거나 형식에 맞지 않으면 2다. 산출물은 git 작업 트리 밖에만 쓰고 이미
+인자가 틀렸거나 파일을 읽을 수 없거나 형식에 맞지 않거나, 세계 폴더의 조각과 질문의 수가 등록한 것과
+다르면 2다. 산출물은 git 작업 트리 밖에만 쓰고 이미
 있는 파일에는 쓰지 않는다.
 
 임계값을 바꾸는 인자는 없다. 「SPK-1 전체」는 언제나 NOT RUN이다(criteria.md 5.1절).
@@ -67,6 +70,9 @@ def _weights(chosen: settings.Settings, given: list[str]) -> dict[str, list[str]
         if base not in chosen.record["bases"] or not folder or base in found:
             raise settings.SettingsError(f"--weights: <base>=<folder> once a base, not {base!r}")
         found[base] = settings.weight_problems(chosen.record, base, folder)
+    missing = sorted(set(chosen.record["bases"]) - set(found))
+    if missing and not chosen.record["rehearsal"]:
+        raise settings.SettingsError(f"--weights is missing for {missing}: nothing is judged")
     return found
 
 

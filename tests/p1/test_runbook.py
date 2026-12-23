@@ -140,6 +140,19 @@ def test_the_commands_of_the_runner_are_accepted_by_its_parser():
             rehearse.parser().parse_args([substituted(one) for one in arguments])
 
 
+def test_the_registered_runs_are_judged_with_the_weights_of_every_base():
+    calls = [args for module, sub, args in module_calls()
+             if (module, sub) == ("experiments.p1.spk1.judge", "judge")]  # fmt: skip
+    assert calls
+    for arguments in calls:
+        given = [arguments[n + 1] for n, word in enumerate(arguments) if word == "--weights"]
+        assert sorted(one.partition("=")[0] for one in given) == sorted(ids.BASES)
+    for module, sub, arguments in module_calls():
+        if (module, sub) == ("experiments.p1.spk1.runner", "judge"):
+            given = [arguments[n + 1] for n, word in enumerate(arguments) if word == "--base-dir"]
+            assert sorted(one.partition("=")[0] for one in given) == sorted(ids.BASES)
+
+
 def test_the_steps_come_in_order():
     found = re.findall(r"^## \((\w)\)", text(), flags=re.MULTILINE)
     assert found == list("abcdefgh")

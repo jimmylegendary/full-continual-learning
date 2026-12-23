@@ -147,7 +147,8 @@ def main_questions(records: dict) -> dict[str, list[str]]:
 class Maker:
     """설정 하나로 shard를 만든다. 답은 쌍마다 40문항의 맞힌 수로 정한다."""
 
-    def __init__(self, settings_path: Path, code_root: Path = codehash.REPO_ROOT):
+    def __init__(self, settings_path: Path, code_root: Path = codehash.REPO_ROOT, world=real_world):
+        self.world = world  # 세계 id -> 세계 폴더에 적은 기록
         self.record = json.loads(settings_path.read_bytes())
         self.sha256 = hashlib.sha256(settings_path.read_bytes()).hexdigest()
         self.code_root = code_root
@@ -187,21 +188,32 @@ class Maker:
         return ids.branch_id(context, base, "down-all-r8", digest, k, init_seed, reading)
 
     def meta(self, base: str, branch: str, eta: str, **changes) -> dict:
+        """실행기처럼 텐서를 저장하는 가지에만 복원 검사가 있다(toy_world_spec.md 9.4절)."""
+        found = ids.parse_branch_id(branch)
+        world, c = ids.parse_context_id(found.context)
+        stored = ids.parse_world_id(world).split == "main" and (
+            found.reading.startswith("v") or found.reading == f"solo-p{c % 5 + 1}"
+        )
         return {
             "branch_id": branch,
             "base_model_revision": self.record["bases"][base]["revision"],
             "base_weights_sha256": {
-                "model.safetensors": self.record["bases"][base]["files"]["model.safetensors"]
+                name: digest
+                for name, digest in self.record["bases"][base]["files"].items()
+                if name.endswith(".safetensors")
             },
             "write_settings_sha256": ids.write_settings_hash(self.write_settings(eta)),
             "code_sha256": self.record["code_sha256"],
             "diverged": False,
-            "restore_check": None,
+            "restore_check": PASSED if stored else None,
             **changes,
         }
 
     def shard(self, root: Path, base: str, world: str | None, *, k=None, eta=None, **options):
-        """shard 하나. `options`: counts, ratio, function, config, metas, nonfinite, invalid."""
+        """shard 하나. `options`: counts, ratio, function, config, metas, nonfinite, invalid.
+
+        `ratio`는 수이거나, 조각마다의 수를 주는 함수다.
+        """
         kind = "general-text" if world is None else "control" if k is None else "write"
         split = world is not None and ids.parse_world_id(world).split
         chosen = eta if split == "cal" else None
@@ -227,7 +239,7 @@ class Maker:
             return
         if function is not None:
             save(results / "function_check.json", {"passed": function, "different_elements": 0})
-        records = real_world(world)
+        records = self.world(world)
         oracle = {row["question_id"]: row for row in records["oracle.jsonl"]}
         asked = main_questions(records)
         half = len(records["plan.json"]["wrong_context"]) // 2
@@ -272,7 +284,8 @@ class Maker:
             folder.mkdir(parents=True)
             save(folder / "meta.json", self.meta(base, branch, eta, **changes))
             if piece in records["plan.json"]["general_text_pieces"]:
-                texts += text_rows(branch, total_for(ratio))
+                one = ratio(piece) if callable(ratio) else ratio
+                texts += text_rows(branch, total_for(one))
         formats.write_rows(results / "general_text.jsonl", "general_text", texts)
 
 
@@ -460,21 +473,22 @@ PASSED = {"content_sha256": True, "logits": True, "passed": True}
 
 
 @pytest.mark.parametrize(
-    "check, diverged, invalid",
+    "number, check, diverged, invalid",
     [
-        (FAILED, False, True),
-        (CHANGED, False, True),
-        ({**CHANGED, "logits": "건너뜀(발산)"}, True, True),
-        (SKIPPED, True, False),
-        (SKIPPED, False, True),  # 발산하지 않은 가지는 건너뛸 수 없다
-        (PASSED, False, False),
-        (None, False, False),
+        (3, FAILED, False, True),
+        (3, CHANGED, False, True),
+        (3, {**CHANGED, "logits": "건너뜀(발산)"}, True, True),
+        (3, SKIPPED, True, False),
+        (3, SKIPPED, False, True),  # 발산하지 않은 가지는 건너뛸 수 없다
+        (3, PASSED, False, False),
+        (3, None, False, True),  # context 2에서는 조각 3의 가지를 저장한다
+        (4, None, False, False),  # 저장하지 않는 가지에는 검사가 없다
     ],
 )
 def test_a_failed_restore_check_is_invalid_and_a_skipped_one_is_not(
-    check, diverged, invalid, sources, tmp_path
+    number, check, diverged, invalid, sources, tmp_path
 ):
-    path, piece = small(sources, tmp_path), f"{MAIN[0]}/c2/p3"
+    path, piece = small(sources, tmp_path), f"{MAIN[0]}/c2/p{number}"
 
     def metas(one):
         return {"restore_check": check, "diverged": diverged} if one == piece else {}
@@ -505,11 +519,47 @@ def test_a_branch_of_another_model_or_setting_is_invalid(change, sources, tmp_pa
     assert result["order"] == 1 and len(result["problems"]) == 1
 
 
-def test_a_single_weights_hash_of_a_branch_is_compared_too(sources, tmp_path):
-    path = small(sources, tmp_path)
-    change = {"base_weights_sha256": sha("s135 weights")}
-    three(Maker(path), tmp_path / "run", write={"metas": lambda one: change})
-    assert outcome(sources, path, tmp_path / "run")["problems"] == []
+def _weighted(sources, weights: dict) -> dict:
+    """등록한 가중치 파일이 `weights`인 설정."""
+    record = make_settings(*sources, rehearsal=True, bases=["s135"], k=[1])
+    record["bases"]["s135"]["files"] = {**weights, "tokenizer.json": sha("tokenizer")}
+    return record
+
+
+ONE, TWO = {"a.safetensors": sha("one")}, {"b.safetensors": sha("two")}
+
+
+@pytest.mark.parametrize(
+    "registered, written, valid",
+    [
+        ({**ONE, **TWO}, {**TWO, **ONE}, True),
+        ({**ONE, **TWO}, {}, False),
+        ({**ONE, **TWO}, ONE, False),
+        ({**ONE, **TWO}, sha("one"), False),
+        (ONE, sha("one"), False),
+        ({**ONE, **TWO}, {**ONE, "b.safetensors": "9" * 64}, False),
+        (ONE, {"other.safetensors": sha("one")}, False),
+        (ONE, {**ONE, "tokenizer.json": sha("tokenizer")}, False),
+        ({}, {}, False),  # 견줄 가중치가 없는 등록도 통과가 아니다
+    ],
+)
+def test_the_weights_of_a_branch_are_all_the_registered_files(
+    registered, written, valid, sources, tmp_path
+):
+    path = save(tmp_path / "settings.json", _weighted(sources, registered))
+    piece = f"{MAIN[0]}/c0/p1"
+
+    def metas(one):
+        return {"base_weights_sha256": written} if one == piece else {}
+
+    three(Maker(path), tmp_path / "run", write={"metas": metas})
+    result = outcome(sources, path, tmp_path / "run")
+    if valid:
+        assert (result["order"], result["problems"]) == (2, [])
+    else:
+        assert result["order"] == 1
+        assert "가지의 기반 가중치가 설정에 등록한 것과 다르다" in result["problems"][0]
+        assert f"{MAIN[0]}/c0/" in result["problems"][0]
 
 
 # --- 끝나지 않은 것, INVALID, 돌지 않은 것 -------------------------------------------------------

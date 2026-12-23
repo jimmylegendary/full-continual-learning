@@ -3,9 +3,10 @@
 `observe(CellInput)`이 `Observed`를 준다. 파일을 읽지 않고, 임계값을 보지 않는다.
 
 - 칸의 가지는 (세계, 기반, 자리, 쓰기 설정 hash, k, init_seed, 판독)으로 계산한 id다. 다른 칸의
-  가지로 낸 행이 섞여 있어도 버리므로 이 칸의 발산 수에 닿지 않는다.
+  가지로 낸 행이 섞여 있어도 버리므로 이 칸의 발산 수에 닿지 않는다. 그런 행이 shard에 있으면
+  읽는 쪽(`runs.py`)이 순서 1의 문제로 적는다.
 - 유효한 조각: 본 판정 질문 20개의 출력이 네 조건 모두에 있다. 쓰기 중에 발산한 가지를 쓴
-  조건은 행이 없어도 있는 것으로 본다(모두 형식 실패다). 끝나지 않은 실행 단위의 행은 읽는
+  조건은 행이 없어도 있는 것으로 본다(모두 형식 실패다). 질문이 없는 조각은 유효하지 않다. 끝나지 않은 실행 단위의 행은 읽는
   쪽(`runs.py`)이 넣지 않는다.
 - 「생성하지 않음(발산)」으로 적힌 행인데 meta.json에 쓰기 단계의 발산이 없으면 출력이 없는
   것으로 본다.
@@ -164,7 +165,7 @@ def observe_world(cell: Cell, source: WorldInput) -> ObservedWorld:
     valid = {}
     for piece in world.main:
         writer = {"write": piece, "wrong": world.neighbour(piece)}
-        valid[piece] = all(
+        valid[piece] = bool(world.main[piece]) and all(
             divergence.write_diverged(metas[solo[writer[c]]] if c in writer else None)
             or None not in flags(piece, c)
             for c in CONDITIONS

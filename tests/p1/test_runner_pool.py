@@ -1,6 +1,7 @@
 """프로세스로 나눈 실행, 재개, 인스턴스가 바뀐 뒤의 나머지, 정답 파일을 여는 것을 막는 것.
 
-context 둘로 줄인 세계를 소형 모델로 돈다. 실행기와 자식과 채점은 모두 실제 프로세스다.
+판정 세계 하나를 소형 모델로 돈다. 채점은 등록한 구성의 세계만 받으므로 줄이지 않는다. 실행기와 자식과
+채점은 모두 실제 프로세스다.
 """
 
 from __future__ import annotations
@@ -21,7 +22,6 @@ from experiments.p1.spk1.runner import __main__ as command
 from experiments.p1.spk1.runner import child, pool
 from tests.p1.test_runner_files import (
     MAIN,
-    PAIR,
     Place,
     contents,
     counts,
@@ -38,7 +38,7 @@ SHORT = ("--skip-optional", 3)
 
 @pytest.fixture(scope="module")
 def place(tmp_path_factory) -> Place:
-    found = Place(tmp_path_factory.mktemp("small"), PAIR)
+    found = Place(tmp_path_factory.mktemp("place"))
     found.settings_file = found.settings("settings")
     return found
 
@@ -53,7 +53,7 @@ def start(place: Place, out: Path | None, *more, patches=(), **variables) -> sub
 
 def finish(process: subprocess.Popen, code: int = 0) -> tuple[list[dict], str]:
     """(표준 출력의 JSON 줄들, 표준 오류)."""
-    shown, errors = process.communicate(timeout=300)
+    shown, errors = process.communicate(timeout=900)
     assert process.returncode == code, errors
     return [json.loads(line) for line in shown.splitlines()], errors
 
@@ -139,8 +139,8 @@ def test_two_processes_give_what_one_gives(place, once, tmp_path):
     assert sorted(ran(lines)) == sorted(SHARDS)
     found = contents(tmp_path / "two", SHARDS)
     assert found == contents(once, SHARDS)
-    assert sum(name.endswith("branch.safetensors") for name in found) == 14
-    assert sum(name.endswith("meta.json") for name in found) == 22
+    assert sum(name.endswith("branch.safetensors") for name in found) == 56
+    assert sum(name.endswith("meta.json") for name in found) == 88
     assert sum("/answers/" in name for name in found) == 2
     assert result(tmp_path / "two/judge") == result(once / "judge")
 
@@ -151,7 +151,7 @@ def test_two_processes_give_what_one_gives(place, once, tmp_path):
 def test_what_was_left_out_is_marked_as_not_run(once):
     skipped = ["누적 판독의 틀린 조각", "같은 표면", "누적 판독"]
     assert json.loads((once / "stage.json").read_bytes())["not_run"] == skipped
-    assert counts(once, WRITE)["done"]["write_steps"] == 22  # 누적 쓰기는 빼지 않는다
+    assert counts(once, WRITE)["done"]["write_steps"] == 88  # 누적 쓰기는 빼지 않는다
     (cell,) = json.loads((once / "judge/result.json").read_bytes())["cells"]
     text = json.dumps(cell["readings"], ensure_ascii=False) + (
         once / "judge/tables.md"
