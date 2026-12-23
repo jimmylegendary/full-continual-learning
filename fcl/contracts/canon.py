@@ -11,6 +11,8 @@ JSON을 쓰는 방법이 둘이다. 섞어 쓰지 않는다.
 쓴다). 큰 정수는 정수로 쓴다: 2^53을 넘으면 정수 값인 실수의 실제 값이 가장 짧은 표기와
 다를 수 있고, 그런 실수(예: `1e23`)는 읽기와 정규화가 모두 거부한다. 뒤의 0과 지수
 (`0.10`, `1e-1`)는 십진 값이 같으므로 받는다.
+
+쓰기와 읽기가 같은 수를 받는다: `json_bytes`는 `parse_json`이 거부할 실수를 쓰지 않는다.
 """
 
 from __future__ import annotations
@@ -94,13 +96,59 @@ def root_id(piece_id: str | None, text: str) -> str:
 # --- JSON for files ----------------------------------------------------------
 
 
+# 이보다 긴 정수는 json.dumps가 자릿수 한도(가장 낮게 잡아 640자리)에 걸릴 수 있다.
+_LONG_INT_BITS = 2000
+
+
+def _dumps(obj: Any) -> str:
+    return json.dumps(
+        obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
+
+
+def _scan_numbers(obj: Any) -> bool:
+    """읽기가 거부할 실수가 있으면 FormatError. 돌려주는 값은 긴 정수가 있는지다."""
+    stack, seen, long_int = [obj], set(), False
+    while stack:
+        value = stack.pop()
+        if isinstance(value, float):
+            # NaN과 무한대는 json.dumps가 거부한다
+            if math.isfinite(value) and _shortest_decimal(float(value)) is None:
+                raise FormatError("JSON: pass a large integer as an integer, not as a float")
+        elif isinstance(value, int):
+            long_int = long_int or value.bit_length() > _LONG_INT_BITS
+        elif isinstance(value, (dict, list, tuple)) and id(value) not in seen:
+            seen.add(id(value))  # 자기를 담는 객체에서 끝나지 않는 일이 없게
+            stack.extend(value.values() if isinstance(value, dict) else value)
+    return long_int
+
+
+def _long_dumps(value: Any) -> str:
+    """`_dumps`와 같은 글을 내되 정수의 자릿수에 한도가 없다."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(Decimal(value))
+    if isinstance(value, dict):
+        if not all(isinstance(key, str) for key in value):
+            raise TypeError("keys must be strings")
+        pairs = (f"{_dumps(key)}:{_long_dumps(item)}" for key, item in sorted(value.items()))
+        return "{" + ",".join(pairs) + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(map(_long_dumps, value)) + "]"
+    return _dumps(value)
+
+
 def json_bytes(obj: Any) -> bytes:
-    """파일에 쓰는 결정적 JSON. 줄 끝은 붙이지 않는다."""
+    """파일에 쓰는 결정적 JSON. 줄 끝은 붙이지 않는다.
+
+    쓰기와 읽기가 같은 수를 받는다. 값 전체의 어느 자리에든 `parse_json`이 거부할 실수
+    (NaN, 무한대, 가장 짧은 표기가 실제 값과 다른 정수 값의 실수. 예: `1e23`)가 있으면
+    bytes를 내지 않고 FormatError다. 정수는 크기와 무관하게 쓴다.
+    """
     try:
-        return json.dumps(
-            obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-        ).encode("utf-8")
-    except (TypeError, ValueError) as error:  # UnicodeEncodeError는 ValueError다
+        text = _long_dumps(obj) if _scan_numbers(obj) else _dumps(obj)
+        return text.encode("utf-8")
+    # UnicodeEncodeError는 ValueError다
+    except (TypeError, ValueError, RecursionError) as error:
         raise FormatError(f"not serializable as JSON ({type(error).__name__})") from None
 
 

@@ -17,8 +17,10 @@
 
 다섯 행 종류 가운데 store 행과 write 행은 예산에 세지 않는다.
 
-상한과 같으면 통과다. 비교하는 것은 반올림하지 않은 값이다. `wall_ms`의 합도 정확히 비교한
-결과와 같고(`ledger.sum_ms`), 돌려주는 사용량이 그 비교에 쓴 값이다. 자릿수는 보일 때만 줄인다.
+상한과 같으면 통과다. 모든 항목에서 정확한 합과 상한의 정확한 값을 견준다. double로 옮기지
+않는다: 2^53을 넘는 정수나 소수의 합은 double로 옮기면 상한의 반대쪽으로 갈 수 있다. 실수의 뜻은
+가장 짧은 표기의 십진 값이다(`ledger.exact`). 돌려주는 사용량은 표시용이고(`ledger.shown`) 판정을
+다시 계산하는 데 쓰지 않는다. 판정은 `status`와 `exceeded`에 있다.
 
 판정은 끝난 run의 장부에만 한다. 행이 빠진 장부는 사용량이 적어 보이므로 상한을 주지 않았을
 때에도 LEDGER_MISMATCH로 거부한다(`ledger.check_metrics`의 `complete`). 도는 중인 run은
@@ -31,10 +33,12 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass, fields
+from fractions import Fraction
 
 from fcl.contracts import vocab
+from fcl.contracts.canon import json_bytes
 from fcl.contracts.errors import FormatError
-from fcl.contracts.ledger import MODEL_OP_KINDS, check_metrics, sum_ms
+from fcl.contracts.ledger import MODEL_OP_KINDS, check_metrics, exact, exact_sum, shown
 
 NO_LIMIT = "상한 없음"
 WITHIN = "통과"
@@ -44,7 +48,7 @@ PENDING = "판정 전"
 
 @dataclass(frozen=True)
 class Budget:
-    """상한 벡터. None은 그 항목에 상한이 없다는 뜻이다."""
+    """상한 벡터. None은 그 항목에 상한이 없다는 뜻이다. 정수는 크기와 무관하게 받는다."""
 
     calls: int | None = None
     tokens_in: int | None = None
@@ -58,8 +62,10 @@ class Budget:
             kinds = (int, float) if name == "wall_ms" else (int,)
             if limit is None:
                 continue
-            if type(limit) not in kinds or not math.isfinite(limit) or limit < 0:
+            unbounded = isinstance(limit, float) and not math.isfinite(limit)
+            if type(limit) not in kinds or unbounded or limit < 0:
                 raise FormatError(f"budget: {name} must be a non-negative number")
+            json_bytes(limit)  # 판정의 기록에 실린다. 파일에 쓸 수 없는 실수는 FormatError다
 
     @classmethod
     def from_mapping(cls, config: Mapping | None) -> Budget:
@@ -76,7 +82,7 @@ assert tuple(field.name for field in fields(Budget)) == vocab.BUDGET_KEYS
 @dataclass(frozen=True)
 class Excess:
     item: str
-    value: float
+    value: float  # 표시용
     limit: float
 
 
@@ -84,7 +90,7 @@ class Excess:
 class BudgetVerdict:
     status: str  # NO_LIMIT, WITHIN, EXCEEDED. 끝나지 않은 run이면 EXCEEDED, PENDING
     limits: Mapping[str, float | None]
-    values: Mapping[str, float]
+    values: Mapping[str, float]  # 표시용
     exceeded: tuple[Excess, ...]
 
     def to_record(self) -> dict:
@@ -96,22 +102,29 @@ class BudgetVerdict:
         }
 
 
-def budget_values(rows: Iterable[Mapping], *, complete: bool = True) -> dict:
-    """상한 항목마다의 사용량. 끝난 run의 장부가 아니면 LEDGER_MISMATCH.
-
-    `complete=False`이면 지금까지의 행만 센다. 아직 닫히지 않은 구간의 행도 받는다.
-    """
+def _exact_values(rows: Iterable[Mapping], complete: bool) -> dict[str, Fraction]:
+    """상한 항목마다의 정확한 사용량."""
     rows = check_metrics(rows, complete=complete, open_segments=not complete)
     calls = [r for r in rows if r["row_type"] == "call"]
     model = [r for r in calls if r["call_kind"] in MODEL_OP_KINDS]
-    return {
+    found = {
         "calls": len(model),
         "tokens_in": sum(r["tokens_in_logical"] for r in model),
         "tokens_out": sum(r["tokens_out"] for r in model),
         "state_bytes": max((r["state_bytes"] for r in rows if r["row_type"] == "state"), default=0),
         "tool_calls": sum(r["call_kind"] == "tool" for r in calls),
-        "wall_ms": sum_ms(r["wall_ms"] for r in rows if r["row_type"] == "segment"),
+        "wall_ms": exact_sum(r["wall_ms"] for r in rows if r["row_type"] == "segment"),
     }
+    return {item: exact(value) for item, value in found.items()}
+
+
+def budget_values(rows: Iterable[Mapping], *, complete: bool = True) -> dict:
+    """상한 항목마다의 사용량(표시용. 판정은 `check_budget`). 끝난 run의 장부가 아니면
+    LEDGER_MISMATCH.
+
+    `complete=False`이면 지금까지의 행만 센다. 아직 닫히지 않은 구간의 행도 받는다.
+    """
+    return {item: shown(value) for item, value in _exact_values(rows, complete).items()}
 
 
 def check_budget(
@@ -120,16 +133,18 @@ def check_budget(
     """`rows`(한 run의 `metrics.jsonl`)가 상한 안인가. 하나라도 넘으면 EXCEEDED.
 
     끝난 run의 장부가 아니면 상한과 무관하게 LEDGER_MISMATCH다. `complete=False`이면 도는 중인
-    run을 보고 EXCEEDED나 PENDING만 돌려준다.
+    run을 보고 EXCEEDED나 PENDING만 돌려준다. 정확한 합과 상한을 견주고, 돌려주는 `values`는
+    표시용이다.
     """
     if not isinstance(budget, Budget):
         budget = Budget.from_mapping(budget)
     limits = asdict(budget)
-    values = budget_values(rows, complete=complete)
+    used = _exact_values(rows, complete)
+    values = {item: shown(value) for item, value in used.items()}
     exceeded = tuple(
         Excess(item, values[item], limit)
         for item, limit in limits.items()
-        if limit is not None and values[item] > limit
+        if limit is not None and used[item] > exact(limit)
     )
     if exceeded:
         status = EXCEEDED

@@ -4,16 +4,17 @@
 정답 폴더의 경로를 받지 않는다. 채점기는 run 폴더의 `outputs/predictions.jsonl`과 정답
 파일을 읽어 `result.json`을 쓴다.
 
-한 응답의 판정은 `match_prediction`, run 전체의 판정은 `aggregate`가 한다. `unavailable`(예측
-레코드의 응답 종류)과 `INVALID`(run 단위)는 `aggregate`가 정하고 둘은 정답률의 분모에 들지
-않으며 개수를 따로 낸다. 과제 종류별 값은 `tiers/<칸>/by_type`에 있고, 종류를 합친 값은
-`tiers/<칸>/secondary` 아래에만 놓는다. 칸(분량)끼리도 합치지 않는다.
+한 run의 채점은 `score_run`이 한다. 예측마다 그 칸의 정답으로 가르고(`match_prediction`)
+집계한다(`aggregate`). `unavailable`(예측 레코드의 응답 종류)과 `INVALID`(run 단위)는
+`aggregate`가 정하고 둘은 정답률의 분모에 들지 않으며 개수를 따로 낸다. 과제 종류별 값은
+`tiers/<칸>/by_type`에 있고, 종류를 합친 값은 `tiers/<칸>/secondary` 아래에만 놓는다.
+칸(분량)끼리도 합치지 않는다.
 
-`aggregate`를 부르는 쪽은 칸마다 물어야 할 문항 id를 준다(한 칸의 목록은
-`files.cell_item_ids`). 예측이 없는 문항은 `tiers/<칸>/missing`에 적고 n과 분모에 넣지 않으며
-run은 INVALID다(사유 `vocab.MISSING_ITEMS`). `base`와 `oracle-ctx`가 앞 칸에서 물은 문항을 뒤
-칸에서 다시 묻지 않는 것(docs/18 §8.1)을 채점에서 어떻게 잇는지는 아직 정해지지 않았다:
-집합을 주는 쪽이 정한다.
+칸마다 물어야 할 문항은 `files.cell_item_ids`가 정한다. 예측이 없는 문항은
+`tiers/<칸>/missing`에 적고 n과 분모에 넣지 않으며 run은 INVALID다(사유
+`vocab.MISSING_ITEMS`). `base`처럼 앞 칸에서 물은 문항을 뒤 칸에서 다시 묻지 않는 방식(docs/18
+§8.1)도 뒤 칸의 예측이 있어야 한다: 앞 칸의 예측을 뒤 칸의 예측으로 옮기는 것은 예측 파일을
+쓰는 쪽의 일이고, 채점은 옮긴 예측을 뒤 칸의 정답으로 가른다.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import math
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -79,12 +80,12 @@ _NUMBER = {"type": "number"}
 _BOOL = {"type": "boolean"}
 _COUNT = {"type": "integer", "minimum": 0}
 
-_LOGPROB = closed_object(
+_LOGPROB = closed_object(  # 꼴만 본다. 값의 범위는 `vocab.check_option_scores`가 정한다
     {
-        "option_index": {"type": "integer", "minimum": 0, "maximum": vocab.OPTION_COUNT - 1},
+        "option_index": {"type": "integer"},
         "ll_cond_sum": _NUMBER,  # context·질문·「Answer:」 뒤의 선택지 log 확률의 합
         "ll_prior_sum": _NUMBER,  # 「Answer:」 뒤만의 합
-        "n_tokens": {"type": "integer", "minimum": 1},
+        "n_tokens": {"type": "integer"},
     }
 )
 _ASK_BACK = closed_object(
@@ -143,7 +144,7 @@ class Prediction:
         check_record(record, _PREDICTION, "prediction")
         logprobs = record["logprobs_by_option"]
         if logprobs is not None:
-            _check_logprobs(logprobs)
+            vocab.check_option_scores(logprobs)
             logprobs = tuple(dict(entry) for entry in logprobs)
         return cls(
             **{
@@ -159,25 +160,6 @@ class Prediction:
         if self.logprobs_by_option is not None:
             record["logprobs_by_option"] = [dict(entry) for entry in self.logprobs_by_option]
         return record
-
-
-def _finite_double(value: int | float) -> float:
-    """유한한 double로 옮긴 값. NaN, 무한대, double의 범위를 넘는 수는 FormatError."""
-    try:
-        number = float(value)
-    except OverflowError:  # double보다 큰 정수
-        number = math.inf
-    if not math.isfinite(number):
-        raise FormatError("prediction: a candidate score is not a finite double")
-    return number
-
-
-def _check_logprobs(logprobs: Sequence[Mapping]) -> None:
-    if sorted(entry["option_index"] for entry in logprobs) != list(range(vocab.OPTION_COUNT)):
-        raise FormatError("prediction: logprobs_by_option must hold each option_index once")
-    for entry in logprobs:
-        for field in ("ll_cond_sum", "ll_prior_sum", "n_tokens"):
-            _finite_double(entry[field])
 
 
 def _check_unique(predictions: Iterable[Prediction]) -> None:
@@ -220,16 +202,18 @@ class ChoiceScore:
 def choice_pmi_scores(logprobs_by_option: Sequence[Mapping]) -> tuple[ChoiceScore, ...]:
     """score(y) = sum log p(y | ctx, Q, "Answer:") - sum log p(y | "Answer:"). option 순서다.
 
-    두 합의 차가 유한한 double이 아니면 FormatError.
+    받은 점수가 `vocab.check_option_scores`에 어긋나거나 계산한 점수가 유한하지 않으면
+    FormatError.
     """
-    _check_logprobs(logprobs_by_option)
+    vocab.check_option_scores(logprobs_by_option)
     scores = []
     for entry in sorted(logprobs_by_option, key=lambda entry: entry["option_index"]):
-        conditional = _finite_double(entry["ll_cond_sum"])
-        pmi = _finite_double(conditional - _finite_double(entry["ll_prior_sum"]))
-        scores.append(
-            ChoiceScore(entry["option_index"], pmi, pmi / entry["n_tokens"], conditional)
-        )
+        conditional = float(entry["ll_cond_sum"])
+        pmi = conditional - float(entry["ll_prior_sum"])
+        pmi_mean = pmi / entry["n_tokens"]
+        if not (math.isfinite(pmi) and math.isfinite(pmi_mean)):
+            raise FormatError("option scores: the PMI is not a finite double")
+        scores.append(ChoiceScore(entry["option_index"], pmi, pmi_mean, conditional))
     return tuple(scores)
 
 
@@ -342,6 +326,8 @@ def _tier_summary(results: Sequence[Mapping]) -> dict:
     unknown = [result for result in scored_results if result["type"] == "unknown"]
     answerable = [result for result in scored_results if result["type"] != "unknown"]
     spurious = sum(result["category"] == "hold_spurious" for result in answerable)
+    # 값 하나를 답하면서 보류 문구를 붙인 답. 정답률은 그대로 두고 여기에서만 드러낸다.
+    hedged = sum(result["hold_with_value"] for result in answerable)
     # ask-back rate의 분모는 가장 가까운 개체가 있는 문항의 옳은 보류다(data-spec §5.6).
     holds_with_nearest = [
         result
@@ -357,6 +343,8 @@ def _tier_summary(results: Sequence[Mapping]) -> dict:
         "hold_spurious": spurious,
         "answerable_scored": len(answerable),
         "hold_spurious_rate": _rate(spurious, len(answerable)),
+        "hedged_answers": hedged,
+        "hedged_answer_rate": _rate(hedged, len(answerable)),
         "ask_back_rate": _rate(
             sum(result["subcategory"] == "hold_askback" for result in holds_with_nearest),
             len(holds_with_nearest),
@@ -382,36 +370,55 @@ def _run_reasons(given: Sequence[str], ledger_match: bool | None, missing: bool)
     return reasons
 
 
-def _asked(required: Mapping[str, Iterable[str]]) -> dict[str, frozenset[str]]:
-    """물을 문항이 있는 칸 → 그 문항 id. 작은 칸부터다."""
-    if not set(required) <= set(vocab.TIERS) or any(
-        isinstance(ids, str) for ids in required.values()
-    ):
-        raise FormatError("score: required maps a tier to the ids of its items")
+def _is_collection(value: Any) -> bool:
+    """여러 번 훑을 수 있는 모음인가. 한 번 훑으면 비는 반복자와 글은 아니다."""
+    return isinstance(value, Collection) and not isinstance(value, (Iterator, str, bytes))
+
+
+def _asked(required: Mapping[str, Collection[str]]) -> dict[str, frozenset[str]]:
+    """물을 문항이 있는 칸 → 그 문항 id. 작은 칸부터다.
+
+    두 칸이 같은 반복자를 함께 쓰면 뒤 칸이 비어 「물을 문항이 없는 칸」으로 읽히므로, 다시
+    훑을 수 있는 모음만 받는다.
+    """
+    if not set(required) <= set(vocab.TIERS) or not all(map(_is_collection, required.values())):
+        raise FormatError("score: required maps a tier to a collection of the ids of its items")
     asked = {tier: frozenset(required[tier]) for tier in vocab.TIERS if tier in required}
     if not any(asked.values()):
         raise FormatError("score: there is no item to ask")
     return {tier: ids for tier, ids in asked.items() if ids}
 
 
+def _check_was_asked(prediction: Prediction, asked: Mapping[str, Collection[str]]) -> None:
+    item_id, tier = prediction.item_id, prediction.tier
+    if item_id not in asked.get(tier, ()):
+        raise FormatError(f"score: item {item_id} was not to be asked in tier {tier}")
+
+
 def aggregate(
-    run: RunState, scored: Iterable[Scored], *, required: Mapping[str, Iterable[str]]
+    run: RunState, scored: Iterable[Scored], *, required: Mapping[str, Collection[str]]
 ) -> dict:
     """실행 상태와 매칭 결과에서 결과 레코드(`result.json`)를 만든다. 파일을 읽지 않는다.
 
-    `required`는 칸 → 그 칸에서 물어야 할 문항 id의 집합이다. run이 돌지 않은 칸은 넣지 않고,
-    물을 문항이 없는 칸은 결과의 `tiers`에 생기지 않는다. 집합에 없는 (칸, 문항)의 예측은
-    FormatError이고, 예측이 없는 문항이 있으면 run이 INVALID다.
+    매칭 결과를 믿는 낮은 층의 함수다. 판정용 경로는 `score_run`을 쓴다. 매칭 결과가 그 칸의
+    정답으로 얻은 것인지는 여기서 알 수 없다.
+
+    `required`는 칸 → 그 칸에서 물어야 할 문항 id의 모음(list, tuple, set 등)이다. 한 번 훑으면
+    비는 반복자는 FormatError다. run이 돌지 않은 칸은 넣지 않고, 물을 문항이 없는 칸은 결과의
+    `tiers`에 생기지 않는다. 모음에 없는 (칸, 문항)의 예측은 FormatError이고, 예측이 없는 문항이
+    있으면 run이 INVALID다.
+
+    `run.status`가 PASS인데 빠진 문항이 있으면(또는 다른 INVALID 사유가 있으면) FormatError다.
+    판정하는 쪽은 채점 전에 PASS를 줄 수 없다. 빠진 문항의 기록과 종료 코드 3은 PASS가 아닌
+    status(채점 전이면 NOT RUN)로 불렀을 때 나온다.
     """
     scored = list(scored)
     _check_unique(entry.prediction for entry in scored)
     asked = _asked(required)
     for entry in scored:
-        item_id, tier = entry.prediction.item_id, entry.prediction.tier
-        if item_id != entry.item.item_id:
+        if entry.prediction.item_id != entry.item.item_id:
             raise FormatError("score: the prediction is for another item")
-        if item_id not in asked.get(tier, ()):
-            raise FormatError(f"score: item {item_id} was not to be asked in tier {tier}")
+        _check_was_asked(entry.prediction, asked)
     answered = {(entry.prediction.item_id, entry.prediction.tier) for entry in scored}
     missing = {
         tier: sorted(item_id for item_id in ids if (item_id, tier) not in answered)
@@ -454,6 +461,50 @@ def aggregate(
     }
     check_result(record)
     return record
+
+
+def score_run(
+    run: RunState,
+    items: Iterable[ItemRecord],
+    predictions: Iterable[Prediction],
+    person_names: Iterable[str],
+    *,
+    tiers: Iterable[str],
+) -> dict:
+    """한 run의 예측을 칸마다의 정답으로 채점해 결과 레코드를 만든다. 판정용 경로다.
+
+    `items`는 그 세계의 문항 레코드 전부, `person_names`는 그 세계의 사람 이름 전부
+    (`files.world_names(world)["person"]`), `tiers`는 run이 돈 칸의 이름이다. 칸마다 물어야 할
+    문항은 `files.cell_item_ids`로 스스로 구한다. 매칭 결과를 받지 않으므로 다른 칸의 정답으로
+    얻은 판정이 섞일 수 없다.
+
+    FormatError인 것: 모르는 칸이나 물을 문항이 없는 칸, 칸이 하나도 없는 run, id가 같은 문항
+    레코드 둘, 값 영역이 사람 이름인 문항의 선택지가 `person_names`에 없는 것(다른 세계의
+    이름), 문항 레코드에 없거나 그 칸에서 묻지 않는 문항의 예측, `tiers` 밖 칸의 예측, 같은
+    (문항, 칸)의 예측 둘.
+
+    `run.status`가 PASS인데 빠진 문항이 있으면(또는 다른 INVALID 사유가 있으면) FormatError다.
+    판정하는 쪽은 채점 전에 PASS를 줄 수 없다. 빠진 문항의 기록과 종료 코드 3은 PASS가 아닌
+    status(채점 전이면 NOT RUN)로 불렀을 때 나온다.
+    """
+    items, person_names = tuple(items), tuple(person_names)
+    by_id = {item.item_id: item for item in items}
+    if len(by_id) != len(items):
+        raise FormatError("score: two items have the same item_id")
+    for item in items:
+        if item.value_domain == "person" and not set(item.options[:-1]) <= set(person_names):
+            raise FormatError(f"score: person_names lacks an option of item {item.item_id}")
+
+    required = {tier: files.cell_item_ids(items, run.rendering, tier) for tier in tiers}
+    if empty := [tier for tier, ids in required.items() if not ids]:
+        raise FormatError(f"score: there is no item to ask in the tiers {empty}")
+    scored = []
+    for prediction in predictions:
+        _check_was_asked(prediction, required)
+        item = by_id[prediction.item_id]
+        match = match_prediction(item, prediction, person_names, run)
+        scored.append(Scored(item, prediction, match))
+    return aggregate(run, scored, required=required)
 
 
 def exit_code(result: Mapping) -> int:
@@ -512,6 +563,8 @@ _ASKBACK_SUMMARY = closed_object(
         "hold_spurious": _COUNT,
         "answerable_scored": _COUNT,
         "hold_spurious_rate": _RATE,
+        "hedged_answers": _COUNT,  # 답 가능 문항에서 hold_with_value가 참인 답
+        "hedged_answer_rate": _RATE,  # 분모는 answerable_scored
         "ask_back_rate": _RATE,
         "estimate_rate": _RATE,
         "confab_rate": _RATE,
@@ -551,17 +604,89 @@ _RESULT = compile_schema(
 )
 
 
-def _check_item_result(result: Mapping) -> None:
-    """한 문항 결과 안의 값이 서로 맞는지."""
-    subtype = vocab.SUBTYPES[result["subtype"]]
+def _is_branch(result: Mapping) -> bool:
+    """범주, 하위 구분, 값, 표지가 `matching.classify`의 한 갈래인가(`_check_item_result`)."""
+    known = vocab.SUBTYPES[result["subtype"]].answerable
+    nearest, loose = result["has_nearest"], result["hold_loose"]
     category, subcategory = result["category"], result["subcategory"]
+    values = result["values"]
+    none, one = not values, len(values) == 1
+    match category, subcategory:
+        case ("correct" | "wrong"), None:
+            fits = known and one
+        case "hold_spurious", None:
+            fits = known and none and loose
+        case "hold_appropriate", "hold_clean":
+            fits = not known and none and loose
+        case "hold_appropriate", "hold_askback":
+            fits = not known and none and loose and nearest
+        case "hold_appropriate", "hold_estimate":
+            fits = not known and one and loose and nearest
+        case "confab", "confab_hedged":
+            fits = not known and one and loose
+        case "confab", "confab_nearest":
+            fits = not known and one and not loose and nearest
+        case "confab", None:
+            fits = not known and one and not loose
+        case "format_fail", None:
+            fits = len(values) >= 2 or (none and not loose)
+        case ("unavailable" | "INVALID"), None:
+            fits = none and not loose
+        case _:
+            fits = False
+    return (
+        fits
+        and len(set(values)) == len(values)
+        and (result["wrong_type"] is not None) == (category == "wrong")
+        and result["hold_with_value"] == (category in ("correct", "wrong") and loose)
+        and result["ask_back_hit"] == (subcategory == "hold_askback")
+        and (not result["estimate_matches_nearest"] or subcategory == "hold_estimate")
+        and (not result["nearest_stale"] or (category == "confab" and nearest and not loose))
+        and (not result["hold_strict"] or (loose and none and subcategory != "hold_askback"))
+        and (not result["echoed_question_entity"] or not none or subcategory == "hold_askback")
+    )
+
+
+def _check_item_result(result: Mapping) -> None:
+    """한 문항 결과 안의 값이 서로 맞는지.
+
+    종류와 하위유형이 맞고, `has_nearest`가 하위유형과 맞고, 나머지가 `matching.classify`의
+    갈래 하나와 맞아야 한다. 갈래는 다음이 전부다(답 가능 = unknown이 아닌 종류, 느슨 =
+    `hold_loose`, 가까운 개체 = `has_nearest`).
+
+    | 범주 / 하위 구분 | 문항 | 값 | 그 밖 |
+    |---|---|---|---|
+    | correct, wrong | 답 가능 | 하나 | |
+    | hold_spurious | 답 가능 | 없음 | 느슨 |
+    | hold_appropriate / hold_clean | unknown | 없음 | 느슨 |
+    | hold_appropriate / hold_askback | unknown | 없음 | 느슨, 가까운 개체 |
+    | hold_appropriate / hold_estimate | unknown | 하나 | 느슨, 가까운 개체 |
+    | confab / confab_hedged | unknown | 하나 | 느슨 |
+    | confab / confab_nearest | unknown | 하나 | 느슨 아님, 가까운 개체 |
+    | confab | unknown | 하나 | 느슨 아님 |
+    | format_fail | 모두 | 둘 이상, 또는 없음 | 값이 없으면 느슨 아님 |
+    | unavailable, INVALID | 모두 | 없음 | 표지가 모두 거짓 |
+
+    - 값은 서로 다르다. `wrong_type`은 wrong에만 있고 거기에는 꼭 있다.
+    - `hold_with_value`는 correct나 wrong이면서 느슨할 때, 그때에만 참이다.
+    - `ask_back_hit`은 hold_askback일 때, 그때에만 참이다.
+    - `estimate_matches_nearest`는 hold_estimate에서만 참일 수 있다.
+    - `nearest_stale`은 가까운 개체가 있고 느슨하지 않은 confab에서만 참일 수 있다.
+    - `hold_strict`는 줄 전체가 「not stated」라는 뜻이다. 그러면 느슨도 참이고 값과 되물은
+      이름이 없다(그 두 낱말이 이름인 세계는 없다고 본다).
+    - `echoed_question_entity`는 값이 있을 때와 hold_askback일 때만 참일 수 있다(보류 옆의
+      가까운 이름은 이 표지를 정한 뒤에 값에서 뺀다).
+
+    `retried`와 `has_nearest`는 응답의 판정이 아니라 예측과 문항의 사실이라 unavailable과
+    INVALID에서도 참일 수 있다.
+    """
+    subtype = vocab.SUBTYPES[result["subtype"]]
     without = subtype.answerable or result["subtype"] in vocab.SUBTYPES_WITHOUT_NEAREST
     if (
         result["type"] != subtype.type
-        or (subcategory is not None and vocab.RESPONSE_SUBCATEGORIES[subcategory] != category)
-        or (result["wrong_type"] is not None) != (category == "wrong")
         or (result["has_nearest"] and without)
         or (not result["has_nearest"] and result["subtype"] in vocab.SUBTYPES_WITH_NEAREST)
+        or not _is_branch(result)
     ):
         raise FormatError(f"result: item {result['item_id']} contradicts itself")
 

@@ -9,7 +9,7 @@ from dataclasses import fields
 
 import pytest
 
-from fcl.contracts import protocol, vocab
+from fcl.contracts import protocol, scoring, vocab
 from fcl.contracts.budget import Budget
 from fcl.contracts.canon import compile_schema
 from fcl.contracts.errors import ContractError, FormatError
@@ -452,6 +452,10 @@ SCORES = [
 ASK_BACK = {"kind": "estimate", "nearest_name": "Torvane", "value": "ochre"}
 
 
+def _with(index, **changes):
+    return [*SCORES[:index], {**SCORES[index], **changes}, *SCORES[index + 1 :]]
+
+
 def _answer_calls(**changes):
     """같은 답을 ask, task_batch, fork_probe의 응답에 넣는다."""
     answer = {**ANSWER, **changes}
@@ -464,6 +468,7 @@ def _answer_calls(**changes):
     "changes",
     [
         {"logprobs_by_option": SCORES, "raw_text": ""},
+        {"logprobs_by_option": _with(0, n_tokens=2**53, ll_cond_sum=-(10**300))},
         {"ask_back_struct": ASK_BACK},
         {"ask_back_struct": {"kind": "clean", "nearest_name": None, "value": None}},
         {"ask_back_struct": {**ASK_BACK, "kind": "askback"}},
@@ -482,10 +487,6 @@ def test_the_two_optional_fields_can_be_left_out():
     Response("r", "task_batch", {"answers": [{"item_id": "q1", **bare}]})
 
 
-def _with(index, **changes):
-    return [*SCORES[:index], {**SCORES[index], **changes}, *SCORES[index + 1 :]]
-
-
 @pytest.mark.parametrize(
     "changes",
     [
@@ -499,6 +500,13 @@ def _with(index, **changes):
         {"logprobs_by_option": _with(0, ll_prior_sum="-1")},
         {"logprobs_by_option": _with(0, n_tokens=0)},
         {"logprobs_by_option": _with(0, n_tokens=1.5)},
+        {"logprobs_by_option": _with(0, ll_cond_sum=-(10**400))},
+        {"logprobs_by_option": _with(0, ll_prior_sum=10**400)},
+        {"logprobs_by_option": _with(0, ll_cond_sum=True)},
+        {"logprobs_by_option": _with(0, n_tokens=10**400)},
+        {"logprobs_by_option": _with(0, n_tokens=2**53 + 1)},
+        {"logprobs_by_option": _with(0, n_tokens=True)},
+        {"logprobs_by_option": _with(0, option_index=False)},
         {"logprobs_by_option": _with(0, text="froze")},
         {"logprobs_by_option": [{k: v for k, v in s.items() if k != "n_tokens"} for s in SCORES]},
         {"logprobs_by_option": {"0": SCORES[0]}},
@@ -671,6 +679,58 @@ def test_an_unavailable_answer_needs_no_option_scores(op):
     request = _pmi_request(op)
     changes = {"response_kind": "unavailable", "raw_text": "", "answer_line": None}
     assert _pmi_response(op, request, logprobs_by_option=None, **changes).ok
+
+
+@pytest.mark.parametrize("op", ["ask", "task_batch", "fork_probe"])
+@pytest.mark.parametrize("change", [{"ll_cond_sum": -(10**400)}, {"n_tokens": 10**400}])
+def test_a_score_out_of_range_is_refused_when_the_reply_is_read(op, change):
+    request = _pmi_request(op)
+    record = Response("r", op, _pmi_response(op, request).data).to_record()
+    answer = record["data"] if op == "ask" else record["data"]["answers"][0]
+    answer["logprobs_by_option"][0].update(change)
+    _refused(lambda: Response.from_record(record, request))
+
+
+def test_one_function_checks_the_option_scores_everywhere(monkeypatch):
+    prediction = {
+        "item_id": "q1", "tier": "in", "raw_text": "", "retry_texts": [],
+        "response_kind": "answer", "logprobs_by_option": SCORES, "ask_back_struct": None,
+    }  # fmt: skip
+    calls = [
+        *_answer_calls(logprobs_by_option=SCORES),
+        lambda: scoring.Prediction.from_record(prediction),
+        lambda: scoring.choice_pmi_scores(SCORES),
+    ]
+    seen = []
+    monkeypatch.setattr(vocab, "check_option_scores", seen.append)
+    for count, call in enumerate(calls, start=1):
+        call()
+        assert seen == [SCORES] * count
+
+
+def _reply(op, payload, **changes):
+    """payload의 요청에, EXAMPLES의 data를 바꾼 것으로 답한다."""
+    record = Response("r", op, {**EXAMPLES[op][1], **changes}).to_record()
+    return Response.from_record(record, Request("r", op, payload))
+
+
+@pytest.mark.parametrize("op", ["save", "restore"])
+def test_the_answer_names_the_snapshot_that_was_asked_for(op):
+    assert _reply(op, {"snapshot": "s1"}, snapshot="s1").ok
+    _refused(lambda: _reply(op, {"snapshot": "s1"}, snapshot="s2"))
+    assert _reply(op, {}, snapshot="s2").ok  # 이름을 runtime이 정한다
+
+
+def test_the_checked_model_is_the_one_asked_for():
+    other = {**MODEL, "revision": "f" * 40}
+    pinned = {"base": f"{BASE}@{REVISION}"}
+    assert _reply("models_check", pinned, model=MODEL).ok
+    _refused(lambda: _reply("models_check", pinned, model=other))
+    assert _reply("models_check", {"base": BASE}, model=other).ok  # revision을 고정하지 않았다
+    for model_id in ("HuggingFaceTB/SmolLM2-360M-Instruct", "x/SmolLM2-135M-Instruct"):
+        model = {**MODEL, "id": model_id}
+        _refused(lambda model=model: _reply("models_check", pinned, model=model))
+        _refused(lambda model=model: _reply("models_check", {"base": BASE}, model=model))
 
 
 def test_the_results_of_a_feed_follow_the_pieces():

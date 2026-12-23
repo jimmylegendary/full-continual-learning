@@ -9,12 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from fcl.contracts import clock, ledger
+from fcl.contracts import budget, clock, ledger
 from fcl.contracts.errors import (
     BAD_REQUEST,
     CLOCK_MISMATCH,
     FEED_CLOSED,
     FEED_NOT_CLOSED,
+    LEDGER_MISMATCH,
     ContractError,
     FormatError,
 )
@@ -310,3 +311,47 @@ def test_clock_rows_and_stamps_make_a_ledger_with_a_quiet_feed():
     values = ledger.five_values(rows)
     assert (values["feed"]["wall_ms"], values["task"]["wall_ms"]) == (3, 8)
     assert values["feed"]["n_inputs"] == 2
+
+
+# --- 구간 번호의 이어짐 ------------------------------------------------------------------
+
+
+def _timed(timer, ns, *steps):
+    """(구간, 칸, ms)를 차례로 연 segment 행."""
+    rows = []
+    for name, tier, ms in steps:
+        timer.open(name, tier)
+        ns.advance(ms)
+        rows.append(timer.close())
+    return rows
+
+
+def test_a_lost_quiet_segment_is_noticed_by_its_number():
+    """호출이 없는 Sleep 구간은 그 segment 행 말고는 흔적이 없다. 빠지면 wall이 3에서 2로 준다."""
+    ns = Ns()
+    rows = _timed(make(ns=ns), ns, ("feed", "in", 1), ("sleep", "in", 1), ("task", "in", 1))
+    assert budget.check_budget(rows, {"wall_ms": 2}).status == "초과"
+    for lost in (0, 1):
+        fewer = rows[:lost] + rows[lost + 1 :]
+        with raises_code(LEDGER_MISMATCH):
+            ledger.check_metrics(fewer, complete=True, required_segments=())
+        with raises_code(LEDGER_MISMATCH):
+            budget.check_budget(fewer, {"wall_ms": 2})
+        ledger.check_metrics(fewer)  # 완전성을 볼 때만 본다
+
+
+def test_the_numbers_go_on_inside_each_clock():
+    """프로세스 둘이 이어 쓴 장부와, 같은 칸에 다시 투입한 장부."""
+    ns = Ns()
+    first = _timed(make(ns=ns), ns, ("prep", None, 1), ("feed", "in", 1), ("task", "in", 1))
+    second = make(clock_id="clock-b", ns=ns)
+    steps = (("feed", "near", 1), ("sleep", "near", 1), ("task", "near", 1))
+    rows = first + _timed(second, ns, *steps)
+    second.reopen_feed()
+    rows += _timed(second, ns, ("feed", "near", 1), ("task", "near", 1))
+    assert [row["segment_seq"] for row in rows] == [1, 2, 3, 1, 2, 3, 4, 5]
+    assert ledger.check_metrics(rows, complete=True) == rows
+    assert budget.check_budget(rows, {"wall_ms": 8}).status == "통과"
+    for lost in (0, 1, 3, 4, 5, 6):  # 두 시계 어느 쪽의 가운데가 빠져도 안다
+        with raises_code(LEDGER_MISMATCH):
+            ledger.check_metrics(rows[:lost] + rows[lost + 1 :], complete=True)

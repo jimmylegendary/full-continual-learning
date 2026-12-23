@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.util
 import json
 import shutil
+import sys
 from dataclasses import replace
 
 import pytest
 
-from fcl.contracts import files, seal
-from fcl.contracts.errors import FormatError
+from fcl.contracts import files, seal, vocab
+from fcl.contracts.errors import FormatError, SealError
 from fcl.contracts.files import ItemRecord, Nearest, Piece, Question, Violation
+from tests.contract import mini_worlds
 
 SHA = "0" * 64
 TOKENIZER = {"id": "tiny-0.1", "sha256": SHA}
@@ -851,3 +854,151 @@ def test_violations_do_not_show_the_refused_value(world):
     violations = files.validate_world_dir(world)
     assert {violation.code for violation in violations} >= {"schema"}
     assert "violet-secret" not in repr(violations)
+
+
+# --- 선택지, 사람 이름, 가장 가까운 개체의 이름 (예시 세계의 사본) -----------------------
+
+WRITERS = {"ex-f1": mini_worlds.write_ex_f1, "ex-f2": mini_worlds.write_ex_f2}
+MANIFEST_FIELDS = (
+    "world_id", "generator_version", "seed", "split", "parameters", "tokenizer", "seal"
+)  # fmt: skip
+
+
+def _mini_world(tmp_path, name):
+    root = tmp_path / name
+    WRITERS[name](root)
+    return root
+
+
+def _edit_item(root, item_id, change):
+    """문항 레코드 하나를 고치고, 선택형 질문의 선택지와 manifest를 그에 맞춘다."""
+    records = _records(root / files.ITEMS_FILE)
+    [record] = [record for record in records if record["item_id"] == item_id]
+    change(record)
+    _rewrite(root / files.ITEMS_FILE, records)
+    questions = _records(root / CHOICE_FILE)
+    [question] = [question for question in questions if question["item_id"] == item_id]
+    question["options"] = record["options"]
+    _rewrite(root / CHOICE_FILE, questions)
+    manifest = files.read_world_manifest(root)
+    files.write_world_manifest(root, **{name: manifest[name] for name in MANIFEST_FIELDS})
+
+
+def _rename(old, new):
+    """정답과 선택지와 칸별 정답에서 값 `old`를 `new`로 바꾼다."""
+
+    def change(record):
+        record["options"] = [new if option == old else option for option in record["options"]]
+        record["gold"] = new if record["gold"] == old else record["gold"]
+        record["gold_by_cell"] = {
+            cell: new if gold == old else gold for cell, gold in record["gold_by_cell"].items()
+        }
+
+    return change
+
+
+def _nearest(**changes):
+    return lambda record: record["nearest"].update(changes)
+
+
+@pytest.mark.parametrize("name", WRITERS)
+def test_the_example_worlds_have_no_violation(tmp_path, name):
+    assert files.validate_world_dir(_mini_world(tmp_path, name)) == []
+
+
+@pytest.mark.parametrize("twin", ["hobrek", "HOBREK"])
+def test_options_differ_after_casefolding(tmp_path, twin):
+    """채점은 casefold로 견주므로 대소문자만 다른 선택지 둘은 정답이 둘인 것과 같다."""
+    root = _mini_world(tmp_path, "ex-f2")
+    [item] = [item for item in files.read_items(root / files.ITEMS_FILE) if item.item_id == "F2-q1"]
+    record = item.to_record()
+    assert record["options"] == ["Hobrek", "Dexil", "Raskel", "Sunel", "not stated"]
+    record["options"][1] = twin
+    with pytest.raises(FormatError):
+        ItemRecord.from_record(record)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Hobrek", "Hobrex"),  # 정답과 그 선택지가 세계에 없는 이름이다
+        ("Hobrek", "hobrek"),  # 이름의 대소문자는 세계의 표기가 기준이다
+        ("Dexil", "Dexol"),  # 오답 선택지
+        ("Sunel", "Jule"),  # 세계에 있지만 사람 이름이 아니다
+    ],
+)
+def test_person_options_and_golds_are_people_of_the_world(tmp_path, old, new):
+    root = _mini_world(tmp_path, "ex-f2")
+    _edit_item(root, "F2-q1", _rename(old, new))
+    assert _found(root) == {("id", files.ITEMS_FILE)}
+
+
+@pytest.mark.parametrize(
+    ("world_name", "item_id", "changes"),
+    [
+        ("ex-f1", "F1-q6", {"name": "Vellz"}),
+        ("ex-f2", "F2-q6", {"name": "Pelunz"}),
+        ("ex-f2", "F2-q6", {"name": "pelun"}),
+        # 종류: entity는 개체(사람, 장소, 사물)이고 context와 cell은 장소다
+        ("ex-f2", "F2-q6", {"name": "gate"}),
+        ("ex-f1", "F1-q6", {"name": "blenk"}),
+        ("ex-f1", "F1-q5", {"name": "Torvane"}),
+        ("ex-f1", "F1-q6", {"kind": "context", "name": "drell"}),
+    ],
+)
+def test_the_nearest_name_is_a_name_of_the_world(tmp_path, world_name, item_id, changes):
+    root = _mini_world(tmp_path, world_name)
+    _edit_item(root, item_id, _nearest(**changes))
+    assert _found(root) == {("id", files.ITEMS_FILE)}
+
+
+@pytest.mark.parametrize(
+    ("world_name", "item_id", "changes"),
+    [
+        ("ex-f1", "F1-q6", {"name": "Torvane"}),
+        ("ex-f1", "F1-q6", {"name": "drell"}),
+        ("ex-f1", "F1-q5", {"kind": "context", "name": "Ormic"}),
+    ],
+)
+def test_other_names_of_the_right_kind_pass(tmp_path, world_name, item_id, changes):
+    """실제로 가장 가까운 후보인지는 생성기의 감사가 본다."""
+    root = _mini_world(tmp_path, world_name)
+    _edit_item(root, item_id, _nearest(**changes))
+    assert files.validate_world_dir(root) == []
+
+
+# --- 상수는 vocab의 것이다 ----------------------------------------------------------
+
+
+def _load_copy(monkeypatch, module):
+    """지금의 vocab 값으로 모듈의 사본을 만든다. 원래 모듈은 그대로다."""
+    spec = importlib.util.spec_from_file_location(f"{module.__name__}_copy", module.__file__)
+    copy_module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, copy_module)
+    spec.loader.exec_module(copy_module)
+    return copy_module
+
+
+def test_the_id_hash_and_option_count_come_from_vocab(monkeypatch, tmp_path):
+    monkeypatch.setattr(vocab, "ITEM_ID_PATTERN", r"[a-z]{3}")
+    monkeypatch.setattr(vocab, "SHA256_PATTERN", r"[0-9a-f]{8}")
+    monkeypatch.setattr(vocab, "OPTION_COUNT", 4)
+    copied = _load_copy(monkeypatch, files)
+    copied_seal = _load_copy(monkeypatch, seal)
+
+    record = {"item_id": "abc", "question": "?", "options": ["a", "b", "c", "not stated"]}
+    assert copied.Question.from_record(record, "choice").item_id == "abc"
+    for changes in ({"item_id": "q1"}, {"options": ["a", "b", "c", "d", "not stated"]}):
+        with pytest.raises(FormatError):
+            copied.Question.from_record({**record, **changes}, "choice")
+    assert copied._ITEM.schema["properties"]["option_types"]["minItems"] == 4
+    assert copied._ITEM.schema["properties"]["option_types"]["maxItems"] == 4
+    hex_body = copied_seal.SEAL_SCHEMA["properties"]["manifest_sha256"]["pattern"]
+    assert hex_body.startswith("^(?:[0-9a-f]{8})")
+    counts = {"tokenizer_id": "t", "pieces": {}}
+    copied.write_token_counts(tmp_path, tokenizer_sha256="0" * 8, **counts)
+    copied_seal.derive_sealed_seed("0" * 8, 0)
+    with pytest.raises(FormatError):
+        copied.write_token_counts(tmp_path, tokenizer_sha256="0" * 64, **counts)
+    with pytest.raises(SealError):
+        copied_seal.derive_sealed_seed("0" * 64, 0)

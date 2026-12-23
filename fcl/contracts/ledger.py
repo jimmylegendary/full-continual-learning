@@ -38,12 +38,33 @@ store 행과 write 행은 어느 쪽에도 세지 않는다.
 `complete`). 행이 빠진 장부의 합은 실제보다 작기 때문이다. 끝나지 않은 run의 값은
 `complete=False`로 따로 청한다.
 
+**물은 문항과 채점한 문항.** 채점기는 장부를 보지 않으므로 예측과 필수 문항에서 함께 빠진 문항을
+모른다. 그래서 OK인 줄을 만들 때 과제 구간에서 물은 문항(`asked_items`)과 채점 결과의 문항을
+칸마다 대조한다(`build_ledger_row`).
+
+- 옮긴 예측(`carried`)은 뺀다. context가 칸에 따라 달라지지 않는 방식은 앞 칸에서 물은 문항을 뒤
+  칸에서 다시 묻지 않고 앞 칸의 예측을 뒤 칸의 예측으로 옮길 수 있다. 그런 문항은 뒤 칸의 결과에는
+  있고 뒤 칸의 과제 구간에는 호출이 없다.
+- unavailable인 문항도 뺀다. 방식이 그 분량에서 성립하지 않아 답하지 못한 문항이라 모델을 부르지
+  않았을 수 있다.
+- probe 행은 세지 않는다. state의 복사본에 묻는 진단이고 그 답은 채점하지 않으므로, probe로만 물은
+  문항은 묻지 않은 것이다.
+- 재질문은 같은 문항 id의 행이 하나 더 있는 것이라 물은 문항의 집합을 바꾸지 않는다.
+- 과제 구간에서 probe가 아닌 호출이 문항 id를 적지 않았으면(문항 여럿을 묶은 생성 등) 그 칸에서
+  물은 문항을 다 알 수 없으므로 OK인 줄을 만들지 않는다. 그런 방식을 들일 때는 계약을 먼저 고친다.
+
 `ledger.tsv`는 첫 줄이 열 이름이고 run마다 한 줄이다. 합계 열은 run 전체의 값이고 `tiers`는
 과제 구간이 있는 칸, `task_score`는 칸마다의 점수다. 칸별 비용은 줄에 없고 `metrics.jsonl`에서
-다시 계산하므로 그 파일의 hash(`metrics_sha256`)를 줄에 적는다. 각 줄의 `prev_row_sha256`은 앞
-줄(첫 행은 열 이름 줄)의 sha256이다. 가운데 줄을 고치거나 지우면 다음 줄에서 어긋난다. 마지막
-줄을 지운 사본은 이 사슬만으로는 알 수 없으므로 끝 줄의 hash(`ledger_head`)를 밖에 적어 두고
-`verify_ledger`에 준다.
+다시 계산하므로 그 파일의 hash(`metrics_sha256`)를 줄에 적는다.
+
+FAILED와 INVALID인 run의 줄은 장부가 깨져 있어도 남긴다. 실패한 run이 사라지면 성공한 run만
+보이기 때문이다. 장부가 깨져 있으면 계산 열과 점수를 비우고, 결과의 칸이 장부와 어긋나면 점수를
+비운다. 그래서 그 줄에서는 칸의 대조 오류가 밖으로 나오지 않는다. 물은 문항의 대조는 OK인 줄에서만
+한다(끊긴 run은 다 묻지 못한 것이 보통이다).
+
+각 줄의 `prev_row_sha256`은 앞 줄(첫 행은 열 이름 줄)의 sha256이다. 가운데 줄을 고치거나 지우면
+다음 줄에서 어긋난다. 마지막 줄을 지운 사본은 이 사슬만으로는 알 수 없으므로 끝 줄의
+hash(`ledger_head`)를 밖에 적어 두고 `verify_ledger`에 준다.
 
 계정에서 나온 값(한도 사용률, 잔액 등)의 열은 어디에도 없고, 그런 이름은 거부한다.
 """
@@ -54,8 +75,9 @@ import fcntl
 import itertools
 import math
 import os
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from fractions import Fraction
 
 from fcl.contracts import scoring, vocab
@@ -69,7 +91,7 @@ from fcl.contracts.canon import (
     pattern,
     sha256_hex,
 )
-from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
+from fcl.contracts.errors import BAD_REQUEST, LEDGER_MISMATCH, ContractError, FormatError
 
 RUN_ID_PATTERN = vocab.RUN_ID_PATTERN
 # fcl.runtime.manifest와 같은 값이다(계약이 runtime을 import하지 않으려고 따로 적는다).
@@ -240,8 +262,44 @@ def check_segment_tier(segment: str, tier: str | None) -> None:
         raise FormatError(f"the tier of a {segment} segment must be one of {list(allowed)}")
 
 
+_TOKEN_COLUMNS = (
+    "tokens_in_logical", "tokens_in_uncached", "tokens_cache_read", "tokens_cache_write",
+    "tokens_out",
+)  # fmt: skip
+_TOOL_FIELDS = ("tool", "argument_bytes", "result_bytes", "denied")
+
+
+def _is_unnamed_bundle(row: Mapping) -> bool:
+    """「답 생성 요청 수」에 세야 하는데 문항 id가 없어 어느 묶음인지 모르는 loglik 행인가."""
+    return (
+        row["call_kind"] == "loglik"
+        and row["segment"] == "task"
+        and not row["probe"]
+        and row["item_or_piece_id"] is None
+    )
+
+
+def _check_call(record: Mapping) -> None:
+    """호출 종류마다의 규칙. 종류를 잘못 적은 행이 호출 수와 token의 상한을 피하지 못하게 한다."""
+    if record["call_kind"] == "tool":
+        if any(record[name] != 0 for name in _TOKEN_COLUMNS):
+            raise FormatError("call row: the token columns of a tool call are 0")
+        if missing := [name for name in _TOOL_FIELDS if name not in (record["ext"] or {})]:
+            raise FormatError(f"call row: the ext of a tool call needs {missing}")
+    if _is_unnamed_bundle(record):
+        raise FormatError("call row: a task loglik call needs the item id")
+    if record["call_kind"] in BACKWARD_KINDS or (record["n_backward"] or 0) > 0:
+        missing = [k for k in ("n_forward", "n_backward", "tflop_est") if record[k] is None]
+        if missing:
+            raise FormatError(f"call row: a row with backward needs {missing}")
+
+
 def check_row(record: Mapping) -> None:
-    """`metrics.jsonl` 한 행. 어긋나면 FormatError."""
+    """`metrics.jsonl` 한 행. 어긋나면 FormatError.
+
+    도구 호출의 행은 token 칸이 모두 0이고 `ext`에 도구 이름, 인자와 결과의 bytes, 거부 여부가 있다.
+    과제 구간에서 probe가 아닌 loglik 행에는 문항 id가 있다(`answer_requests`가 묶음을 센다).
+    """
     if not isinstance(record, Mapping) or record.get("row_type") not in vocab.ROW_KINDS:
         raise FormatError(f"metrics row: row_type must be one of {list(vocab.ROW_KINDS)}")
     kind = record["row_type"]
@@ -249,12 +307,8 @@ def check_row(record: Mapping) -> None:
     _reject_account_names(record, what)
     _check_finite(record, what)
     check_record(record, _ROW_VALIDATORS[kind], what)
-    if kind == "call" and (
-        record["call_kind"] in BACKWARD_KINDS or (record["n_backward"] or 0) > 0
-    ):
-        missing = [k for k in ("n_forward", "n_backward", "tflop_est") if record[k] is None]
-        if missing:
-            raise FormatError(f"call row: a row with backward needs {missing}")
+    if kind == "call":
+        _check_call(record)
     if kind == "segment":
         check_segment_tier(record["segment"], record["tier"])
     if kind == "state":
@@ -303,6 +357,11 @@ def _check_complete(
     """`check_metrics`의 완전성. `segments`는 구간 → segment 행이고 파일 순서다."""
     if not rows:
         raise _mismatch("the ledger is empty")
+    numbers: dict[str, list[int]] = {}
+    for clock_id, number in segments:
+        numbers.setdefault(clock_id, []).append(number)
+    if any(found != list(range(1, len(found) + 1)) for found in numbers.values()):
+        raise _mismatch("segment_seq must count from 1 without gaps in each clock")
     names: dict[str, list[str]] = {}
     for row in segments.values():
         if row["tier"] is not None:
@@ -340,10 +399,15 @@ def check_metrics(
     - 과제 구간이 있는 칸에 그 칸의 투입 구간이 앞에 없다
     - 과제가 필수인데 투입이나 Sleep만 있고 과제 구간이 없는 칸이 있다
     - 투입 구간의 state 행이 `n_inputs`개가 아니거나 `input_index`가 1부터 차례로 이어지지 않는다
+    - segment 행의 `segment_seq`가 `clock_id`마다 1부터 차례로 이어지지 않는다(시계는 프로세스마다
+      새로 만들고 1부터 센다). 호출이 없는 구간은 segment 행 말고 흔적이 없어 번호로만 안다. 어느
+      시계의 마지막 구간이 빠진 것은 번호로도 알 수 없다: 실행기가 닫을 때 따로 대조한다
 
     `open_segments`이면 아직 닫히지 않은 구간의 행(segment 행이 없는 행)을 받는다. 도는 중인 run을
-    볼 때만 쓴다.
+    볼 때만 쓰므로 `complete`와 함께 주면 BAD_REQUEST다.
     """
+    if complete and open_segments:
+        raise ContractError(BAD_REQUEST, "a complete ledger has no open segments")
     rows = list(rows)
     for row in rows:
         check_row(row)
@@ -389,20 +453,30 @@ def check_metrics(
 # --- 집계 ---------------------------------------------------------------------------
 
 
-def _exact(value: int | float) -> Fraction:
-    """실수의 뜻은 가장 짧은 표기의 십진 값이다(`canon`과 같다)."""
+def exact(value: int | float | Fraction) -> Fraction:
+    """수의 정확한 값. 실수의 뜻은 가장 짧은 표기의 십진 값이다(`canon`과 같다)."""
     return Fraction(float.__repr__(value) if isinstance(value, float) else value)
 
 
-def sum_ms(values: Iterable[int | float]) -> float:
-    """ms의 합: 정확한 십진 합보다 작지 않은 가장 작은 double.
+def exact_sum(values: Iterable[int | float]) -> Fraction:
+    return sum(map(exact, values), Fraction())
 
-    합이 double로 적히면(보통의 측정값) 그 값 그대로다. 적히지 않으면 위로 옮기므로, 이 값과
-    상한의 비교는 언제나 정확한 합과 상한의 비교와 같다.
+
+def shown(total: Fraction) -> int | float:
+    """정확한 합을 파일에 쓸 수 있는 수로 옮긴 표시용 값. 판정은 정확한 합으로 한다.
+
+    정수이면 그 정수다. 아니면 합보다 작지 않은 가장 작은 double이고, 2^53부터는 double의 정수
+    값이 표기와 다를 수 있으므로(`canon`) 올린 정수다.
     """
-    total = sum(map(_exact, values), Fraction())
+    if total.denominator == 1 or total >= 2**53:
+        return math.ceil(total)
     nearest = float(total)
-    return nearest if _exact(nearest) >= total else math.nextafter(nearest, math.inf)
+    return nearest if exact(nearest) >= total else math.nextafter(nearest, math.inf)
+
+
+def sum_ms(values: Iterable[int | float]) -> int | float:
+    """ms의 합의 표시용 값(`shown`). 상한과 견줄 때는 `exact_sum`을 쓴다."""
+    return shown(exact_sum(values))
 
 
 def percentile(values: Sequence[float], percent: int) -> float | None:
@@ -423,7 +497,7 @@ def answer_requests(rows: Sequence[Mapping]) -> int:
         if row["call_kind"] == "generate":
             generate += 1
         elif row["call_kind"] == "loglik":
-            if row["item_or_piece_id"] is None:
+            if _is_unnamed_bundle(row):
                 raise _mismatch("a task loglik row needs the item id to be counted")
             bundles.add(
                 (row["clock_id"], row["segment_seq"], row["item_or_piece_id"], row["retry_index"])
@@ -484,6 +558,29 @@ def _in_tiers(rows: Sequence[Mapping], tiers: Sequence[str]) -> list:
     return [r for r in rows if _segment_key(r) in keys]
 
 
+def _asked_items(rows: Sequence[Mapping]) -> dict[str, frozenset[str]]:
+    """검사한 행의 `asked_items`."""
+    tier_of = {_segment_key(r): r["tier"] for r in rows if r["row_type"] == "segment"}
+    asked: dict[str, set[str]] = {tier: set() for tier in _tiers(rows, ("task",))}
+    for row in rows:
+        if row["row_type"] != "call" or row["segment"] != "task" or row["probe"]:
+            continue
+        tier = tier_of[_segment_key(row)]
+        if row["item_or_piece_id"] is None:
+            raise _mismatch(f"a task call in tier {tier} names no item: what was asked is unknown")
+        asked[tier].add(row["item_or_piece_id"])
+    return {tier: frozenset(items) for tier, items in asked.items()}
+
+
+def asked_items(rows: Iterable[Mapping], *, complete: bool = True) -> dict[str, frozenset[str]]:
+    """과제 구간이 있는 칸 → 그 칸에서 물은 문항 id(probe가 아닌 call 행의 `item_or_piece_id`).
+
+    문항 id를 적지 않은 호출이 있으면 물은 문항을 다 알 수 없으므로 LEDGER_MISMATCH다. 끝난 run의
+    장부가 아닐 때도 그렇다(`complete=False`이면 짝만 본다).
+    """
+    return _asked_items(check_metrics(rows, complete=complete))
+
+
 def _costs_by_tier(rows: Sequence[Mapping]) -> dict:
     tiers = _tiers(rows)
     found = {}
@@ -538,6 +635,41 @@ def _check_result_tiers(result: Mapping, asked: Sequence[str]) -> None:
         raise _mismatch(
             f"the result has the tiers {sorted(result['tiers'])}, the ledger asked {sorted(asked)}"
         )
+
+
+def _carried_items(carried: Mapping[str, Collection[str]] | None) -> dict[str, frozenset[str]]:
+    """옮긴 예측의 꼴을 보고 칸 → 문항 id의 집합으로. 어긋나면 FormatError."""
+    carried = {} if carried is None else carried
+    if not isinstance(carried, Mapping) or not all(
+        tier in _TIER_ORDER
+        and isinstance(items, Collection)
+        and not isinstance(items, (str, bytes))
+        and all(isinstance(item, str) for item in items)
+        for tier, items in carried.items()
+    ):
+        raise FormatError("ledger row: carried maps a tier to a collection of item ids")
+    return {tier: frozenset(items) for tier, items in carried.items()}
+
+
+def _check_asked_items(
+    rows: Sequence[Mapping], result: Mapping, carried: Mapping[str, frozenset[str]]
+) -> None:
+    """장부가 물었다고 적은 문항과 결과의 문항이 칸마다 같은가(모듈 설명). 아니면 LEDGER_MISMATCH."""
+    asked = _asked_items(rows)
+    for tier in {**asked, **carried}:
+        summary = result["tiers"].get(tier, {"missing": ()})
+        entries = [item for item in result["items"] if item["tier"] == tier]
+        listed = {item["item_id"] for item in entries} | set(summary["missing"])
+        unavailable = {item["item_id"] for item in entries if item["category"] == "unavailable"}
+        found, moved = asked.get(tier, frozenset()), carried.get(tier, frozenset())
+        for wrong, what in (
+            (found - listed, "were asked but are not in the result"),
+            (listed - moved - unavailable - found, "are in the result but were not asked"),
+            (moved & found, "are said to be carried but were asked"),
+            (moved - listed, "are said to be carried but are not in the result"),
+        ):
+            if wrong:
+                raise _mismatch(f"tier {tier}: the items {sorted(wrong)} {what}")
 
 
 def five_values(
@@ -746,10 +878,54 @@ _LEDGER_ROW = compile_schema(
 )
 
 
+# 끝난 run에는 투입과 과제 구간이 있으므로 OK인 줄에서 비지 않는 열. context_max는 모델 연산이
+# 없는 구간에서 비고, 저장과 FLOPs의 열도 빌 수 있다.
+_OK_COLUMNS = (
+    "tiers",
+    "metrics_sha256",
+    "task_score",
+    "task_answer_requests",
+    *(
+        f"{segment}_{column}"
+        for segment in ("feed", "task")
+        for column, _, _ in _SEGMENT_COLUMNS
+        if column != "context_max"
+    ),
+)
+
+
+def _check_score(score: str, tiers: str) -> None:
+    """점수의 칸이 `tiers`와 같고, 칸 안의 종류가 겹치지 않고, correct <= scored <= n인가."""
+    parts = [part.split(":") for part in score.split(";")]
+    if [tier for tier, _ in parts] != tiers.split(","):
+        raise FormatError("ledger row: task_score has other tiers than the tiers column")
+    for _, types in parts:
+        counts = [entry.split("=") for entry in types.split(",")]
+        if len({name for name, _ in counts}) != len(counts):
+            raise FormatError("ledger row: task_score has a task type twice in a tier")
+        for _, numbers in counts:
+            correct, scored, n = map(Decimal, numbers.split("/"))  # int(글)의 자릿수 한도가 없다
+            if not correct <= scored <= n:
+                raise FormatError("ledger row: task_score needs correct <= scored <= n")
+
+
 def check_ledger_row(row: Mapping) -> None:
+    """`ledger.tsv` 한 행의 꼴과, 한 줄 안의 값이 서로 맞는지. 어긋나면 FormatError.
+
+    붙이기와 읽기가 함께 쓴다. `build_ledger_row`가 만들 수 없는 줄을 받지 않으려는 것이다: OK인
+    줄에서 비지 않는 열(`_OK_COLUMNS`)이 비었거나, 점수가 줄의 칸이나 자기 수와 어긋나거나, INVALID인
+    줄이나 과제 칸이 없는 줄에 점수가 적힌 것이다.
+    """
     _reject_account_names(row, "ledger row")
     _check_finite(row, "ledger row")
     check_record(row, _LEDGER_ROW, "ledger row")
+    if row["status"] == "OK" and (empty := [name for name in _OK_COLUMNS if row[name] is None]):
+        raise FormatError(f"ledger row: an OK row needs {empty}")
+    if row["task_score"] is not None:
+        if row["status"] == "INVALID" or row["tiers"] is None:
+            raise FormatError("ledger row: a row that is INVALID or has no tiers has no score")
+        if row["task_score"] != UNSCORED:
+            _check_score(row["task_score"], row["tiers"])
 
 
 def _score_text(scores: Mapping) -> str:
@@ -777,22 +953,32 @@ def build_ledger_row(
     result_sha256: str | None,
     metrics: Iterable[Mapping],
     result: Mapping | None = None,
+    carried: Mapping[str, Collection[str]] | None = None,
 ) -> dict:
     """`prev_row_sha256`을 뺀 `ledger.tsv` 한 행. 비용은 `metrics`에서만 계산한 run 전체의 값이다.
 
     `metrics_sha256`은 `metrics.jsonl` 파일 bytes의 sha256이고 부르는 쪽이 준다(행이 하나도 없을
     때만 None일 수 있다). `result`는 채점 결과 레코드이고 없으면 점수는 「채점 전」이다.
+    `carried`는 칸 → 앞 칸의 예측을 옮겨 그 칸에서 묻지 않은 문항 id의 모음이고, 없으면 모두 물었다는
+    뜻이다.
 
     `status`가 OK면 끝난 run의 장부여야 하고 결과의 칸이 과제 구간이 있는 칸과 같아야 한다(아니면
-    LEDGER_MISMATCH). FAILED와 INVALID는 장부가 어긋나 있어도 행이 남아야 하므로 그때는 계산 열을
-    비운다. 결과의 run_id, 세계 hash, 렌더링이 인자와 다르면 상태와 무관하게 LEDGER_MISMATCH다.
+    LEDGER_MISMATCH). 결과가 있으면 칸마다 다음도 본다(어긋나면 LEDGER_MISMATCH. 이유는 모듈 설명).
+
+    - 물은 문항(`asked_items`)은 모두 그 칸의 결과에 있다
+    - 결과의 문항은 옮긴 것과 unavailable을 빼고 모두 물은 문항이다
+    - 옮긴 문항은 그 칸에서 묻지 않았고 그 칸의 결과에 있다
+
+    FAILED와 INVALID는 장부가 어긋나 있어도 행이 남아야 하므로 그때는 계산 열을 비운다. 결과의
+    run_id, 세계 hash, 렌더링이 인자와 다르면 상태와 무관하게 LEDGER_MISMATCH다.
     INVALID인 run, 사유(`invalid_reasons`)가 있는 결과, 칸이 어긋난 결과에는 점수를 적지 않는다
     (docs/18 §3.5). 사유가 있는 결과로 OK인 행을 만들 수는 없다.
     """
     metrics = list(metrics)
     if metrics and metrics_sha256 is None:
         raise FormatError("ledger row: metrics rows need the sha256 of their file")
-    scores = achievement(result)  # 잘못된 결과 레코드는 status와 무관하게 오류다
+    # 잘못된 결과 레코드와 잘못된 인자는 status와 무관하게 오류다
+    scores, moved = achievement(result), _carried_items(carried)
     if result is not None:
         given = {"run_id": run_id, "world_hash": world_hash, "rendering": rendering}
         if different := [name for name, value in given.items() if result[name] != value]:
@@ -807,6 +993,8 @@ def build_ledger_row(
         costs, extra, tiers = _costs(rows), state_and_flops(rows), _tiers(rows, ("task",))
         if result is not None:
             _check_result_tiers(result, tiers)
+            if status == "OK":
+                _check_asked_items(rows, result, moved)
     except ContractError:
         if status == "OK":
             raise
@@ -844,13 +1032,20 @@ def _cell(value: object) -> str:
     return json_bytes(value).decode("utf-8") if isinstance(value, float) else str(value)
 
 
+def _read_cell(kind: type, cell: str) -> str | int | float | None:
+    if cell == "":
+        return None
+    # 실수 열에도 정수를 쓴다(`shown`). 실수로 읽으면 2^53을 넘는 정수의 값이 달라진다.
+    return int(cell) if kind is float and cell.isdecimal() else kind(cell)
+
+
 def _parse_line(line: bytes, number: int) -> dict:
     try:
         cells = line.decode("utf-8").split("\t")
         if len(cells) != len(LEDGER_COLUMNS):
             raise ValueError
         row = {
-            name: None if cell == "" else kind(cell)
+            name: _read_cell(kind, cell)
             for (name, kind), cell in zip(_LEDGER_TYPES.items(), cells, strict=True)
         }
         check_ledger_row(row)
@@ -915,7 +1110,8 @@ def append_ledger(data: bytes, row: Mapping) -> bytes:
 
 
 def append_ledger_file(path: str | os.PathLike, row: Mapping) -> None:
-    """파일에 한 행을 덧붙인다. 있던 bytes는 다시 쓰지 않는다."""
+    """파일에 한 행을 덧붙인다. 있던 bytes는 다시 쓰지 않는다. 거부할 행은 파일에 손대기 전에 거부한다."""
+    append_ledger(b"", row)  # 행만의 검사. 연 뒤에 거부하면 새 경로에 빈 장부가 남는다.
     with open(path, "a+b") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         stream.seek(0)

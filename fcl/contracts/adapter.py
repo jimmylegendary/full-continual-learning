@@ -158,7 +158,11 @@ class BackendSpec:
 
 @dataclass(frozen=True)
 class SessionSpec:
-    """session_start의 payload. 검사는 `protocol.Request`가 이미 했다."""
+    """session_start의 payload. 검사는 `protocol.Request`가 이미 했다.
+
+    `budget`의 값은 `budget.Budget`이 받는 것과 같다: `wall_ms`만 소수일 수 있고 None은 상한
+    없음이다.
+    """
 
     group: str
     base: str
@@ -169,7 +173,7 @@ class SessionSpec:
     dtype: str
     served_w: int
     seeds: Mapping[str, int | None]
-    budget: Mapping[str, int | None]
+    budget: Mapping[str, int | float | None]
     checkpoint: str | None = None
 
     @property
