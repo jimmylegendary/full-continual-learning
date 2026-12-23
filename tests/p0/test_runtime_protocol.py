@@ -25,7 +25,9 @@ from fcl.contracts.errors import (
     REVISION_MISMATCH,
     UNSUPPORTED_OP,
 )
+from fcl.runtime.config import read_config
 from fcl.runtime.main import main
+from fcl.runtime.manifest import read_manifest
 from tests.p0 import runtime_doubles as doubles
 from tests.p0 import tiny_model
 from tests.p0.runtime_doubles import (
@@ -193,6 +195,30 @@ def test_models_check_lets_the_backend_go(tmp_path):
         assert [reference() for reference in opened] == [None]
         client.ok("session_start", start_payload(tmp_path))  # 세션의 것은 따로 연다
         assert len(opened) == 2 and opened[1]() is not None
+
+
+def test_a_session_on_the_real_backend_with_the_random_init_model(tiny, tmp_path):
+    """시험용 어댑터가 실제 loader와 backend로 무작위 초기화 소형 모델을 부른다. 답의 뜻은 없다."""
+    payload = start_payload(
+        tmp_path, base=f"local:{TINY}@{'0' * 40}", seeds={"world_seed": None}
+    )
+    options = ["glowed", "froze", "sank", "rang", "not stated"]
+    with running(config=read_config(tiny), open_backend=None) as client:
+        client.ok("session_start", payload)
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("ask", {**question("i2"), "options": options, "mode": "choice-pmi"})
+        client.ok("shutdown")
+    assert doubles.done(tmp_path)["status"] == "OK"
+    model = read_manifest(tmp_path / "runs/r1")["model"]
+    assert (model["revision"], model["weights_origin"]) == (None, "random-init")
+    rows = doubles.calls(doubles.metrics(tmp_path))
+    raw = doubles.lines(tmp_path / "runs/r1/outputs/calls.jsonl")
+    assert [row["call_kind"] for row in rows] == ["generate"] + ["loglik"] * 5
+    assert [line["call_index"] for line in raw] == [row["call_index"] for row in rows]
+    assert {line["item_or_piece_id"] for line in raw[1:]} == {"i2"}
+    assert all(len(line["input_sha256"]) == 64 for line in raw)
 
 
 # --- 명령 ---------------------------------------------------------------------------------------

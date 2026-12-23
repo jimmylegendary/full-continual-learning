@@ -434,6 +434,21 @@ def test_a_row_that_is_missing_from_the_file_makes_the_run_invalid(tmp_path, mis
     assert end["status"] == "INVALID" and "totals: " in end["reason"]
 
 
+def test_a_record_that_cannot_be_written_makes_the_run_invalid(tmp_path):
+    path = tmp_path / "runs/r1/outputs/reasks.jsonl"
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        path.unlink()
+        path.mkdir()  # 여기에는 줄을 덧붙일 수 없다
+        assert client.refused("ask", {**question("i1"), "mode": "gen"}) == INTERNAL
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "reasks.jsonl" in end["reason"]
+
+
 # --- 자리 -----------------------------------------------------------------------------------------
 
 
@@ -443,13 +458,10 @@ def test_nothing_is_written_outside_the_results_folder(tmp_path, monkeypatch, na
     monkeypatch.setenv(RESULTS_DIR_ENV, str(results))
     with running(config=world_config(1)) as client:
         payload = start_payload(results)
-        assert client.refused("session_start", {**payload, name: str(outside / "r1")}) == (
-            BAD_REQUEST
-        )
-        # 결과 폴더 자체는 run 하나의 폴더가 아니다
-        assert client.refused("session_start", {**payload, "run_dir": str(results)}) == (
-            BAD_REQUEST
-        )
+        # 결과 폴더 자체도 run 하나의 폴더가 아니다
+        for wrong in ({name: str(outside / "r1")}, {"run_dir": str(results)}):
+            error = client.send("session_start", {**payload, **wrong}).error
+            assert error.code == BAD_REQUEST and RESULTS_DIR_ENV in error.message
         assert list(tmp_path.iterdir()) == []
         client.ok("session_start", payload)
     assert [path.name for path in tmp_path.iterdir()] == ["results"]
