@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from experiments.p1.n2 import __main__ as command
-from experiments.p1.n2 import common, parent
+from experiments.p1.n2 import common, parent, tables
 from experiments.p1.spk1.common import ids
 from experiments.p1.spk1.common.codehash import REPO_ROOT
 from experiments.p1.spk1.runner import plan
@@ -270,6 +270,15 @@ def test_the_session_fills_the_environment_and_preparation_tables(rehearsal, doc
     for file in ("model.safetensors", "tokenizer.json"):
         assert f"{file} {hashed['files'][file]['sha256']}" in shas
     assert hashed["chat_template_sha256"] in shas
+
+
+def test_the_disk_is_that_of_the_root_mount_not_of_the_last_line(rehearsal, tmp_path):
+    """GPU 인스턴스의 `df -h`는 tmpfs 같은 것이 뒤에 붙는다."""
+    df = SESSION["probe"]["df"] + "tmpfs 14G 0 14G 0% /proc/acpi\nshm 8G 0 7G 0% /dev/shm\n"
+    session = {**SESSION, "probe": {**SESSION["probe"], "df": df}}
+    text = merged(rehearsal, tmp_path, session)
+    assert cells(text, "vCPU 수, RAM, 남은 디스크")[0].endswith("남은 디스크 99G")
+    assert tables.available_disk("Filesystem Size Used Avail Use% Mounted on\n") is None
 
 
 def test_a_null_in_the_session_leaves_the_total_unmeasured(rehearsal, document, tmp_path):

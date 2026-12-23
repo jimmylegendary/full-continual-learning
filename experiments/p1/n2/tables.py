@@ -140,12 +140,12 @@ def os_name(text: str | None) -> str | None:
 
 
 def available_disk(text: str | None) -> str | None:
-    if text is None:
-        return None
-    fields = text.strip().split("\n")[-1].split()
-    if len(fields) < 5 or not re.fullmatch(r"\d+(\.\d+)?[KMGTP]?i?", fields[-3]):
-        return None
-    return fields[-3]
+    """`df -h`에서 `/`에 붙은 줄의 남은 크기. 마지막 줄은 tmpfs 같은 다른 것일 수 있다."""
+    rows = [line.split() for line in (text or "").splitlines()]
+    for fields in reversed(rows):
+        if len(fields) >= 5 and fields[-1] == "/":
+            return fields[-3] if re.fullmatch(r"\d+(\.\d+)?[KMGTP]?i?", fields[-3]) else None
+    return None
 
 
 def _probe_parts(session, parts) -> str:
