@@ -50,8 +50,7 @@ READOUT_MODES = vocab.READOUT_MODES
 PIECE_KINDS = (*vocab.RENDERINGS, "user-answer")
 ASK_BACK_KINDS = vocab.ASK_BACK_KINDS
 STORE_ACTIONS = ("ls", "show", "offload", "load")  # docs/21 §8.1 ⑧
-# schema store의 세 층(docs/21 §3.4): 상주, 내린 것, 보관
-STORE_LAYERS = ("resident", "lowered", "archived")
+STORE_LAYERS = vocab.STORE_LAYERS
 SEEDS = ("world_seed", "init_seed", "order_seed", "sample_seed", "harness_seed")
 DTYPES = ("float32", "bfloat16", "float16")
 # backend가 할 수 있는 일. `tool`은 도구 호출 형식을 지원한다는 뜻이다.

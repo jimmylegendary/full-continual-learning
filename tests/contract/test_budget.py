@@ -2,21 +2,25 @@
 
 from __future__ import annotations
 
+import math
+import random
+from fractions import Fraction
+
 import pytest
 
-from fcl.contracts import budget, vocab
+from fcl.contracts import budget, clock, vocab
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
-from tests.contract.test_ledger import call, segment, state
+from tests.contract.test_ledger import call, sample_run, segment, state, two_tier_run
 
 
 def _run():
     """모델 연산 3, 입력 600, 출력 60, 저장 최대 500(끝값 200), 도구 2, wall 30 ms."""
     return [
-        segment("feed", 1, wall_ms=10.5),
+        segment("feed", 1, wall_ms=10.5, n_inputs=3),
         segment("task", 2, wall_ms=19.5),
-        state("d1", 100, seq=1),
-        state("d2", 500, seq=1),
-        state("d3", 200, seq=1),
+        state(1, 100, seq=1),
+        state(2, 500, seq=1),
+        state(3, 200, seq=1),
         call(1, segment="feed", seq=1, tokens_in_logical=100, tokens_out=10, wall_ms=1000),
         call(2, seq=2, tokens_in_logical=200, tokens_out=20),
         call(3, seq=2, kind="loglik", item="q1", tokens_in_logical=300, tokens_out=30),
@@ -34,6 +38,12 @@ USED = {
     "tool_calls": 2,
     "wall_ms": 30,
 }
+
+
+def refused(rows, limits, **options):
+    with pytest.raises(ContractError) as error:
+        budget.check_budget(rows, limits, **options)
+    assert error.value.code == LEDGER_MISMATCH
 
 
 def test_the_vector_is_the_six_budget_items():
@@ -75,19 +85,157 @@ def test_storage_is_judged_at_its_peak_not_at_the_end():
     assert verdict.exceeded == (budget.Excess("state_bytes", 500, 300),)
 
 
-def test_wall_is_the_sum_of_segment_rows_without_float_error():
-    rows = [segment("feed", 1, wall_ms=0.1), segment("task", 2, wall_ms=0.2)]
-    verdict = budget.check_budget(rows, {"wall_ms": 0.3})
-    assert (verdict.status, verdict.values["wall_ms"]) == ("통과", 0.3)
+def test_the_limits_are_for_the_whole_run_and_not_for_a_tier():
+    """두 칸의 run: 모델 연산은 준비 1, in 3, near 5다. 어느 칸도 혼자서는 5를 넘지 않는다."""
+    assert budget.check_budget(two_tier_run(), {"calls": 9}).status == "통과"
+    assert budget.check_budget(two_tier_run(), {"calls": 8}).status == "초과"
 
 
-def test_a_ledger_with_missing_rows_cannot_pass():
-    rows = [r for r in _run() if not (r["row_type"] == "segment" and r["segment"] == "task")]
-    with pytest.raises(ContractError) as error:
-        budget.check_budget(rows, {"wall_ms": 1000})
-    assert error.value.code == LEDGER_MISMATCH
+# --- wall의 비교 ---------------------------------------------------------------------
+
+
+def _walls(feed, task=0):
+    return [segment("feed", 1, wall_ms=feed, n_inputs=0), segment("task", 2, wall_ms=task)]
+
+
+@pytest.mark.parametrize(
+    "walls, limit, status, used",
+    [
+        ((1.0004,), 1.0, "초과", 1.0004),
+        ((1.00051,), 1.0006, "통과", 1.00051),
+        # 십진 값의 합이다. double로 더하면 0.30000000000000004다
+        ((0.1, 0.2), 0.3, "통과", 0.3),
+        ((1.0000004, 1.0000004), 2.0000007, "초과", 2.0000008),
+        ((1.0000004, 1.0000004), 2.0000008, "통과", 2.0000008),
+        ((10, 20), 30, "통과", 30),
+    ],
+)
+def test_the_wall_is_added_and_compared_without_rounding(walls, limit, status, used):
+    verdict = budget.check_budget(_walls(*walls), {"wall_ms": limit})
+    assert (verdict.status, verdict.values["wall_ms"]) == (status, used)
+
+
+def test_an_excess_too_small_for_a_float_still_shows_in_the_value():
+    """정확한 합은 0.1보다 크지만 가장 가까운 double은 0.1이다. 값도 상한보다 커야 한다."""
+    verdict = budget.check_budget(_walls(0.1, 1e-18), {"wall_ms": 0.1})
+    assert verdict.status == "초과"
+    assert verdict.exceeded[0].value == math.nextafter(0.1, 1)
+
+
+def test_the_value_and_the_exact_sum_are_on_the_same_side_of_any_limit():
+    random_ = random.Random(20261223)
+    seen = set()
+    for _ in range(300):
+        walls = [random_.uniform(0, 3), random_.choice([0.1, 1e-17, random_.uniform(0, 1e-3)])]
+        exact = sum(Fraction(repr(wall)) for wall in walls)
+        near = float(exact)
+        for limit in (math.nextafter(near, 0), near, math.nextafter(near, 9)):
+            over = exact > Fraction(repr(limit))
+            verdict = budget.check_budget(_walls(*walls), {"wall_ms": limit})
+            assert verdict.status == ("초과" if over else "통과")
+            assert (verdict.values["wall_ms"] > limit) is over
+            seen.add((limit == near, over))
+    assert seen >= {(True, True), (True, False)}  # 경계의 양쪽을 모두 지났다
+
+
+def test_the_clock_does_not_round_a_segment_down_to_the_limit():
+    now = iter([0, 1_000_400, 1_000_400, 1_000_400])  # ns. 투입 1.0004 ms, 과제 0 ms
+    timer = clock.SegmentClock("r1", monotonic_ns=lambda: next(now))
+    rows = []
+    for name in ("feed", "task"):
+        timer.open(name, "in")
+        rows.append(timer.close())
+    assert budget.check_budget(rows, {"wall_ms": 1.0}).status == "초과"
+    assert budget.budget_values(rows)["wall_ms"] == 1.0004
+
+
+# --- 온전하지 않은 장부 ----------------------------------------------------------------
+
+
+def test_a_ledger_without_its_largest_state_row_is_refused_before_it_is_judged():
+    limits = {"state_bytes": 800}
+    assert budget.check_budget(sample_run(), limits).status == "초과"  # 조각 셋, 최대 900
+    fewer = [row for row in sample_run() if row.get("state_bytes") != 900]
+    assert len(fewer) == len(sample_run()) - 1
+    refused(fewer, limits)
+
+
+BROKEN = {
+    "empty": [],
+    "only task": [segment(), call(1, item="q1")],
+    "only feed": [segment("feed", 1, n_inputs=0)],
+    "a tier that was fed but not asked": [
+        *two_tier_run()[:4], *(row for row in two_tier_run()[6:9])
+    ],
+    "no segment row": [row for row in _run() if row.get("wall_ms") != 19.5],
+    "a gap in the calls": [row for row in _run() if row.get("call_index") != 2],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("rows", BROKEN.values(), ids=BROKEN)
+@pytest.mark.parametrize("limits", [None, {"calls": 10}, {"wall_ms": 10**6}, {"calls": 0}])
+def test_an_incomplete_ledger_is_refused_with_and_without_limits(rows, limits):
+    refused(rows, limits)
     with pytest.raises(ContractError):
-        budget.check_budget([r for r in _run() if r.get("call_index") != 2], {"calls": 10})
+        budget.budget_values(rows)
+
+
+# --- 덜 끝난 실행 ---------------------------------------------------------------------
+
+
+def _as_written():
+    """`_run`의 행을 적히는 순서로: 구간의 행은 그 구간이 닫힐 때 나온다."""
+    rows = _run()
+    inside = [row for row in rows if row["row_type"] != "segment"]
+    return [
+        row
+        for closing in rows[:2]
+        for row in (*(r for r in inside if r["segment"] == closing["segment"]), closing)
+    ]
+
+
+@pytest.mark.parametrize("item", USED)
+def test_an_unfinished_run_is_over_or_not_judged_but_never_within(item):
+    rows = _as_written()
+    assert len(rows) == len(_run())
+    for limits, last in (({item: USED[item]}, "판정 전"), ({item: USED[item] - 1}, "초과")):
+        statuses = [
+            budget.check_budget(rows[:count], limits, complete=False).status
+            for count in range(len(rows) + 1)
+        ]
+        assert set(statuses) <= {"초과", "판정 전"}
+        assert statuses[-1] == last  # 다 적힌 장부라도 덜 끝난 것으로 보면 「통과」가 아니다
+        # 한 번 넘으면 끝까지 넘는다
+        assert statuses == sorted(statuses, key=["판정 전", "초과"].index)
+
+
+@pytest.mark.parametrize("limits", [None, {}])
+def test_an_unfinished_run_without_limits_is_not_judged(limits):
+    for rows in ([], _as_written()[:3], _run()):
+        verdict = budget.check_budget(rows, limits, complete=False)
+        assert (verdict.status, verdict.exceeded) == ("판정 전", ())
+    assert verdict.to_record()["status"] == "판정 전"
+
+
+def test_the_open_segment_is_accepted_only_for_an_unfinished_run():
+    open_feed = _as_written()[:2]  # 투입 구간이 아직 열려 있어 segment 행이 없다
+    assert all(row["row_type"] != "segment" for row in open_feed)
+    refused(open_feed, {"calls": 0})
+    assert budget.budget_values(open_feed, complete=False)["wall_ms"] == 0
+    assert budget.check_budget(_as_written()[:4], {"calls": 0}, complete=False).status == "초과"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [call(1), {**call(2), "run_id": "r2"}],
+        [call(1), call(3)],
+        [segment(), call(1, segment="feed")],
+        [segment("task", 1, tier="near"), segment("task", 2, tier="in")],
+    ],
+)
+def test_a_contradictory_ledger_is_refused_even_for_an_unfinished_run(rows):
+    refused(rows, {"calls": 10}, complete=False)
 
 
 @pytest.mark.parametrize(

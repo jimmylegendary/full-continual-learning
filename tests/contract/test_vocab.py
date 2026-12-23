@@ -185,12 +185,19 @@ def test_ledger_and_protocol_names():
     assert vocab.CALL_KINDS == (
         "generate", "loglik", "embed", "tool", "hidden", "train", "sleep"
     )  # fmt: skip
-    assert vocab.ROW_KINDS == ("call", "segment", "state")
+    assert vocab.ROW_KINDS == ("call", "segment", "state", "store", "write")
     assert vocab.SEGMENTS == ("feed", "task", "sleep", "prep")
     assert vocab.BUDGET_KEYS == (
         "calls", "tokens_in", "tokens_out", "state_bytes", "tool_calls", "wall_ms"
     )  # fmt: skip
     assert vocab.CAPABILITIES == ("fork_probe", "sleep", "store", "diff", "reopen_feed")
+
+
+def test_the_layers_of_the_store_have_one_name():
+    from fcl.contracts import protocol
+
+    assert vocab.STORE_LAYERS == ("resident", "lowered", "archived")  # docs/21 §3.4
+    assert protocol.STORE_LAYERS is vocab.STORE_LAYERS
 
 
 def test_ask_back_kinds_and_readout_modes_have_one_name():

@@ -442,7 +442,9 @@ SHA256_PATTERN = r"[0-9a-f]{64}"
 # --- 장부와 통신 (docs/18 §4.2, §5, docs/22 C2·C3) --------------------------------
 
 CALL_KINDS = ("generate", "loglik", "embed", "tool", "hidden", "train", "sleep")
-ROW_KINDS = ("call", "segment", "state")
+# `metrics.jsonl`의 행: 모델 연산이나 도구, 닫힌 구간, state의 크기, store 항목의 층 이동, 쓰기 step
+ROW_KINDS = ("call", "segment", "state", "store", "write")
 SEGMENTS = ("feed", "task", "sleep", "prep")
 BUDGET_KEYS = ("calls", "tokens_in", "tokens_out", "state_bytes", "tool_calls", "wall_ms")
 CAPABILITIES = ("fork_probe", "sleep", "store", "diff", "reopen_feed")
+STORE_LAYERS = ("resident", "lowered", "archived")  # schema store의 세 층(docs/21 §3.4)

@@ -4,9 +4,14 @@
 `clock_id`가 같은 것끼리만 뺀다. `clock_id`는 프로세스가 시작할 때마다 새로 만든다
 (host의 부팅 식별자가 아니다). 벽시계 시각은 segment 행에 기록만 한다.
 
-구간은 겹치지 않고 `prep` → `feed`·`sleep` → `task`의 차례를 거스르지 않는다. 철회·교체
-뒤에 다시 투입하려면 `reopen_feed()`로 밝힌다. 재시작한 프로세스는 새 시계이므로 투입
-없이 과제 구간부터 열 수 있다.
+run 하나가 칸 여럿을 작은 것부터 이어 갈 수 있으므로 구간은 칸을 갖고 열린다(준비에는 칸이
+없다). 구간은 겹치지 않고 칸은 작아지지 않는다. 한 칸 안에서는 `feed`·`sleep` → `task`의 차례를
+거스르지 않고, 준비는 첫 칸보다 앞이다. 더 큰 칸의 투입은 앞 칸의 과제 바로 뒤에 열 수 있지만,
+같은 칸에 다시 투입하려면(철회·교체) `reopen_feed()`로 밝힌다.
+
+시계는 자기가 연 구간만 안다. 재시작한 프로세스는 새 시계이므로 투입 없이 과제 구간부터 열 수
+있다(같은 run의 앞 프로세스가 넣은 투입은 앞 시계의 행에 있다). 프로세스 사이의 칸 차례와 투입이
+빠졌는지는 run의 파일 전체를 보는 `ledger.check_metrics`가 본다.
 """
 
 from __future__ import annotations
@@ -28,10 +33,11 @@ from fcl.contracts.errors import (
     ContractError,
     FormatError,
 )
-from fcl.contracts.ledger import RUN_ID_PATTERN, check_row
+from fcl.contracts.ledger import RUN_ID_PATTERN, check_row, check_segment_tier
 
 _RANK = {"prep": 0, "feed": 1, "sleep": 1, "task": 2}
 assert set(_RANK) == set(vocab.SEGMENTS)
+_TIER_PLACE = {None: -1, **{tier: place for place, tier in enumerate(vocab.TIERS)}}
 
 _process_clock: tuple[int, str] | None = None
 
@@ -57,19 +63,20 @@ class Mark:
 
 
 def elapsed_ms(start: Mark, end: Mark) -> float:
-    """두 점 사이의 ms(µs까지). 시계가 다르거나 거꾸로면 CLOCK_MISMATCH."""
+    """두 점 사이의 ms(ns까지). 시계가 다르거나 거꾸로면 CLOCK_MISMATCH."""
     if start.clock_id != end.clock_id:
         raise ContractError(CLOCK_MISMATCH, "monotonic values of two different clocks")
     if end.monotonic_ns < start.monotonic_ns:
         raise ContractError(CLOCK_MISMATCH, "the monotonic clock went backwards")
-    return (end.monotonic_ns - start.monotonic_ns + 500) // 1000 / 1000
+    return (end.monotonic_ns - start.monotonic_ns) / 1_000_000
 
 
 class Segment:
     """열린 구간 하나. `SegmentClock.open`이 만든다."""
 
-    def __init__(self, name: str, seq: int, start: Mark, opened_at: str):
+    def __init__(self, name: str, tier: str | None, seq: int, start: Mark, opened_at: str):
         self.name = name
+        self.tier = tier
         self.seq = seq
         self.start = start
         self.opened_at = opened_at
@@ -81,7 +88,7 @@ class Segment:
             raise ContractError(BAD_REQUEST, f"segment {self.seq} ({self.name}) is closed")
 
     def stamp(self) -> dict:
-        """이 구간에서 잰 call·state 행에 붙일 값."""
+        """이 구간에서 잰 행에 붙일 값. 칸은 segment 행에만 있다."""
         self._check_open()
         return {"segment": self.name, "segment_seq": self.seq, "clock_id": self.start.clock_id}
 
@@ -112,7 +119,7 @@ class SegmentClock:
         self._utc_now = utc_now
         self._current: Segment | None = None
         self._last_seq = 0
-        self._rank = 0
+        self._place = (-1, 0)  # 마지막에 연 구간의 (칸, 칸 안의 차례)
 
     def mark(self) -> Mark:
         return Mark(self.clock_id, self._monotonic_ns())
@@ -130,28 +137,32 @@ class SegmentClock:
     def stamp(self) -> dict:
         return self.current.stamp()
 
-    def open(self, name: str) -> Segment:
+    def open(self, name: str, tier: str | None = None) -> Segment:
+        """구간을 연다. `tier`는 과제면 그 칸, 투입과 Sleep이면 향하는 과제의 칸, 준비면 None."""
         if name not in vocab.SEGMENTS:
             raise ContractError(BAD_REQUEST, f"unknown segment {name!r}")
+        check_segment_tier(name, tier)
         if self._current is not None:
             code = BAD_REQUEST
             if name == "task" and self._current.name == "feed":
                 code = FEED_NOT_CLOSED
             raise ContractError(code, f"the {self._current.name} segment is still open")
-        if _RANK[name] < self._rank:
-            code = FEED_CLOSED if _RANK[name] == _RANK["feed"] else BAD_REQUEST
-            raise ContractError(code, f"a {name} segment cannot follow a later one")
+        place = (_TIER_PLACE[tier], _RANK[name])
+        if place < self._place:
+            # 같은 칸에서 거스를 수 있는 것은 과제 뒤의 투입뿐이다.
+            code = FEED_CLOSED if place[0] == self._place[0] else BAD_REQUEST
+            raise ContractError(code, f"a {name} segment of {tier} cannot follow a later one")
         start = self.mark()
         self._last_seq += 1
-        self._rank = _RANK[name]
-        self._current = Segment(name, self._last_seq, start, self._utc_now())
+        self._place = place
+        self._current = Segment(name, tier, self._last_seq, start, self._utc_now())
         return self._current
 
     def reopen_feed(self) -> None:
-        """과제 뒤에 다시 투입한다(source 철회·교체). 열린 구간이 있으면 안 된다."""
+        """과제 뒤에 같은 칸에 다시 투입한다(source 철회·교체). 열린 구간이 있으면 안 된다."""
         if self._current is not None:
             raise ContractError(BAD_REQUEST, f"the {self._current.name} segment is still open")
-        self._rank = min(self._rank, _RANK["feed"])
+        self._place = min(self._place, (self._place[0], _RANK["feed"]))
 
     def close(self, segment: Segment | None = None) -> dict:
         """열린 구간을 닫고 `metrics.jsonl`의 segment 행을 돌려준다."""
@@ -164,6 +175,7 @@ class SegmentClock:
             "row_type": "segment",
             "run_id": self.run_id,
             **segment.stamp(),
+            "tier": segment.tier,
             "wall_ms": self.elapsed_ms(segment.start),
             "n_inputs": segment.n_inputs,
             "opened_at": segment.opened_at,
