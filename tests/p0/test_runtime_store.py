@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import json
 import os
+import shutil
 import signal
 from pathlib import Path
 
@@ -17,7 +18,7 @@ import pytest
 
 from fcl.contracts.adapter import StateChange, StateSize
 from fcl.contracts.budget import Budget, budget_values, check_budget
-from fcl.contracts.canon import root_id
+from fcl.contracts.canon import json_bytes, root_id
 from fcl.contracts.errors import (
     BAD_REQUEST,
     BUDGET_EXCEEDED,
@@ -244,6 +245,60 @@ def test_a_new_save_never_takes_the_number_of_one_that_is_there(session, tmp_pat
         store.release()
 
 
+def versions(folder):
+    return sorted(path.name for path in (folder / "versions").iterdir())
+
+
+def version_of(folder, name):
+    return json.loads((folder / f"snapshots/{name}.json").read_bytes())["version"]
+
+
+def test_a_version_whose_folder_is_gone_is_not_written_again(tmp_path):
+    """같은 이름의 새 판이 1로 쓰이면 「옛 판」을 지우면서 자신을 지운다."""
+    folder = tmp_path / "state/r1"
+    with running(config=world_config(2, on_shutdown="suspend")) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        shutil.rmtree(folder / "versions/v000001")
+        client.feed(2)
+        client.ok("save", {"snapshot": "s1"})
+        assert version_of(folder, "s1") == 2 and versions(folder) == ["v000002"]
+        assert client.ok("restore", {"snapshot": "s1"})["pieces"] == 2
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["snapshot"] == "s1"
+    with running(config=world_config(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.ok("restore", {"snapshot": "s1"})["pieces"] == 2
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_the_number_of_another_snapshot_without_its_folder_is_not_taken(session, tmp_path):
+    """그 번호를 다시 쓰면 s2의 manifest가 s1의 파일을 가리킨다."""
+    folder = tmp_path / "state/r1"
+    session.ok("save", {"snapshot": "s1"})
+    session.ok("save", {"snapshot": "s2"})
+    shutil.rmtree(folder / "versions/v000002")
+    session.ok("save", {"snapshot": "s1"})
+    assert version_of(folder, "s1") == 3 and versions(folder) == ["v000003"]
+    assert session.ok("restore", {"snapshot": "s1"})["pieces"] == 2
+    assert session.refused("restore", {"snapshot": "s2"}) == LEDGER_MISMATCH
+
+
+def test_a_partial_folder_and_an_unreadable_manifest_are_no_obstacle(session, tmp_path):
+    """저장하다 죽은 임시 폴더의 번호는 센다. 읽을 수 없는 manifest는 센 것이 없다."""
+    folder = tmp_path / "state/r1"
+    session.ok("save", {"snapshot": "s1"})
+    (folder / "versions/v000006.partial").mkdir()
+    (folder / "snapshots/broken.json").write_text("{")
+    (folder / "snapshots/other.json").write_text('{"version": "9"}')
+    session.ok("save", {"snapshot": "s2"})
+    assert version_of(folder, "s2") == 7
+
+
 def test_a_snapshot_manifest_under_another_name_is_not_read(session, tmp_path):
     folder = tmp_path / "state/r1/snapshots"
     session.ok("save", {"snapshot": "s1"})
@@ -259,6 +314,94 @@ def test_a_folder_of_someone_else_is_left_alone(tmp_path):
     with running(config=world_config(2)) as client:
         assert client.refused("session_start", start_payload(tmp_path)) == BAD_REQUEST
     assert [path.name for path in folder.iterdir()] == ["notes.txt"]
+
+
+# --- 열지 못한 세션의 상태 폴더 -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        {"lock": b"1234\n"},
+        {},
+        None,  # 폴더가 없다
+        {"lock": b"", "source_ledger.jsonl": b""},  # 조각을 받지 못하고 끝난 세션의 것
+    ],
+)
+def test_a_start_that_fails_leaves_the_state_folder_as_it_was(tmp_path, found):
+    folder = tmp_path / "state/r1"
+    if found is not None:
+        folder.mkdir(parents=True)
+        for name, data in found.items():
+            (folder / name).write_bytes(data)
+    opener = OpenBackendDouble(record={"revision": "e" * 40})  # 상태 폴더를 연 뒤에 실패한다
+    with running(config=world_config(1), open_backend=opener) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == REVISION_MISMATCH
+        assert len(opener.backends) == 1
+        assert folder.exists() == (found is not None)
+        assert found is None or contents(folder) == found
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_an_abandoned_folder_keeps_what_was_there_and_is_free_again(tmp_path):
+    """연 뒤에 생긴 것은 파일이든 폴더든 지운다."""
+    folder = tmp_path / "state"
+    folder.mkdir()
+    (folder / "lock").write_bytes(b"kept")
+    store = StateStore(folder)
+    (folder / "source_ledger.jsonl").write_bytes(b"")
+    (folder / "versions/v000001").mkdir(parents=True)
+    (folder / "versions/v000001/parts.jsonl").write_bytes(b"new")
+    (folder / "elsewhere").symlink_to(tmp_path)
+    store.abandon()
+    assert contents(folder) == {"lock": b"kept"} and len(list(folder.iterdir())) == 1
+    StateStore(folder).release()  # 잠금은 풀렸다
+
+
+# --- 저장하기 앞에 다시 읽는 source ledger ------------------------------------------------
+
+
+def _without_its_last_line(path):
+    path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:-1]))
+
+
+def _with_another_text(path):
+    data = path.read_bytes()
+    assert data.count(b"Piece 1.") == 1
+    path.write_bytes(data.replace(b"Piece 1.", b"Piece 9."))
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("damage", [_without_its_last_line, _with_another_text])
+def test_nothing_is_saved_from_a_ledger_that_was_changed(tmp_path, damage, on_shutdown):
+    folder = tmp_path / "state/r1"
+    with running(config=world_config(2, on_shutdown=on_shutdown)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("save", {"snapshot": "s1"})
+        client.ok("end_feed")
+        client.ask("i1")
+        damage(folder / "source_ledger.jsonl")
+        before = contents(tmp_path)
+        assert client.refused("save", {"snapshot": "s1"}) == LEDGER_MISMATCH
+        assert client.refused("save") == LEDGER_MISMATCH
+        assert contents(tmp_path) == before
+        assert versions(folder) == ["v000001"]
+        client.ask("i2")  # 세션은 이어진다. 그 run은 이을 수 없다
+        client.ok("shutdown")
+    assert len(events(tmp_path, "save")) == 1 and events(tmp_path, "suspend") == []
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert end["reason"] == (  # 거부가 둘이어도 까닭은 하나다
+        "the source ledger in the state folder is not the one this session wrote"
+    )
 
 
 # --- 저장본과 bundle manifest ----------------------------------------------------------
@@ -408,6 +551,136 @@ def test_a_snapshot_of_another_base_or_arm_is_not_restored(session, tmp_path, ol
     assert session.refused("restore", {"snapshot": "s1"}) == code
     assert session.digest() == digest
     session.ok("end_feed")
+
+
+# --- 복원할 저장본의 출처 ---------------------------------------------------------------
+
+
+def contents(folder):
+    """폴더의 모든 파일의 내용."""
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def _of_another_run(record):
+    record["run_id"] = "r2"
+
+
+def _of_a_later_line(record):
+    assert record["source_ledger_lines"] == 2
+    record["source_ledger_lines"] = 3
+
+
+def _in_another_order(record):
+    assert record["source_root_ids"] == [ROOTS[1], ROOTS[2]]
+    record["source_root_ids"].reverse()
+
+
+def _of_another_count(record):
+    record["received_pieces"] = 1
+
+
+def edit(path, change):
+    """manifest의 값 하나만 고친다. 꼴은 그대로다."""
+    record = json.loads(path.read_bytes())
+    change(record)
+    path.write_bytes(json_bytes(record) + b"\n")
+
+
+class CountingRestoreAdapterDouble(AdapterDouble):
+    restored: list
+
+    def restore(self, directory):
+        self.restored.append(directory.name)
+        return super().restore(directory)
+
+
+@pytest.mark.parametrize("after_task", [False, True])
+@pytest.mark.parametrize(
+    "change", [_of_another_run, _of_a_later_line, _in_another_order, _of_another_count]
+)
+def test_a_snapshot_that_does_not_fit_the_source_ledger_is_not_restored(
+    tmp_path, monkeypatch, change, after_task
+):
+    """저장본은 source ledger의 끝 줄에서 만든 것이고, 고친 값 하나만 다르다."""
+    restored = []
+    monkeypatch.setattr(CountingRestoreAdapterDouble, "restored", restored, raising=False)
+    with running(config=world_config(2), adapter=CountingRestoreAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("save", {"snapshot": "s1"})
+        path = tmp_path / "state/r1/snapshots/s1.json"
+        kept = path.read_bytes()
+        if after_task:
+            client.ok("end_feed")
+            client.ask("i1")
+        edit(path, change)
+        before = client.ok("status"), contents(tmp_path)
+        back = {"snapshot": "s1", "reopen": True}
+        assert client.refused("restore", back) == LEDGER_MISMATCH
+        assert (client.ok("status"), contents(tmp_path)) == before and restored == []
+        # 세션은 그 요청이 없었던 것처럼 이어진다. 맞는 저장본은 복원된다
+        if after_task:
+            client.ask("i2")
+        path.write_bytes(kept)
+        assert client.ok("restore", back)["pieces"] == 2 and restored == ["v000001"]
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    tasks = [("task", "in", 2), ("feed", "in", 0)] if after_task else []
+    assert segments(rows) == [("prep", None, 0), ("feed", "in", 2), *tasks, ("task", "in", 1)]
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_a_snapshot_is_compared_with_the_ledger_after_the_older_checks(session, tmp_path):
+    """기반이나 arm이 다른 저장본은 전과 같은 코드로 거부한다."""
+    session.ok("save", {"snapshot": "s1"})
+    path = tmp_path / "state/r1/snapshots/s1.json"
+    edit(path, _of_another_run)
+    edit(path, lambda record: record.update(base_model_revision="e" * 40))
+    assert session.refused("restore", {"snapshot": "s1"}) == REVISION_MISMATCH
+
+
+def ledger_of(folder, *numbers):
+    folder.mkdir()
+    ledger = SourceLedger(folder, utc_now=lambda: UTC)
+    for number in numbers:
+        ledger.add(piece(number))
+    return ledger
+
+
+def test_a_ledger_is_replayed_to_a_line_without_writing(tmp_path):
+    """줄마다의 유효한 root와 받은 수. 앞의 줄로 되돌린 줄이 든 기록이다."""
+    ledger = ledger_of(tmp_path / "state", 1, 2)
+    ledger.retract(ROOTS[1])
+    ledger.replace(ROOTS[2], "Another.")
+    other = root_id("p2", "Another.")
+    ledger.rewind(2)
+    ledger.add(piece(3))
+    ledger.retract(ROOTS[2])
+    ledger.add(piece(2))
+    data = ledger.path.read_bytes()
+    one, two, three = ROOTS[1], ROOTS[2], ROOTS[3]
+    assert [ledger.replay(lines) for lines in range(9)] == [
+        ([], 0), ([one], 1), ([one, two], 2), ([two], 2), ([other], 2), ([one, two], 2),
+        ([one, two, three], 3), ([one, three], 3), ([one, three, two], 3),
+    ]  # fmt: skip
+    # 파일에서 다시 읽은 기록도 같은 답을 준다
+    again = SourceLedger(tmp_path / "state", utc_now=lambda: UTC)
+    assert again.replay(6) == ([one, two, three], 3) and again.received == 3
+    assert [held.root_id for held in ledger.pieces] == [one, three, two]
+    assert ledger.path.read_bytes() == data
+
+
+@pytest.mark.parametrize("step", ["rewind", "replay"])
+def test_a_ledger_has_no_line_after_its_last_one(tmp_path, step):
+    ledger = ledger_of(tmp_path / "state", 1, 2)
+    data = ledger.path.read_bytes()
+    with pytest.raises(ContractError) as refused:
+        getattr(ledger, step)(3)
+    assert refused.value.code == LEDGER_MISMATCH
+    assert ledger.path.read_bytes() == data
+    assert (ledger.lines, len(ledger), ledger.received) == (2, 2, 2)
 
 
 # --- 같은 세션의 복원 ------------------------------------------------------------------
@@ -674,17 +947,16 @@ def test_a_rebuild_over_the_state_limit_stops_the_run(tmp_path, after_task):
     assert names.index("budget-exceeded") == names.index("rebuild") + 1
     (rebuilt,), (exceeded,) = events(tmp_path, "rebuild"), events(tmp_path, "budget-exceeded")
     assert rebuilt["state_bytes"] == 23 and exceeded["reason"] == "state_bytes"
-    # 그 크기의 행이 장부에 있어 장부만 보는 판정도 초과다. 과제 뒤의 교체는 온전한 장부다
+    # 그 크기의 행이 장부에 있어 장부만 보는 판정도 초과다. 과제 뒤의 교체는 장부만 보면 온전하다
     rows = check_metrics(metrics(tmp_path), complete=after_task)
     assert max(r["state_bytes"] for r in rows if r["row_type"] == "state") == 23
     judged = check_budget(rows, Budget.from_mapping(limit), complete=after_task)
     assert [(over.item, over.value) for over in judged.exceeded] == [("state_bytes", 23)]
+    # 투입이 열린 채 끝난 run이다. 까닭은 예산이 먼저다
     end = done(tmp_path)
-    if after_task:
-        assert (end["status"], end["reason"]) == ("OK", None)
-    else:  # 투입 도중에 끊긴 run이다. 까닭은 예산이 먼저다
-        assert end["status"] == "INVALID"
-        assert end["reason"].startswith("over the budget of state_bytes; ")
+    assert end["status"] == "INVALID"
+    first = "over the budget of state_bytes; the feed was not ended"
+    assert end["reason"] == first if after_task else end["reason"].startswith(f"{first}; ")
 
 
 def test_a_rebuild_within_the_limit_goes_on(tmp_path):
@@ -772,8 +1044,86 @@ def test_an_end_of_a_feed_after_a_restore_has_its_size(tmp_path, monkeypatch):
         client.ok("save", {"snapshot": "s1"})
         client.ask("i1")
         client.ok("restore", {"snapshot": "s1", "reopen": True})
-        client.ok("end_feed")  # + 5
-        client.ask("i1")
+        assert client.refused("end_feed") == INTERNAL  # + 5
+        assert client.refused("ask", {**question("i1"), "mode": "gen"}) == INTERNAL
         client.ok("shutdown")
     assert state_sizes(tmp_path) == [(1, 8), (None, 55), (None, 55), (None, 60)]
     assert totals(tmp_path) == (60, 60)
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert end["reason"] == "end_feed changed a state that was fed to the end"
+
+
+def test_a_snapshot_of_an_ended_feed_stays_ended_until_something_is_fed(tmp_path):
+    """복원한 뒤에 만든 저장본도 투입을 끝낸 state의 것이다."""
+    def ended(name):
+        path = tmp_path / f"state/r1/snapshots/{name}.json"
+        return json.loads(path.read_bytes())["feed_ended"]
+
+    with running(config=world_config(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("save", {"snapshot": "open"})
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "ended"})
+        client.ok("restore", {"snapshot": "ended", "reopen": True})
+        client.ok("save", {"snapshot": "again"})
+        client.ok("restore", {"snapshot": "again"})
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("restore", {"snapshot": "again", "reopen": True})
+        client.ok("source_retract", {"root_id": ROOTS[1]})
+        client.ok("save", {"snapshot": "changed"})
+        client.ok("restore", {"snapshot": "open"})
+        client.ok("save", {"snapshot": "open-again"})
+        client.ok("end_feed")
+        client.ok("shutdown")
+    found = {name: ended(name) for name in ("open", "ended", "again", "changed", "open-again")}
+    assert found == {
+        "open": False, "ended": True, "again": True, "changed": False, "open-again": False
+    }  # fmt: skip
+    assert done(tmp_path)["status"] == "OK"
+
+
+@pytest.mark.parametrize("change", ["experience_add", "source_retract", "source_replace"])
+def test_an_ended_feed_that_was_changed_after_its_restore_may_grow_at_its_end(
+    tmp_path, monkeypatch, change
+):
+    payload = {
+        "experience_add": {"pieces": [piece(2)]},
+        "source_retract": {"root_id": ROOTS[1]},
+        "source_replace": {"root_id": ROOTS[1], "text": "Another."},
+    }[change]
+    monkeypatch.setattr(doubles.SummingAdapterDouble, "sizes", [4, 5])
+    with running(adapter=doubles.SummingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path, seeds={"world_seed": None}))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "s1"})
+        client.ask("i1")
+        client.ok("restore", {"snapshot": "s1", "reopen": True})
+        client.ok(change, payload)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    # 철회와 교체의 재구성은 만든 글을 버리고 조각만 남긴다
+    last = {"experience_add": 8 + 4 + 8, "source_retract": 0, "source_replace": 8}[change]
+    assert state_sizes(tmp_path)[-1] == (None, last + 5)
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_a_feed_restored_in_its_middle_may_grow_at_its_end(tmp_path, monkeypatch):
+    """조각은 다 넣었지만 투입을 끝내기 앞의 저장본이다."""
+    monkeypatch.setattr(doubles.SummingAdapterDouble, "sizes", [4, 5])
+    with running(config=world_config(1), adapter=doubles.SummingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("restore", {"snapshot": "s1", "reopen": True})
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert state_sizes(tmp_path) == [(1, 8), (None, 12), (None, 8), (None, 13)]
+    assert done(tmp_path)["status"] == "OK"

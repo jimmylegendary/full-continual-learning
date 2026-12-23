@@ -12,9 +12,16 @@
 읽히고, 남은 임시 폴더는 가리키는 manifest가 없어 읽히지 않는다(지우지는 않는다). 같은 이름으로
 다시 저장하면 새 판으로 바뀐 뒤에 옛 판의 폴더를 지운다.
 
+**판의 번호.** 남아 있는 판 폴더(임시 폴더 포함)와 모든 bundle manifest가 가리키는 번호 가운데 가장
+큰 수의 다음 수다. 폴더가 없어진 판의 번호도 다시 쓰지 않는다: 다시 쓰면 그 manifest가 남의 파일을
+가리키거나, 같은 이름의 옛 판을 지우면서 방금 쓴 판을 지운다.
+
 **잠금.** `lock` 파일의 `flock`이다. 두 번째로 여는 쪽은 기다리지 않고 STATE_LOCKED를 받는다.
 프로세스가 어떻게 끝나든 커널이 풀므로 죽은 세션의 잠금이 남지 않는다. 같은 host의 프로세스
 사이에서만 뜻이 있다.
+
+**열지 못한 세션.** 새 세션이 쓸 폴더였으면 연 뒤에 생긴 항목만 지운다(`abandon`). 열기 전부터 있던
+것은 `lock`까지 그대로 남는다.
 
 **bundle manifest v0.** docs/07 §5의 필드 가운데 지금 뜻이 있는 것이다.
 
@@ -33,6 +40,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import re
@@ -175,8 +183,11 @@ class StateStore:
         ):
             raise FormatError("the state folder is not empty")
         self.folder.mkdir(parents=True, exist_ok=True)
-        self._descriptor: int | None = _lock(self.folder / LOCK_NAME)
+        lock = self.folder / LOCK_NAME
+        had_lock = os.path.lexists(lock)
+        self._descriptor: int | None = _lock(lock)
         names = {entry.name for entry in self.folder.iterdir()} - {LOCK_NAME}
+        self._found = names | ({LOCK_NAME} if had_lock else set())  # 열기 전부터 있던 항목
         ledger = self.folder / SOURCE_LEDGER_NAME
         self.fresh = names <= {SOURCE_LEDGER_NAME} and not (names and ledger.stat().st_size)
 
@@ -187,21 +198,34 @@ class StateStore:
             self._descriptor = None
 
     def abandon(self) -> None:
-        """열지 못한 세션이 부른다. 새 폴더였으면 처음의 모습으로 돌리고 잠금을 푼다."""
+        """열지 못한 세션이 부른다. 새 폴더였으면 연 뒤에 생긴 것만 지우고 잠금을 푼다.
+
+        `lock`은 맨 나중에 지운다: 그 이름이 없어진 때부터 다른 세션이 이 폴더를 열 수 있다.
+        """
         if self.fresh:
-            shutil.rmtree(self.folder, ignore_errors=True)
-            if self._existed:
-                self.folder.mkdir(exist_ok=True)
+            entries = sorted(self.folder.glob("*"), key=lambda entry: entry.name == LOCK_NAME)
+            with contextlib.suppress(OSError):  # 지우지 못한 것은 남는다. 잠금은 그래도 푼다
+                for entry in entries:
+                    if entry.name in self._found:
+                        continue
+                    if entry.is_dir() and not entry.is_symlink():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink()
+                if not self._existed:
+                    self.folder.rmdir()  # 그 사이에 다른 세션이 연 폴더면 비어 있지 않아 남는다
         self.release()
 
     # --- 저장 -------------------------------------------------------------------------
 
     def _numbers(self) -> list[int]:
-        """있는 판의 번호. 저장하다 죽은 임시 폴더의 번호도 쓴 것으로 친다."""
-        if not self._versions.exists():
-            return []
+        """이미 쓴 판의 번호: 있는 폴더(저장하다 죽은 임시 폴더도)와, manifest가 가리키는 것."""
         found = (re.match(r"v(\d+)", entry.name) for entry in self._versions.iterdir())
-        return [int(match[1]) for match in found if match]
+        pointed = map(self._version_of, self._manifests.glob("*.json"))
+        return [
+            *(int(match[1]) for match in found if match),
+            *(version for version in pointed if version is not None),
+        ]
 
     def commit(
         self, name: str | None, write: Callable[[Path], object], record: Mapping
@@ -250,7 +274,8 @@ class StateStore:
         os.replace(staged, path)
         _sync(self._manifests)
         _sync(self.folder)
-        if replaced is not None:
+        # 번호가 옳으면 `replaced`는 늘 `version`보다 작다. 뒤의 조건은 닿지 않는 방어다.
+        if replaced is not None and replaced != version:
             shutil.rmtree(self._folder(replaced), ignore_errors=True)
         return Bundle(full, sha256_hex(data), folder)
 
@@ -258,11 +283,12 @@ class StateStore:
         return self._versions / f"v{version:06d}"
 
     def _version_of(self, path: Path) -> int | None:
-        """그 manifest가 가리키는 판. 없거나 읽을 수 없으면 None(지울 것이 없다)."""
+        """그 manifest가 가리키는 판. 없거나 읽을 수 없으면 None(세지 않고 지우지도 않는다)."""
         try:
-            return parse_json(path.read_bytes())["version"]
-        except (FileNotFoundError, ContractError, LookupError, TypeError):
+            version = parse_json(path.read_bytes())["version"]
+        except (OSError, ContractError, LookupError, TypeError):
             return None
+        return version if type(version) is int else None
 
     # --- 읽기 -------------------------------------------------------------------------
 

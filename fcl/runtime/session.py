@@ -13,10 +13,15 @@ runtime은 군이 무엇인지 모른다. 군의 어댑터에는 조각과 질�
 누적 조각 수와 견주어 경계를 지킨다. 다음 칸은 과제 뒤의 `reopen: true`인 요청이 연다: 새 조각이 있으면
 experience_add, 없으면 end_feed 하나다. 앞 칸에서 과제를 받았는지는 여기서 보지 않는다(닫을 때의
 자기 점검이 잡는다). 세계 없는 세션은 칸이 `in` 하나이고 경계가 없으며, 다시 연 투입도 같은 칸이다.
+앞선 end_feed 뒤에 넣거나 철회·교체한 것이 없이 받은 end_feed는 state를 바꾸지 않아야 한다: 새 조각 없이
+연 다음 칸과, 투입을 끝낸 저장본을 복원한 뒤가 그렇다. 바뀌었으면 구간과 크기의 행을 남긴 뒤 INTERNAL로
+세션을 끝낸다. 크기 상한을 함께 넘겼어도 같다.
 
 **구간.** 투입은 첫 조각을 받은 때부터 end_feed의 처리가 끝난 때까지, 과제는 첫 질문을 받은 때부터
 마지막 답까지다. 과제 구간은 다음 투입이나 shutdown이 와야 끝난 줄 알므로 마지막 답의 때를 적어
-두었다가 그때로 닫는다. 요청을 받은 직후의 시간 대조도 열린 과제 구간을 그때까지만 센다.
+두었다가 그때로 닫는다. 요청을 받은 직후의 시간 대조도 열린 과제 구간을 그때까지만 센다. 세계가 있는
+run을 투입 구간이 열린 채 닫으면 그 칸의 투입이 끝나지 않은 것이라 `DONE`이 INVALID다. 중단하면
+그렇지 않다: 이은 세션이 끝낸다.
 
 **모델 연산의 창.** 군이 모델과 계량기를 쓸 수 있는 때는 feed_piece, end_feed, retract_source,
 replace_source, ask 안이고 구간이 열려 있을 때뿐이다(`meter.window`). save, restore, diff,
@@ -29,16 +34,24 @@ state_digest와 여는 중에 부른 것은 forward 앞에서 거부된다.
 **읽기 방식.** 설정에 `readout_mode`가 있으면 manifest에 봉인되고, 다른 방식의 질문은 과제 구간을
 열기 전에 거부한다. 없으면 어느 방식이든 받는다.
 
-**state digest.** 과제 구간을 열 때 한 번 재고, 질문마다 답한 뒤와 구간을 닫을 때 다시 재어 같은지
-본다. 질문의 앞 값은 구간을 열 때나 앞 질문 뒤에 잰 값이다. 다르면 STATE_MUTATED이고 그 뒤로
-status와 shutdown만 받으며 `DONE`은 INVALID다. state를 바꾸는 요청이 도중에 예외로 끝나도 state를
-믿을 수 없으므로 같다. 예산에 걸린 것은 여기에 들지 않는다.
+**state digest.** 과제 구간을 열 때 한 번 재고, 질문마다 군에 묻기 앞과 답한 뒤, 그리고 구간을 닫을 때
+다시 재어 같은지 본다. 앞의 것이 다르면 그 질문은 군에 가지 않고 물은 것으로 세지도 않는다. 다르면
+STATE_MUTATED이고 그 뒤로 status와 shutdown만 받으며 `DONE`은 INVALID다. 질문 앞뒤의 digest를 재지
+못하면 state가 그대로인지 모르므로 INTERNAL로 똑같이 끝낸다. state를 바꾸는 요청이 도중에 예외로
+끝나도 state를 믿을 수 없으므로 같다. 예산에 걸린 것은 여기에 들지 않는다.
+
+**실패한 질문.** 군의 ask가 예외로 끝났거나 그 답이 응답의 형식에 맞지 않으면 `asked` 뒤에
+`ask-failed` 이벤트가 문항과 오류 코드를 남기고 세션은 이어진다. 상한을 넘긴 질문과 세션을 끝낸 질문의
+까닭은 `DONE`이 말한다.
 
 **저장과 복원.** `save`는 어느 때나 되고 state를 바꾸지 않는다. `restore` 뒤에는 투입 열림이다.
 이 프로세스가 투입이나 과제를 아직 열지 않았으면 준비 구간에서 복원하고 복원한 크기를 state 행으로
-적는다. 그 저장본의 칸이 투입을 끝낸 것이면 end_feed는 구간 없이 지나가고(어댑터의 end_feed는
-바뀐 것이 없으면 state를 바꾸지 않는다) 바로 과제를 열 수 있다. 투입이나 과제를 연 뒤의 복원은
-같은 칸의 투입 구간에서 한다. 지난 칸의 저장본으로는 돌아가지 않는다.
+적는다. 그 저장본의 칸이 투입을 끝낸 것이면 end_feed는 구간 없이 지나가고 바로 과제를 열 수 있다.
+투입이나 과제를 연 뒤의 복원은 같은 칸의 투입 구간에서 한다. 지난 칸의 저장본으로는 돌아가지 않는다.
+
+**복원할 저장본의 출처.** 군의 restore를 부르기 전에 저장본이 이 run의 것인지, 가리키는 줄이 source
+ledger에 있는지, 그 줄까지 재생한 유효한 root의 차례와 받은 수가 저장본의 것과 같은지 본다. 다르면
+LEDGER_MISMATCH이고 세션은 그 요청 바로 앞의 모습 그대로 이어진다.
 
 **철회와 교체.** source ledger에 줄을 덧붙이고, 남은 조각을 차례대로 어댑터에 주어 state를 다시
 만든다. 같은 칸의 투입 구간에서 하며 과제 뒤에는 그 투입을 다시 연다. 새 입력이 아니므로 구간의
@@ -51,6 +64,11 @@ state의 것이 아니면 스스로 저장하고, 끝나지 않은 장부의 자
 끝낸다. 다음 프로세스의 시계로는 이 프로세스의 구간을 닫을 수 없어 여기서 닫는다. `DONE`을 INVALID로
 만들 까닭이 이미 있는 run은 중단하지 않고 끝낸다.
 
+**다시 읽는 파일.** shutdown은 무엇을 쓰기 앞에 봉인한 manifest와 기록 파일이 그대로 있는지 본다
+(`recorder.changed_files`). 저장과 중단은 source ledger의 파일이 이 세션이 쓴 그대로인지 먼저 보고, 다르면
+저장본을 쓰지 않는다. 중단 이벤트에 실을 저장본은 상태 폴더에서 다시 읽어 견준다. 어긋난 run은 이을 수
+없으므로 중단하지 않고 `DONE`이 INVALID다.
+
 **이어하기.** 중단된 run 폴더로 온 session_start는 `recorder.read_suspension`의 대조, 저장본과 source
 ledger의 대조, manifest의 대조(`recorder.check_same_run`), 가중치의 대조를 모두 지나야 그 run을
 잇는다. 칸의 누적 조각 수는 run manifest에 자리가 없어 저장본의 `replay_recipe`와 견준다. 이은
@@ -60,8 +78,9 @@ run 폴더를 바꾸지 않는다. 준비 구간은 세션을 연 때부터 복�
 **diff.** 능력을 켠 군의 목록을 그대로 싣는다. 투입이 열려 있든 닫혀 있든 되고 장부와 세션의 상태를
 바꾸지 않는다. 앞뒤의 state digest가 다르면 질문과 같은 길로 세션을 끝낸다.
 
-능력이 있어야 하는 나머지 op(fork_probe, sleep, store)는 아직 구현이 없어 UNSUPPORTED_OP로 답한다.
-checkpoint도 아직 받지 않는다.
+**능력 목록.** 응답과 상태 전이가 쓰는 목록은 군이 표시한 것 가운데 이 runtime이 받는 것이다. fork_probe,
+sleep, store는 아직 구현이 없어 빼고, 군이 표시했어도 UNSUPPORTED_OP로 답한다. checkpoint도 아직 받지
+않는다.
 """
 
 from __future__ import annotations
@@ -120,6 +139,9 @@ from fcl.runtime.recorder import (
 from fcl.runtime.source_ledger import SOURCE_LEDGER_NAME, SourceLedger
 from fcl.runtime.state_store import Bundle, StateStore
 
+# 구현이 아직 없는 op의 능력. 군이 표시해도 이 세션의 목록에서 뺀다.
+_NOT_HERE_YET = ("fork_probe", "sleep", "store")
+
 
 def reply(request: Request, data: Mapping, usage: Mapping | None = None) -> Response:
     """그 요청에 맞는 성공 응답. 맞지 않으면 요청이 아니라 답을 만든 쪽의 잘못이다(INTERNAL)."""
@@ -128,6 +150,16 @@ def reply(request: Request, data: Mapping, usage: Mapping | None = None) -> Resp
         return Response.from_record(parse_json(json_bytes(record)), request)
     except FormatError as error:
         raise ContractError(INTERNAL, f"{request.op}: {error.message}") from None
+
+
+def _code(error: Exception) -> str:
+    """계약의 오류면 그 코드, 다른 예외면 INTERNAL."""
+    return error.code if isinstance(error, ContractError) else INTERNAL
+
+
+def _name(error: Exception) -> str:
+    """까닭에 적는 이름. 예외의 글은 싣지 않는다(경로나 정보의 본문이 들 수 있다)."""
+    return error.code if isinstance(error, ContractError) else type(error).__name__
 
 
 def check_opened(asked: BackendSpec, backend: Backend) -> None:
@@ -234,7 +266,7 @@ class Session:
         self._asks: Counter = Counter()  # (문항, 칸)마다 물은 횟수
         self._asked_here: set[str] = set()  # 열린 과제 구간에서 물은 문항
         self._worked = False  # 이 시계로 투입이나 과제를 열었다. 그 뒤로는 준비 구간이 없다
-        self._fed = False  # 투입이 끝난 칸을 복원했고 그 뒤로 투입을 열지 않았다
+        self._fed = False  # 투입을 끝낸 저장본을 복원했고 그 뒤로 넣거나 철회·교체한 것이 없다
         self._bundle: Bundle | None = None  # 마지막에 저장했거나 복원한 저장본
         self._waiting: Bundle | None = None  # 이은 run이 복원해야 하는 저장본
 
@@ -347,7 +379,8 @@ class Session:
         try:
             self.adapter = adapter_class()
             self.adapter.open_session(self.spec, self.backend, self.meter)
-            self.capabilities = self.adapter.capabilities().names
+            shown = self.adapter.capabilities().names
+            self.capabilities = tuple(name for name in shown if name not in _NOT_HERE_YET)
             if len(self.config.tiers) > 1 and "reopen_feed" not in self.capabilities:
                 raise ContractError(
                     UNSUPPORTED_OP, "more than one tier needs the capability reopen_feed"
@@ -424,6 +457,8 @@ class Session:
         try:
             if self._waiting is not None:  # 이어받지 못했다. run은 중단된 그대로다
                 return "SUSPENDED"
+            self._reasons += self.recorder.changed_files()  # 아래부터 run 폴더에 쓴다
+            fed_open = self._segment == "feed" and self.config.world is not None
             taken = None
             try:
                 if self._segment == "task":
@@ -444,6 +479,8 @@ class Session:
             }
             if taken is not None and not self._reasons and self.recorder.suspend(**seen, **taken):
                 return "SUSPENDED"
+            if fed_open:
+                self._reasons.append("the feed was not ended")
             return self.recorder.finish(
                 **seen, reasons=[*self._dirty, *self._reasons], exceeded=self.meter.exceeded
             )
@@ -465,12 +502,25 @@ class Session:
         """상태 폴더의 잠금을 푼다."""
         self.store.release()
 
-    def _settle(self) -> dict:
-        """중단 이벤트에 실을 것. 마지막 저장본이 지금 state의 것이 아니면 저장한다."""
+    def _settle(self) -> dict | None:
+        """중단 이벤트에 실을 것. 마지막 저장본이 지금 state의 것이 아니면 저장한다.
+
+        원천 장부나 그 저장본이 상태 폴더에 그대로 있지 않으면 까닭을 남기고 None이다: 중단해도
+        다음 프로세스가 이을 수 없다.
+        """
+        if not self._sources_are_intact():
+            return None
         now = {"state_digest": self.adapter.state_digest(), **self._cursor()}
         bundle = self._bundle
         if bundle is None or any(bundle.record[name] != value for name, value in now.items()):
             bundle = self._write_bundle(None)
+        try:
+            kept = self.store.read(bundle.name).sha256 == bundle.sha256
+        except (ContractError, OSError):
+            kept = False
+        if not kept:
+            self._reasons.append("the snapshot in the state folder is not the one that was saved")
+            return None
         return {
             "tier": self.tier,
             "snapshot": bundle.name,
@@ -478,6 +528,14 @@ class Session:
             "state_digest": now["state_digest"],
             "source_ledger_sha256": sha256_file(self.ledger.path),
         }
+
+    def _sources_are_intact(self) -> bool:
+        """원천 장부의 파일이 이 세션이 쓴 그대로인가. 아니면 run을 버릴 까닭으로 남긴다."""
+        intact = self.ledger.is_intact()
+        reason = "the source ledger in the state folder is not the one this session wrote"
+        if not intact and reason not in self._reasons:
+            self._reasons.append(reason)
+        return intact
 
     # --- 요청 -------------------------------------------------------------------------
 
@@ -520,7 +578,7 @@ class Session:
             data = steps[request.op](request.payload)
             response = reply(request, data, self._usage(used, start))
         except Exception as error:
-            if self._changing and getattr(error, "code", None) != BUDGET_EXCEEDED:
+            if self._changing and _code(error) != BUDGET_EXCEEDED:
                 self._break(error, request.op)
             raise
         self.state = after
@@ -535,14 +593,12 @@ class Session:
             "wall_ms": self.clock.elapsed_ms(start),
         }
 
-    def _break(self, error: Exception, op: str) -> None:
+    def _break(self, error: Exception, op: str, reason: str | None = None) -> None:
         if self._broken is None:
-            code = getattr(error, "code", INTERNAL)
-            name = code if isinstance(error, ContractError) else type(error).__name__
             self._broken = ContractError(
-                code, f"{op} failed; only status and shutdown are accepted now"
+                _code(error), f"{op} failed; only status and shutdown are accepted now"
             )
-            self._reasons.append(f"{op} failed with {name}")
+            self._reasons.append(reason or f"{op} failed with {_name(error)}")
 
     # --- 투입 -------------------------------------------------------------------------
 
@@ -569,7 +625,7 @@ class Session:
         self._place = place
         self.clock.open("feed", self.tier)
         self._segment = "feed"
-        self._worked, self._fed = True, False
+        self._worked = True
         self._event("segment-open", segment="feed", state_digest=self.adapter.state_digest())
 
     def _close_feed(self) -> None:
@@ -607,7 +663,7 @@ class Session:
             )
         traces: dict[str, Mapping | None] = {}
         if new:
-            self._changing = True
+            self._changing, self._fed = True, False
             self._open_feed(place)
         for root, record in new.items():
             piece = self.ledger.add(record)
@@ -633,11 +689,13 @@ class Session:
                 f"the tier {tier.name} is fed with {tier.pieces} pieces, not {received}"
             )
         self._changing = True
-        if self._fed and self.state is State.FEED_OPEN:  # 앞 프로세스가 이미 끝낸 투입이다
-            with self.meter.window():  # 열린 구간이 없어 모델 연산은 거부된다
+        # 앞선 end_feed 뒤에 넣은 것이 없으면(빈 다음 칸, 투입을 끝낸 저장본의 복원 뒤) state는
+        # 그대로여야 한다
+        ended = self._digest if self._cursor()["feed_ended"] else None
+        if self._fed and self.state is State.FEED_OPEN and self._segment is None:
+            with self.meter.window():  # 앞 프로세스의 투입이다. 구간이 없어 모델 연산은 거부된다
                 change = self.adapter.end_feed()
-            if self.adapter.state_digest() != self._digest:
-                raise ContractError(INTERNAL, "end_feed changed a state that was fed to the end")
+            digest = self.adapter.state_digest()
         else:
             self._open_feed(place)
             with self.meter.window():
@@ -645,6 +703,12 @@ class Session:
             self._size = change.size
             self._note_size()
             self._close_feed()
+            digest = self._digest
+        if ended is not None and digest != ended:
+            reason = "end_feed changed a state that was fed to the end"
+            changed = ContractError(INTERNAL, reason)
+            self._break(changed, "end_feed", reason)
+            raise changed
         self.meter.raise_if_exceeded()
         return {
             "state_digest": self._digest,
@@ -657,7 +721,7 @@ class Session:
     def _source_retract(self, payload: Mapping) -> dict:
         old = payload["root_id"]
         self.ledger.check_live(old)
-        self._changing = True
+        self._changing, self._fed = True, False
         self._open_feed(self._place)
         self.ledger.retract(old)
         with self.meter.window():
@@ -667,7 +731,7 @@ class Session:
     def _source_replace(self, payload: Mapping) -> dict:
         old, text = payload["root_id"], payload["text"]
         self.ledger.replacement(old, text)  # 바꿀 수 없는 요청은 여기서 거부한다
-        self._changing = True
+        self._changing, self._fed = True, False
         self._open_feed(self._place)
         piece = self.ledger.replace(old, text)
         with self.meter.window():
@@ -727,7 +791,18 @@ class Session:
         if different:
             raise ContractError(REVISION_MISMATCH, "the snapshot is of another base model")
 
+    def _check_source(self, bundle: Bundle) -> None:
+        """그 저장본이 이 run의 것이고, 원천 장부를 그 줄까지 재생한 것과 맞는가."""
+        saved = bundle.record
+        if saved["run_id"] != self.clock.run_id:
+            raise ContractError(LEDGER_MISMATCH, "the snapshot is of another run")
+        pieces = self.ledger.replay(saved["source_ledger_lines"])
+        if pieces != (saved["source_root_ids"], saved["received_pieces"]):
+            raise ContractError(LEDGER_MISMATCH, "the source ledger gives other pieces there")
+
     def _write_bundle(self, name: str | None) -> Bundle:
+        if not self._sources_are_intact():
+            raise ContractError(LEDGER_MISMATCH, "the source ledger changed outside the session")
         self.ledger.sync()
         record = {
             "run_id": self.clock.run_id,
@@ -763,6 +838,8 @@ class Session:
         self._check_origin(bundle)
         if waiting is None and saved["tier"] != self.tier:
             raise FormatError(f"a run in the tier {self.tier} does not go back to {saved['tier']}")
+        self._check_source(bundle)
+        # 여기까지는 아무것도 바꾸지 않았다. 거부된 요청의 앞뒤가 같다
         in_prep = not self._worked
         self._changing = True
         if not in_prep:
@@ -776,14 +853,13 @@ class Session:
         self.ledger.rewind(saved["source_ledger_lines"])
         self._bundle, self._size, self._digest = bundle, change.size, digest
         self._place = [tier.name for tier in self.config.tiers].index(saved["tier"])
-        self._waiting = None
+        self._waiting, self._fed = None, saved["feed_ended"]
         self.recorder.release()  # 이은 run이면 여기서부터 run 폴더에 쓴다
         self._event(
             "restore", segment=self._segment, snapshot=bundle.name, bundle_sha256=bundle.sha256,
             count=len(self.ledger), state_bytes=self._size.state_bytes, state_digest=digest,
         )  # fmt: skip
         if in_prep:
-            self._fed = saved["feed_ended"]
             self._close_prep()
             self.meter.raise_if_exceeded()
         else:
@@ -807,7 +883,7 @@ class Session:
         self._worked = True
         self._asked_here.clear()
         self._last_work = self._time.now()
-        self._digest = self.adapter.state_digest()
+        self._digest = self._digest_by_question()
         self._event("segment-open", segment="task", state_digest=self._digest)
         self._changing = False
 
@@ -846,9 +922,22 @@ class Session:
         self._open_task()
         return [self._answer(question, mode) for question in questions]
 
+    def _digest_by_question(self) -> str:
+        """질문 앞이나 뒤의 state digest. 재지 못하면 바뀌었는지 모르는 state라 세션을 끝낸다."""
+        try:
+            return self.adapter.state_digest()
+        except Exception as error:
+            reason = f"the state could not be checked around a question ({_name(error)})"
+            unchecked = ContractError(INTERNAL, reason)
+            self._break(unchecked, "a question", reason)
+            raise unchecked from error
+
     def _answer(self, question: Question, mode: str) -> dict:
         """질문 하나. 군이 하는 모든 호출은 문맥에 문항 id가 있는 동안이다."""
         item_id = question.item_id
+        digest = self._digest_by_question()
+        if digest != self._digest:  # 앞 질문 뒤에 바뀌었다. 이 질문은 군에 가지 않고 세지도 않는다
+            raise self._mutated(digest, item_id=item_id)
         self._asks[item_id, self.tier] += 1
         ask_index = self._asks[item_id, self.tier]
         if item_id not in self._asked_here:
@@ -856,22 +945,35 @@ class Session:
             self.clock.current.add_inputs()
         answer: Answer | None = None
         failure: Exception | None = None
+        unchecked: ContractError | None = None
         with self.meter.using(item_or_piece_id=item_id, ask_index=ask_index):
             try:
                 with self.meter.window():
                     answer = self.adapter.ask(question, mode)
             except Exception as error:  # 실패한 질문도 state를 바꾸지 않았는지 본다
                 failure = error
-            digest = self.adapter.state_digest()
+            try:
+                digest = self._digest_by_question()
+            except ContractError as error:
+                unchecked = error
         self._last_work = self._time.now()
+        if unchecked is not None:  # 군은 이미 답했다. 물은 것은 남기고 답은 버린다
+            self._event("asked", item_id=item_id)
+            raise unchecked
         self._event("asked", item_id=item_id, state_digest=digest)
         if digest != self._digest:
             raise self._mutated(digest, item_id=item_id) from failure
+        if failure is None:
+            self.meter.raise_if_exceeded()  # 군이 예산의 예외를 삼켰을 때
+            asked = Request("answer", "ask", {**question.to_record(), "mode": mode})
+            try:
+                record = dict(reply(asked, answer.to_record()).data)
+            except Exception as error:  # 군의 답이 응답의 형식에 맞지 않는다
+                failure = error
         if failure is not None:
+            if not self.meter.exceeded:  # 상한을 넘긴 질문은 제 이벤트가 있다
+                self._event("ask-failed", item_id=item_id, error_code=_code(failure))
             raise failure
-        self.meter.raise_if_exceeded()  # 군이 예산의 예외를 삼켰을 때
-        asked = Request("answer", "ask", {**question.to_record(), "mode": mode})
-        record = dict(reply(asked, answer.to_record()).data)
         self.recorder.answer(
             item_id, self.tier, record, ask_index=ask_index, state_digest=digest
         )

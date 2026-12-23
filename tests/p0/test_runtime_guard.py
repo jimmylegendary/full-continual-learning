@@ -6,11 +6,14 @@
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 
 import pytest
 
 from fcl.contracts.errors import INTERNAL
 from fcl.runtime import guard
+from fcl.runtime.main import main
 from tests.p0 import runtime_doubles as doubles
 from tests.p0.runtime_doubles import (
     DOUBLE_RUNTIME,
@@ -54,6 +57,50 @@ def test_a_group_cannot_open_a_file_under_oracle(tmp_path, answers, capfd):
     assert done(tmp_path)["status"] == "OK"  # 정답은 읽히지 않았다
     # 세션이 끝나면 다시 열린다: 채점은 다른 프로세스가 한다
     assert (answers / "oracle/w1/items.jsonl").read_text() == "a line"
+
+
+def test_a_config_file_under_oracle_is_not_opened(tmp_path):
+    """내용은 옳은 설정이다. 자리만 정답 폴더 아래다."""
+    inside, outside = tmp_path / "oracle/w1", tmp_path / "given"
+    for folder in (inside, outside):
+        folder.mkdir(parents=True)
+    write_config(inside, 1)
+    (outside / "link.json").symlink_to(inside / "config.json")
+    (outside / "folder").symlink_to(inside, target_is_directory=True)
+    runtime = str(Path(sys.executable).parent / "fcl-runtime")
+    for folder, name in [
+        (tmp_path, str(inside / "config.json")),
+        (tmp_path, str(outside / "link.json")),
+        (tmp_path, "oracle/w1/config.json"),
+        (outside, "../oracle/w1/config.json"),
+        (outside, "folder/config.json"),
+        (inside, "config.json"),  # 쓴 경로에는 그 이름이 없다
+    ]:
+        with child([runtime, "--config", name], folder) as client:
+            pass
+        assert client.exit_code == 2 and client.rest == b"", name
+        assert "a config file under a folder named oracle is not opened" in client.stderr, name
+
+
+def test_a_config_file_that_is_only_named_oracle_is_read(tmp_path):
+    kept = tmp_path / "given"
+    kept.mkdir()
+    Path(write_config(kept, 1)).rename(kept / "oracle.json")
+    runtime = str(Path(sys.executable).parent / "fcl-runtime")
+    with child([runtime, "--config", str(kept / "oracle.json")], tmp_path) as client:
+        assert client.ok("status")["state"] == "before_session"
+        client.ok("shutdown")
+    assert client.exit_code == 0 and client.stderr == ""
+
+
+def test_the_command_stops_before_it_opens_the_config_under_oracle(tmp_path, capsys):
+    """막히는 것은 여는 앞이다: 없는 파일인지도 알지 못한다."""
+    (tmp_path / "oracle").mkdir()
+    with pytest.raises(SystemExit) as stopped:
+        main(["--config", str(tmp_path / "oracle/missing.json")])
+    said = capsys.readouterr()
+    assert stopped.value.code == 2 and said.out == ""
+    assert "PermissionError" in said.err and "FileNotFoundError" not in said.err
 
 
 def test_the_guard_works_only_while_something_watches(answers):

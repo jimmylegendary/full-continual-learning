@@ -13,7 +13,9 @@
 
 `events.jsonl`에 남기는 이벤트: `start`와 `end`(host 상태와 오염 표시, 그때 잰 기반 가중치의
 sha256. `resume`과 `suspend`도 같다), `segment-open`과 `segment-close`(state digest),
-`asked`(질문 하나를 마친 뒤의 state digest), `state-mutated`,
+`asked`(군에 물은 질문 하나. 그 뒤의 state digest를 싣고, 재지 못했으면 싣지 않는다),
+`ask-failed`(답이 예측이 되지 못한 질문과 오류 코드. `asked` 바로 뒤다. 상한 초과, STATE_MUTATED,
+state를 확인하지 못한 질문에는 없다), `state-mutated`,
 `budget-exceeded`, `oracle-blocked`, `save`와 `restore`(저장본의 이름과 bundle의 sha256),
 `rebuild`(철회와 교체 뒤의 재구성: 다시 넣은 조각 수와 state 크기), `suspend`와 `resume`.
 
@@ -22,6 +24,16 @@ sha256. `resume`과 `suspend`도 같다), `segment-open`과 `segment-close`(stat
 전에 `metrics.jsonl`을 다시 읽어, 파일을 거치지 않은 메모리의 행과 하나씩 견주고
 `outputs/calls.jsonl`의 줄이 call 행과 짝이 맞는지 본다(`self_check`). 어긋난 것이 하나라도 있으면
 `DONE`은 INVALID다. 예산을 넘긴 것만으로는 INVALID가 아니다: 그 판정은 채점이 장부에서 한다.
+실패한 질문(`ask-failed`)도 그렇다: 빠진 답은 채점이 문항과 견주어 본다.
+
+**닫을 때 다시 보는 파일.** 세션이 닫는 일을 시작하기 앞에 `manifest.json`이 봉인한 것과 같은지,
+이벤트와 장부와 `outputs/`의 세 파일이 일반 파일로 있는지 본다(`changed_files`). 닫으면서 이벤트를
+덧붙이고 예측을 통째로 다시 쓰므로 뒤에 보면 없어진 파일이 새로 생겨 있다. link와 폴더는 없는 것과
+같다. 어긋난 run은 중단하지 않고 `DONE`이 INVALID다. **한계:** 도중에 없어졌다가 덧붙이는 쓰기가
+다시 만든 파일은 여기서 있는 것으로 보인다.
+
+**쓰지 못한 줄.** 이벤트, 장부, `outputs/`의 줄을 쓰지 못하면 `faults`에 남고 예외가 올라간다. 그런
+run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤트 자체를 쓰지 못하면 `DONE`도 없다.
 
 **중단과 이어하기.** 중단은 `DONE`을 쓰지 않는다. 끝나지 않은 장부에 맞춘 자기 점검을 지나면
 `suspend` 이벤트가 마지막 줄이 되고, 거기에 봉인한 manifest, `metrics.jsonl`, `outputs/`의 세 파일,
@@ -38,6 +50,7 @@ from __future__ import annotations
 import contextlib
 import operator
 import os
+import stat
 import sys
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -327,7 +340,15 @@ class RunRecorder:
 
     def event(self, name: str, **fields) -> None:
         at = self._utc_now()
-        self._do(lambda: records.append_event(self.run_dir, name, at, **fields))
+
+        def write() -> None:
+            try:
+                records.append_event(self.run_dir, name, at, **fields)
+            except Exception:
+                self.faults.append(f"a line of {records.EVENTS_NAME} could not be written")
+                raise
+
+        self._do(write)
 
     def _append(self, name: str, record: Mapping) -> None:
         def write() -> None:
@@ -382,6 +403,32 @@ class RunRecorder:
             self.faults.append(f"{scoring.PREDICTIONS_FILE} could not be written")
             raise
 
+    def changed_files(self) -> list[str]:
+        """봉인한 manifest가 그대로이고 기록 파일이 모두 있는가. 어긋난 파일마다의 까닭을 준다.
+
+        닫는 쪽이 run 폴더에 무엇을 쓰기 앞에 부른다. link는 따라가지 않는다.
+        """
+
+        def is_file(name: str) -> bool:
+            try:
+                return stat.S_ISREG(os.lstat(self.run_dir / name).st_mode)
+            except OSError:
+                return False
+
+        def is_sealed() -> bool:
+            try:
+                records.read_manifest(self.run_dir, self.manifest_sha256)
+            except (OSError, records.ManifestError):
+                return False
+            return True
+
+        found = []
+        if not (is_file(records.MANIFEST_NAME) and is_sealed()):
+            found.append(f"{records.MANIFEST_NAME} is not the one that was sealed")
+        kept = (records.EVENTS_NAME, *_SUSPENDED_FILES.values())
+        found += [f"{name} is missing or not a plain file" for name in kept if not is_file(name)]
+        return found
+
     def finish(
         self, *, rows: Sequence[Mapping], used: Mapping, tiers: Sequence[str],
         reasons: Iterable[str], exceeded: Sequence[str] = (), **fields,
@@ -405,11 +452,13 @@ class RunRecorder:
         status = "INVALID" if found else "OK"
         reason = "; ".join(found)[:_REASON_LIMIT] or None
         host = host_state()
+        if reason:
+            fields["reason"] = reason
+        with contextlib.suppress(OSError):  # 장부 파일이 없으면 까닭에 이미 있다
+            fields["metrics_sha256"] = records.sha256_file(self.run_dir / METRICS_NAME)
         self.event(
-            "end", status=status, host=host, contaminated=contaminated(host),
-            metrics_sha256=records.sha256_file(self.run_dir / METRICS_NAME),
-            **({"reason": reason} if reason else {}), **fields,
-        )  # fmt: skip
+            "end", status=status, host=host, contaminated=contaminated(host), **fields
+        )
         outputs, irregular = records.hash_outputs(self.run_dir)
         records.write_done(
             self.run_dir, run_id=self.run_dir.name, exit_code=0, status=status, reason=reason,

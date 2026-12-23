@@ -7,9 +7,11 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
+from fcl.contracts.adapter import Answer, Capabilities, GeneratedText
 from fcl.contracts.budget import Budget, budget_values, check_budget
 from fcl.contracts.canon import root_id
 from fcl.contracts.errors import (
@@ -355,6 +357,304 @@ def test_a_broken_feed_ends_the_session_and_a_failed_question_does_not(tmp_path)
     assert segments(metrics(tmp_path, "r2"))[-1] == ("task", "in", 1)
     assert len(lines(tmp_path / "runs/r2/outputs/predictions.jsonl")) == 1
     assert lines(tmp_path / "runs/r2/outputs/reasks.jsonl") == []
+
+
+class LeakingAdapterDouble(doubles.AdapterDouble):
+    """첫 질문의 digest를 잰 바로 뒤에 임시 정보가 남고, 다음 질문이 그것을 읽고 지운다.
+
+    질문 뒤의 digest와 구간 앞뒤의 digest는 모두 같다.
+    """
+
+    asked = 0
+    leaving = False
+
+    def ask(self, asked, mode):
+        self.asked += 1
+        self.leaving = self.asked == 1
+        if isinstance(self.pieces[-1], GeneratedText):
+            asked = replace(asked, question=self.pieces.pop().text)
+        return super().ask(asked, mode)
+
+    def state_digest(self):
+        digest = super().state_digest()
+        if self.leaving:
+            self.leaving = False
+            self.pieces.append(GeneratedText("a note"))
+        return digest
+
+
+def check_the_second_question_was_refused(root, opener, digest, changed):
+    """첫 문항 i1만 물었다. i2는 군에 가지 않았고 그 까닭이 이벤트와 DONE에 있다."""
+    assert changed != digest
+    rows = metrics(root)
+    assert opener.backends[0].forwards == 1
+    assert [r["item_or_piece_id"] for r in calls(rows)] == ["i1"]
+    assert segments(rows)[-1] == ("task", "in", 1)
+    assert [(e["item_id"], e["state_digest"]) for e in events(root, "asked")] == [("i1", digest)]
+    (mutated,) = events(root, "state-mutated")
+    assert (mutated["tier"], mutated["item_id"]) == ("in", "i2")
+    assert mutated["state_digest"] == changed
+    predictions = lines(root / "runs/r1/outputs/predictions.jsonl")
+    assert [line["item_id"] for line in predictions] == ["i1"]
+    assert events(root, "ask-failed") == []
+    end = done(root)
+    assert end["status"] == "INVALID" and STATE_MUTATED in end["reason"]
+
+
+def test_a_state_changed_between_two_questions_stops_the_second_one(tmp_path):
+    opener = OpenBackendDouble()
+    with running(
+        config=world_config(1), adapter=LeakingAdapterDouble, open_backend=opener
+    ) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        digest = client.ok("end_feed")["state_digest"]
+        client.ask("i1")
+        changed = client.digest()
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == STATE_MUTATED
+        assert client.refused("ask", {**question("i3"), "mode": "gen"}) == STATE_MUTATED
+        client.ok("shutdown")
+    check_the_second_question_was_refused(tmp_path, opener, digest, changed)
+
+
+def test_a_state_changed_inside_a_batch_stops_its_next_question(tmp_path):
+    opener = OpenBackendDouble()
+    with running(
+        config=world_config(1), adapter=LeakingAdapterDouble, open_backend=opener
+    ) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        digest = client.ok("end_feed")["state_digest"]
+        assert client.refused("task_batch", batch("i1", "i2", mode="gen")) == STATE_MUTATED
+        changed = client.digest()
+        assert client.refused("task_batch", batch("i3", mode="gen")) == STATE_MUTATED
+        client.ok("shutdown")
+    check_the_second_question_was_refused(tmp_path, opener, digest, changed)
+
+
+def _break(self):
+    raise RuntimeError("the adapter broke")
+
+
+def _use_the_model(self):
+    """창 밖이라 거부된다. 그 코드(BAD_REQUEST)가 요청의 답이 되어서는 안 된다."""
+    self.backend.generate("Look back.", max_new_tokens=4)
+
+
+class UncheckedAdapterDouble(doubles.AdapterDouble):
+    """질문에 `lose`가 있으면 20 ms가 걸려 답하고, 바로 뒤의 state_digest 한 번이 `lose`로 끝난다."""
+
+    clock: ClockDouble
+    losing = False
+
+    def lose(self):
+        raise NotImplementedError
+
+    def ask(self, asked, mode):
+        self.losing = "lose" in asked.question
+        self.clock.advance(20)
+        return super().ask(asked, mode)
+
+    def state_digest(self):
+        if self.losing:
+            self.losing = False
+            self.lose()
+        return super().state_digest()
+
+
+UNCHECKED = "the state could not be checked"
+
+
+@pytest.mark.parametrize("lose", [_break, _use_the_model])
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_a_state_that_cannot_be_read_after_a_question_ends_the_session(
+    tmp_path, monkeypatch, on_shutdown, lose
+):
+    clock, opener = ClockDouble(), OpenBackendDouble()
+    monkeypatch.setattr(UncheckedAdapterDouble, "clock", clock, raising=False)
+    monkeypatch.setattr(UncheckedAdapterDouble, "lose", lose)
+    with running(
+        config=world_config(1, on_shutdown=on_shutdown), adapter=UncheckedAdapterDouble,
+        open_backend=opener, monotonic_ns=clock,
+    ) as client:  # fmt: skip
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        digest = client.ok("end_feed")["state_digest"]
+        client.ask("i1")
+        assert client.refused("ask", {**question("i1", "lose"), "mode": "gen"}) == INTERNAL
+        for op, payload in (("ask", {**question("i2"), "mode": "gen"}), ("save", {})):
+            assert client.refused(op, payload) == INTERNAL, op
+        assert client.digest() == digest  # state는 바뀌지 않았다. 그때 알 수 없었을 뿐이다
+        client.ok("shutdown")
+    # 군은 두 번 답했다. 둘째 물음도 차례에 들고 그 시간도 구간의 것이다
+    asked = [(e["item_id"], e.get("state_digest")) for e in events(tmp_path, "asked")]
+    assert asked == [("i1", digest), ("i1", None)]
+    rows = metrics(tmp_path)
+    assert [(r["item_or_piece_id"], r["ask_index"]) for r in calls(rows)] == [("i1", 1), ("i1", 2)]
+    assert opener.backends[0].forwards == 2
+    assert [r["wall_ms"] for r in rows if r["row_type"] == "segment"][-1] == 20 + 20
+    outputs = tmp_path / "runs/r1/outputs"
+    assert len(lines(outputs / "predictions.jsonl")) == 1
+    assert lines(outputs / "reasks.jsonl") == []
+    for absent in ("ask-failed", "state-mutated", "suspend"):
+        assert events(tmp_path, absent) == []
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and end["reason"].startswith(UNCHECKED)
+
+
+@pytest.mark.parametrize("lose", [_break, _use_the_model])
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("answered", [0, 1])  # 0이면 과제 구간을 여는 때의 digest다
+def test_a_state_that_cannot_be_read_before_a_question_does_not_reach_the_group(
+    tmp_path, reach, on_shutdown, lose, answered
+):
+    opener = OpenBackendDouble()
+    with running(
+        config=world_config(1, on_shutdown=on_shutdown), adapter=Reaching, open_backend=opener
+    ) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        for _ in range(answered):
+            client.ask("i1")
+        reach("state_digest", lose)
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == INTERNAL
+        reach(None, None)
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == INTERNAL
+        client.ok("shutdown")
+    rows = metrics(tmp_path)
+    assert opener.backends[0].forwards == len(calls(rows)) == answered
+    assert segments(rows)[-1] == ("task", "in", answered)
+    assert [e["item_id"] for e in events(tmp_path, "asked")] == ["i1"] * answered
+    for absent in ("ask-failed", "state-mutated", "suspend"):
+        assert events(tmp_path, absent) == []
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and end["reason"].startswith(UNCHECKED)
+
+
+# --- 실패한 질문의 기록 -----------------------------------------------------------------------------
+
+
+class UnansweringAdapterDouble(doubles.MutatingAdapterDouble):
+    """모델을 부른 뒤, 질문의 글이 말하는 대로 실패한다."""
+
+    def ask(self, asked, mode):
+        answer = super().ask(asked, mode)
+        if "refuse" in asked.question:
+            raise ContractError(UNSUPPORTED_OP, "not this one")
+        if "break" in asked.question:
+            raise RuntimeError("the adapter broke")
+        if "shapeless" in asked.question:
+            return Answer("", None, "no such kind")
+        return None if "nothing" in asked.question else answer
+
+
+def failed_questions(root):
+    return [(e["tier"], e["item_id"], e["error_code"]) for e in events(root, "ask-failed")]
+
+
+@pytest.mark.parametrize(
+    "text, code",
+    [
+        ("refuse", UNSUPPORTED_OP), ("break", INTERNAL), ("shapeless", INTERNAL),
+        ("nothing", INTERNAL),
+    ],
+)  # fmt: skip
+def test_a_failed_question_says_why_in_the_events(tmp_path, text, code):
+    with running(config=world_config(1), adapter=UnansweringAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        digest = client.ok("end_feed")["state_digest"]
+        assert client.refused("ask", {**question("i1", text), "mode": "gen"}) == code
+        client.ask("i2")  # 그 질문만 실패했다
+        client.ok("shutdown")
+    assert failed_questions(tmp_path) == [("in", "i1", code)]
+    task = [e["event"] for e in events(tmp_path)][3:]
+    assert task == ["segment-open", "asked", "ask-failed", "asked", "segment-close", "end"]
+    assert {e["state_digest"] for e in events(tmp_path, "asked")} == {digest}
+    assert [r["item_or_piece_id"] for r in calls(metrics(tmp_path))] == ["i1", "i2"]
+    predictions = lines(tmp_path / "runs/r1/outputs/predictions.jsonl")
+    assert [line["item_id"] for line in predictions] == ["i2"]
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+def test_the_failed_question_of_a_batch_is_the_one_that_is_named(tmp_path):
+    with running(config=world_config(1), adapter=UnansweringAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        questions = [question("i1"), question("i2", "break"), question("i3")]
+        assert client.refused("task_batch", {"questions": questions, "mode": "gen"}) == INTERNAL
+        client.ok("shutdown")
+    assert failed_questions(tmp_path) == [("in", "i2", INTERNAL)]
+    assert [e["item_id"] for e in events(tmp_path, "asked")] == ["i1", "i2"]
+    assert done(tmp_path)["status"] == "OK"
+
+
+@pytest.mark.parametrize("text", ["mutate", "mutate and break"])
+def test_a_question_that_ended_the_session_is_not_a_failed_one(tmp_path, text):
+    with running(config=world_config(1), adapter=UnansweringAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        assert client.refused("ask", {**question("i1", text), "mode": "gen"}) == STATE_MUTATED
+        client.ok("shutdown")
+    assert failed_questions(tmp_path) == [] and len(events(tmp_path, "state-mutated")) == 1
+    assert done(tmp_path)["status"] == "INVALID"
+
+
+class HidingAdapterDouble(doubles.AdapterDouble):
+    """예산의 예외를 다른 예외로 바꾼다."""
+
+    def ask(self, asked, mode):
+        try:
+            return super().ask(asked, mode)
+        except ContractError:
+            raise RuntimeError("the adapter broke") from None
+
+
+@pytest.mark.parametrize(
+    "adapter, code",
+    [
+        (doubles.AdapterDouble, BUDGET_EXCEEDED),
+        (doubles.StubbornAdapterDouble, BUDGET_EXCEEDED),
+        (HidingAdapterDouble, INTERNAL),
+    ],
+)
+def test_a_question_over_the_budget_is_not_a_failed_one(tmp_path, adapter, code):
+    with running(config=world_config(1), adapter=adapter) as client:
+        client.ok("session_start", start_payload(tmp_path, budget={"calls": 1}))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == code
+        client.ok("shutdown")
+    assert failed_questions(tmp_path) == []
+    assert [e["reason"] for e in events(tmp_path, "budget-exceeded")] == ["calls"]
+    assert done(tmp_path)["status"] == "OK"  # 넘긴 것은 채점이 장부에서 본다
+
+
+class ForeignError(Exception):
+    """계약의 것이 아닌데 `code`가 있는 예외(HTTP의 오류 등)."""
+
+    code = 404
+
+
+class ForeignAdapterDouble(doubles.AdapterDouble):
+    def feed_piece(self, record):
+        raise ForeignError("not found")
+
+
+def test_a_code_that_is_not_of_the_contract_is_an_internal_error(tmp_path):
+    """투입이 도중에 끝난 세션은 그 예외에 `code`가 있어도 더 이어지지 않는다."""
+    with running(config=world_config(1), adapter=ForeignAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.refused("experience_add", {"pieces": [piece(1)]}) == INTERNAL
+        assert client.refused("end_feed") == INTERNAL
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert end["reason"].startswith("experience_add failed with ForeignError; ")
 
 
 # --- 문항의 문맥 --------------------------------------------------------------------------------
@@ -718,6 +1018,105 @@ def test_an_empty_feed_has_its_size_too(tmp_path):
     assert done(tmp_path)["status"] == "OK"
 
 
+# --- 넣은 것 없이 받은 투입 끝 ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def growth(monkeypatch):
+    """`SummingAdapterDouble`이 다음 end_feed에서 더할 글의 bytes. 비면 더하지 않는다."""
+    sizes: list[int] = []
+    monkeypatch.setattr(doubles.SummingAdapterDouble, "sizes", sizes)
+    return sizes
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("budget", [None, STATE_20])
+def test_the_end_of_an_empty_tier_keeps_the_state(tmp_path, growth, budget, on_shutdown):
+    """누적 조각 수가 (1, 1)이고 둘째 칸의 end_feed에서만 state가 는다."""
+    with running(
+        config=world_config(1, 1, on_shutdown=on_shutdown), adapter=doubles.SummingAdapterDouble
+    ) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=budget))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        growth.append(19)
+        # 크기 상한을 함께 넘겨도 state가 바뀐 것이 먼저다
+        assert client.refused("end_feed", {"reopen": True}) == INTERNAL
+        assert client.refused("ask", {**question("i1"), "mode": "gen"}) == INTERNAL
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path))
+    assert segments(rows)[-1] == ("feed", "near", 0)
+    assert sizes_of(rows) == [(2, 1, 8), (2, None, 8), (4, None, 27)]
+    closed = [e for e in events(tmp_path, "segment-close") if e["segment"] == "feed"]
+    assert [(e["tier"], e["state_bytes"]) for e in closed] == [("in", 8), ("near", 27)]
+    exceeded = [e["reason"] for e in events(tmp_path, "budget-exceeded")]
+    assert exceeded == (["state_bytes"] if budget else [])
+    assert events(tmp_path, "suspend") == []
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    first = "over the budget of state_bytes; " if budget else ""
+    assert end["reason"].startswith(f"{first}end_feed changed a state that was fed to the end; ")
+
+
+def test_a_tier_with_a_new_piece_may_change_the_state_at_its_end(tmp_path, growth):
+    with running(config=world_config(1, 2), adapter=doubles.SummingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(2, reopen=True)
+        growth.append(5)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert sizes_of(metrics(tmp_path)) == [(2, 1, 8), (2, None, 8), (4, 1, 16), (4, None, 21)]
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_a_feed_reopened_by_a_retraction_may_change_the_state_at_its_end(tmp_path, growth):
+    with running(config=world_config(2), adapter=doubles.SummingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("source_retract", {"root_id": root_id("p2", "Piece 2."), "reopen": True})
+        growth.append(5)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert sizes_of(metrics(tmp_path))[-2:] == [(4, None, 8), (4, None, 13)]
+    assert done(tmp_path)["status"] == "OK"
+
+
+# --- 열린 투입으로 닫은 run --------------------------------------------------------------------------
+
+
+def test_a_run_closed_with_its_feed_open_is_invalid(tmp_path):
+    with running(config=world_config(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("source_retract", {"root_id": root_id("p2", "Piece 2."), "reopen": True})
+        client.ok("shutdown")
+    check_metrics(metrics(tmp_path), complete=True)  # 장부만 보면 온전하다
+    end = done(tmp_path)
+    assert (end["status"], end["reason"]) == ("INVALID", "the feed was not ended")
+
+
+def test_a_session_without_a_world_may_be_closed_with_its_feed_open(tmp_path):
+    with running() as client:
+        client.ok("session_start", start_payload(tmp_path, seeds={"world_seed": None}))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(2, reopen=True)
+        client.ok("shutdown")
+    assert segments(metrics(tmp_path))[-1] == ("feed", "in", 1)
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
 # --- 모델 연산을 받는 때 ----------------------------------------------------------------------------
 
 # 군이 모델이나 계량기를 쓰는 다섯 가지
@@ -1024,6 +1423,61 @@ def test_a_diff_that_fails_ends_only_that_request(tmp_path, reach):
         client.ask("i1")
         client.ok("shutdown")
     assert done(tmp_path)["status"] == "OK"
+
+
+# --- 능력 목록 ---------------------------------------------------------------------------------------
+
+
+class AbleAdapterDouble(doubles.DiffAdapterDouble):
+    """다섯 능력을 모두 표시한다. 그 op들이 불리면 state가 바뀐다."""
+
+    def capabilities(self):
+        return Capabilities(fork_probe=True, sleep=True, store=True, diff=True, reopen_feed=True)
+
+    def _change_and_break(self, *args):
+        self.pieces.append(GeneratedText("a note"))
+        raise RuntimeError("the adapter broke")
+
+    fork_probe = sleep = _change_and_break
+
+
+def test_the_capabilities_are_what_this_runtime_takes(tmp_path):
+    ops = [
+        ("fork_probe", batch("i1", mode="gen")),
+        ("sleep", {}),
+        ("store", {"action": "ls"}),
+    ]
+    with running(config=world_config(1, 2), adapter=AbleAdapterDouble) as client:
+        started = client.ok("session_start", start_payload(tmp_path))
+        assert started["capabilities"] == ["diff", "reopen_feed"]
+        assert client.ok("status")["session"]["capabilities"] == ["diff", "reopen_feed"]
+        client.feed(1)
+        for state in ("feed_open", "feed_closed"):
+            before = client.ok("status")
+            assert before["state"] == state
+            rows = metrics(tmp_path)
+            for op, payload in ops:
+                assert client.refused(op, payload) == UNSUPPORTED_OP, (state, op)
+            assert client.ok("status") == before and metrics(tmp_path) == rows
+            if state == "feed_open":
+                client.ok("end_feed")
+        assert client.ok("diff") == {"changes": {"added": ["Piece 1."]}}
+        client.ask("i1")
+        client.feed(2, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
+    # 능력은 arm의 설정이 아니다
+    with running(config=world_config(1, 2)) as client:
+        other = client.ok("session_start", start_payload(tmp_path / "other"))
+    assert other["capabilities"] == ["reopen_feed"]
+    assert other["arm_manifest_sha256"] == started["arm_manifest_sha256"]
+    sealed = [json.loads((root / "runs/r1/manifest.json").read_bytes())
+              for root in (tmp_path, tmp_path / "other")]  # fmt: skip
+    # arm manifest의 hash와 거기서 온 생성 설정이 여기에 있다
+    assert sealed[0]["execution"] == sealed[1]["execution"]
+    assert sealed[0]["execution"]["arm_manifest_sha256"] == started["arm_manifest_sha256"]
 
 
 # --- 묻는 차례 --------------------------------------------------------------------------------------

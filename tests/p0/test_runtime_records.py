@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -576,7 +577,7 @@ def test_a_run_cut_by_the_budget_says_so_first(tmp_path):
         client.ok("shutdown")
     end = done(tmp_path)
     assert end["status"] == "INVALID"
-    assert end["reason"].startswith("over the budget of calls; metrics: ")
+    assert end["reason"].startswith("over the budget of calls; the feed was not ended; metrics: ")
 
 
 def test_a_link_in_the_run_folder_makes_the_run_invalid(tmp_path):
@@ -670,6 +671,149 @@ def test_a_record_that_cannot_be_written_makes_the_run_invalid(tmp_path):
         client.ok("shutdown")
     end = done(tmp_path)
     assert end["status"] == "INVALID" and "reasks.jsonl" in end["reason"]
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_an_event_that_cannot_be_written_makes_the_run_invalid(
+    tmp_path, monkeypatch, on_shutdown
+):
+    """같은 이름의 두 번째 저장에서 `save` 이벤트의 줄 하나만 쓰지 못한다. 뒤의 줄은 쓴다."""
+    append, saves = records.append_event, []
+
+    def append_event(run_dir, event, at, **fields):
+        if event == "save":
+            saves.append(event)
+            if len(saves) == 2:
+                raise OSError("no space left")
+        append(run_dir, event, at, **fields)
+
+    monkeypatch.setattr(records, "append_event", append_event)
+    with running(config=world_config(2, on_shutdown=on_shutdown)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        client.feed(2)
+        client.ok("end_feed")
+        client.ask("i1")
+        assert client.refused("save", {"snapshot": "s1"}) == INTERNAL
+        client.ask("i2")  # 그 요청만 실패했다
+        client.ok("shutdown")
+    names = [event["event"] for event in events(tmp_path)]
+    assert names.count("save") == 1 and "suspend" not in names and names[-1] == "end"
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert end["reason"] == "a line of events.jsonl could not be written"
+    # 저장본은 되돌리지 않는다. 저장은 됐고 그 기록만 없다
+    snapshot = json.loads((tmp_path / "state/r1/snapshots/s1.json").read_bytes())
+    assert (snapshot["version"], snapshot["received_pieces"]) == (2, 2)
+
+
+# --- 닫을 때 다시 보는 파일 --------------------------------------------------------------------------
+
+RECORDS = [
+    "events.jsonl", "metrics.jsonl", "outputs/calls.jsonl", "outputs/predictions.jsonl",
+    "outputs/reasks.jsonl",
+]  # fmt: skip
+
+
+@contextmanager
+def asked(root, on_shutdown):
+    """과제 구간이 열린 세션. 나갈 때 shutdown을 보낸다."""
+    with running(config=world_config(1, on_shutdown=on_shutdown)) as client:
+        client.ok("session_start", start_payload(root))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        yield root / "runs/r1"
+        client.ok("shutdown")
+
+
+def reasons_of(root):
+    """중단하지 않고 INVALID로 끝난 run의 까닭들."""
+    assert events(root, "suspend") == [] and events(root)[-1]["event"] == "end"
+    end = done(root)
+    assert end["status"] == "INVALID"
+    return end["reason"].split("; ")
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("name", RECORDS)
+def test_a_record_that_is_gone_at_the_end_makes_the_run_invalid(tmp_path, name, on_shutdown):
+    """닫으면서 쓰는 것이 그 파일을 다시 만들어도 없어졌던 것은 남는다."""
+    with asked(tmp_path, on_shutdown) as run:
+        (run / name).unlink()
+    assert reasons_of(tmp_path)[0] == f"{name} is missing or not a plain file"
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("how", ["missing", "of another run", "a link to the same bytes"])
+def test_another_manifest_at_the_end_makes_the_run_invalid(tmp_path, how, on_shutdown):
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path, run_id="r2"))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(tmp_path, "r2")["status"] == "OK"
+    other = tmp_path / "runs/r2/manifest.json"
+    with asked(tmp_path, on_shutdown) as run:
+        path = run / "manifest.json"
+        sealed = path.read_bytes()
+        assert other.read_bytes() != sealed
+        path.unlink()
+        if how == "of another run":
+            path.write_bytes(other.read_bytes())
+        if how == "a link to the same bytes":
+            (tmp_path / "kept.json").write_bytes(sealed)
+            path.symlink_to(tmp_path / "kept.json")
+    assert reasons_of(tmp_path)[0] == "manifest.json is not the one that was sealed"
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("name", RECORDS)
+def test_a_link_in_the_place_of_a_record_is_a_missing_record(tmp_path, name, on_shutdown):
+    """link가 가리키는 파일의 내용은 그대로다. 그래도 run 폴더의 기록이 아니다."""
+    with asked(tmp_path, on_shutdown) as run:
+        kept = tmp_path / "kept.jsonl"
+        (run / name).rename(kept)
+        (run / name).symlink_to(kept)
+    assert reasons_of(tmp_path)[0] == f"{name} is missing or not a plain file"
+    assert {"path": name, "kind": "link"} in done(tmp_path)["irregular"]
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("name", RECORDS[1:])
+def test_a_folder_in_the_place_of_a_record_is_a_missing_record(tmp_path, name, on_shutdown):
+    with asked(tmp_path, on_shutdown) as run:
+        (run / name).unlink()
+        (run / name).mkdir()
+    assert reasons_of(tmp_path)[0] == f"{name} is missing or not a plain file"
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_a_run_whose_last_event_cannot_be_written_has_no_end_mark(tmp_path, on_shutdown):
+    """이벤트의 자리가 폴더다. 끝났다는 줄을 쓸 수 없으므로 표지도 없다."""
+    with running(config=world_config(1, on_shutdown=on_shutdown)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        path = tmp_path / "runs/r1/events.jsonl"
+        path.unlink()
+        path.mkdir()
+        assert client.refused("shutdown") == INTERNAL
+    assert client.exit_code == 1 and not (tmp_path / "runs/r1/DONE").exists()
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_a_run_that_was_not_touched_ends_as_before(tmp_path, on_shutdown):
+    with asked(tmp_path, on_shutdown):
+        pass
+    if on_shutdown == "suspend":
+        assert events(tmp_path)[-1]["event"] == "suspend"
+        assert not (tmp_path / "runs/r1/DONE").exists()
+    else:
+        assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
 
 
 # --- 자리 -----------------------------------------------------------------------------------------

@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from fcl.contracts.canon import root_id
+from fcl.contracts.canon import json_bytes, root_id
 from fcl.contracts.errors import (
     BAD_REQUEST,
     BUDGET_EXCEEDED,
@@ -24,6 +24,7 @@ from fcl.contracts.errors import (
 )
 from fcl.contracts.ledger import check_metrics
 from fcl.contracts.vocab import HOLD_ANSWER
+from fcl.runtime import manifest as records
 from fcl.runtime.recorder import append_run_line
 from tests.p0 import runtime_doubles as doubles
 from tests.p0 import tiny_model
@@ -404,6 +405,132 @@ def test_a_rebuild_over_the_limit_is_suspended_with_its_size(tmp_path):
     assert end["status"] == "INVALID" and end["reason"].startswith("over the budget of state_bytes")
 
 
+# --- 중단하기 앞의 다시 읽기 --------------------------------------------------------------
+
+
+def _change_a_text(path):
+    _change_bytes(path, b"Piece 1.", b"Piece 9.")
+
+
+def not_suspended(root):
+    """중단하지 않고 INVALID로 끝난 run의 까닭."""
+    assert events(root, "suspend") == [] and events(root)[-1]["event"] == "end"
+    end = done(root)
+    assert end["status"] == "INVALID"
+    return end["reason"]
+
+
+@pytest.mark.parametrize("saved", [False, True])
+@pytest.mark.parametrize("damage", [_drop_the_last_line, _change_a_text])
+def test_a_run_whose_source_ledger_was_changed_is_not_suspended(tmp_path, damage, saved):
+    """다음 프로세스가 이을 수 없는 run이다. 저장본이 이미 있어도 그렇고, 없으면 만들지도 않는다."""
+    folder = tmp_path / "state/r1"
+    with running(config=suspending(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        if saved:
+            client.ok("save", {"snapshot": "s1"})
+        client.ask("i1")
+        damage(folder / "source_ledger.jsonl")
+        client.ok("shutdown")
+    assert not_suspended(tmp_path) == (
+        "the source ledger in the state folder is not the one this session wrote"
+    )
+    assert len(events(tmp_path, "save")) == len(list(folder.glob("snapshots/*"))) == saved
+
+
+def _cut_a_file(folder):
+    (path,) = (folder / "versions/v000001").iterdir()
+    path.write_bytes(path.read_bytes()[:-1])
+
+
+def _change_the_time_of_the_save(folder):
+    _change_bytes(folder / "snapshots/s1.json", b"T01:00:00Z", b"T02:00:00Z")
+
+
+@pytest.mark.parametrize("damage", [_cut_a_file, _change_the_time_of_the_save])
+def test_a_run_whose_snapshot_was_changed_is_not_suspended(tmp_path, damage):
+    """state는 저장본 그대로라 중단할 때 새로 저장하지 않는다."""
+    with running(config=suspending(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "s1"})
+        client.ask("i1")
+        damage(tmp_path / "state/r1")
+        client.ok("shutdown")
+    assert not_suspended(tmp_path) == (
+        "the snapshot in the state folder is not the one that was saved"
+    )
+    assert len(events(tmp_path, "save")) == 1
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "manifest.json", "events.jsonl", "metrics.jsonl", "outputs/calls.jsonl",
+        "outputs/predictions.jsonl", "outputs/reasks.jsonl",
+    ],
+)  # fmt: skip
+def test_a_file_that_is_gone_is_seen_without_an_open_segment(tmp_path, name, on_shutdown):
+    """모든 칸을 마친 run을 복원만 하고 끝낸다. 닫으면서 장부에 쓸 것이 없다."""
+    with running(config=suspending(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    path = tmp_path / "runs/r1" / name
+    with running(config=world_config(1, on_shutdown=on_shutdown)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        path.unlink()
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["event"] == "end"
+    assert [e["event"] for e in events(tmp_path)].count("suspend") == (name != "events.jsonl")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and end["reason"].startswith(f"{name} is ")
+
+
+# --- 열린 투입의 중단 --------------------------------------------------------------------
+
+
+def test_a_run_suspended_with_its_feed_open_is_ended_later(tmp_path):
+    """질문 뒤에 철회해 다시 연 투입이다. 중단한 run을 이은 세션이 그 투입을 끝낸다."""
+    with running(config=suspending(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("source_retract", {"root_id": root_id("p2", "Piece 2."), "reopen": True})
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["event"] == "suspend"
+    with running(config=world_config(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.ok("restore")["pieces"] == 1
+        client.ok("end_feed")
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+def test_a_run_suspended_after_its_task_may_be_closed_after_the_restore(tmp_path):
+    """상태는 투입 열림이지만 이 프로세스가 연 투입 구간은 없다."""
+    with running(config=suspending(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        assert client.ok("status")["state"] == "feed_open"
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
 # --- 잇기 전의 대조 --------------------------------------------------------------------
 
 
@@ -657,6 +784,111 @@ def test_a_process_that_ends_before_the_restore_leaves_the_run_suspended(tmp_pat
     with running(config=world_config(2, 3)) as client:
         client.ok("session_start", start_payload(tmp_path))
         assert client.ok("restore")["pieces"] == 1
+
+
+def _received_one_piece_less(root):
+    """중단한 저장본과 그것을 가리키는 끝 줄을 함께 고친다. 여는 때의 대조는 모두 지난다."""
+    (snapshot,) = (root / "state/r1/snapshots").iterdir()
+    path = root / "runs/r1/events.jsonl"
+    *earlier, last = path.read_bytes().splitlines(keepends=True)
+    old = sha256(snapshot).encode()
+    assert last.count(old) == 1
+    _change_bytes(snapshot, b'"received_pieces":2', b'"received_pieces":1')
+    path.write_bytes(b"".join(earlier) + last.replace(old, sha256(snapshot).encode()))
+
+
+def test_a_first_restore_that_is_refused_leaves_the_run_suspended(tmp_path, monkeypatch):
+    suspend_after_task(tmp_path)
+    honest = contents(tmp_path)
+    _received_one_piece_less(tmp_path)
+    before = contents(tmp_path)
+    reached = []
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", "restore")
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", lambda self: reached.append(1))
+    with running(config=world_config(2, 3), adapter=doubles.ReachingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        status = client.ok("status")
+        assert client.refused("restore") == LEDGER_MISMATCH
+        assert client.refused("restore") == LEDGER_MISMATCH  # 세션은 이어지고 답도 같다
+        assert client.ok("status") == status and reached == []
+        client.ok("shutdown")
+    assert contents(tmp_path) == before and events(tmp_path, "resume") == []
+    for name, data in honest.items():
+        (tmp_path / name).chmod(0o644)
+        (tmp_path / name).write_bytes(data)
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.ok("restore")["pieces"] == 2
+        client.ok("end_feed")
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_a_snapshot_of_another_run_is_not_restored_after_the_first_restore(tmp_path):
+    """모델, arm, 칸이 같은 다른 run의 저장본을 폴더와 manifest째 가져다 둔다."""
+    other = [("w1", "Another first."), ("w2", "Another second.")]
+    with running(config=suspending(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path, run_id="r2"))
+        client.ok("experience_add", {"pieces": [
+            {**piece(n), "piece_id": name, "text": text}
+            for n, (name, text) in enumerate(other, 1)
+        ]})  # fmt: skip
+        client.ok("save", {"snapshot": "theirs"})
+        client.ok("shutdown")
+    suspend_after_task(tmp_path)
+    mine, theirs = tmp_path / "state/r1", tmp_path / "state/r2"
+    record = json.loads((theirs / "snapshots/theirs.json").read_bytes())
+    version = f"v{record['version']:06d}"
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("end_feed")
+        answer = client.ask("i1")
+        # 이 run의 저장본과 겹치지 않는 번호로 둔다. 다른 값은 그대로다
+        record = {**record, "version": 9, "artifact_id": "r2/v9"}
+        (mine / "versions/v000009").mkdir()
+        for path in (theirs / "versions" / version).iterdir():
+            (mine / "versions/v000009" / path.name).write_bytes(path.read_bytes())
+        (mine / "snapshots/theirs.json").write_bytes(json_bytes(record) + b"\n")
+        before, status = contents(tmp_path), client.ok("status")
+        payload = {"snapshot": "theirs", "reopen": True}
+        assert client.refused("restore", payload) == LEDGER_MISMATCH
+        assert contents(tmp_path) == before and client.ok("status") == status
+        assert client.ask("i1") == answer  # 과제 구간도 그대로다
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert len(events(tmp_path, "resume")) == len(events(tmp_path, "restore")) == 1
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert segments([r for r in rows if r["clock_id"] == clock_ids(rows)[1]]) == [
+        ("prep", None, 0), ("task", "in", 1), ("feed", "near", 1), ("task", "near", 1)
+    ]  # fmt: skip
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_an_event_held_until_the_restore_is_missed_too(tmp_path, monkeypatch):
+    """이은 세션이 모아 둔 `resume`의 줄 하나만 쓰지 못한다."""
+    append = records.append_event
+
+    def append_event(run_dir, event, at, **fields):
+        if event == "resume":
+            raise OSError("no space left")
+        append(run_dir, event, at, **fields)
+
+    suspend_after_task(tmp_path)
+    monkeypatch.setattr(records, "append_event", append_event)
+    with running(config=suspending(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.refused("restore") == INTERNAL
+        client.ok("shutdown")
+    assert len(events(tmp_path, "suspend")) == 1 and events(tmp_path)[-1]["event"] == "end"
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert "a line of events.jsonl could not be written" in end["reason"]
 
 
 @pytest.mark.parametrize("use", ["generate", "tool_call"])
