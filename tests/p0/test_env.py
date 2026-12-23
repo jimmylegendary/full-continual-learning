@@ -786,6 +786,29 @@ def test_done_is_written_once_and_read(tmp_path):
         manifest.write_manifest(tmp_path, _manifest())
 
 
+@pytest.mark.parametrize("kind", ["file", "folder", "link", "dangling-link"])
+def test_manifest_is_not_written_where_the_name_done_is_taken(tmp_path, kind):
+    run, target = tmp_path / "run", tmp_path / "target"
+    run.mkdir()
+    (run / "other").write_text("kept")
+    path = run / manifest.DONE_NAME
+    if kind == "file":
+        path.write_text("x")
+    elif kind == "folder":
+        path.mkdir()
+    else:
+        if kind == "link":
+            target.write_text("x")
+        path.symlink_to(target)
+    with pytest.raises(manifest.ManifestError, match="ended"):
+        manifest.write_manifest(run, _manifest())
+    assert sorted(p.name for p in run.iterdir()) == [manifest.DONE_NAME, "other"]
+    assert (run / "other").read_text() == "kept"
+    assert path.is_symlink() is kind.endswith("link")
+    assert not path.is_symlink() or os.readlink(path) == str(target)
+    assert target.exists() is (kind == "link")
+
+
 def test_done_needs_a_reason_and_relative_names(tmp_path):
     common = dict(run_id="r", finished_at="2026-12-23T00:00:00Z")
     with pytest.raises(manifest.ManifestError, match="reason"):

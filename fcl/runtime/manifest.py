@@ -777,7 +777,8 @@ def write_manifest(run_dir: str | os.PathLike, manifest: Mapping) -> str:
     """실행 전에 `manifest.json`을 쓰고 봉인한다. 파일의 sha256을 돌려준다."""
     validate_manifest(manifest)
     run_dir = Path(run_dir)
-    if (run_dir / DONE_NAME).exists():
+    # link를 따라가지 않는다. 대상이 없는 link라도 그 이름은 이미 쓰인 것이다.
+    if os.path.lexists(run_dir / DONE_NAME):
         raise ManifestError("the run already ended; its manifest cannot be written")
     payload = _canonical(manifest)
     _create_once(run_dir / MANIFEST_NAME, payload, 0o444)
