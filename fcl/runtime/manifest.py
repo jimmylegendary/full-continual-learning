@@ -1,0 +1,957 @@
+"""run manifest v0, 끝 표지 `DONE`, `events.jsonl`.
+
+`manifest.json`은 실행 전에 한 번 쓰고 봉인한다(sha256을 돌려준다). 봉인 뒤에는 고치지
+않는다. 실행 뒤에야 정해지는 종료 시각·종료 상태·출력 hash 목록은 `events.jsonl`과
+`DONE`에 둔다(docs/18 §13.4). 만든 시각은 호출하는 쪽이 인자로 준다.
+
+직렬화는 허용 목록 방식이다. JSON Schema가 정한 key만 받고(`additionalProperties: false`),
+환경 변수와 명령 인자는 `ENV_ALLOWLIST`, `VALUE_FLAG_ALLOWLIST`,
+`BOOL_FLAG_ALLOWLIST`에 있는 것만 고른다.
+
+값도 좁힌다. 호출하는 쪽이 주는 문자열은 필드마다 정한 형식만 받는다
+(`ENV_VALUE_FORMATS`, `FLAG_VALUE_FORMATS`, `PRODUCT_VALUE_FORMATS`와 schema의 pattern).
+환경 사실(`fcl.runtime.facts`)에서 오는 CPU·GPU 이름, OS 이름, library 버전은 기계가
+보고한 문자열이라 형식을 정하지 않는다. 그 위에 모든 문자열 값을 한 번 더 검사해 절대
+경로, IPv4 주소, 키 모양의 문자열을 거부한다.
+
+형식만으로 막지 못하는 것(한계):
+
+- 모델 id 모양의 값(`--base local:`, `model.id`)은 `host/경로` 모양과 구별되지 않는다.
+  그 자리는 모델 id 전용이라는 것이 방어다. `_`를 받으므로 `org/id_rsa`도 통과한다.
+- 점과 `_`가 없는 한 낱말(host 별칭, `identity` 같은 파일 이름)은 `--kind`, effort, 도구
+  이름과 구별되지 않는다. 도구 이름과 양자화 자리는 `_`가 든 이름도 받는다.
+- id 필드(split_id, canary_id, execution.group 등. run id는 점을 받지 않는다)는 점을
+  받아 도메인 모양이 통과한다. map의 key(파일 이름, special token 이름)는 상대 경로·값 검사만 받는다.
+- 모델 id, 생성기 판, 제품 모델 이름의 규칙은 숫자 사이의 점을 받으므로 `a1.2b` 같은 값이
+  통과한다. 그대로 둔다: 최상위 도메인은 숫자로 시작할 수 없어 점 뒤가 숫자인 값은 실제
+  host 이름이 되지 못한다.
+
+대응 표: docs/18 §13.3의 필드와 docs/21 §7.5의 필드. 구분은 그 key가 든 객체 안에서의
+것이다. 객체를 통째로 빼거나 null로 둘 수 있으면 그 객체의 행이 따로 있다.
+
+- 「필수」: key가 있어야 하고 null이 아니다.
+- 「필수(null 허용)」: key가 있어야 하고 null일 수 있다.
+- 「선택(key를 뺄 수 있음)」: key가 없어도 된다.
+- 「뒤 단위」: 뒤 단위가 채우거나 schema에 더한다.
+- 「다른 산출물」: DONE, events, 저장 상태 manifest, 비공개 장부에 둔다.
+
+| 필드 | 구분 | 저장 위치 |
+|---|---|---|
+| schema 판 | 필수 | manifest.schema_version |
+| run ID | 필수 | manifest.run_id |
+| 상위 run ID(재개·재실행) | 선택(key를 뺄 수 있음) | manifest.parent_run_id |
+| 만든 시각(UTC) | 필수 | manifest.created_at |
+| 시작 시각(UTC) | 다른 산출물 | events.jsonl start.at |
+| 종료 시각(UTC) | 다른 산출물 | DONE.finished_at, events.jsonl end.at |
+| 의도 | 선택(key를 뺄 수 있음) | manifest.intent |
+| 의도: 가설 id | 필수(null 허용) | manifest.intent.hypothesis_id |
+| 의도: 판정 기준 봉인 id | 필수(null 허용) | manifest.intent.seal_id |
+| 코드 commit | 필수 | manifest.code.commit |
+| dirty 여부 | 필수 | manifest.code.dirty |
+| dirty diff hash(dirty면 값이 있어야 한다) | 필수(null 허용) | manifest.code.diff_sha256 |
+| 동기화한 코드의 내용 hash | 선택(key를 뺄 수 있음) | manifest.code.content_sha256 |
+| lock 파일 hash | 필수 | manifest.environment.lock_sha256 |
+| OS | 선택(key를 뺄 수 있음) | manifest.environment.os |
+| CPU 모델 | 필수 | manifest.environment.cpu_model |
+| 논리 CPU 수 | 필수 | manifest.environment.cpu_count |
+| 스레드 수 | 필수 | manifest.environment.threads |
+| 고정 코어 | 필수 | manifest.environment.pinned_cores |
+| GPU 모델 | 필수(null 허용) | manifest.environment.gpu_model |
+| GPU 수 | 필수 | manifest.environment.gpu_count |
+| GPU 메모리 | 필수(null 허용) | manifest.environment.gpu_memory_bytes |
+| GPU driver | 필수(null 허용) | manifest.environment.gpu_driver |
+| CUDA | 필수(null 허용) | manifest.environment.cuda |
+| compute capability | 필수(null 허용) | manifest.environment.compute_capability |
+| Python 버전 | 필수 | manifest.environment.libraries.python |
+| PyTorch 버전 | 필수 | manifest.environment.libraries.torch |
+| transformers 버전 | 필수 | manifest.environment.libraries.transformers |
+| safetensors 버전 | 필수 | manifest.environment.libraries.safetensors |
+| flag(허용 목록) | 필수 | manifest.environment.flags |
+| 환경 변수(허용 목록) | 필수 | manifest.environment.env |
+| 모델 id | 필수 | manifest.model.id |
+| 모델 revision | 필수 | manifest.model.revision |
+| 모델 파일 hash | 필수 | manifest.model.files |
+| dtype | 필수 | manifest.model.dtype |
+| 양자화 | 필수(null 허용) | manifest.model.quantization |
+| tokenizer hash | 필수 | manifest.model.tokenizer_sha256 |
+| chat template hash | 필수(null 허용) | manifest.model.chat_template_sha256 |
+| special token 표(KS-03) | 선택(key를 뺄 수 있음) | manifest.model.special_tokens |
+| 제품 묶음(층 R) | 선택(key를 뺄 수 있음) | manifest.product |
+| 제품 | 선택(key를 뺄 수 있음) | manifest.product.name |
+| 제품 버전 | 선택(key를 뺄 수 있음) | manifest.product.version |
+| 요청한 모델 | 선택(key를 뺄 수 있음) | manifest.product.requested_model |
+| 요청한 effort | 선택(key를 뺄 수 있음) | manifest.product.effort |
+| 응답한 모델(층 R, 실행 뒤에 안다) | 뒤 단위 | metrics.jsonl, events.jsonl |
+| 인증 방식 | 선택(key를 뺄 수 있음) | manifest.product.auth_method |
+| 시작 이벤트의 도구 목록 | 선택(key를 뺄 수 있음) | manifest.product.tools |
+| 옵션 목록(옵션 이름만) | 선택(key를 뺄 수 있음) | manifest.product.options |
+| 설정 폴더 hash | 선택(key를 뺄 수 있음) | manifest.product.settings_sha256 |
+| 작업 디렉터리의 파일 목록 hash | 선택(key를 뺄 수 있음) | manifest.product.workdir_files_sha256 |
+| 지시문 hash | 선택(key를 뺄 수 있음) | manifest.product.instructions_sha256 |
+| 제품에 준 출력 schema hash | 선택(key를 뺄 수 있음) | manifest.product.output_schema_sha256 |
+| 빈 호출 기준 o | 선택(key를 뺄 수 있음) | manifest.product.empty_call_input_tokens |
+| canary id | 선택(key를 뺄 수 있음) | manifest.product.canary_id |
+| 구독 한도 사용률의 전후(층 R) | 다른 산출물 | 저장소 밖의 비공개 장부(manifest에 넣지 않는다) |
+| 생성기 판 | 필수 | manifest.data.generator_version |
+| 세계 hash | 필수 | manifest.data.world_sha256 |
+| 분할 id | 필수 | manifest.data.split_id |
+| 문항 부분집합 id | 필수(null 허용) | manifest.data.question_subset_id |
+| 봉인 manifest hash(split이 sealed면 값이 있어야 한다) | 필수(null 허용) | manifest.data.seal_manifest_sha256 |
+| world seed | 필수 | manifest.execution.seeds.world_seed |
+| init seed | 필수(null 허용) | manifest.execution.seeds.init_seed |
+| order seed | 필수(null 허용) | manifest.execution.seeds.order_seed |
+| sample seed | 필수(null 허용) | manifest.execution.seeds.sample_seed |
+| harness seed | 필수 | manifest.execution.seeds.harness_seed |
+| decode 설정 | 필수 | manifest.execution.decode |
+| harness: batch 구성 | 필수(null 허용) | manifest.execution.harness.batch_composition |
+| harness: 질문 batch | 필수(null 허용) | manifest.execution.harness.question_batch |
+| harness: 조각 묶음 크기 | 필수(null 허용) | manifest.execution.harness.piece_group_size |
+| harness: 최대 context W(served W) | 필수 | manifest.execution.harness.served_context_w |
+| 군 id | 필수 | manifest.execution.group |
+| arm id | 필수 | manifest.execution.arm |
+| checkpoint | 필수(null 허용) | manifest.execution.checkpoint |
+| checkpoint id | 필수 | manifest.execution.checkpoint.id |
+| checkpoint hash | 필수 | manifest.execution.checkpoint.sha256 |
+| 예산: token | 필수(null 허용) | manifest.execution.budget.tokens |
+| 예산: step | 필수(null 허용) | manifest.execution.budget.steps |
+| 예산: wall | 필수(null 허용) | manifest.execution.budget.wall_seconds |
+| 예산: FLOPs | 필수(null 허용) | manifest.execution.budget.flops |
+| 입력 파일 hash 목록 | 필수 | manifest.execution.inputs |
+| 순서 파일 hash | 필수(null 허용) | manifest.execution.order_file_sha256 |
+| 출력 파일 hash 목록 | 다른 산출물 | DONE.outputs |
+| 종료 상태(OK, INVALID, FAILED) | 다른 산출물 | DONE.status |
+| 종료 이유 | 다른 산출물 | DONE.reason |
+| host 상태: load average | 다른 산출물 | events.jsonl host.load_average |
+| host 상태: PSI(압박 값) | 다른 산출물 | events.jsonl host.psi_some_avg10 |
+| host 상태: 가용 메모리(MemAvailable) | 다른 산출물 | events.jsonl host.mem_available_bytes |
+| host 상태: GPU 클럭 요약 | 뒤 단위 | events.jsonl host |
+| host 상태: GPU 온도 요약 | 뒤 단위 | events.jsonl host |
+| OL-1 checkpoint id(P1) | 뒤 단위 | 값은 execution.checkpoint.id 자리에 넣는다 |
+| OL-1 checkpoint hash(P1) | 뒤 단위 | 값은 execution.checkpoint.sha256 자리에 넣는다 |
+| 재현 수준 태그(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| 판정 임계의 버전(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| store 설정: K_res(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| store 설정: 보관 이동 규칙(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| Sleep 설정: sleep_ep(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| Sleep 설정: 증류 자료 비율(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| Sleep 설정: r_s(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| 쓰기 증강의 단계(P1, D-83) | 뒤 단위 | schema 판을 올려 더한다 |
+| 예산 축 1의 값: 전방 등가 FLOPs(P1) | 뒤 단위 | execution.budget을 넓힌다 |
+| 예산 축 2의 값: 학습되는 파라미터 수(P1) | 뒤 단위 | execution.budget을 넓힌다 |
+| bundle: artifact_id | 다른 산출물 | 저장 상태 manifest |
+| bundle: parent_versions | 다른 산출물 | 저장 상태 manifest |
+| bundle: source_root_ids | 다른 산출물 | 저장 상태 manifest |
+| bundle: base_model_revision | 다른 산출물 | 저장 상태 manifest |
+| bundle: tokenizer_revision | 다른 산출물 | 저장 상태 manifest |
+| bundle: layer_bindings | 다른 산출물 | 저장 상태 manifest |
+| bundle: parameter_shapes | 다른 산출물 | 저장 상태 manifest |
+| bundle: norm/adapter_contract | 다른 산출물 | 저장 상태 manifest |
+| bundle: fast_weights | 다른 산출물 | 저장 상태 manifest |
+| bundle: slow_weights_or_deltas | 다른 산출물 | 저장 상태 manifest |
+| bundle: optimizer_moments | 다른 산출물 | 저장 상태 manifest |
+| bundle: update_counters | 다른 산출물 | 저장 상태 manifest |
+| bundle: consolidation_state | 다른 산출물 | 저장 상태 manifest |
+| bundle: applicability | 다른 산출물 | 저장 상태 manifest |
+| bundle: confidence_calibration | 다른 산출물 | 저장 상태 manifest |
+| bundle: validation_scope | 다른 산출물 | 저장 상태 manifest |
+| bundle: serialization_format | 다른 산출물 | 저장 상태 manifest |
+| bundle: content_hashes | 다른 산출물 | 저장 상태 manifest |
+| bundle: replay_recipe | 다른 산출물 | 저장 상태 manifest |
+| bundle: retention_policy | 다른 산출물 | 저장 상태 manifest |
+| bundle: deletion_dependencies | 다른 산출물 | 저장 상태 manifest |
+| bundle: migration_status | 다른 산출물 | 저장 상태 manifest |
+
+v0의 필수 필드는 층 S 공통이다. 층 R의 `product`는 선택이고, 층 R만의 run(로컬 모델
+필드가 없는 run)은 뒤 단위가 schema에 더한다.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import stat
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import jsonschema
+
+MANIFEST_SCHEMA_VERSION = "fcl.run-manifest/v0"
+DONE_SCHEMA_VERSION = "fcl.done/v0"
+MANIFEST_NAME = "manifest.json"
+DONE_NAME = "DONE"
+EVENTS_NAME = "events.jsonl"
+STATUSES = ("OK", "FAILED", "INVALID")
+# run id의 규칙은 여기 한곳에 둔다. 점을 쓰지 않는다: 점 넷의 id는 값 검사가 IP 주소로
+# 보아 DONE을 쓰지 못하고, `<run>.partial`은 회수 중인 폴더 이름과 겹친다.
+RUN_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}"
+# DONE의 `irregular`에 남기는 항목의 종류와 개수 상한.
+IRREGULAR_KINDS = ("link", "special", "bad-name", "unreadable")
+IRREGULAR_LIMIT = 100
+
+
+# --- value formats ---------------------------------------------------------
+
+
+def _pattern(body: str) -> dict:
+    # `$`는 끝의 개행 앞에서도 맞으므로 쓰지 않는다.
+    return {"type": "string", "pattern": rf"^(?:{body})(?![\s\S])"}
+
+
+def _comma_list(body: str) -> dict:
+    # 같은 항목의 중복은 schema가 보지 못해 `_check_list_flags`가 본다.
+    return {**_pattern(rf"(?:{body})(?:,(?:{body}))*"), "maxLength": 256}
+
+
+# 이름의 점은 숫자 사이(버전)에만 온다. 도메인 이름과 파일 확장자 모양이 들어오지 못한다.
+_VERSION_DOT = r"(?<=[0-9])\.(?=[0-9])"
+_REPO_PART = rf"[A-Za-z0-9](?:[A-Za-z0-9_-]|{_VERSION_DOT}){{0,95}}"
+_PRODUCT_MODEL = rf"[A-Za-z](?:[A-Za-z0-9-]|{_VERSION_DOT}){{0,127}}"
+_EFFORT = r"[a-z]{1,16}"
+_PRODUCTS = ("claude", "codex", "agy")  # docs/18 §2
+_SHORT_NAME = _pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+# KS-05: 결정성에 닿는 환경 변수만 이름과 값을 남긴다. 빈 값은 그대로 남긴다.
+_SWITCH = _pattern(r"|0|1|[Tt]rue|TRUE|[Ff]alse|FALSE|[Yy]es|YES|[Nn]o|NO|[Oo]n|ON|[Oo]ff|OFF")
+_THREADS = _pattern(r"(?:[0-9]{1,5}(?:,[0-9]{1,5}){0,7})?")
+ENV_VALUE_FORMATS = {
+    "PYTHONHASHSEED": _pattern(r"random|[0-9]{0,10}"),
+    "CUBLAS_WORKSPACE_CONFIG": _pattern(r"(?::[0-9]{1,6}:[0-9]{1,3})?"),
+    "OMP_NUM_THREADS": _THREADS,
+    "MKL_NUM_THREADS": _THREADS,
+    "OPENBLAS_NUM_THREADS": _THREADS,
+    "NUMEXPR_NUM_THREADS": _THREADS,
+    "TOKENIZERS_PARALLELISM": _SWITCH,
+    "HF_HUB_OFFLINE": _SWITCH,
+    "TRANSFORMERS_OFFLINE": _SWITCH,
+    "PYTHONDONTWRITEBYTECODE": _SWITCH,
+}
+ENV_ALLOWLIST = tuple(ENV_VALUE_FORMATS)
+
+# docs/18 §4와 실행 행렬의 arm, docs/09의 절제 arm, docs/21의 적응 arm과 TR-1A arm.
+_ARMS = (
+    "base", "ctx-full", "ctx-compact", "rag", "agent", "np0", "oracle-ctx", "oracle-ctx+k",
+    "oracle-ctx-fill", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
+    "hope", "hope-nosleep",
+    "mel-full", "mel-alwayswrite", "mel-fixdepth", "mel-lexroute", "mel-noask",
+    "mel-nosleep", "mel-nostore", "mel-nostore-cap", "mel-noswitch", "mel-oracle",
+    "mel-randalloc", "mel-randdelta", "mel-randjudge", "mel-revalloc", "mel-untrained",
+    "ctx-full-adapt", "rag-adapt", "ft-full", "ft-lora", "ft-replay", "ft-full-adapt",
+    "ft-lora-adapt", "ft-replay-adapt",
+)
+# 실험 설정을 정하는 flag만 남긴다. 접속 정보·state·키를 받는 flag는 표에 없다.
+FLAG_VALUE_FORMATS = {
+    "--group": {"enum": ["transformer", "hope", "melete"]},
+    "--base": _pattern(
+        rf"local:{_REPO_PART}/{_REPO_PART}(?:@[0-9a-f]{{40}})?"
+        rf"|product:(?:{'|'.join(_PRODUCTS)})(?:/{_PRODUCT_MODEL}(?:/{_EFFORT})?)?"
+    ),
+    "--arm": {"enum": list(_ARMS)},
+    "--suite": {"enum": ["tr1a", "tr1b"]},
+    "--layer": {"enum": ["S", "R"]},
+    "--worlds": {"enum": ["dev", "sealed"]},
+    "--volume": _comma_list("in|near|over2|over4|over8|L085|L200"),
+    "--task-types": _comma_list("recall|combine|revise|transfer|unknown"),
+    "--session-mode": {"enum": ["seq", "single"]},
+    # 문서에 값 목록이 없다(docs/21의 `user-answer`가 유일한 예). 소문자 낱말만 받는다.
+    "--kind": {**_pattern(r"[a-z]+(?:-[a-z0-9]+)*"), "maxLength": 64},
+}
+VALUE_FLAG_ALLOWLIST = tuple(FLAG_VALUE_FORMATS)
+BOOL_FLAG_ALLOWLIST = ("--trace",)
+_LIST_FLAGS = ("--volume", "--task-types")
+# 봉인 seed를 쓰는 분할의 id. 다른 분할 id와 달리 봉인 manifest hash가 있어야 한다.
+_SEALED_SPLIT = "sealed"
+
+PRODUCT_VALUE_FORMATS = {
+    "version": _pattern(
+        r"[0-9]{1,6}(?:\.[0-9]{1,6}){1,2}"
+        r"(?:-(?:alpha|beta|rc|preview|nightly|dev)(?:\.[0-9]{1,6})?)?(?:\+[0-9a-f]{7,40})?"
+    ),
+    "requested_model": _pattern(_PRODUCT_MODEL),
+    "effort": _pattern(_EFFORT),
+    # `Read`, `WebFetch` 꼴과 `apply_patch` 꼴.
+    "tools": {
+        "type": "array",
+        "items": _pattern(r"[A-Z][A-Za-z]{0,63}|(?!id_)[a-z]{1,32}(?:_[a-z]{1,32}){0,7}"),
+    },
+    # 옵션 이름만. 값(`=…`)은 받지 않는다.
+    "options": {
+        "type": "array",
+        "items": _pattern(r"--[A-Za-z][A-Za-z0-9]{0,31}(?:-[A-Za-z0-9]{1,31}){0,7}"),
+    },
+}
+LIBRARY_ALLOWLIST = ("python", "torch", "transformers", "safetensors")
+EVENT_FIELD_ALLOWLIST = (
+    "pid",
+    "exit_code",
+    "status",
+    "reason",
+    "code_commit",
+    "code_content_sha256",
+    "host",
+    "waited_seconds",
+    "terminated_processes",
+)
+
+
+class ManifestError(ValueError):
+    """허용 목록이나 형식을 어긴 기록."""
+
+
+# --- schema ----------------------------------------------------------------
+
+_SHA256 = {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+_COMMIT = {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+_ID = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"}
+_UTC = {
+    "type": "string",
+    "pattern": r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$",
+}
+_TEXT = {"type": "string", "maxLength": 512}
+_NAME = {"type": "string", "minLength": 1, "maxLength": 200}
+_INT = {"type": "integer"}
+_COUNT = {"type": "integer", "minimum": 0}
+_POSITIVE = {"type": "integer", "minimum": 1}
+
+
+def _nullable(schema: dict) -> dict:
+    return {"anyOf": [schema, {"type": "null"}]}
+
+
+def _object(required: Mapping[str, dict], optional: Mapping[str, dict] | None = None) -> dict:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": list(required),
+        "properties": {**required, **(optional or {})},
+    }
+
+
+_HASH_MAP = {"type": "object", "additionalProperties": _SHA256}
+_RUN_ID = _pattern(RUN_ID_PATTERN)
+
+_PRODUCT = _object(
+    {},
+    {
+        "name": {"enum": list(_PRODUCTS)},
+        **PRODUCT_VALUE_FORMATS,
+        "auth_method": {"enum": ["subscription", "api_key"]},
+        "settings_sha256": _SHA256,
+        "workdir_files_sha256": _SHA256,
+        "instructions_sha256": _SHA256,
+        "output_schema_sha256": _SHA256,
+        "empty_call_input_tokens": _COUNT,
+        "canary_id": _ID,
+    },
+)
+
+MANIFEST_SCHEMA = _object(
+    {
+        "schema_version": {"const": MANIFEST_SCHEMA_VERSION},
+        "run_id": _RUN_ID,
+        "created_at": _UTC,
+        "code": _object(
+            {
+                "commit": _COMMIT,
+                "dirty": {"type": "boolean"},
+                "diff_sha256": _nullable(_SHA256),
+            },
+            {"content_sha256": _nullable(_SHA256)},
+        ),
+        "environment": _object(
+            {
+                "lock_sha256": _SHA256,
+                "cpu_model": _NAME,
+                "cpu_count": _POSITIVE,
+                "threads": _POSITIVE,
+                "pinned_cores": {"type": "array", "items": _COUNT},
+                "gpu_model": _nullable(_NAME),
+                "gpu_count": _COUNT,
+                "gpu_memory_bytes": _nullable(_COUNT),
+                "gpu_driver": _nullable(_NAME),
+                "cuda": _nullable(_NAME),
+                "compute_capability": _nullable(_NAME),
+                "libraries": _object({name: _NAME for name in LIBRARY_ALLOWLIST}),
+                "env": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": ENV_VALUE_FORMATS,
+                },
+                "flags": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        **FLAG_VALUE_FORMATS,
+                        **{name: {"type": "boolean"} for name in BOOL_FLAG_ALLOWLIST},
+                    },
+                },
+            },
+            {"os": _nullable(_NAME)},
+        ),
+        "model": _object(
+            {
+                "id": _pattern(rf"(?:{_REPO_PART}/)?{_REPO_PART}"),
+                "revision": _COMMIT,
+                "files": {**_HASH_MAP, "minProperties": 1},
+                "tokenizer_sha256": _SHA256,
+                "chat_template_sha256": _nullable(_SHA256),
+                "dtype": _pattern(r"b?float(?:16|32|64)|u?int(?:4|8|16|32|64)"),
+                "quantization": _nullable(_SHORT_NAME),
+            },
+            {"special_tokens": {"type": "object", "additionalProperties": _COUNT}},
+        ),
+        "data": _object(
+            {
+                "generator_version": _pattern(_REPO_PART),
+                "world_sha256": _SHA256,
+                "split_id": _ID,
+                "question_subset_id": _nullable(_ID),
+                "seal_manifest_sha256": _nullable(_SHA256),
+            }
+        ),
+        "execution": _object(
+            {
+                "seeds": _object(
+                    {
+                        "world_seed": _INT,
+                        "init_seed": _nullable(_INT),
+                        "order_seed": _nullable(_INT),
+                        "sample_seed": _nullable(_INT),
+                        "harness_seed": _INT,
+                    }
+                ),
+                "decode": _object(
+                    {
+                        "strategy": {**_pattern(r"[a-z]+(?:-[a-z0-9]+)*"), "maxLength": 32},
+                        "temperature": {"type": "number", "minimum": 0},
+                        "top_k": _nullable(_POSITIVE),
+                        "max_new_tokens": _POSITIVE,
+                        "stop_token_ids": {"type": "array", "items": _COUNT},
+                    },
+                    {
+                        "repetition_penalty": _nullable({"type": "number"}),
+                        "thinking": _nullable({"type": "boolean"}),
+                    },
+                ),
+                "harness": _object(
+                    {
+                        "served_context_w": _POSITIVE,
+                        "batch_composition": _nullable(_SHORT_NAME),
+                        "question_batch": _nullable(_POSITIVE),
+                        "piece_group_size": _nullable(_POSITIVE),
+                    }
+                ),
+                "group": _ID,
+                "arm": {"enum": list(_ARMS)},  # 인자 `--arm`과 같은 목록
+                "checkpoint": _nullable(_object({"id": _ID, "sha256": _SHA256})),
+                "budget": _object(
+                    {
+                        "tokens": _nullable(_COUNT),
+                        "steps": _nullable(_COUNT),
+                        "wall_seconds": _nullable({"type": "number", "minimum": 0}),
+                        "flops": _nullable({"type": "number", "minimum": 0}),
+                    }
+                ),
+                "inputs": _HASH_MAP,
+                "order_file_sha256": _nullable(_SHA256),
+            }
+        ),
+    },
+    {
+        "parent_run_id": _nullable(_RUN_ID),
+        "intent": _nullable(
+            _object({"hypothesis_id": _nullable(_ID), "seal_id": _nullable(_ID)})
+        ),
+        "product": _nullable(_PRODUCT),
+    },
+)
+
+DONE_SCHEMA = _object(
+    {
+        "schema_version": {"const": DONE_SCHEMA_VERSION},
+        "run_id": _RUN_ID,
+        "exit_code": _INT,
+        "status": {"enum": list(STATUSES)},
+        "reason": _nullable(_TEXT),
+        "finished_at": _UTC,
+        "outputs": _HASH_MAP,
+        # 목록에 셀 수 없는 결과 항목. 나쁜 이름과 결과 폴더 자체는 path가 null이다.
+        "irregular": {
+            "type": "array",
+            "maxItems": IRREGULAR_LIMIT,
+            "items": _object(
+                {"path": _nullable({"type": "string"}), "kind": {"enum": list(IRREGULAR_KINDS)}}
+            ),
+        },
+        "irregular_omitted": _COUNT,
+    }
+)
+
+
+# --- value checks ----------------------------------------------------------
+
+_ABSOLUTE_PATH = re.compile(r"""(?:^|[\s="'(\[{,;:])(?:/(?=\S)|~/|~$|[A-Za-z]:\\)""")
+_IPV4 = re.compile(
+    r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])"
+)
+_SECRET = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{16,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})|PRIVATE KEY"
+)
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def is_run_id(value: str) -> bool:
+    """보내는 쪽, 감싸개, manifest·DONE이 함께 받아들이는 run id인가.
+
+    키 모양의 id는 manifest와 DONE의 값 검사가 거부하므로 여기서도 거부한다. 실행이 끝난
+    뒤에 DONE을 쓰지 못할 id로는 시작하지 않는다.
+    """
+    return re.fullmatch(RUN_ID_PATTERN, value) is not None and not _SECRET.search(value)
+
+
+def _strings(value: Any, where: str = "$"):
+    if isinstance(value, str):
+        yield where, value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            yield f"{where}.<key>", str(key)
+            yield from _strings(item, f"{where}.{key}")
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            yield from _strings(item, f"{where}[{index}]")
+
+
+def _check_values(record: Mapping) -> None:
+    for where, text in _strings(record):
+        for label, pattern in (
+            ("control character", _CONTROL),
+            ("absolute path", _ABSOLUTE_PATH),
+            ("IP address", _IPV4),
+            ("secret-like value", _SECRET),
+        ):
+            if pattern.search(text):
+                # 값은 싣지 않는다. 거부한 값이 로그에 남으면 안 된다.
+                raise ManifestError(f"{where}: {label} is not allowed")
+        if ".ssh" in text:
+            raise ManifestError(f"{where}: key location is not allowed")
+
+
+def check_relpath(path: str) -> str:
+    """run 폴더 안의 상대 경로인지 확인한다. UTF-8로 쓸 수 없는 이름도 거부한다."""
+    parts = path.split("/")
+    if (
+        not path
+        or "\\" in path
+        or _CONTROL.search(path)
+        or PurePosixPath(path).is_absolute()
+        or any(part in ("", ".", "..") for part in parts)
+        or any("\ud800" <= character <= "\udfff" for character in path)
+    ):
+        raise ManifestError("file list keys must be plain relative paths")
+    return path
+
+
+def _validate(record: Mapping, schema: dict, what: str) -> None:
+    validator = jsonschema.Draft202012Validator(schema)
+    error = jsonschema.exceptions.best_match(validator.iter_errors(record))
+    if error is not None:
+        where = "/".join(str(part) for part in error.absolute_path) or "<root>"
+        # error.message는 거부한 값을 그대로 실을 수 있어 규칙 이름만 남긴다.
+        raise ManifestError(f"{what}: {where} violates '{error.validator}'")
+
+
+def _check_list_flags(flags: Mapping) -> None:
+    for name in _LIST_FLAGS:
+        if name in flags:
+            items = flags[name].split(",")
+            if len(set(items)) != len(items):
+                raise ManifestError(f"flags: {name} repeats an item")
+
+
+def _check_split(split: str, worlds: str | None, seal_sha256: str | None) -> None:
+    """분할 id, `--worlds`, 봉인 hash가 서로 맞는지 본다."""
+    if split != _SEALED_SPLIT and split.lower() == _SEALED_SPLIT:
+        # 대소문자만 다른 id는 아래의 봉인 hash 검사를 비켜 간다.
+        raise ManifestError("manifest: the sealed split id is written in lower case only")
+    if worlds == "sealed" and split != _SEALED_SPLIT:
+        raise ManifestError("manifest: --worlds sealed needs the sealed split")
+    if worlds == "dev" and split == _SEALED_SPLIT:
+        raise ManifestError("manifest: --worlds dev cannot use the sealed split")
+    if split == _SEALED_SPLIT and seal_sha256 is None:
+        raise ManifestError("manifest: a sealed split needs the seal manifest hash")
+
+
+def validate_manifest(manifest: Mapping) -> None:
+    _validate(manifest, MANIFEST_SCHEMA, "manifest")
+    seeds = manifest["execution"]["seeds"]
+    for name, value in seeds.items():
+        if value is not None and type(value) is not int:
+            raise ManifestError(f"manifest: seed {name} must be an int")
+    code = manifest["code"]
+    if code["dirty"] != (code["diff_sha256"] is not None):
+        raise ManifestError("manifest: diff_sha256 is set exactly when the tree is dirty")
+    data = manifest["data"]
+    flags = manifest["environment"]["flags"]
+    _check_list_flags(flags)
+    _check_split(data["split_id"], flags.get("--worlds"), data["seal_manifest_sha256"])
+    for name in manifest["model"]["files"]:
+        check_relpath(name)
+    for name in manifest["execution"]["inputs"]:
+        check_relpath(name)
+    _check_values(manifest)
+
+
+# --- builders --------------------------------------------------------------
+
+
+def select_env(environ: Mapping[str, str]) -> dict[str, str]:
+    return {name: environ[name] for name in ENV_ALLOWLIST if name in environ}
+
+
+def _check_flag(name: str, value: str | None) -> None:
+    if not jsonschema.Draft202012Validator(FLAG_VALUE_FORMATS[name]).is_valid(value):
+        # 값은 싣지 않는다.
+        raise ManifestError(f"flags: {name} has no value or one outside its format")
+    _check_list_flags({name: value})
+    _check_values({name: value})
+
+
+def select_flags(argv: Sequence[str]) -> dict[str, str | bool]:
+    """명령 인자에서 허용 목록의 flag만 고른다. 위치 인자와 다른 flag는 버린다.
+
+    허용 flag의 값이 없거나 형식에 맞지 않거나, 값을 받지 않는 flag에 값이 붙으면
+    ManifestError다. 기록할 수 없는 설정으로 실행이 시작되면 안 된다.
+    """
+    selected: dict[str, str | bool] = {}
+    for index, token in enumerate(argv):
+        if token == "--":
+            break
+        name, equals, value = token.partition("=")
+        if name in BOOL_FLAG_ALLOWLIST:
+            if equals:
+                raise ManifestError(f"flags: {name} takes no value")
+            selected[name] = True
+        elif name in VALUE_FLAG_ALLOWLIST:
+            if not equals:
+                following = argv[index + 1] if index + 1 < len(argv) else None
+                value = None if following is None or following.startswith("--") else following
+            _check_flag(name, value)
+            selected[name] = value
+    return selected
+
+
+def environment_record(
+    *,
+    facts: Mapping,
+    lock_sha256: str,
+    environ: Mapping[str, str],
+    argv: Sequence[str],
+    threads: int,
+    pinned_cores: Sequence[int] = (),
+) -> dict:
+    """환경 사실(`fcl.runtime.facts`)에서 manifest의 environment 묶음만 뽑는다."""
+    gpus = facts.get("gpus") or []
+    gpu = gpus[0] if gpus else {}
+    os_facts = facts.get("os") or {}
+    return {
+        "lock_sha256": lock_sha256,
+        "os": os_facts.get("pretty_name"),
+        "cpu_model": facts.get("cpu_model"),
+        "cpu_count": facts.get("cpu_count"),
+        "threads": threads,
+        "pinned_cores": list(pinned_cores),
+        "gpu_model": gpu.get("name"),
+        "gpu_count": len(gpus),
+        "gpu_memory_bytes": gpu.get("memory_bytes"),
+        "gpu_driver": facts.get("gpu_driver"),
+        "cuda": (facts.get("torch") or {}).get("cuda_build"),
+        "compute_capability": gpu.get("compute_capability"),
+        "libraries": {name: facts["libraries"].get(name) for name in LIBRARY_ALLOWLIST},
+        "env": select_env(environ),
+        "flags": select_flags(argv),
+    }
+
+
+def build_manifest(
+    *,
+    run_id: str,
+    created_at: str,
+    code: Mapping,
+    environment: Mapping,
+    model: Mapping,
+    data: Mapping,
+    world_seed: int,
+    init_seed: int | None,
+    order_seed: int | None,
+    sample_seed: int | None,
+    harness_seed: int,
+    decode: Mapping,
+    harness: Mapping,
+    group: str,
+    arm: str,
+    budget: Mapping,
+    inputs: Mapping[str, str],
+    checkpoint: Mapping | None = None,
+    order_file_sha256: str | None = None,
+    parent_run_id: str | None = None,
+    intent: Mapping | None = None,
+    product: Mapping | None = None,
+) -> dict:
+    manifest = {
+        "schema_version": MANIFEST_SCHEMA_VERSION,
+        "run_id": run_id,
+        "parent_run_id": parent_run_id,
+        "created_at": created_at,
+        "intent": None if intent is None else dict(intent),
+        "code": dict(code),
+        "environment": dict(environment),
+        "model": dict(model),
+        "data": dict(data),
+        "execution": {
+            "seeds": {
+                "world_seed": world_seed,
+                "init_seed": init_seed,
+                "order_seed": order_seed,
+                "sample_seed": sample_seed,
+                "harness_seed": harness_seed,
+            },
+            "decode": dict(decode),
+            "harness": dict(harness),
+            "group": group,
+            "arm": arm,
+            "checkpoint": None if checkpoint is None else dict(checkpoint),
+            "budget": dict(budget),
+            "inputs": dict(inputs),
+            "order_file_sha256": order_file_sha256,
+        },
+        "product": None if product is None else dict(product),
+    }
+    validate_manifest(manifest)
+    return manifest
+
+
+# --- files -----------------------------------------------------------------
+
+
+def _canonical(record: Mapping) -> bytes:
+    text = json.dumps(
+        record, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
+    return (text + "\n").encode("utf-8")
+
+
+def _create_once(path: Path, payload: bytes, mode: int) -> None:
+    """내용이 다 쓰인 파일을 한 번에 만든다. 이미 있으면 FileExistsError.
+
+    게시(link)한 뒤의 임시 파일 정리 실패는 삼킨다. 파일은 이미 있으므로 「쓰기 실패」가
+    아니다. 게시 전의 오류는 예외다.
+    """
+    handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, mode)
+        os.link(temporary, path)
+    finally:
+        # 정리의 오류가 앞의 오류를 가리거나, 게시한 뒤에 예외를 만들지 않는다.
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def write_manifest(run_dir: str | os.PathLike, manifest: Mapping) -> str:
+    """실행 전에 `manifest.json`을 쓰고 봉인한다. 파일의 sha256을 돌려준다."""
+    validate_manifest(manifest)
+    run_dir = Path(run_dir)
+    # link를 따라가지 않는다. 대상이 없는 link라도 그 이름은 이미 쓰인 것이다.
+    if os.path.lexists(run_dir / DONE_NAME):
+        raise ManifestError("the run already ended; its manifest cannot be written")
+    payload = _canonical(manifest)
+    _create_once(run_dir / MANIFEST_NAME, payload, 0o444)
+    return hashlib.sha256(payload).hexdigest()
+
+
+def read_manifest(run_dir: str | os.PathLike, expected_sha256: str | None = None) -> dict:
+    payload = (Path(run_dir) / MANIFEST_NAME).read_bytes()
+    if expected_sha256 is not None and hashlib.sha256(payload).hexdigest() != expected_sha256:
+        raise ManifestError("manifest.json does not match its sealed sha256")
+    manifest = json.loads(payload)
+    validate_manifest(manifest)
+    return manifest
+
+
+def validate_done(done: Mapping) -> None:
+    _validate(done, DONE_SCHEMA, "DONE")
+    if done["status"] != "OK" and not done["reason"]:
+        raise ManifestError("DONE: a status other than OK needs a reason")
+    if done["status"] == "OK" and done["reason"] is not None:
+        raise ManifestError("DONE: OK has no reason")
+    # FAILED는 0일 수 있다(신호로 멈춘 명령이 0으로 끝난 경우).
+    if done["status"] != "FAILED" and done["exit_code"] != 0:
+        raise ManifestError("DONE: OK and INVALID need exit code 0")
+    if done["status"] == "OK" and (done["irregular"] or done["irregular_omitted"]):
+        raise ManifestError("DONE: OK cannot list entries that were not counted")
+    for name in done["outputs"]:
+        check_relpath(name)
+    for entry in done["irregular"]:
+        if entry["path"] is not None:
+            check_relpath(entry["path"])
+    # 파일 이름은 값 검사를 하지 않는다. 상대 경로 검사를 통과한 것만 들어 있다.
+    _check_values(
+        {key: value for key, value in done.items() if key not in ("outputs", "irregular")}
+    )
+
+
+def write_done(
+    run_dir: str | os.PathLike,
+    *,
+    run_id: str,
+    exit_code: int,
+    status: str,
+    finished_at: str,
+    outputs: Mapping[str, str],
+    reason: str | None = None,
+    irregular: Sequence[Mapping] = (),
+) -> str:
+    """끝 표지 `DONE`을 한 번만 쓴다. 파일의 sha256을 돌려준다.
+
+    `irregular`는 `hash_outputs`가 준 전체 목록이다. 앞의 `IRREGULAR_LIMIT`개만 남기고
+    나머지는 개수로 적는다.
+    """
+    done = {
+        "schema_version": DONE_SCHEMA_VERSION,
+        "run_id": run_id,
+        "exit_code": exit_code,
+        "status": status,
+        "reason": reason,
+        "finished_at": finished_at,
+        "outputs": dict(outputs),
+        "irregular": [dict(entry) for entry in irregular[:IRREGULAR_LIMIT]],
+        "irregular_omitted": max(0, len(irregular) - IRREGULAR_LIMIT),
+    }
+    validate_done(done)
+    payload = _canonical(done)
+    _create_once(Path(run_dir) / DONE_NAME, payload, 0o644)
+    return hashlib.sha256(payload).hexdigest()
+
+
+def read_done(run_dir: str | os.PathLike) -> dict:
+    """`DONE`을 읽는다. 없으면 FileNotFoundError.
+
+    link를 따라가지 않고 일반 파일만 읽는다. 받는 사본의 link는 전송이 지우지 않을 수 있고,
+    그 대상은 이 run의 기록이 아니다. 판별과 읽기 사이에 누가 파일을 바꾸는 것은 막지
+    않는다(한계).
+    """
+    path = Path(run_dir) / DONE_NAME
+    if not stat.S_ISREG(os.lstat(path).st_mode):
+        raise ManifestError("DONE: not a regular file")
+    done = json.loads(path.read_bytes())
+    validate_done(done)
+    return done
+
+
+def append_event(run_dir: str | os.PathLike, event: str, at: str, **fields: Any) -> None:
+    """`events.jsonl`에 한 줄을 덧붙인다."""
+    unknown = sorted(set(fields) - set(EVENT_FIELD_ALLOWLIST))
+    if unknown:
+        raise ManifestError(f"events: fields not in the allow list: {', '.join(unknown)}")
+    record = {"event": event, "at": at, **fields}
+    _check_values(record)
+    with open(Path(run_dir) / EVENTS_NAME, "ab") as stream:
+        stream.write(_canonical(record))
+
+
+# --- outputs ---------------------------------------------------------------
+
+
+def hash_outputs(
+    results_dir: str | os.PathLike,
+    on_error: Callable[[str | None, OSError], None] | None = None,
+) -> tuple[dict[str, str], list[dict]]:
+    """결과 폴더의 파일별 sha256과, 셀 수 없는 항목의 목록.
+
+    셀 수 없는 항목은 `{"path": 상대 경로, "kind": IRREGULAR_KINDS}`다. symlink(link), 특수
+    파일(special), 이름을 그대로 적을 수 없는 것(bad-name, path는 null), 훑거나 읽지 못한
+    것(unreadable)이다. 읽지 못한 것은 `on_error(상대 경로, 오류)`로도 알린다. 어느
+    것도 조용히 빼지 않는다.
+    """
+    root = Path(results_dir)
+    outputs: dict[str, str] = {}
+    irregular: list[dict] = []
+
+    def relative(path: str | os.PathLike | None) -> str | None:
+        if path is None:
+            return None
+        try:
+            return check_relpath(Path(path).relative_to(root).as_posix())
+        except ValueError:  # 결과 폴더 밖, 결과 폴더 자체, 나쁜 이름(ManifestError)
+            return None
+
+    def note(path: str | None, kind: str, error: OSError | None = None) -> None:
+        irregular.append({"path": path, "kind": kind})
+        if error is not None and on_error is not None:
+            on_error(path, error)
+
+    def walk_failed(error: OSError) -> None:
+        note(relative(error.filename), "unreadable", error)
+
+    def walk() -> None:
+        for directory, subdirectories, files in os.walk(root, onerror=walk_failed):
+            for name in sorted(subdirectories + files):
+                path = Path(directory) / name
+                shown = relative(path)
+                try:
+                    mode = os.lstat(path).st_mode
+                    if stat.S_ISDIR(mode):
+                        continue
+                    if shown is None:
+                        note(None, "bad-name")
+                    elif stat.S_ISLNK(mode):
+                        note(shown, "link")
+                    elif not stat.S_ISREG(mode):
+                        note(shown, "special")
+                    else:
+                        outputs[shown] = sha256_file(path)
+                except OSError as error:
+                    note(shown, "unreadable", error)
+
+    try:
+        mode = os.lstat(root).st_mode
+    except OSError as error:
+        note(None, "unreadable", error)
+    else:
+        if stat.S_ISDIR(mode):
+            walk()
+        else:  # 결과 폴더가 link나 파일로 바뀌었다.
+            note(None, "link" if stat.S_ISLNK(mode) else "special")
+    irregular.sort(key=lambda e: (e["path"] is None, e["path"] or "", e["kind"]))
+    return dict(sorted(outputs.items())), irregular
+
+
+def verify_outputs(results_dir: str | os.PathLike, done: Mapping) -> dict[str, list]:
+    """`DONE`의 목록과 실제 파일을 대조한다. 네 목록이 모두 비어야 같다.
+
+    `irregular`는 지금 결과 폴더에 있는 셀 수 없는 항목이다(`hash_outputs`의 형식).
+    """
+    present, irregular = hash_outputs(results_dir)
+    listed = done["outputs"]
+    return {
+        "missing": sorted(set(listed) - set(present)),
+        "mismatched": sorted(n for n in set(listed) & set(present) if listed[n] != present[n]),
+        "unexpected": sorted(set(present) - set(listed)),
+        "irregular": irregular,
+    }
