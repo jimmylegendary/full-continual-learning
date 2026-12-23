@@ -1,0 +1,533 @@
+"""run 기록의 시험: 봉인의 차례, manifest, `DONE`의 목록, 원시 출력과 답, 자기 점검, 자리, 장부의 줄.
+
+모두 시험용 어댑터와 backend(이름에 Double)로 돈다. 모델이 없으므로 통과는 「arm이 돈다」는
+증거가 아니다. 코드 상태는 넘겨주거나 임시 git 저장소에서 읽는다: 지금 작업 폴더가 깨끗한지에
+기대지 않는다.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from fcl.contracts.budget import budget_values
+from fcl.contracts.canon import hash_obj, parse_json, sha256_hex
+from fcl.contracts.errors import (
+    ARM_NOT_AVAILABLE,
+    BAD_REQUEST,
+    INTERNAL,
+    LEDGER_MISMATCH,
+    ContractError,
+)
+from fcl.contracts.ledger import UNSCORED, check_report, parse_metrics, verify_ledger
+from fcl.contracts.protocol import SEEDS
+from fcl.contracts.scoring import read_predictions
+from fcl.contracts.vocab import BUDGET_KEYS
+from fcl.runtime import code_state
+from fcl.runtime import manifest as records
+from fcl.runtime.code_state import code_root, read_code_state
+from fcl.runtime.paths import RESULTS_DIR_ENV
+from fcl.runtime.recorder import append_run_line, contaminated, self_check
+from fcl.runtime.remote.codecheck import SYNC_JSON, content_sha256
+from tests.contract.test_run_ledger import World, score
+from tests.p0 import runtime_doubles as doubles
+from tests.p0.runtime_doubles import (
+    CODE,
+    DOUBLE_RUNTIME,
+    HASH,
+    OpenBackendDouble,
+    calls,
+    child,
+    done,
+    events,
+    lines,
+    metrics,
+    question,
+    running,
+    start_payload,
+    world_config,
+    write_config,
+)
+
+
+def play(root, *item_ids, **arguments):
+    """칸 하나의 세션: 조각 하나, 문항들, shutdown. run 폴더를 돌려준다."""
+    with running(**{"config": world_config(1), **arguments}) as client:
+        client.ok("session_start", start_payload(root))
+        client.feed(1)
+        client.ok("end_feed")
+        for item_id in item_ids or ("i1",):
+            client.ask(item_id)
+        client.ok("shutdown")
+    return root / "runs/r1"
+
+
+# --- 봉인 -----------------------------------------------------------------------------------
+
+
+def test_the_manifest_is_the_first_file_and_is_sealed_once(tmp_path, monkeypatch):
+    before = []
+    write = records.write_manifest
+
+    def observed(run_dir, manifest):
+        before.append([path.name for path in Path(run_dir).iterdir()])
+        return write(run_dir, manifest)
+
+    monkeypatch.setattr(records, "write_manifest", observed)
+    run = play(tmp_path)
+    assert before == [[]]
+    found = events(tmp_path)
+    assert found[0]["event"] == "start" and found[-1]["event"] == "end"
+    assert found[0]["manifest_sha256"] == sha256_hex((run / "manifest.json").read_bytes())
+    # 봉인하기 전에 잰 것과 끝낼 때 잰 것
+    for event in (found[0], found[-1]):
+        assert event["contaminated"] is contaminated(event["host"])
+
+
+@pytest.mark.parametrize(
+    "adapter", [doubles.EagerAdapterDouble, doubles.QuietEagerAdapterDouble]
+)
+def test_a_group_that_uses_the_model_while_opening_opens_no_session(tmp_path, adapter):
+    with running(config=world_config(1), adapter=adapter) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert client.ok("status")["state"] == "before_session"
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "state/r1").exists()
+
+
+class NamelessArmAdapterDouble(doubles.AdapterDouble):
+    def arm_manifest(self):
+        return {"name": "double"}  # 최대 출력 길이가 없다
+
+
+@pytest.mark.parametrize(
+    "arguments, changes, code",
+    [
+        ({"adapter": NamelessArmAdapterDouble}, {}, INTERNAL),
+        ({"code_state": {**CODE, "dirty": True}}, {}, BAD_REQUEST),  # diff의 hash가 없다
+        ({}, {"arm": "rag"}, ARM_NOT_AVAILABLE),
+        ({}, {"checkpoint": "somewhere"}, BAD_REQUEST),
+    ],
+)
+def test_a_start_that_fails_a_check_leaves_no_run_folder(tmp_path, arguments, changes, code):
+    payload = start_payload(tmp_path)
+    with running(config=world_config(1), **arguments) as client:
+        assert client.refused("session_start", {**payload, **changes}) == code
+        assert not (tmp_path / "runs").exists()
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", payload)  # 같은 자리에서 다시 시작할 수 있다
+
+
+def test_a_used_folder_is_not_used_again(tmp_path):
+    run = play(tmp_path)
+    before = records.hash_outputs(run)
+    with running(config=world_config(1)) as client:
+        payload = start_payload(tmp_path)
+        assert client.refused("session_start", payload) == BAD_REQUEST
+        payload["run_dir"] = str(tmp_path / "runs/r2")
+        assert client.refused("session_start", payload) == BAD_REQUEST  # 상태 폴더가 쓰였다
+        payload["state_dir"] = str(tmp_path / "runs/r2/state")
+        assert client.refused("session_start", payload) == BAD_REQUEST  # run 폴더 안이다
+    assert records.hash_outputs(run) == before and not (tmp_path / "runs/r2").exists()
+
+
+def test_what_the_manifest_says(tmp_path):
+    limits = {"calls": 50, "wall_ms": 60_000_000}
+    with running(config=world_config(1, 2)) as client:
+        started = client.ok("session_start", start_payload(tmp_path, budget=limits))
+    manifest = records.read_manifest(tmp_path / "runs/r1")
+    assert manifest["run_id"] == "r1" and manifest["code"] == CODE
+    assert manifest["data"] == {
+        "generator_version": "g1", "world_sha256": HASH, "split_id": "dev",
+        "seal_manifest_sha256": None, "reference_tokenizer_sha256": HASH,
+        "question_subset_id": None, "tiers": ["in", "near"], "rendering": "doc",
+    }  # fmt: skip
+    execution = manifest["execution"]
+    assert (execution["group"], execution["arm"]) == ("transformer", "ctx-full")
+    assert execution["session_budget"] == {**dict.fromkeys(BUDGET_KEYS), **limits}
+    assert execution["seeds"] == {**dict.fromkeys(SEEDS), "world_seed": 1, "harness_seed": 5}
+    arm = hash_obj({"name": "double", "max_new_tokens": 40})
+    assert execution["arm_manifest_sha256"] == started["arm_manifest_sha256"] == arm
+    assert execution["decode"]["max_new_tokens"] == 40
+    assert execution["harness"]["served_context_w"] == 2048
+    model = manifest["model"]
+    assert (model["id"], model["revision"]) == (doubles.MODEL, doubles.REVISION)
+    assert (model["dtype"], model["weights_origin"]) == ("float32", "pinned-revision")
+    environment = manifest["environment"]
+    assert environment["lock_sha256"] == sha256_hex((code_root() / "uv.lock").read_bytes())
+    assert environment["env"] == records.select_env(os.environ)
+    assert environment["threads"] >= 1
+
+
+def test_random_weights_have_no_revision_in_the_manifest(tmp_path):
+    base = f"local:{doubles.MODEL}@{'0' * 40}"
+    opener = OpenBackendDouble(weights_origin="random-init")
+    with running(config=world_config(1), open_backend=opener) as client:
+        client.ok("session_start", start_payload(tmp_path, base=base))
+    model = records.read_manifest(tmp_path / "runs/r1")["model"]
+    assert (model["revision"], model["weights_origin"]) == (None, "random-init")
+
+
+@pytest.mark.parametrize(
+    "cpu, memory, available, expected",
+    [
+        (0.1, 0.1, 8 * 10**9, False),
+        (0.11, 0.0, 8 * 10**9, True),
+        (0.0, 0.11, 8 * 10**9, True),
+        (0.0, 0.0, 8 * 10**9 - 1, True),
+        (None, None, None, False),
+    ],
+)
+def test_when_the_host_is_contaminated(cpu, memory, available, expected):
+    pressure = {"cpu": cpu, "memory": memory, "io": 90.0}
+    host = {"psi_some_avg10": pressure, "mem_available_bytes": available}
+    assert contaminated(host) is expected
+
+
+# --- 끝 표지 ----------------------------------------------------------------------------------
+
+
+def test_the_end_mark_lists_every_file(tmp_path):
+    run = play(tmp_path)
+    end = done(tmp_path)
+    counted = {
+        path.relative_to(run).as_posix(): sha256_hex(path.read_bytes())
+        for path in run.rglob("*")
+        if path.is_file() and path.name != "DONE"
+    }
+    assert end["outputs"] == counted
+    assert sorted(counted) == [
+        "events.jsonl", "manifest.json", "metrics.jsonl", "outputs/calls.jsonl",
+        "outputs/predictions.jsonl", "outputs/reasks.jsonl", "totals.json",
+    ]  # fmt: skip
+    assert (end["status"], end["exit_code"], end["reason"]) == ("OK", 0, None)
+    last = events(tmp_path)[-1]
+    assert (last["event"], last["metrics_sha256"]) == ("end", counted["metrics.jsonl"])
+
+    (run / "result.json").write_text("{}")  # 채점이 나중에 더하는 파일
+    compared = records.verify_outputs(run, end)
+    assert (compared["missing"], compared["mismatched"]) == ([], [])
+
+
+# --- 코드 상태 ----------------------------------------------------------------------------------
+
+
+def git(root, *arguments):
+    environ = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    environ |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    identity = ["-c", "user.name=test", "-c", "user.email=test@example.com"]
+    command = ["git", *identity, "-C", str(root), *arguments]
+    return subprocess.run(command, check=True, capture_output=True, text=True, env=environ).stdout
+
+
+@pytest.fixture
+def repository(tmp_path):
+    root = tmp_path / "code"
+    root.mkdir()
+    (root / "a.py").write_text("x = 1\n")
+    (root / ".gitignore").write_text("*.log\n")
+    git(root, "init", "-q")
+    git(root, "add", "a.py", ".gitignore")
+    git(root, "commit", "-q", "-m", "first")
+    return root
+
+
+def test_the_state_of_a_git_folder(repository, monkeypatch):
+    monkeypatch.setenv("GIT_DIR", str(repository.parent / "elsewhere"))
+    clean = read_code_state(repository)
+    assert clean == {
+        "commit": git(repository, "rev-parse", "HEAD").strip(),
+        "dirty": False, "diff_sha256": None, "source": "git",
+    }  # fmt: skip
+    (repository / "run.log").write_text("ignored\n")
+    index = (repository / ".git/index").read_bytes()
+    assert read_code_state(repository) == clean
+    hashes = set()
+    for name, text in (("a.py", "x = 2\n"), ("b.py", "y = 1\n"), ("b.py", "y = 2\n")):
+        (repository / name).write_text(text)
+        found = read_code_state(repository)
+        assert (found["commit"], found["dirty"]) == (clean["commit"], True)
+        hashes.add(found["diff_sha256"])
+    assert len(hashes) == 3
+    assert (repository / ".git/index").read_bytes() == index  # 읽기만 한다
+
+
+def test_the_state_of_a_synchronized_folder(tmp_path):
+    (tmp_path / "a.py").write_text("x = 1\n")
+    files = {"a.py": sha256_hex(b"x = 1\n")}
+    content = content_sha256(files, {})
+    record = {"commit": "b" * 40, "content_sha256": content, "files": files, "links": {}}
+    (tmp_path / SYNC_JSON).write_text(json.dumps(record))
+    assert read_code_state(tmp_path) == {
+        "commit": "b" * 40, "dirty": False, "diff_sha256": None, "content_sha256": content,
+        "source": "bootstrap",
+    }  # fmt: skip
+    (tmp_path / "b.py").write_text("")
+    found = read_code_state(tmp_path)
+    assert found["dirty"] and len(found["diff_sha256"]) == 64
+
+    (tmp_path / SYNC_JSON).unlink()
+    with pytest.raises(ContractError, match=INTERNAL):
+        read_code_state(tmp_path)
+
+
+def test_a_run_of_changed_code_is_invalid(tmp_path, repository):
+    (repository / "a.py").write_text("x = 2\n")
+    code = read_code_state(repository)
+    play(tmp_path, code_state=code)
+    assert records.read_manifest(tmp_path / "runs/r1")["code"] == code
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "dirty" in end["reason"]
+
+
+def test_git_keeps_the_environment_that_writes_no_bytecode(repository, monkeypatch):
+    given = []
+    run = subprocess.run
+
+    def observed(*args, env, **kwargs):
+        given.append(env)
+        return run(*args, env=env, **kwargs)
+
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setattr(code_state.subprocess, "run", observed)
+    read_code_state(repository)
+    assert given and all(environ["PYTHONDONTWRITEBYTECODE"] == "1" for environ in given)
+
+
+# --- 원시 출력과 답 -------------------------------------------------------------------------------
+
+
+def test_every_call_has_its_raw_output(tmp_path):
+    with running(config=world_config(1), adapter=doubles.ToolAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ask("i2", "What happened twice?")
+        options = ["glowed", "froze", "sank", "rang", "not stated"]
+        client.ok("ask", {**question("i3"), "options": options, "mode": "choice-pmi"})
+        client.ok("shutdown")
+    raw = lines(tmp_path / "runs/r1/outputs/calls.jsonl")
+    found = [(line["call_index"], line["item_or_piece_id"], line["call_kind"]) for line in raw]
+    assert found == [
+        (1, "i1", "tool"), (2, "i1", "generate"),
+        (3, "i2", "tool"), (4, "i2", "generate"), (5, "i2", "generate"),
+        (6, "i3", "tool"), *((number, "i3", "loglik") for number in range(7, 12)),
+    ]  # fmt: skip
+    rows = calls(metrics(tmp_path))
+    assert found == [(r["call_index"], r["item_or_piece_id"], r["call_kind"]) for r in rows]
+    assert (raw[1]["text"], raw[6]["ll_sum"]) == (doubles.REPLY, -1.5)
+
+
+class CountingAdapterDouble(doubles.AdapterDouble):
+    """몇 번째 질문의 답인지 적는다."""
+
+    asks = 0
+
+    def ask(self, asked, mode):
+        self.asks += 1
+        return replace(super().ask(asked, mode), raw_text=f"answer {self.asks}")
+
+
+def test_the_first_answer_is_the_prediction(tmp_path):
+    run = play(tmp_path, "i1", "i1", adapter=CountingAdapterDouble)
+    (prediction,) = read_predictions(run / "outputs/predictions.jsonl")
+    assert (prediction.item_id, prediction.tier) == ("i1", "in")
+    assert prediction.raw_text == "answer 1"
+    (again,) = lines(run / "outputs/reasks.jsonl")
+    assert again["answer"]["raw_text"] == "answer 2"
+    digest = events(tmp_path, "asked")[0]["state_digest"]
+    assert (again["item_id"], again["tier"], again["ask_index"], again["state_digest"]) == (
+        "i1", "in", 2, digest
+    )  # fmt: skip
+    # 다시 물은 호출도 장부와 예산에 든다
+    rows = metrics(tmp_path)
+    assert len(calls(rows)) == budget_values(rows)["calls"] == 2
+
+
+def test_the_same_item_in_the_next_tier_is_another_prediction(tmp_path):
+    path = tmp_path / "runs/r1/outputs/predictions.jsonl"
+    with running(config=world_config(1, 2), adapter=CountingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(2, reopen=True)
+        assert [found.raw_text for found in read_predictions(path)] == ["answer 1"]
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert [(found.tier, found.raw_text) for found in read_predictions(path)] == [
+        ("in", "answer 1"), ("near", "answer 2")
+    ]  # fmt: skip
+    assert lines(tmp_path / "runs/r1/outputs/reasks.jsonl") == []
+
+
+# --- 자기 점검 ----------------------------------------------------------------------------------
+
+
+def test_a_whole_run_passes_its_own_check(tmp_path):
+    run = play(tmp_path)
+    assert done(tmp_path)["status"] == "OK"
+    rows = parse_metrics((run / "metrics.jsonl").read_bytes())
+    totals = parse_json((run / "totals.json").read_bytes())
+    check_report(rows, totals)
+    # 계량기의 누적이 파일과 다르면 그것만 어긋난다
+    used = {**budget_values(rows), "calls": 9}
+    (reason,) = self_check(run, rows=rows, used=used, tiers=["in"])
+    assert reason.startswith("budget: ") and "calls" in reason
+
+
+def test_a_tier_without_a_question_makes_the_run_invalid(tmp_path):
+    with running(config=world_config(1, 2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.feed(2, reopen=True)  # 칸 in에서 묻지 않았다
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "tiers: " in end["reason"]
+
+
+def test_a_run_that_stops_before_its_last_tier_is_invalid(tmp_path):
+    play(tmp_path, config=world_config(1, 2))
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "tiers: " in end["reason"]
+
+
+def is_first_state(row):
+    return row["row_type"] == "state" and row["segment"] == "prep"
+
+
+def is_last_call(row):
+    return row["row_type"] == "call" and row["item_or_piece_id"] == "i2"
+
+
+def is_empty_feed(row):
+    return row["row_type"] == "segment" and (row["segment"], row["tier"]) == ("feed", "near")
+
+
+@pytest.mark.parametrize("missing", [is_first_state, is_last_call, is_empty_feed])
+def test_a_row_that_is_missing_from_the_file_makes_the_run_invalid(tmp_path, missing):
+    path = tmp_path / "runs/r1/metrics.jsonl"
+    with running(config=world_config(1, 1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("end_feed", {"reopen": True})  # 호출도 조각도 없는 투입 구간
+        client.ask("i2")
+        kept = [
+            line for line in path.read_bytes().splitlines(keepends=True)
+            if not missing(json.loads(line))
+        ]  # fmt: skip
+        assert len(kept) == len(path.read_bytes().splitlines()) - 1
+        path.write_bytes(b"".join(kept))
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "totals: " in end["reason"]
+
+
+# --- 자리 -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["run_dir", "state_dir"])
+def test_nothing_is_written_outside_the_results_folder(tmp_path, monkeypatch, name):
+    results, outside = tmp_path / "results", tmp_path / "outside"
+    monkeypatch.setenv(RESULTS_DIR_ENV, str(results))
+    with running(config=world_config(1)) as client:
+        payload = start_payload(results)
+        assert client.refused("session_start", {**payload, name: str(outside / "r1")}) == (
+            BAD_REQUEST
+        )
+        # 결과 폴더 자체는 run 하나의 폴더가 아니다
+        assert client.refused("session_start", {**payload, "run_dir": str(results)}) == (
+            BAD_REQUEST
+        )
+        assert list(tmp_path.iterdir()) == []
+        client.ok("session_start", payload)
+    assert [path.name for path in tmp_path.iterdir()] == ["results"]
+
+
+def test_a_session_adds_no_file_to_the_code_folder(tmp_path):
+    def tree():
+        found = []
+        for folder, folders, files in os.walk(code_root()):
+            folders[:] = [name for name in folders if name not in (".git", ".venv")]
+            found += [os.path.join(folder, name) for name in files]
+        return sorted(found)
+
+    before = tree()
+    with child([*DOUBLE_RUNTIME, "--config", write_config(tmp_path, 1)], tmp_path) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert client.exit_code == 0 and tree() == before
+
+
+# --- ledger.tsv의 줄 ------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    return World(tmp_path_factory.mktemp("world"))
+
+
+def config_of(world):
+    """손으로 만든 세계 ex-f1의 doc/in. 조각은 하나이고 물을 문항은 F1-q2 하나다."""
+    given = dict(world_config(1).world)
+    return world_config(1, world={**given, "world_sha256": world.hash})
+
+
+def test_the_line_of_a_run_in_the_ledger(tmp_path, world):
+    run = play(tmp_path, "F1-q2", config=config_of(world))
+    append_run_line(tmp_path / "before.tsv", run, phase="P0-1")
+    (run / "result.json").write_text(json.dumps(score(world, tiers=("in",))))
+    append_run_line(tmp_path / "after.tsv", run, phase="P0-1", result_file=run / "result.json")
+
+    (before,) = verify_ledger((tmp_path / "before.tsv").read_bytes())
+    (after,) = verify_ledger((tmp_path / "after.tsv").read_bytes())
+    assert (before["run_id"], before["status"], before["task_score"]) == ("r1", "OK", UNSCORED)
+    assert before["base"] == f"local:{doubles.MODEL}@{doubles.REVISION}"
+    for name in ("manifest", "metrics"):
+        (path,) = run.glob(f"{name}.json*")
+        assert before[f"{name}_sha256"] == sha256_hex(path.read_bytes())
+    assert "combine=1/1/1" in after["task_score"]
+    assert after["result_sha256"] == sha256_hex((run / "result.json").read_bytes())
+
+
+def test_an_invalid_run_keeps_its_line(tmp_path):
+    run = play(tmp_path, config=world_config(1, 2))
+    row = append_run_line(tmp_path / "ledger.tsv", run, phase="P0-1")
+    assert (row["status"], row["tiers"]) == ("INVALID", "in")
+
+
+def test_a_run_that_does_not_fit_has_no_line(tmp_path, world):
+    ledger = tmp_path / "ledger.tsv"
+    run = play(tmp_path, "F1-q2", config=config_of(world))
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(score(world, tiers=("in",), run_id="r2")))
+    with pytest.raises(ContractError, match=LEDGER_MISMATCH):
+        append_run_line(ledger, run, phase="P0-1", result_file=other)
+    with open(run / "outputs/predictions.jsonl", "ab") as stream:
+        stream.write(b"\n")
+    with pytest.raises(ContractError, match=LEDGER_MISMATCH):
+        append_run_line(ledger, run, phase="P0-1")
+
+    with running() as client:
+        payload = start_payload(tmp_path, run_id="r2", seeds={"world_seed": None})
+        client.ok("session_start", payload)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    with pytest.raises(ContractError, match=BAD_REQUEST):  # 세계 없는 세션
+        append_run_line(ledger, tmp_path / "runs/r2", phase="P0-1")
+    assert not ledger.exists()

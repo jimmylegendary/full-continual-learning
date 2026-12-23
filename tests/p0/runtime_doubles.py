@@ -1,0 +1,560 @@
+"""runtime 시험의 대역: 계약을 지키는 시험용 어댑터(AdapterDouble)와 backend(BackendDouble).
+
+모델이 없다. 이 대역으로 통과한 시험은 통신, 세션, 장부, 기록의 동작만 보인다. 「arm이 돈다」는
+증거가 아니다.
+
+`running`은 `serve`를 thread에서 돌려 요청을 하나씩 주고받게 한다. 자식 프로세스로 도는 시험은
+이 모듈을 띄운다. 끝날 때 표준 오류의 마지막 줄에 올라와 있는 `fcl.bench`, `fcl.model`의 모듈을
+적는다.
+
+    python -m tests.p0.runtime_doubles [--config <파일>] [--adapter <이름>]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+
+import fcl
+from fcl.contracts.adapter import (
+    Answer,
+    BackendSpec,
+    Capabilities,
+    GeneratedText,
+    Generation,
+    GroupAdapter,
+    Score,
+    StateChange,
+    StateSize,
+    digest_state,
+)
+from fcl.contracts.canon import sha256_hex
+from fcl.contracts.errors import ContractError
+from fcl.contracts.ledger import parse_metrics
+from fcl.contracts.protocol import SEEDS, Request, Response, decode_line, encode_line
+from fcl.contracts.vocab import BUDGET_KEYS, TIERS
+from fcl.runtime.config import RunConfig, read_config
+from fcl.runtime.manifest import read_done
+from fcl.runtime.server import claim_stdout, serve
+
+HASH = "a" * 64
+MODEL = "fcl-tests/double"
+REVISION = "d" * 40
+CODE = {"commit": "c" * 40, "dirty": False, "diff_sha256": None, "source": "test"}
+UTC = "2026-12-23T01:00:00Z"
+TOKENS_OUT = 3  # BackendDouble의 생성 한 번이 내는 token 수
+REPLY = "glowed"
+
+
+# --- backend ----------------------------------------------------------------------------
+
+
+class BackendDouble:
+    """정해진 글과 점수를 낸다. 부르는 차례는 실제 backend와 같다: 연산 → 계량 → raw_sink.
+
+    계량이 예외를 내도 raw_sink를 부른 뒤에 올린다. `forwards`는 실제로 한 연산의 수다. 입력
+    token 수는 빈칸으로 나눈 낱말의 수다.
+    """
+
+    def __init__(self, spec: BackendSpec, meter, raw_sink=None, *, record=None):
+        self.spec = spec
+        self.abilities = ("generate", "loglik")
+        self.model_record = {
+            "id": spec.model_id,
+            "revision": spec.revision,
+            "files": {"model.safetensors": HASH},
+            "tokenizer_sha256": HASH,
+            "chat_template_sha256": None,
+            **(record or {}),
+        }
+        self.model_max_context = 4096
+        self.weights_origin = "pinned-revision"
+        self.kv_cache_tokens = 0
+        self.forwards = 0
+        self._meter = meter
+        self._raw_sink = raw_sink
+
+    def _report(self, call_kind, raw, **amounts):
+        self.forwards += 1
+        try:
+            self._meter.call(call_kind, wall_ms=1.0, tflop_est=0.5, **amounts)
+        finally:
+            if self._raw_sink is not None:
+                self._raw_sink({"call_kind": call_kind, **raw})
+
+    def count_tokens(self, prompt):
+        return len(prompt.split())
+
+    def generate(self, prompt, *, max_new_tokens, retry_index=0):
+        tokens_in = self.count_tokens(prompt)
+        self._report(
+            "generate",
+            {"input_sha256": sha256_hex(prompt.encode()), "text": REPLY},
+            tokens_in_logical=tokens_in,
+            tokens_out=TOKENS_OUT,
+            retry_index=retry_index,
+        )
+        return Generation(REPLY, tuple(range(TOKENS_OUT)), tokens_in)
+
+    def loglik(self, context, continuations):
+        scores = []
+        for text in continuations:
+            tokens_in = self.count_tokens(f"{context} {text}")
+            self._report("loglik", {"ll_sum": -1.5}, tokens_in_logical=tokens_in, tokens_out=0)
+            scores.append(Score(-1.5, len(text.split())))
+        return tuple(scores)
+
+    def _absent(self, *args, **kwargs):
+        raise NotImplementedError
+
+    activations = autograd = attach_delta = replace_delta = detach_delta = _absent
+
+    def drop_kv_cache(self):
+        pass
+
+
+class OpenBackendDouble:
+    """`loader.open_backend` 자리의 대역. `changes`의 값은 청한 것과 다르게 연다."""
+
+    def __init__(self, *, weights_origin="pinned-revision", record=None, **changes):
+        self.backends: list[BackendDouble] = []
+        self._changes = changes
+        self._weights_origin = weights_origin
+        self._record = record
+
+    def __call__(self, spec, meter, *, model_dir=None, raw_sink=None):
+        spec = replace(spec, revision=spec.revision or REVISION)
+        backend = BackendDouble(
+            replace(spec, **self._changes), meter, raw_sink, record=self._record
+        )
+        backend.weights_origin = self._weights_origin
+        self.backends.append(backend)
+        return backend
+
+
+# --- 어댑터 -------------------------------------------------------------------------------
+
+
+class AdapterDouble(GroupAdapter):
+    """조각을 목록으로 갖고 질문마다 모델을 한 번 부른다. 질문에 `twice`가 있으면 두 번이다."""
+
+    def open_session(self, spec, backend, meter):
+        self.spec, self.backend, self.meter = spec, backend, meter
+        self.pieces = []
+
+    def capabilities(self):
+        return Capabilities(reopen_feed=True)
+
+    def arm_manifest(self):
+        return {"name": "double", "max_new_tokens": 40}
+
+    def _change(self):
+        # GeneratedText도 글이 있으므로 크기에 든다
+        size = sum(len(part.text.encode()) for part in self.pieces)
+        return StateChange(StateSize(state_bytes=size, records=len(self.pieces)))
+
+    def feed_piece(self, piece):
+        self.pieces.append(piece)
+        return self._change()
+
+    def end_feed(self):
+        return self._change()
+
+    def ask(self, question, mode):
+        if mode == "choice-pmi":
+            scores = self.backend.loglik(question.question, question.options)
+            return Answer("", None, "hold", logprobs_by_option=[
+                {"option_index": index, "ll_cond_sum": score.ll_sum, "ll_prior_sum": -2.0,
+                 "n_tokens": score.n_tokens}
+                for index, score in enumerate(scores)
+            ])  # fmt: skip
+        text = self.backend.generate(question.question, max_new_tokens=40).text
+        if "twice" not in question.question:
+            return Answer(text, text, "answer")
+        again = self.backend.generate(question.question, max_new_tokens=40, retry_index=1).text
+        return Answer("", again, "answer", retry_texts=(again,))
+
+    def state_digest(self):
+        return digest_state({"pieces": self.pieces})
+
+    def fork_probe(self, questions, mode):
+        return super().fork_probe(questions, mode)
+
+    def diff(self):
+        return super().diff()
+
+    def sleep(self):
+        return super().sleep()
+
+    def _absent(self, *args, **kwargs):
+        raise NotImplementedError
+
+    save = restore = retract_source = replace_source = _absent
+
+
+class NoReopenAdapterDouble(AdapterDouble):
+    def capabilities(self):
+        return Capabilities()
+
+
+class MutatingAdapterDouble(AdapterDouble):
+    """질문에 `mutate`가 있으면 답하면서 state를 바꾼다."""
+
+    def ask(self, question, mode):
+        answer = super().ask(question, mode)
+        if "mutate" in question.question:
+            self.pieces.append(GeneratedText("a note"))
+        return answer
+
+
+class LateMutatingAdapterDouble(AdapterDouble):
+    """질문이 끝난 뒤, 다음 digest를 재기 전에 state가 바뀐다."""
+
+    def state_digest(self):
+        digest = super().state_digest()
+        if getattr(self, "asked", False):
+            self.asked = False
+            self.pieces.append(GeneratedText("a note"))
+        return digest
+
+    def ask(self, question, mode):
+        self.asked = True
+        return super().ask(question, mode)
+
+
+class SummaryAdapterDouble(AdapterDouble):
+    """투입이 끝나면 만든 글을 저장한다."""
+
+    def end_feed(self):
+        text = self.backend.generate("Summarize the pieces.", max_new_tokens=40).text
+        self.pieces.append(GeneratedText(text, tuple(p.root_id for p in self.pieces)))
+        return self._change()
+
+
+class EagerAdapterDouble(AdapterDouble):
+    """여는 중에 모델을 부른다."""
+
+    def open_session(self, spec, backend, meter):
+        super().open_session(spec, backend, meter)
+        backend.generate("warm up", max_new_tokens=1)
+
+
+class QuietEagerAdapterDouble(AdapterDouble):
+    """여는 중에 모델을 부르고 예외를 삼킨다."""
+
+    def open_session(self, spec, backend, meter):
+        super().open_session(spec, backend, meter)
+        try:
+            backend.generate("warm up", max_new_tokens=1)
+        except ContractError:
+            pass
+
+
+class StubbornAdapterDouble(AdapterDouble):
+    """예산의 예외를 삼키고 답한다."""
+
+    def ask(self, question, mode):
+        try:
+            return super().ask(question, mode)
+        except ContractError:
+            return Answer("", None, "hold")
+
+
+class FailingAdapterDouble(AdapterDouble):
+    """글에 `break`가 있으면 넣다가, 답하다가 예외를 낸다."""
+
+    def feed_piece(self, piece):
+        if "break" in piece.text:
+            raise RuntimeError("the adapter broke")
+        return super().feed_piece(piece)
+
+    def ask(self, question, mode):
+        if "break" in question.question:
+            raise RuntimeError("the adapter broke")
+        return super().ask(question, mode)
+
+
+class OpeningAdapterDouble(AdapterDouble):
+    """질문이 파일의 경로다. 그 파일을 읽어 답한다. 열지 못하면 예외가 그대로 나간다."""
+
+    def ask(self, question, mode):
+        return Answer(Path(question.question).read_text(), None, "hold")
+
+
+class ToolAdapterDouble(AdapterDouble):
+    """질문마다 도구를 한 번 부르고 모델을 한 번 부른다."""
+
+    def ask(self, question, mode):
+        self.meter.tool_call("search", argument_bytes=4, result_bytes=9, wall_ms=1.0)
+        return super().ask(question, mode)
+
+
+class NoisyAdapterDouble(AdapterDouble):
+    """Python의 print와 file descriptor 1로 표준 출력에 글을 쓴다."""
+
+    def ask(self, question, mode):
+        print("noise from print", flush=True)
+        os.write(1, b"noise from the descriptor\n")
+        return super().ask(question, mode)
+
+
+def table(adapter: type[AdapterDouble]) -> dict[str, str]:
+    """`serve`의 `groups`에 넘기는 등록표."""
+    return {"transformer": f"{adapter.__module__}:{adapter.__qualname__}"}
+
+
+# --- 요청 -----------------------------------------------------------------------------------
+
+
+class ClockDouble:
+    """시험이 손으로 움직이는 단조 시계."""
+
+    def __init__(self):
+        self.ns = 0
+
+    def __call__(self):
+        return self.ns
+
+    def advance(self, ms):
+        self.ns += int(ms * 1_000_000)
+
+
+def world_config(*counts, rendering="doc", **changes) -> RunConfig:
+    """누적 조각 수가 `counts`인 칸들(작은 것부터)의 설정."""
+    return RunConfig.from_record(
+        {
+            "rendering": rendering,
+            "tiers": [
+                {"tier": tier, "pieces": count}
+                for tier, count in zip(TIERS, counts, strict=False)
+            ],
+            "world": {
+                "generator_version": "g1",
+                "world_sha256": HASH,
+                "split_id": "dev",
+                "seal_manifest_sha256": None,
+                "reference_tokenizer_sha256": HASH,
+            },
+            **changes,
+        }
+    )
+
+
+def start_payload(root: Path, *, run_id="r1", budget=None, seeds=None, **changes) -> dict:
+    return {
+        "group": "transformer",
+        "base": f"local:{MODEL}",
+        "arm": "ctx-full",
+        "state_dir": str(root / "state" / run_id),
+        "run_dir": str(root / "runs" / run_id),
+        "device": "cpu",
+        "dtype": "float32",
+        "served_w": 2048,
+        "seeds": {**dict.fromkeys(SEEDS), "world_seed": 1, "harness_seed": 5, **(seeds or {})},
+        "budget": {**dict.fromkeys(BUDGET_KEYS), **(budget or {})},
+        **changes,
+    }
+
+
+def piece(number: int, text: str | None = None, kind="doc") -> dict:
+    return {
+        "kind": kind,
+        "text": text or f"Piece {number}.",
+        "session": "s1",
+        "seq": number,
+        "piece_id": f"p{number}",
+    }
+
+
+def question(item_id: str, text="What happened?") -> dict:
+    return {"item_id": item_id, "question": text}
+
+
+class Client:
+    """요청 한 줄을 보내고 응답 한 줄을 읽는다. 응답은 계약의 검사를 거친다."""
+
+    def __init__(self, stdin, stdout):
+        self._stdin, self._stdout = stdin, stdout
+        self._count = 0
+
+    def raw(self, line: bytes) -> dict:
+        self._stdin.write(line)
+        self._stdin.flush()
+        return decode_line(self._stdout.readline())
+
+    def send(self, op: str, payload: dict | None = None) -> Response:
+        self._count += 1
+        request = Request(f"q{self._count}", op, payload or {})
+        return Response.from_record(self.raw(encode_line(request)), request)
+
+    def ok(self, op: str, payload: dict | None = None) -> dict:
+        response = self.send(op, payload)
+        assert response.error is None, response.error
+        return response.data
+
+    def refused(self, op: str, payload: dict | None = None) -> str:
+        """오류 코드."""
+        response = self.send(op, payload)
+        assert response.error is not None, op
+        return response.error.code
+
+    # 짧은 이름
+    def feed(self, *numbers: int, reopen=False) -> dict:
+        extra = {"reopen": True} if reopen else {}
+        return self.ok("experience_add", {"pieces": [piece(n) for n in numbers], **extra})
+
+    def ask(self, item_id: str, text="What happened?") -> dict:
+        return self.ok("ask", {**question(item_id, text), "mode": "gen"})
+
+    def digest(self) -> str:
+        return self.ok("status")["session"]["state_digest"]
+
+
+@contextmanager
+def running(**arguments):
+    """대역으로 도는 `serve`와 이어진 `Client`. 나갈 때 입력을 닫고 thread가 끝나기를 기다린다.
+
+    `arguments`의 `adapter`는 어댑터 class이고 나머지는 `serve`의 인자다. 끝난 뒤의
+    `client.exit_code`가 `serve`의 값이다.
+    """
+    given = {
+        "groups": table(arguments.pop("adapter", AdapterDouble)),
+        "open_backend": OpenBackendDouble(),
+        "code_state": CODE,
+        "utc_now": lambda: UTC,
+        **arguments,
+    }
+    ends = [os.pipe(), os.pipe()]
+    theirs_in, ours_out = os.fdopen(ends[0][0], "rb"), os.fdopen(ends[0][1], "wb")
+    ours_in, theirs_out = os.fdopen(ends[1][0], "rb"), os.fdopen(ends[1][1], "wb")
+    client = Client(ours_out, ours_in)
+    failures = []
+
+    def work():
+        try:
+            client.exit_code = serve(theirs_in, theirs_out, **given)
+        except BaseException as error:
+            failures.append(error)
+        finally:
+            theirs_out.close()
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    try:
+        yield client
+    finally:
+        ours_out.close()
+        thread.join(60)
+        ours_in.close()
+        theirs_in.close()
+    assert not thread.is_alive()
+    if failures:
+        raise failures[0]
+
+
+# --- run 폴더 읽기 ---------------------------------------------------------------------------
+
+
+def lines(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def metrics(root: Path, run_id="r1") -> list[dict]:
+    return parse_metrics((root / "runs" / run_id / "metrics.jsonl").read_bytes())
+
+
+def events(root: Path, name=None) -> list[dict]:
+    """이벤트 전부, 또는 그 이름의 것."""
+    found = lines(root / "runs/r1/events.jsonl")
+    return [event for event in found if name in (None, event["event"])]
+
+
+def done(root: Path, run_id="r1") -> dict:
+    return read_done(root / "runs" / run_id)
+
+
+def calls(rows: list[dict]) -> list[dict]:
+    return [row for row in rows if row["row_type"] == "call"]
+
+
+# --- 자식 프로세스 -----------------------------------------------------------------------------
+
+
+def write_config(folder: Path, *counts: int) -> str:
+    """`world_config(*counts)`와 같은 설정의 파일."""
+    config = world_config(*counts)
+    record = {
+        "rendering": config.rendering,
+        "tiers": [{"tier": tier.name, "pieces": tier.pieces} for tier in config.tiers],
+        "world": dict(config.world),
+    }
+    path = folder / "config.json"
+    path.write_text(json.dumps(record))
+    return str(path)
+
+
+DOUBLE_RUNTIME = [sys.executable, "-m", "tests.p0.runtime_doubles"]
+
+
+@contextmanager
+def child(argv: list[str], folder: Path):
+    """`folder`에서 자식 프로세스로 도는 runtime과 이어진 `Client`.
+
+    끝난 뒤의 `client.exit_code`, `client.rest`(읽지 않고 남은 표준 출력), `client.stderr`가 그
+    프로세스의 것이다. 나갈 때 입력을 닫고 기다린다. 1분 안에 끝나지 않으면 이 프로세스만 죽인다.
+    """
+    root = str(Path(fcl.__file__).resolve().parents[1])
+    environ = {**os.environ, "PYTHONPATH": root, "PYTHONDONTWRITEBYTECODE": "1"}
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(
+            argv, cwd=folder, env=environ,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+        )  # fmt: skip
+        client = Client(process.stdin, process.stdout)
+        client.pid = process.pid
+        try:
+            yield client
+        finally:
+            process.stdin.close()
+            try:
+                client.exit_code = process.wait(60)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                raise
+            finally:
+                client.rest = process.stdout.read()
+                process.stdout.close()
+                errors.seek(0)
+                client.stderr = errors.read().decode()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="python -m tests.p0.runtime_doubles")
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--adapter", default="AdapterDouble")
+    options = parser.parse_args()
+    code = serve(
+        sys.stdin.buffer,
+        claim_stdout(),
+        config=options.config and read_config(options.config),
+        # 이 파일은 `__main__`으로 돌므로 등록표가 부르는 이름을 그대로 적는다
+        groups={"transformer": f"tests.p0.runtime_doubles:{options.adapter}"},
+        open_backend=OpenBackendDouble(),
+        code_state=CODE,
+    )
+    loaded = sorted(n for n in sys.modules if n.startswith(("fcl.bench", "fcl.model")))
+    print(json.dumps(loaded), file=sys.stderr)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
