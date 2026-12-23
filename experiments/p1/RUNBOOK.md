@@ -86,11 +86,13 @@
 - 입력: README.md 7절 「일반 글」의 두 책의 고정 commit.
 - 하는 일(감독 세션): 책마다 16구간, 합 32구간의 파일을 만든다. JSONL이고 줄 하나가 `window`, `title`, `repository`, `commit`, `text`를 가진다(형식은 `experiments/p1/spk1/runner/general_text.py`). 구간마다 두 tokenizer 모두에서 256 token 이상이어야 한다. 고르는 규칙, 만드는 스크립트, 만든 파일, sha256을 `experiments/p1/spk1/general_text/`에 커밋한다. **만드는 스크립트는 저장소에 아직 없다.**
 - 모델 호출: 없다.
+- 출력: `experiments/p1/spk1/general_text/`에 커밋한 것. 고르는 규칙, 만드는 스크립트, JSONL 파일, 그 파일의 sha256이다.
 
 ```bash
 sha256sum experiments/p1/spk1/general_text/<general-text-file>
 ```
 
+- 끊겼을 때: 이어 만드는 도구는 없다. 파일을 처음부터 다시 만들고 sha256을 다시 적는다. (d)의 보정 설정을 만든 뒤에는 파일을 바꾸지 않는다(보정 때의 일반 글과 다르면 (e)의 설정 도구가 거부한다).
 - 순서: 코드 경로의 내용 hash가 `experiments/p1/spk1/`의 `.py`를 포함하므로, (c)의 커밋은 (d)보다 먼저다.
 
 ## (d) 보정과 관문
@@ -117,6 +119,7 @@ sha256sum experiments/p1/spk1/general_text/<general-text-file>
 - 정하는 것: 보조 생성의 묶음 크기. 첫 실측의 묶음 1 처리량이 예산에 맞으면 `1`, 아니면 `8`이다. `8`이면 보조 생성에서 나온 칸에 「직렬과의 동등성 미확인」이 붙는다. 본 판정 생성은 언제나 1이다.
 - 설정에 들어가는 것: η, 등록 문서의 sha256, 코드 경로의 내용 hash, 세계와 일반 글의 hash. 값은 도구가 적고 사람이 손으로 고치지 않는다. 칸의 목록은 [settings.template.json](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/settings.template.json)에 있다(그 파일 자체는 거부된다).
 - 모델 호출: 없다. host에서 만든다.
+- 출력: `<results>/settings-judgement/`의 `settings-judgement.json`, `calibration.json`. 두 파일의 사본을 `experiments/p1/spk1/settings/`에 커밋한다. 마지막 `prepare`는 그 커밋을 인스턴스에 보낸다.
 
 ```bash
 .venv/bin/python -m experiments.p1.spk1.runner settings --phase judgement --settings <results>/<cal-settings-id>/results/settings-calibration.json --calibration <results>/<cal-id>/results/calibration.json --worlds-dir <results>/<world-id>/results/worlds --general-text experiments/p1/spk1/general_text/<general-text-file> --world-seeds 2000 2001 2002 --aux-batch <1|8> --out <results>/settings-judgement
@@ -128,6 +131,8 @@ git commit -m "SPK-1 첫 부분의 판정 실행 설정" -- experiments/p1/spk1/
 ```
 
 설정 파일은 `.json`이라 코드 경로의 내용 hash가 바뀌지 않는다. 설정과 보정 결과를 커밋한 뒤 새 HEAD로 `prepare`를 다시 불러 원격 코드가 그 커밋과 같게 한다.
+
+- 끊겼을 때: 설정 도구는 이미 있는 파일을 덮어쓰지 않는다. `--out` 폴더에 `settings-judgement.json`이 있으면 `FileExistsError`(종료 코드 2)로 끝난다. 지우지 말고 새 폴더(`<results>/settings-judgement-2`)를 `--out`에 주고 그 폴더의 두 파일을 복사한다. 복사 뒤에 끊겼으면 `git status`로 커밋됐는지 보고 커밋한다. `prepare`가 끊겼으면 새 run id로 다시 부른다(남은 `prepare.lock`은 (a)와 같이 다룬다).
 
 ## (f) 판정 실행
 
@@ -149,13 +154,18 @@ git commit -m "SPK-1 첫 부분의 판정 실행 설정" -- experiments/p1/spk1/
 .venv/bin/python -m experiments.p1.spk1.runner plan --settings experiments/p1/spk1/settings/settings-judgement.json --remaining-from <results>/<judge-id>/results
 ```
 
-  거두지 못했으면 `<results>/.partial/<judge-id>/results`를 준다(끝난 shard만 센다). 새 인스턴스에는 새 결과 폴더(`<results-2>`)를 쓴다. 같은 커밋으로 `prepare`를 부르고 (b)의 세계를 다시 만든 뒤(sha256이 같아야 한다), `plan`이 낸 shard id만 `--shards <id> <id> ...`로 새 run id에 돈다. 이 run은 `--expect judge/result.json`을 주지 않는다. 다 모이지 않은 run은 채점하지 않는다. GPU 종류와 라이브러리 판본이 설정과 같아야 한다.
+  이어 띄운 run이 있으면 (g)의 「주는 run 폴더」대로 고른다. 거두지 못했으면 `<results>/.partial/<judge-id>/results`를 준다(끝난 shard만 센다). 새 인스턴스에는 새 결과 폴더(`<results-2>`)를 쓴다. 같은 커밋으로 `prepare`를 부르고 (b)의 세계를 다시 만든 뒤(sha256이 같아야 한다), `plan`이 낸 shard id만 `--shards <id> <id> ...`로 새 run id에 돈다. 이 run은 `--expect judge/result.json`을 주지 않는다. 다 모이지 않은 run은 채점하지 않는다. GPU 종류와 라이브러리 판본이 설정과 같아야 한다.
 
 - 사람이 하는 일: `stage.json`의 `failed`, `remaining`, `scored`를 본다. `failed`가 있으면 까닭을 보고 멈춘다. 결과를 보고 설정이나 η를 고치지 않는다.
 
 ## (g) 거둔 폴더로 다시 채점하고 판정한다
 
-- 입력: 거둔 run 폴더 모두, (b)의 세계, (c)의 파일, (e)의 설정과 보정 결과. host의 작업 트리는 설정의 코드 내용 hash와 같은 코드여야 한다.
+- 입력: 아래 규칙으로 고른 run 폴더의 `results`, (b)의 세계, (c)의 파일, (e)의 설정과 보정 결과. host의 작업 트리는 설정의 코드 내용 hash와 같은 코드여야 한다.
+- 주는 run 폴더: 같은 shard가 두 폴더에서 끝나 있으면 `ShardError: ... is finished twice, not choosing`(종료 코드 2)로 멈춘다. 거둔 폴더를 모두 주지 않는다.
+  - 한 인스턴스에서 `--resume-run`으로 이은 run들은 그 가운데 **마지막 run 하나**만 준다. 이어 띄울 때 앞 run의 끝난 shard가 그 폴더에 복사된다.
+  - 이어 띄운 run의 `log.txt`에 `"copied"` 줄이 없으면 복사를 마치기 전에 멈춘 것이라 shard를 돌지 않았다. 채점에도 다음 `--resume-run`에도 그 run 대신 바로 앞 run을 준다.
+  - 다른 인스턴스에서 돈 run(`--shards`)은 함께 준다. 그 인스턴스에서도 이어 띄웠으면 마찬가지로 마지막 run 하나다.
+  - (f)의 `plan --remaining-from`에도 같은 규칙을 쓰고, 그때 준 폴더를 여기에도 준다.
 - 모델 호출: 없다.
 - 출력: `<results>/scores.jsonl`, `<results>/rejudge/`의 `result.json`, `tables.md`.
 
@@ -166,13 +176,18 @@ cmp <results>/<judge-id>/results/judge/tables.md <results>/rejudge/tables.md
 diff <results>/<judge-id>/results/judge/result.json <results>/rejudge/result.json
 ```
 
-- run이 여럿이면(인스턴스가 바뀜) 모든 run의 `results` 폴더(`<results>/<judge-id>/results <results-2>/<judge-id-2>/results`)를 끝에 나란히 준다. 그때는 인스턴스의 판정이 없으므로 다른 `--out`으로 두 번 판정해 견준다.
+- 끊겼을 때: 채점 도구는 이미 있는 파일을 덮어쓰지 않는다. `score`의 `--out` 파일이 있거나 `judge`의 `--out` 폴더에 `result.json`이 있으면 `FileExistsError`(종료 코드 2)로 끝난다. 지우지 말고 새 이름(`<results>/scores-2.jsonl`, `<results>/rejudge-2`)을 `--out`에 준다.
+- 인스턴스가 바뀌어 폴더가 여럿이면 `results` 폴더(`<results>/<judge-id>/results <results-2>/<judge-id-2>/results`)를 끝에 나란히 준다. 그때는 인스턴스의 판정이 없으므로 다른 `--out`으로 두 번 판정해 견준다.
 - 사람이 하는 일: `tables.md`는 같아야 하고 `result.json`에서 다른 줄은 `weights_compared`뿐이어야 한다(host에는 가중치가 없다). `--weights`를 줄 수 있으면 그것도 같다. 다른 값이 있으면 결과를 쓰지 않는다.
 
 ## (h) 보고
 
+- 입력: (f)의 `judge/`나 (g)의 `<results>/rejudge/`에 있는 `tables.md`와 `result.json`, (g)의 `scores.jsonl`, run id, 실행 설정. 인스턴스가 바뀌어 `judge/`가 없으면 아래 명령의 두 경로를 `<results>/rejudge/`의 것으로 바꾼다. (g)에서 새 이름을 썼으면 그 이름을 쓴다.
+- 출력: 보고 글, 증거 파일의 sha256 목록, 요약 표. 큰 파일과 세계는 저장소 밖에 둔다. 저장소에는 sha256 목록과 요약 표만 둔다.
+- 모델 호출 수: 없다.
+- 끊겼을 때: 없다. `sha256sum`은 읽기만 하므로 다시 부른다.
 - 사람이 하는 일:
-  - `tables.md`와 `result.json`, run id, 실행 설정의 sha256, 증거 파일의 sha256 목록을 보고한다. 큰 파일과 세계는 저장소 밖에 둔다. 저장소에는 sha256 목록과 요약 표만 둔다.
+  - `tables.md`와 `result.json`, run id, 실행 설정의 sha256, 증거 파일의 sha256 목록을 보고한다.
   - 표 A의 판정, 관문에 걸린 조건, 뺀 생성, `aux-batch`의 표시, 재현 수준(README.md 6.4절)을 함께 적는다. 「SPK-1 전체」와 표 D는 NOT RUN이다.
   - 첫 부분만으로 SPK-1 전체를 말하지 않는다.
 

@@ -153,6 +153,48 @@ def test_the_steps_come_in_order():
     assert positions == sorted(positions)
 
 
+def sections() -> dict[str, str]:
+    """단계 글자 -> `## (x)` 절의 본문."""
+    found = {}
+    for part in re.split(r"^## ", text(), flags=re.MULTILINE)[1:]:
+        if head := re.match(r"\((\w)\)", part):
+            found[head.group(1)] = part
+    return found
+
+
+# 단계마다 있어야 하는 항목의 줄. 해당이 없으면 「없다」를 적는다.
+STEP_ITEMS = {
+    "입력": r"- 입력",
+    "출력": r"- 출력",
+    "호출 수": r"- (?:모델 )?호출(?: 수)?",
+    "끊겼을 때": r"- 끊겼을 때",
+}
+
+
+@pytest.mark.parametrize("item", STEP_ITEMS)
+@pytest.mark.parametrize("step", "abcdefgh")
+def test_every_step_has_its_items(step, item):
+    line = rf"^{STEP_ITEMS[item]}(?:\([^)\n]*\))?:[ \t]*\S"
+    assert re.search(line, sections()[step], flags=re.MULTILINE), f"({step}): no '{item}' line"
+
+
+def test_every_step_divides_the_work_between_a_person_and_the_tools():
+    table = text()[text().index("## 사람이 하는 일과 도구가 하는 일") :]
+    rows_of = {
+        found[1]: (found[2].strip(), found[3].strip())
+        for found in re.finditer(r"^\| \((\w)\) \|([^|\n]*)\|([^|\n]*)\|$", table, re.MULTILINE)
+    }
+    assert set(rows_of) == set("abcdefgh")
+    assert all(person and tool for person, tool in rows_of.values())
+
+
+def test_the_scoring_step_says_which_run_folders_to_give():
+    """같은 인스턴스에서 이어 돈 run을 모두 주면 `finished twice`로 멈춘다."""
+    step = sections()["g"]
+    assert "마지막 run" in step and "`--resume-run`" in step
+    assert "finished twice" in step and "다른 인스턴스에서 돈 run" in step
+
+
 def test_the_model_folders_are_those_the_preparation_downloads():
     for base in ids.BASES.values():
         assert f"../../hf/hub/{steps._cache_name(base)}/snapshots/{base.revision}" in text()
