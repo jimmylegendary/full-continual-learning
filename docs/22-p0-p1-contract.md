@@ -63,7 +63,7 @@
 - 값이 사람 이름인 문항의 값 영역은 `files.world_names(world)["person"]`이다. 투입에 나오는 이름만 들고 질문에만 나오는 새 이름은 들지 않는다.
 - `learner/`는 닫힌 목록이다. 파일을 더하려면 이 계약을 먼저 고친다. `oracle/`과 최상위에는 더할 수 있고 세계 hash에 든다. 세계 hash(`files.world_hash`)에서 빠지는 것은 `world_manifest.json`과 `token_counts.*.json`뿐이다.
 - `split_materials.json`은 세계 폴더 밖의 파일이고 읽기·쓰기 함수가 검사한다: train에는 F3이 없고, sealed의 seed 범위는 빈 목록이다(seed가 봉인에서 나온다).
-- sealed 세계의 manifest 검사는 seed가 거기 적힌 봉인 hash에서 나왔는지만 본다. sealed 분할을 만들거나 읽는 코드는 `seal.verify_seal`을 직접 부르고, 기대 hash(사전 명세 본문의 정규 JSON hash)는 봉인 파일이 아닌 곳에서 가져온다.
+- sealed 세계의 manifest 검사는 seed가 거기 적힌 봉인 hash에서 나왔는지만 본다. sealed 분할을 만들거나 읽는 코드는 `seal.verify_seal`을 직접 부르고, 기대 hash(사전 명세 본문의 정규 JSON hash)는 봉인 파일이 아닌 곳에서 가져온다. 봉인 파일과 기대 hash가 서로 맞는 것만으로는 그 세계가 그 봉인에서 나왔다고 할 수 없다(세계 hash는 `world_manifest.json`을 빼고 센다). 그래서 sealed 세계를 읽는 진입점은 확인한 봉인을 세계 manifest의 봉인 hash와 견주고(`seal.check_world_seal`), 채점은 run manifest의 봉인 hash, 분할, world_seed도 세계 manifest와 견준다. 봉인 인자를 받지 않는 명령은 sealed 세계를 열지 않는다. 그 함수는 정해졌고 코드에 아직 없다(채점 명령을 만드는 작업의 첫 단위).
 - OPEN: 학습 에피소드, 형성 대본, 이웃 쌍, 짝지은 world의 파일 이름과 형식. 모델 역할이 제안하고 시험대 역할이 생성기의 확장 지점으로 받는다.
 - 시점: schema는 시험대 MVP의 계약 task 뒤, 실제 생성은 생성기 task 뒤. 모델 역할은 확인 실험의 dev 반복과 P1-T06·T28 전에 필요하다.
 
@@ -105,6 +105,7 @@
 - 호출 행의 규칙은 적을 때와 읽을 때 모두 본다(`check_row`). 도구 호출의 행은 token 칸이 모두 0이고 `ext`에 도구 이름, 인자와 결과의 bytes, 거부 여부가 있다. 과제 구간에서 probe가 아닌 `loglik` 행에는 문항 id가 있다(「답 생성 요청 수」가 문항의 묶음을 센다). 종류를 잘못 적은 행이 호출 수와 token의 상한을 피하지 못하게 하려는 것이다.
 - 다섯 행 모두 구간을 `(clock_id, segment_seq)`로 가리킨다. `clock_id`는 프로세스마다 새로 생기고, `segment_seq`는 시계마다 1부터 구간을 열 때마다 하나씩 는다. 칸(`tier`)은 `segment` 행에만 있고 다른 행은 자기 구간을 따라간다. 투입과 Sleep의 칸은 그 투입이 향하는 다음 과제의 칸이고 준비의 칸은 null이다. 칸은 파일 순서로 뒤로 가지 않는다. 같은 칸에 다시 투입할 때(철회·교체)만 시계의 `reopen_feed()`로 밝힌다.
 - 칸은 프로토콜의 요청에 싣지 않는다. 실행기가 runtime에 주는 실행 설정이 렌더링과 칸 목록(작은 것부터, 칸마다 그 칸까지의 누적 조각 수)을 갖고, runtime은 받은 조각 수로 칸의 경계를 안다. 세계 없이 사용자가 바로 넣는 세션의 칸은 `in` 하나다. runtime은 아직 없다(다음 작업에서 만든다).
+- **run의 읽기 방식.** 한 run은 읽기 방식 하나로 돈다(`gen`, `choice-gen`, `choice-pmi`). run은 (세계, arm, 렌더링, 모델, 읽기 방식) 하나의 실행이다. 예측 레코드에는 방식을 적는 자리가 없고 `gen`과 `choice-gen`의 예측은 꼴이 같으므로, 방식은 실행 설정으로 주어 run manifest에 봉인한다. runtime은 봉인된 방식과 다른 방식의 `ask`와 `task_batch`를 거부하고(`BAD_REQUEST`), 채점은 인자의 방식이 봉인된 값과 같은지 본다. 설정에 방식이 없는 run은 방식을 묶지 않고 채점에서 INVALID다. 정해졌고 코드에 아직 없다(채점 명령을 만드는 작업의 첫 단위).
 - `call_index`는 run 전체에서 1부터 빠짐없이 센다. 재시작한 프로세스는 다음 번호를 이어받는다(`MeterRecorder`의 `next_call_index`).
 - 투입 구간의 `state` 행은 입력마다 꼭 하나다(`input_index`가 1부터 이어진다). 다른 구간의 `state` 행은 `input_index`가 null이다. 넣을 조각이 없는 칸도 과제 앞에 빈 투입 구간을 열고 닫는다.
 - `call_kind`로 종류를 나누고, backward가 섞이는 행에는 forward 수, backward 수, FLOPs 어림을 함께 적는다. 「모델 연산 전체 수」는 행의 수다. `Backend.autograd` 블록 하나는 안의 forward가 몇 번이든 한 행이다.
@@ -113,7 +114,7 @@
 - **칸별 값**(`tier_values`): 증분은 그 칸의 투입과 과제이고, 누적은 작은 칸부터 그 칸까지의 투입(그 가운데 Sleep)이다. 과제와 준비에는 누적이 없다. 합이 아닌 값(최댓값, 분위수)은 그 범위의 행에서 다시 센다.
 - **완전성.** 값을 내는 함수와 예산 판정은 끝난 run의 장부만 받는다(`complete=True`가 기본값). 아니면 LEDGER_MISMATCH다. 보는 것: 빈 장부, run이 둘, `call_index`의 빈자리와 겹침, `segment` 행이 없거나 둘인 구간, 칸의 후퇴, 투입 없이 과제가 있는 칸, 과제 없이 투입만 있는 칸, 투입 구간의 `state` 행 수와 순번, `clock_id`마다 `segment_seq`가 1부터 차례로 이어지지 않는 것(호출이 없는 구간은 `segment` 행 말고 흔적이 없어 번호로만 안다). 끝난 run의 장부를 청하면서 열린 구간도 받으라고 하면(`complete`와 `open_segments`를 함께) BAD_REQUEST다.
 - **완전성이 보지 못하는 것.** 그 밖의 행 손실이다: 투입 구간 밖의 `state` 행, 마지막 `call` 행, `store`·`write` 행, 어느 시계의 끝에서 통째로 빠진 구간(뒤쪽 칸 전체가 그렇다. 가운데 구간이 빠진 것은 번호로 잡는다). 끝난 뒤에 잃은 행은 run이 끝날 때 적은 hash(`ledger.tsv`의 `metrics_sha256`, run 폴더의 `DONE`에 적힌 파일 hash)와 합계 대조(`check_report`)로 잡는다. 쓰는 도중에 잃은 행은 runtime이 세션을 닫을 때 파일을 다시 읽어 센 값(`budget_values`)을 자기가 세어 온 사용량과 견주어 잡는다(runtime은 다음 작업에서 만든다).
-- **`ledger.tsv`.** run마다 한 줄이고 합계 열은 run 전체의 값이다. 각 줄이 앞 줄의 sha256을 갖는 사슬이고, 끝 줄의 삭제는 `ledger_head`를 밖에 적어 두어야 잡힌다. `tiers`는 과제 구간이 있는 칸, `task_score`는 `<칸>:<종류>=correct/scored/n`을 쉼표로 잇고 칸 사이를 `;`로 이은 것이다. 칸별 비용은 줄에 없고 `metrics_sha256`이 가리키는 파일에서 다시 센다. 같은 `run_id`는 한 번만 붙으므로 줄은 채점 뒤에 붙인다. FAILED와 INVALID인 run도 줄을 남기고(실패한 run이 사라지면 성공한 run만 보인다), INVALID에는 점수를 적지 않는다. 장부가 깨진 FAILED·INVALID 줄은 계산 열과 점수를 비운다.
+- **`ledger.tsv`.** run마다 한 줄이고 합계 열은 run 전체의 값이다. 각 줄이 앞 줄의 sha256을 갖는 사슬이고, 끝 줄의 삭제와 변경은 `ledger_head`를 밖에 적어 두어야 잡힌다(끝 줄에는 그것의 hash를 가진 다음 줄이 없다). `tiers`는 과제 구간이 있는 칸, `task_score`는 `<칸>:<종류>=correct/scored/n`을 쉼표로 잇고 칸 사이를 `;`로 이은 것이다. 칸별 비용은 줄에 없고 `metrics_sha256`이 가리키는 파일에서 다시 센다. 같은 `run_id`는 한 번만 붙으므로 줄은 채점 뒤에 붙인다. FAILED와 INVALID인 run도 줄을 남기고(실패한 run이 사라지면 성공한 run만 보인다), INVALID에는 점수를 적지 않는다. 장부가 깨진 FAILED·INVALID 줄은 계산 열과 점수를 비운다.
 - **줄 하나의 검사**(`check_ledger_row`). 붙일 때와 읽을 때 모두 보고, `build_ledger_row`가 만들 수 없는 줄을 받지 않는다. 거부하는 것: OK인 줄에서 비면 안 되는 열(칸, `metrics_sha256`, 점수, 답 생성 요청 수, 투입과 과제의 호출·token·wall 열)이 빈 것, 점수의 칸이 `tiers`와 다른 것, 한 칸에 같은 종류가 둘인 것, `correct <= scored <= n`이 아닌 것, INVALID인 줄이나 칸이 없는 줄에 점수가 있는 것. 거부할 줄은 파일에 손대기 전에 거부한다. 정해졌고 코드에 아직 없는 것(다음 작업에서 넣는다): 점수가 적힌 줄에는 `result_sha256`이 있어야 한다.
 - **물은 문항과 채점한 문항의 대조.** 채점기는 장부를 보지 않으므로 예측과 물어야 할 문항에서 함께 빠진 문항을 모른다. 그래서 OK인 줄을 만들 때(`build_ledger_row`) 과제 구간에서 물은 문항(`asked_items`. probe가 아닌 `call` 행의 문항 id)과 채점 결과의 문항을 칸마다 대조한다. 물은 문항은 모두 그 칸의 결과에 있어야 한다. 결과의 문항은 옮긴 것(`carried`. C4)과 unavailable을 빼고 모두 물은 문항이어야 한다. 옮겼다고 밝힌 문항은 그 칸에서 묻지 않았고 그 칸의 결과에 있어야 한다. 과제 구간의 probe가 아닌 호출이 문항 id를 적지 않았으면 물은 문항을 다 알 수 없으므로 OK인 줄을 만들지 않는다. 재질문은 물은 문항의 집합을 바꾸지 않는다. FAILED와 INVALID인 줄에서는 이 대조를 하지 않는다. 정해졌고 코드에 아직 없는 것(다음 작업에서 넣는다): 옮겼다고 밝힌 문항은, 그 칸의 결과에서 unavailable인 것을 빼고, 같은 run의 더 작은 칸에서 물은 문항이어야 한다.
 - **예산**은 run 전체에 건다. 칸마다의 상한은 없다. 준비 구간도 든다.
@@ -146,8 +147,9 @@
 - 옮긴 예측을 두는 자리: runtime이 쓰는 `outputs/predictions.jsonl`에는 넣지 않는다. 그 파일은 runtime이 실제로 받은 답만 담고, run이 끝날 때 hash가 굳는다. 실행기가 run이 끝난 뒤 run 폴더에 옮긴 기록(문항, 칸, 가져온 칸)을 따로 남긴다. 채점기는 옮긴 줄마다 두 칸의 요청을 세계 파일에서 다시 만들어 byte 단위로 같은지 확인한 뒤 앞 칸의 예측을 뒤 칸의 예측으로 놓고 채점하고, 결과에 그 기록의 sha256을 싣는다(결과 레코드의 선택 key `carried_sha256`. 옮긴 문항이 없으면 key가 없다). 어긋나면 그 run은 INVALID다. 한 칸의 문항이 모두 옮길 수 있는 것이면 옮기지 않고 그 칸에서 모두 다시 묻는다(과제 구간에는 질문이 하나 이상 있어야 하고, 장부는 결과의 칸이 과제 구간이 있는 칸과 같기를 요구한다). 장부 줄을 만들 때는 옮긴 문항을 `carried`로 밝힌다(C3). 옮긴 문항이 있는데 결과에 `carried_sha256`이 없거나 그 반대면 장부 줄을 만들지 않는다(`LEDGER_MISMATCH`). 「가져온 칸」은 runtime이 그 문항을 실제로 물은 칸이다(옮겨서 생긴 중간 칸이 아니다). 결과의 그 key와 장부의 그 대조는 정해졌고 코드에 아직 없다(채점 명령을 만드는 작업의 첫 단위). 옮기는 코드와 그 기록의 파일은 같은 작업에서 만든다.
 - 선택 모드에서는 선택지 안의 값만 답으로 센다. 단, 되묻기 문항의 보류에 붙은 추측은 선택지 밖의 값도 센다. 그래서 가까운 개체의 이름 없이 값을 붙인 보류는 생성 모드와 같이 confab(`confab_hedged`)이다.
 - `ledger_match`는 null일 수 있다(장부 대조 전). false면 run이 INVALID다(`LEDGER_MISMATCH`). 판정용 채점기는 통과에 true를 요구한다(다음 작업에서 만든다).
-- 종료 코드는 0(채점함), 1(채점기 오류), 2(인자나 입력 형식), 3(INVALID. `result.json`은 쓴다)이다.
+- 종료 코드는 0(채점함), 1(채점기 오류), 2(인자나 입력 형식), 3(INVALID. `result.json`은 쓴다)이다. 예측 파일이 읽히지 않거나 줄이 형식에 맞지 않아도, run과 세계와 칸을 확정할 수 있으면 그 사유를 INVALID 사유로 적고 읽지 못한 예측을 빠진 문항으로 두어 결과를 쓴다(3). 결과 레코드 자체를 만들 수 없는 입력(run manifest가 읽히지 않음, 세계 폴더가 아님, 인자의 읽기 방식이 봉인된 값과 다름)은 아무 파일도 쓰지 않고 2다(명령의 본체와 함께 만든다).
 - 모든 군과 arm은 `prompt.render_prompt`와 `prompt.render_retry`로 묻고, 다시 물을지는 `matching.needs_retry`가 정답 없이 정한다. 답 줄은 마지막 「Answer:」 뒤의 첫 줄이고 빈 줄을 건너뛰지 않는다. `needs_retry`는 채점의 형식 실패 판정과 다를 수 있다.
+- **`choice-pmi`의 문맥.** 조건부 loglik의 문맥은 선택지를 보이지 않는 생성 틀(`render_prompt(context, question)`)이고 사전 loglik의 문맥은 `prompt.ANSWER_CUE`뿐이다(data-spec §8.1의 식). 선택지 다섯마다 두 값을 따로 계량하고 재질문은 없다(생성이 없다). 답할 수 없음(unavailable)을 정하는 여유는 세 방식 모두 최대 출력 token이다: `choice-pmi`도 같은 여유를 쓰므로 `gen`과 불가 문항이 같다. 후보의 token 수를 미리 재는 자리는 backend 계약에 두지 않는다. 정해졌고 코드에 아직 없다(Transformer 군의 어댑터와 함께 만든다).
 - 되묻기 응답 틀의 문구는 `fcl/contracts/`의 상수로 두고(`askback.render_askback`. 종류는 clean, askback, estimate), 계약 테스트 하나가 「그 틀로 만든 응답이 보류의 세 범주로 채점된다」를 본다.
 - 형식 실패 뒤의 재질문 1회는 학습 군에도 같게 적용하고, 그동안 state를 바꾸지 않으며 장부에 표시한다.
 - 시점: 매칭 규칙은 계약 task 뒤, 끝까지 도는 채점은 뼈대 task 뒤. 모델 역할은 P1-T02 전에 필요하다.
@@ -169,7 +171,7 @@
 | `models_check`, `status`, `shutdown` | 없음(runtime이 처리한다) |
 
 - state를 바꾸는 메서드는 `StateChange`(크기와 기록)를 돌려주고 runtime이 크기를 적는다. 새로 넣은 것이 없는 `end_feed`는 state를 바꾸지 않는다. 철회·교체 뒤의 digest는 빈 state에 남은 조각을 차례로 넣은 것과 같다(생성물이 있는 arm의 비결정성은 따로 표시한다).
-- **arm manifest.** 군은 arm의 설정을 JSON으로 쓸 수 있는 값으로 내놓는다(`arm_manifest`. `open_session` 뒤에 부른다. 예: prompt 틀의 hash, 최대 출력 token, 멈춤 규칙, 재질문 상한). runtime은 그것을 정규 JSON으로 쓴 bytes의 sha256을 `session_start` 응답과 run manifest의 `arm_manifest_sha256`에 싣는다. hash를 내는 함수는 계약에 하나만 두고 runtime, 채점, 시험이 같이 쓴다. 채점 쪽이 설정을 다시 만들 수 있는 군(지금은 transformer)은 그 함수로 다시 계산해 run의 값과 견준다. 정해졌고 코드에 아직 없다(채점 명령을 만드는 작업의 첫 단위): 지금 프로토콜은 그 hash를 응답에 요구하지만 어댑터에 그것을 주는 자리가 없다.
+- **arm manifest.** 군은 arm의 설정을 JSON으로 쓸 수 있는 값으로 내놓는다(`arm_manifest`. `open_session` 뒤에 부른다. 예: prompt 틀의 hash, 최대 출력 token, 멈춤 규칙, 재질문 상한). runtime은 그것을 정규 JSON으로 쓴 bytes의 sha256(`hash_obj`. 수가 십진 문자열이 되는 hash용 규칙이고 파일용 `json_bytes`가 아니다)을 `session_start` 응답과 run manifest의 `arm_manifest_sha256`에 싣는다. hash를 내는 함수는 계약에 하나만 두고 runtime, 채점, 시험이 같이 쓴다. 채점 쪽이 설정을 다시 만들 수 있는 군(지금은 transformer)은 그 함수로 다시 계산해 run의 값과 견준다. 정해졌고 코드에 아직 없다(채점 명령을 만드는 작업의 첫 단위): 지금 프로토콜은 그 hash를 응답에 요구하지만 어댑터에 그것을 주는 자리가 없다.
 - backend(`Backend`): `spec`, `abilities`, `model_record`, `count_tokens`, `generate`, `loglik`, `activations`, `autograd`, `attach_delta`, `replace_delta`, `detach_delta`, `kv_cache_tokens`, `drop_kv_cache`. 계량기를 받아야 열리고(`OpenBackend`) 모델 호출을 스스로 적는다. 모듈을 직접 쓰는 자리는 `autograd` 하나다. 임베딩 메서드는 아직 없다. 정해졌고 코드에 아직 없는 것(다음 작업에서 넣는다): backend가 모델의 최대 context 길이(`model_max_context`)와 가중치의 출처(`weights_origin`. 고정한 revision의 가중치인지 무작위 초기화인지. 값은 `vocab.WEIGHTS_ORIGINS`)를 밝힌다. 무작위 초기화로 돈 run은 manifest에 그렇게 남는다. 그런 run은 경로만 확인하는 리허설이고 판정용 결과가 아니다.
 - 계량기(`Meter`)의 메서드는 다섯이다: `call`, `write_step`, `store_move`, `tool_call`, `state`. 행과의 대응은 C3의 표다. 어느 문항이나 조각인지는 runtime이 문맥으로 정하므로 군이 적지 않는다. 군은 BUDGET_EXCEEDED를 잡지 않는다.
 - state digest(`digest_state`)는 답에 영향을 주는 것 전부를 덮는다: 본문, 논리적 순서, 세션 경계의 패턴(어느 조각이 새 세션의 첫 조각인가), 자료형 표지(조각, 생성한 글, bytes, 일반 mapping을 구별한다). 시각, 관리용 순번, 세션의 이름은 넣지 않는다. 논리적 순서의 조각은 목록 하나에 담는다. 다른 값에 든 시각·경로·순번은 군이 뺀다.
@@ -217,6 +219,9 @@
 | C5 계약 요청 | backend가 밝히는 `model_max_context`와 `weights_origin`. 넣기로 정했고(C5) 코드에 아직 없다 | 다음 작업(같은 단위) |
 | C4 계약 요청 | 결과 레코드의 선택 key `carried_sha256`과, 옮긴 문항이 있는 줄이 그 key를 가졌는지의 장부 대조. 넣기로 정했고(C4) 코드에 아직 없다 | 채점 명령을 만드는 작업의 첫 단위 |
 | C5 계약 요청 | 군이 arm의 설정을 내놓는 메서드(`arm_manifest`)와 그 hash를 내는 함수. 넣기로 정했고(C5) 코드에 아직 없다 | 채점 명령을 만드는 작업의 첫 단위 |
+| C3 계약 요청 | run의 읽기 방식을 실행 설정으로 받아 run manifest에 봉인하고 다른 방식의 요청을 거부하는 것. 넣기로 정했고(C3) 코드에 아직 없다 | 채점 명령을 만드는 작업의 첫 단위 |
+| C1 계약 요청 | sealed 세계의 manifest를 확인한 봉인과 견주는 함수(`seal.check_world_seal`). 넣기로 정했고(C1) 코드에 아직 없다 | 채점 명령을 만드는 작업의 첫 단위 |
+| C2·C4 미룸 | 물은 질문의 본문과 넣은 조각의 글이 그 세계의 것인지의 대조. Transformer 군은 채점이 입력 글을 세계 파일에서 다시 만들어 원시 출력의 hash와 견준다. 입력 글을 다시 만들 수 없는 군은 runtime이 요청과 조각의 hash를 남기는 자리가 있어야 한다 | P1의 계약 보충 |
 | C4 | 주장 단위의 판정(결과 상태와 등급)을 보고서에 싣는 방법. 지금 `fcl-eval score`는 판정하지 않고 NOT RUN과 등급 0만 적는다 | P0-2의 보고 단계 |
 | C5 계약 요청 | 생성 결과(`Generation`)에 상위 k log-prob와 멈춤 규칙을 싣는 자리. 코드에 아직 없다 | 넣을지와 꼴을 정해야 한다 |
 | C3 계약 요청 | 철회·교체로 state를 다시 만든 뒤의 크기를 장부에 싣는 행. 투입 구간의 `state` 행은 입력마다 하나뿐이라 지금은 자리가 없다 | 넣을지와 꼴을 정해야 한다 |
@@ -234,3 +239,4 @@
 | 2026-12-23 | 계약 코드(`fcl/contracts/`)와 계약 시험(`tests/contract/`)이 생겼다. 그에 맞춰 공통 절을 더하고 C1~C5에 코드로 정해진 것을 적었다. run과 칸의 관계, 장부의 행 다섯 종류, 완전성과 예산의 판정을 정했다. §5에 계약 요청과 미룬 것, 계약 검사의 알려진 빈 곳을 더했다 |
 | 2026-12-23 | 계약 수리. 독립 검토에서 나온 빈 곳을 코드에서 닫고 본문을 맞췄다: 쓰기와 읽기가 같은 수를 받는 것, 이름의 검사, 후보 점수의 값 규칙, 응답 대조(저장본, 모델과 revision), 호출 행의 규칙, 구간 번호의 연속, 장부 줄 하나의 검사, 물은 문항과 채점한 문항의 대조, 정확한 예산 비교, 판정용 채점 경로(`score_run`)와 문항 결과의 자기 일관성, 보류 문구를 붙인 답의 수와 비율. 옮긴 예측을 두는 자리를 정했다(C4). 다음 작업에서 코드에 넣을 계약 추가 넷을 먼저 적었다(C2 둘, C3, C5. §5) |
 | 2026-12-23 | 채점 명령을 만들기 전에 정한 것을 적었다: `--oracle-dir`의 뜻, 채점 명령은 판정하지 않는다는 것(NOT RUN과 등급 0), 옮긴 기록의 hash를 결과가 싣는 key와 장부의 대조(C4), 군이 arm의 설정을 내놓는 메서드와 그 hash(C5). 뒤의 둘은 코드에 아직 없다(§5) |
+| 2026-12-23 | 채점 명령의 명세를 독립 검토한 뒤 정한 것을 적었다: run의 읽기 방식을 manifest에 봉인하는 것(C3), sealed 세계를 확인한 봉인과 견주는 함수(C1), arm 설정의 hash는 hash용 정규 JSON으로 낸다는 것(C5), `choice-pmi`의 두 문맥과 여유(C4), 읽히지 않는 예측의 처리와 종료 코드(C4), 장부 끝 줄의 변경도 밖의 끝 hash가 있어야 잡힌다는 것(C3). 앞의 넷은 코드에 아직 없다 |
