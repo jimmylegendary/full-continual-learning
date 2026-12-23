@@ -1234,9 +1234,11 @@ def hash_outputs(
 
 
 def verify_outputs(results_dir: str | os.PathLike, done: Mapping) -> dict[str, list]:
-    """`DONE`의 목록과 실제 파일을 대조한다. 네 목록이 모두 비어야 같다.
+    """`DONE`의 목록과 실제 파일을 대조한다.
 
-    `irregular`는 지금 결과 폴더에 있는 셀 수 없는 항목이다(`hash_outputs`의 형식).
+    `DONE`은 자기 목록에 없으므로 닫힌 폴더에서는 `DONE` 자신이 늘 `unexpected`에 나온다. 그것
+    하나를 뺀 나머지가 비고 다른 세 목록이 비어야 같다. `irregular`는 지금 결과 폴더에 있는 셀 수
+    없는 항목이다(`hash_outputs`의 형식).
     """
     present, irregular = hash_outputs(results_dir)
     listed = done["outputs"]

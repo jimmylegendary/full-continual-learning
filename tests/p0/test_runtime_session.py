@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from fcl.contracts.budget import budget_values
+from fcl.contracts.budget import Budget, budget_values, check_budget
 from fcl.contracts.canon import root_id
 from fcl.contracts.errors import (
     BAD_REQUEST,
@@ -22,7 +22,8 @@ from fcl.contracts.errors import (
     UNSUPPORTED_OP,
     ContractError,
 )
-from fcl.contracts.ledger import build_ledger_row, check_metrics
+from fcl.contracts.ledger import build_ledger_row, check_metrics, five_values
+from fcl.contracts.vocab import HOLD_ANSWER
 from fcl.runtime.config import RunConfig, Tier, read_config
 from tests.p0 import runtime_doubles as doubles
 from tests.p0.runtime_doubles import (
@@ -75,9 +76,10 @@ def test_two_tiers_in_one_session(tmp_path):
     ]  # fmt: skip
     states = [(r["segment"], r["input_index"], r["piece_id"], r["state_bytes"])
               for r in rows if r["row_type"] == "state"]  # fmt: skip
-    # 「Piece 1.」은 8 byte다. 준비 구간의 행은 투입 밖이라 순번이 없다.
+    # 「Piece 1.」은 8 byte다. 준비 구간과 투입 끝의 행은 넣은 입력이 아니라 순번이 없다.
     assert states == [("prep", None, None, 0), ("feed", 1, "p1", 8), ("feed", 2, "p2", 16),
-                      ("feed", 1, "p3", 24)]  # fmt: skip
+                      ("feed", None, None, 16), ("feed", 1, "p3", 24),
+                      ("feed", None, None, 24)]  # fmt: skip
     assert [r["call_index"] for r in calls(rows)] == [1, 2, 3, 4]
     assert {r["run_id"] for r in rows} == {"r1"}
     assert [p.name for p in tmp_path.rglob("metrics.jsonl")] == ["metrics.jsonl"]
@@ -519,14 +521,69 @@ def test_a_request_that_comes_after_the_wall_limit_is_refused(tmp_path):
     ) as client:
         ready(client, tmp_path, {"wall_ms": 100})
         client.ask("i1")
-        clock.advance(66)  # 닫힌 구간 15 ms와 열린 구간 86 ms
+        clock.advance(66)
+        # 받을 때는 마지막 답까지의 15 + 20이라 상한 안이다. 답하면서 15 + 20 + 66 + 20이 된다
         assert client.refused("ask", {**question("i2"), "mode": "gen"}) == BUDGET_EXCEEDED
         client.ok("shutdown")
-    assert opener.backends[0].forwards == 1
+    assert opener.backends[0].forwards == 2
     rows = metrics(tmp_path)
-    # 닫힌 구간만 세면 넘지 않는다: 준비 0, 투입 15, 과제는 마지막 답까지 20
-    assert budget_values(rows)["wall_ms"] == 35
+    assert len(calls(rows)) == 2
+    # 준비 0, 투입 15, 과제는 넘긴 답까지 106: 장부만 보는 판정도 상한 100을 넘었다고 한다
+    assert budget_values(rows)["wall_ms"] == 121
     assert [e["reason"] for e in events(tmp_path, "budget-exceeded")] == ["wall_ms"]
+
+
+LIMIT_200 = {"wall_ms": 200}
+
+
+def test_the_rest_after_the_last_answer_is_not_counted(tmp_path):
+    """마지막 답 뒤에 쉰 시간은 장부에 없으므로 다시 여는 투입을 막지 않는다."""
+    clock = SlowAdapterDouble.clock = ClockDouble()
+    with running(
+        config=world_config(1, 2), adapter=SlowAdapterDouble, monotonic_ns=clock
+    ) as client:
+        ready(client, tmp_path, LIMIT_200)  # 투입 15
+        client.ask("i1")  # 과제 20
+        clock.advance(5000)
+        client.feed(2, reopen=True)
+        client.ok("end_feed")  # 투입 15
+        client.ask("i1")  # 과제 20
+        clock.advance(5000)
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert [r["wall_ms"] for r in rows if r["row_type"] == "segment"] == [0, 15, 20, 15, 20]
+    assert not check_budget(rows, Budget.from_mapping(LIMIT_200)).exceeded
+    assert events(tmp_path, "budget-exceeded") == [] and done(tmp_path)["status"] == "OK"
+
+
+class RecordingAdapterDouble(doubles.AdapterDouble):
+    """받은 조각의 이름을 적는다."""
+
+    fed: list
+
+    def feed_piece(self, record):
+        self.fed.append(record.piece_id)
+        return super().feed_piece(record)
+
+
+@pytest.mark.parametrize("rest, accepted", [(200, True), (201, False), (5000, False)])
+def test_the_rest_inside_an_open_feed_is_counted(tmp_path, rest, accepted):
+    """투입 구간은 지금 닫아도 지금까지가 장부에 남는다. 꼭 상한이면 받고 1 ms 넘으면 거부한다."""
+    clock, fed = ClockDouble(), []
+    RecordingAdapterDouble.fed = fed
+    with running(
+        config=world_config(2), adapter=RecordingAdapterDouble, monotonic_ns=clock
+    ) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=LIMIT_200))
+        clock.advance(20)  # 투입 앞의 기다림은 세지 않는다
+        client.feed(1)
+        clock.advance(rest)
+        response = client.send("experience_add", {"pieces": [piece(2)]})
+        assert (None if accepted else BUDGET_EXCEEDED) == (
+            response.error and response.error.code
+        )
+        client.ok("shutdown")
+    assert fed == (["p1", "p2"] if accepted else ["p1"])  # 거부는 군을 부르기 앞이다
 
 
 @pytest.mark.parametrize(
@@ -570,6 +627,429 @@ def test_an_adapter_that_swallows_the_stop_still_gives_no_answer(tmp_path):
         assert client.refused("ask", {**question("i1"), "mode": "gen"}) == BUDGET_EXCEEDED
         client.ok("shutdown")
     assert lines(tmp_path / "runs/r1/outputs/predictions.jsonl") == []
+
+
+# --- 투입 끝의 크기 --------------------------------------------------------------------------------
+
+STATE_20 = {"state_bytes": 20}  # 조각 하나가 8 bytes다
+
+
+def sizes_of(rows):
+    """투입 구간의 state 행의 (칸을 연 차례, 순번, 크기)."""
+    return [(r["segment_seq"], r["input_index"], r["state_bytes"])
+            for r in rows if r["row_type"] == "state" and r["segment"] == "feed"]  # fmt: skip
+
+
+def over(rows, limits, **how):
+    """장부만 보는 판정에서 넘긴 (항목, 값)."""
+    found = check_budget(rows, Budget.from_mapping(limits), **how).exceeded
+    return [(excess.item, excess.value) for excess in found]
+
+
+def test_a_state_that_goes_over_at_the_end_of_the_feed_is_in_the_ledger(tmp_path, monkeypatch):
+    monkeypatch.setattr(doubles.SummingAdapterDouble, "sizes", [10])
+    with running(config=world_config(2), adapter=doubles.SummingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=STATE_20))
+        client.feed(1, 2)  # 16
+        assert client.refused("end_feed") == BUDGET_EXCEEDED  # 26
+        assert client.refused("ask", {**question("i1"), "mode": "gen"}) == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path))
+    assert segments(rows) == [("prep", None, 0), ("feed", "in", 2)]
+    assert sizes_of(rows) == [(2, 1, 8), (2, 2, 16), (2, None, 26)]
+    last = [r for r in rows if r["row_type"] == "state"][-1]
+    assert (last["root_id"], last["piece_id"]) == (None, None)
+    assert budget_values(rows, complete=False)["state_bytes"] == 26
+    assert over(rows, STATE_20, complete=False) == [("state_bytes", 26)]
+    assert [e["reason"] for e in events(tmp_path, "budget-exceeded")] == ["state_bytes"]
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert end["reason"].startswith("over the budget of state_bytes; ")
+
+
+def test_the_same_run_without_a_limit_goes_to_the_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(doubles.SummingAdapterDouble, "sizes", [10])
+    with running(config=world_config(2), adapter=doubles.SummingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        assert client.ok("end_feed")["state_size"]["state_bytes"] == 26
+        client.ask("i1")
+        client.ok("shutdown")
+    totals = json.loads((tmp_path / "runs/r1/totals.json").read_bytes())
+    assert (totals["state_bytes_end"], totals["state_bytes_max"]) == (26, 26)
+    assert done(tmp_path)["status"] == "OK"
+
+
+@pytest.mark.parametrize("given_again", [False, True])
+def test_a_feed_reopened_after_the_task_goes_over_at_its_end(tmp_path, monkeypatch, given_again):
+    """세계 없는 세션이 과제를 마친 칸에 조각을 더 넣거나, 철회한 조각을 다시 넣는다."""
+    monkeypatch.setattr(doubles.SummingAdapterDouble, "sizes", [4, 10])
+    payload = start_payload(tmp_path, budget=STATE_20, seeds={"world_seed": None})
+    with running(adapter=doubles.SummingAdapterDouble) as client:
+        client.ok("session_start", payload)
+        client.feed(*((1, 2) if given_again else (1,)))
+        client.ok("end_feed")  # 8 + 4 또는 16 + 4: 상한과 같아도 넘긴 것이 아니다
+        client.ask("i1")
+        if given_again:
+            root = root_id("p2", "Piece 2.")
+            client.ok("source_retract", {"root_id": root, "reopen": True})  # 8
+        client.feed(2, reopen=True)  # 16 또는 8 + 4 + 8 = 20
+        assert client.refused("end_feed") == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert [name for name, _, _ in segments(rows)] == ["prep", "feed", "task", "feed"]
+    most = 26 if given_again else 30
+    assert sizes_of(rows)[-1] == (4, None, most)
+    assert over(rows, STATE_20) == [("state_bytes", most)]
+    assert done(tmp_path)["status"] == "OK"  # 장부는 온전하다. 넘긴 것은 채점이 장부에서 본다
+
+
+def test_an_empty_feed_has_its_size_too(tmp_path):
+    with running(config=world_config(1, 1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("end_feed", {"reopen": True})
+        client.ask("i1")
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert sizes_of(rows) == [(2, 1, 8), (2, None, 8), (4, None, 8)]
+    assert done(tmp_path)["status"] == "OK"
+
+
+# --- 모델 연산을 받는 때 ----------------------------------------------------------------------------
+
+# 군이 모델이나 계량기를 쓰는 다섯 가지
+USES = {
+    "generate": lambda self: self.backend.generate("Look back.", max_new_tokens=4),
+    "loglik": lambda self: self.backend.loglik("Look back.", ["yes", "no"]),
+    "tool_call": lambda self: self.meter.tool_call(
+        "search", argument_bytes=4, result_bytes=9, wall_ms=1.0
+    ),
+    "write_step": lambda self: self.meter.write_step("train"),
+    "store_move": lambda self: self.meter.store_move(
+        source="resident", target="lowered", moved_bytes=4, wall_ms=1.0
+    ),
+}
+Reaching = doubles.ReachingAdapterDouble
+
+
+@pytest.fixture
+def reach(monkeypatch):
+    """`ReachingAdapterDouble`이 어디서 무엇을 부를지 정한다."""
+
+    def set_to(where, use, *, quiet=False):
+        for name, value in (("where", where), ("reach", use), ("quiet", quiet)):
+            monkeypatch.setattr(Reaching, name, value)
+
+    return set_to
+
+
+def traces_of(root, opener):
+    """거부된 연산이 바꾸면 안 되는 것: 실제 forward 수, 장부의 행, 원시 줄, 사용량."""
+    rows = metrics(root)
+    raw = (root / "runs/r1/outputs/calls.jsonl").read_bytes()
+    return opener.backends[0].forwards, rows, raw, budget_values(rows, complete=False)
+
+
+@pytest.mark.parametrize("use", USES)
+@pytest.mark.parametrize("where", ["save", "diff"])
+def test_a_group_does_not_work_while_it_is_saved_or_compared(tmp_path, reach, where, use):
+    reach(where, USES[use])
+    opener = OpenBackendDouble()
+    with running(config=world_config(2), adapter=Reaching, open_backend=opener) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        for step in ("feed open", "feed closed", "task open", "asked again"):
+            before = traces_of(tmp_path, opener)
+            digest = client.digest()
+            assert client.refused(where) == BAD_REQUEST, step
+            assert traces_of(tmp_path, opener) == before, step
+            assert client.digest() == digest
+            assert list((tmp_path / "state/r1").glob("snapshots/*")) == []
+            assert list((tmp_path / "state/r1").glob("versions/*")) == []
+            if step == "feed open":
+                client.feed(2)
+                client.ok("end_feed")
+            else:  # 그 요청만 실패했다. 다음 질문이 답을 받는다
+                assert client.ask("i1")["raw_text"] == doubles.REPLY
+        reach(None, None)
+        client.ok(where)
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
+    assert len(calls(metrics(tmp_path))) == opener.backends[0].forwards == 3
+
+
+@pytest.mark.parametrize("use", ["generate", "tool_call"])
+def test_a_restore_that_uses_the_model_is_refused(tmp_path, reach, use):
+    """한 프로세스 안의 투입 구간. 실패한 복원과 같은 처리다."""
+    opener = OpenBackendDouble()
+    with running(config=world_config(2), adapter=Reaching, open_backend=opener) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        client.feed(2)
+        before, digest = traces_of(tmp_path, opener), client.digest()
+        reach("restore", USES[use])
+        assert client.refused("restore", {"snapshot": "s1"}) == BAD_REQUEST
+        assert traces_of(tmp_path, opener) == before and client.digest() == digest
+        assert client.refused("end_feed") == BAD_REQUEST  # status와 shutdown만 받는다
+        assert client.ok("status")["session"]["pieces"] == 2
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "restore failed" in end["reason"]
+    assert events(tmp_path, "restore") == []
+
+
+@pytest.mark.parametrize("use", ["generate", "loglik", "tool_call", "store_move"])
+@pytest.mark.parametrize("quiet", [False, True])
+@pytest.mark.parametrize("where", ["open_session", "capabilities", "arm_manifest", "state_digest"])
+def test_a_group_does_not_work_while_it_opens(tmp_path, reach, where, quiet, use):
+    reach(where, USES[use], quiet=quiet)
+    opener = OpenBackendDouble()
+    with running(config=world_config(1), adapter=Reaching, open_backend=opener) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert client.ok("status")["state"] == "before_session"
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "state/r1").exists()
+    assert opener.backends[0].forwards == 0
+
+
+def test_a_group_that_hides_the_refusal_behind_another_error_is_found(tmp_path, reach):
+    def hide(self):
+        try:
+            USES["generate"](self)
+        except ContractError:
+            raise ContractError(REVISION_MISMATCH, "the group does not know why") from None
+
+    reach("open_session", hide)
+    with running(config=world_config(1), adapter=Reaching) as client:
+        error = client.send("session_start", start_payload(tmp_path)).error
+    assert error.code == INTERNAL and "while it was opening" in error.message
+
+
+def test_a_group_that_fails_to_open_by_itself_keeps_its_code(tmp_path, reach):
+    def fail(self):
+        raise ContractError(BAD_REQUEST, "this arm needs another budget")
+
+    reach("open_session", fail)
+    with running(config=world_config(1), adapter=Reaching) as client:
+        error = client.send("session_start", start_payload(tmp_path)).error
+    assert (error.code, error.message) == (BAD_REQUEST, "this arm needs another budget")
+    assert not (tmp_path / "runs").exists()
+
+
+class BusyAdapterDouble(doubles.AdapterDouble):
+    """받아 주는 다섯 자리에서 모두 모델과 계량기를 쓴다. 자리마다 call 행 둘(생성, 도구)이다."""
+
+    def _work(self):
+        for use in ("generate", "tool_call", "write_step", "store_move"):
+            USES[use](self)
+
+    def feed_piece(self, record):
+        self._work()
+        return super().feed_piece(record)
+
+    def end_feed(self):
+        self._work()
+        return super().end_feed()
+
+    def retract_source(self, root, remaining):
+        self._work()
+        return super().retract_source(root, remaining)
+
+    def replace_source(self, root, replacement, remaining):
+        self._work()
+        self.pieces = list(remaining)
+        return self._change()
+
+    def ask(self, asked, mode):
+        self._work()
+        return super().ask(asked, mode)
+
+
+def test_the_five_methods_may_use_the_model_and_the_meter(tmp_path):
+    with running(config=world_config(2), adapter=BusyAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("source_replace", {"root_id": root_id("p1", "Piece 1."), "text": "Other."})
+        client.ok("source_retract", {"root_id": root_id("p2", "Piece 2.")})
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    worked = [("generate", "tool")] * 5  # 조각 둘, 교체, 철회, 투입의 끝
+    assert [(r["segment"], r["call_kind"]) for r in calls(rows)] == [
+        *[("feed", kind) for pair in worked for kind in pair],
+        ("task", "generate"), ("task", "tool"), ("task", "generate"),
+    ]  # fmt: skip
+    kinds = [r["row_type"] for r in rows]
+    assert (kinds.count("write"), kinds.count("store")) == (6, 6)
+    assert [r["item_or_piece_id"] for r in calls(rows)] == [
+        "p1", "p1", "p2", "p2", *[None] * 6, "i1", "i1", "i1"
+    ]  # fmt: skip
+    assert done(tmp_path)["status"] == "OK"
+
+
+# --- diff ----------------------------------------------------------------------------------------
+
+
+def test_diff_gives_the_list_of_the_group_and_changes_nothing(tmp_path):
+    with running(config=world_config(1), adapter=doubles.DiffAdapterDouble) as client:
+        assert client.refused("diff") == UNSUPPORTED_OP  # 세션 전에는 켜 둔 능력이 없다
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        for state in ("feed_open", "feed_closed"):
+            rows, digest = metrics(tmp_path), client.digest()
+            assert client.ok("diff") == {"changes": {"added": ["Piece 1."]}}
+            assert metrics(tmp_path) == rows and client.digest() == digest
+            assert client.ok("status")["state"] == state
+            if state == "feed_open":
+                client.ok("end_feed")
+        client.ask("i1")
+        client.ok("diff")
+        client.ask("i2")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_diff_needs_the_capability(tmp_path):
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.refused("diff") == UNSUPPORTED_OP
+        client.feed(1)
+        client.ok("end_feed")
+        assert client.refused("diff") == UNSUPPORTED_OP
+        client.ask("i1")
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_diff_that_changes_the_state_ends_the_session(tmp_path, closed):
+    with running(config=world_config(1), adapter=doubles.DiffAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("experience_add", {"pieces": [piece(1, "mutate")]})
+        if closed:
+            client.ok("end_feed")
+            client.ask("i1")
+        assert client.refused("diff") == STATE_MUTATED
+        for op, payload in (("diff", {}), ("ask", {**question("i1"), "mode": "gen"}), ("save", {})):
+            assert client.refused(op, payload) == STATE_MUTATED
+        client.ok("status")
+        client.ok("shutdown")
+    (event,) = events(tmp_path, "state-mutated")
+    assert event["state_digest"] == events(tmp_path, "segment-close")[-1]["state_digest"]
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "diff failed with STATE_MUTATED" in end["reason"]
+
+
+def test_a_diff_that_fails_ends_only_that_request(tmp_path, reach):
+    def fail(self):
+        raise RuntimeError("the adapter broke")
+
+    reach("diff", fail)
+    with running(config=world_config(1), adapter=Reaching) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        assert client.refused("diff") == INTERNAL
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
+
+
+# --- 묻는 차례 --------------------------------------------------------------------------------------
+
+OPTIONS = ["glowed", "froze", "sank", "rang", HOLD_ANSWER]
+
+
+def batch(*item_ids, mode):
+    extra = {} if mode == "gen" else {"options": OPTIONS}
+    return {"questions": [{**question(item_id), **extra} for item_id in item_ids], "mode": mode}
+
+
+def asked_order(rows):
+    """call 행의 (문항, ask_index). 같은 물음의 이어진 행은 하나로 줄인다."""
+    found = [(r["item_or_piece_id"], r["ask_index"]) for r in calls(rows)]
+    return [pair for place, pair in enumerate(found) if pair != (found[place - 1] if place else 0)]
+
+
+@pytest.mark.parametrize("mode", ["choice-pmi", "gen"])
+def test_the_order_of_asking_is_the_same_over_one_and_two_processes(tmp_path, mode):
+    one, two = tmp_path / "one", tmp_path / "two"
+    for root in (one, two):
+        on_shutdown = "suspend" if root is two else "close"
+        with running(config=world_config(1, on_shutdown=on_shutdown)) as c:
+            c.ok("session_start", start_payload(root))
+            c.feed(1)
+            c.ok("end_feed")
+            c.ok("task_batch", batch("one", "two", mode=mode))
+            if root is one:
+                c.ok("task_batch", batch("one", mode=mode))
+                c.ok("task_batch", batch("two", "three", mode=mode))
+            c.ok("shutdown")
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(two))
+        client.ok("restore")
+        client.ok("end_feed")
+        client.ok("task_batch", batch("one", mode=mode))
+        client.ok("task_batch", batch("two", "three", mode=mode))
+        client.ok("shutdown")
+    whole, split = metrics(one), metrics(two)
+    expected = [("one", 1), ("two", 1), ("one", 2), ("two", 2), ("three", 1)]
+    assert asked_order(whole) == asked_order(split) == expected
+    each = 5 if mode == "choice-pmi" else 1
+    for root, rows in ((one, whole), (two, split)):
+        assert five_values(rows)["task"]["answer_requests"] == 5
+        assert len(calls(rows)) == 5 * each
+        again = [(line["item_id"], line["ask_index"])
+                 for line in lines(root / "runs/r1/outputs/reasks.jsonl")]  # fmt: skip
+        assert again == [("one", 2), ("two", 2)]
+        assert done(root)["status"] == "OK"
+
+
+class ToolSummaryAdapterDouble(doubles.ToolAdapterDouble):
+    """투입의 끝에 모델을 부르고, 질문마다 도구와 모델을 부른다."""
+
+    def end_feed(self):
+        self.backend.generate("Summarize the pieces.", max_new_tokens=40)
+        return super().end_feed()
+
+
+def test_every_call_of_a_task_says_how_often_the_item_was_asked(tmp_path):
+    with running(config=world_config(1, 2), adapter=ToolSummaryAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1", "twice")  # 형식 실패 뒤의 재호출까지 셋
+        client.ask("i1")
+        client.feed(2, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")  # 다음 칸에서는 처음 묻는 것이다
+        client.ok("shutdown")
+    found = [(r["segment"], r["call_kind"], r.get("ask_index")) for r in calls(metrics(tmp_path))]
+    assert found == [
+        ("feed", "generate", None),
+        ("task", "tool", 1), ("task", "generate", 1), ("task", "generate", 1),
+        ("task", "tool", 2), ("task", "generate", 2),
+        ("feed", "generate", None),
+        ("task", "tool", 1), ("task", "generate", 1),
+    ]  # fmt: skip
+    assert all("ask_index" not in r for r in calls(metrics(tmp_path)) if r["segment"] == "feed")
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_a_batch_is_answered_in_the_mode_of_the_request(tmp_path):
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        answers = client.ok("task_batch", batch("one", "two", mode="choice-pmi"))["answers"]
+        client.ok("shutdown")
+    assert [answer["item_id"] for answer in answers] == ["one", "two"]
+    for answer in answers:
+        assert [s["option_index"] for s in answer["logprobs_by_option"]] == [0, 1, 2, 3, 4]
+    found = [(r["call_kind"], r["item_or_piece_id"]) for r in calls(metrics(tmp_path))]
+    assert found == [("loglik", "one")] * 5 + [("loglik", "two")] * 5
 
 
 # --- 실행 설정 --------------------------------------------------------------------------------------

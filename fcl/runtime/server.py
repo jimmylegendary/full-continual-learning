@@ -5,8 +5,10 @@
 다른 것을 쓰는 길은 `serve`의 인자뿐이고 시험이 대역을 넘길 때만 쓴다. 환경 변수나 명령 옵션으로는
 바꿀 수 없다.
 
-세션 전의 models_check와 status는 run을 만들지 않고 파일을 쓰지 않는다. models_check는 backend를
-열어 값을 읽고 놓는다. 세션이 쓸 backend는 session_start가 따로 연다.
+세션 전의 models_check와 status는 run을 만들지 않고 파일을 쓰지 않는다. 세션 전의 models_check는
+backend를 열어 값을 읽고 놓는다. 세션이 쓸 backend는 session_start가 따로 연다. 세션이 열려 있는
+동안의 models_check는 모델을 하나 더 올리지 않고 그 세션의 backend로 답한다: 요청이 생략한 것은
+세션의 것으로 보고, 적은 것이 세션의 것과 다르면 BAD_REQUEST다.
 
 shutdown에 답하면 끝난다. run을 닫을지 중단할지는 설정의 `on_shutdown`이 정한다(`session`).
 shutdown 없이 입력이 끝나면, 열린 세션의 run은 `DONE`도 중단 이벤트도 없이 남고 종료 코드는 1이다:
@@ -24,7 +26,7 @@ from collections.abc import Callable, Mapping
 from typing import BinaryIO
 
 from fcl.contracts.adapter import Backend
-from fcl.contracts.errors import INTERNAL, ContractError
+from fcl.contracts.errors import INTERNAL, ContractError, FormatError
 from fcl.contracts.protocol import (
     Request,
     Response,
@@ -56,6 +58,18 @@ class _NoMeter:
         raise ContractError(INTERNAL, "models_check does not use the model")
 
     call = tool_call = state = store_move = write_step = _refuse
+
+
+def _model_data(backend: Backend) -> dict:
+    """models_check의 응답."""
+    return {
+        "model": dict(backend.model_record),
+        "device": backend.spec.device,
+        "dtype": backend.spec.dtype,
+        "served_w": backend.spec.served_w,
+        "model_max_context": backend.model_max_context,
+        "abilities": list(backend.abilities),
+    }
 
 
 class _Runtime:
@@ -142,21 +156,26 @@ class _Runtime:
         return self._open
 
     def _models_check(self, payload: Mapping) -> dict:
+        placement = {name: payload.get(name) for name in ("device", "dtype", "served_w")}
+        if self.session is not None:
+            backend = self.session.backend
+            model_id, _, revision = payload["base"].removeprefix("local:").partition("@")
+            asked = {"model_id": model_id, "revision": revision or None, **placement}
+            other = [
+                name
+                for name, value in asked.items()
+                if value is not None and value != getattr(backend.spec, name)
+            ]
+            if other:
+                raise FormatError(f"the open session has another {', '.join(other)}")
+            return _model_data(backend)
         from fcl.runtime.backend.loader import spec_from_base
 
-        placement = {name: payload.get(name) for name in ("device", "dtype", "served_w")}
         asked = spec_from_base(payload["base"], model_dir=self._config.model_dir, **placement)
         backend = self._backend_opener()(asked, _NoMeter(), model_dir=self._config.model_dir)
         try:
             check_opened(asked, backend)
-            return {
-                "model": dict(backend.model_record),
-                "device": backend.spec.device,
-                "dtype": backend.spec.dtype,
-                "served_w": backend.spec.served_w,
-                "model_max_context": backend.model_max_context,
-                "abilities": list(backend.abilities),
-            }
+            return _model_data(backend)
         finally:
             del backend  # 계약의 backend에는 닫는 메서드가 없다
             gc.collect()

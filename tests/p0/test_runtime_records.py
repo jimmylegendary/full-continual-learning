@@ -15,12 +15,13 @@ from pathlib import Path
 
 import pytest
 
-from fcl.contracts.adapter import arm_manifest_sha256
+from fcl.contracts.adapter import Answer, arm_manifest_sha256
 from fcl.contracts.budget import budget_values
 from fcl.contracts.canon import hash_obj, parse_json, sha256_hex
 from fcl.contracts.errors import (
     ARM_NOT_AVAILABLE,
     BAD_REQUEST,
+    BUDGET_EXCEEDED,
     INTERNAL,
     LEDGER_MISMATCH,
     ContractError,
@@ -48,6 +49,7 @@ from tests.p0.runtime_doubles import (
     events,
     lines,
     metrics,
+    piece,
     question,
     running,
     start_payload,
@@ -154,6 +156,8 @@ def test_what_the_manifest_says(tmp_path):
     arm = hash_obj({"name": "double", "max_new_tokens": 40})
     assert execution["arm_manifest_sha256"] == started["arm_manifest_sha256"] == arm
     assert execution["decode"]["max_new_tokens"] == 40
+    assert execution["decode"]["stop_token_ids"] == [2]  # 대역의 backend가 멈추는 token
+    assert execution["device"] == "cpu" and "readout_mode" not in execution
     assert execution["harness"]["served_context_w"] == 2048
     model = manifest["model"]
     assert (model["id"], model["revision"]) == (doubles.MODEL, doubles.REVISION)
@@ -304,6 +308,18 @@ def test_the_state_of_a_synchronized_folder(tmp_path):
         read_code_state(tmp_path)
 
 
+def test_a_file_that_is_not_tracked_makes_the_code_dirty(repository):
+    """추적하는 파일은 그대로다. 보탠 파일 하나만으로 dirty이고, 그 내용이 바뀌면 hash가 바뀐다."""
+    assert read_code_state(repository)["dirty"] is False
+    hashes = set()
+    for text in ("y = 1\n", "y = 2\n"):
+        (repository / "extra.py").write_text(text)
+        found = read_code_state(repository)
+        assert found["dirty"] is True and len(found["diff_sha256"]) == 64
+        hashes.add(found["diff_sha256"])
+    assert len(hashes) == 2
+
+
 def test_a_run_of_changed_code_is_invalid(tmp_path, repository):
     (repository / "a.py").write_text("x = 2\n")
     code = read_code_state(repository)
@@ -350,6 +366,34 @@ def test_every_call_has_its_raw_output(tmp_path):
     rows = calls(metrics(tmp_path))
     assert found == [(r["call_index"], r["item_or_piece_id"], r["call_kind"]) for r in rows]
     assert (raw[1]["text"], raw[6]["ll_sum"]) == (doubles.REPLY, -1.5)
+
+
+class RetryingAdapterDouble(doubles.AdapterDouble):
+    """형식 실패로 보고 다른 글로 한 번 다시 묻는다."""
+
+    def ask(self, asked, mode):
+        if mode == "choice-pmi":
+            return super().ask(asked, mode)
+        self.backend.generate(asked.question, max_new_tokens=40)
+        again = self.backend.generate(
+            asked.question + " One line.", max_new_tokens=40, retry_index=1
+        ).text
+        return Answer("", again, "answer", retry_texts=(again,))
+
+
+def test_every_raw_output_names_the_text_that_was_given(tmp_path):
+    options = ["glowed", "froze", "sank", "rang", "not stated"]
+    with running(config=world_config(1), adapter=RetryingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1", "Who rang?")
+        client.ok("ask", {**question("i2", "What sank?"), "options": options,
+                          "mode": "choice-pmi"})  # fmt: skip
+        client.ok("shutdown")
+    raw = lines(tmp_path / "runs/r1/outputs/calls.jsonl")
+    given = ["Who rang?", "Who rang? One line.", *["What sank?"] * 5]
+    assert [line["prompt_sha256"] for line in raw] == [sha256_hex(t.encode()) for t in given]
 
 
 class CountingAdapterDouble(doubles.AdapterDouble):
@@ -409,6 +453,140 @@ def test_a_whole_run_passes_its_own_check(tmp_path):
     used = {**budget_values(rows), "calls": 9}
     (reason,) = self_check(run, rows=rows, used=used, tiers=["in"])
     assert reason.startswith("budget: ") and "calls" in reason
+
+
+def only_reason(root, rows, tiers):
+    """장부의 파일과 메모리가 같을 때 자기 점검이 말하는 단 하나의 까닭."""
+    (reason,) = self_check(
+        root / "runs/r1", rows=rows, used=budget_values(rows, complete=False), tiers=tiers
+    )
+    return reason
+
+
+def test_a_fed_tier_without_a_question_is_not_a_finished_ledger(tmp_path):
+    """칸 목록, 예산, 합계, 행의 대조가 모두 지나가는 입력이다. 남는 것은 완전성 검사뿐이다."""
+    with running(config=world_config(1, 2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(2, reopen=True)
+        client.ok("end_feed")
+        client.ok("shutdown")
+    assert only_reason(tmp_path, metrics(tmp_path), ["in"]).startswith("metrics: ")
+
+
+def test_an_input_without_its_state_row_is_not_a_finished_ledger(tmp_path):
+    run = play(tmp_path)
+    kept = [
+        line for line in (run / "metrics.jsonl").read_bytes().splitlines(keepends=True)
+        if json.loads(line).get("piece_id") != "p1"
+    ]  # fmt: skip
+    (run / "metrics.jsonl").write_bytes(b"".join(kept))
+    rows = metrics(tmp_path)
+    assert len(rows) == 7 - 1  # 준비 둘, 투입 셋, 과제 둘에서 조각의 state 행을 뺐다
+    assert only_reason(tmp_path, rows, ["in"]).startswith("metrics: ")
+
+
+def change_the_item(run):
+    data = (run / "metrics.jsonl").read_bytes().splitlines(keepends=True)
+    items = [json.loads(line).get("item_or_piece_id") for line in data]
+    (place,) = [n for n, item in enumerate(items) if item == "i2"]
+    data[place] = data[place].replace(b'"item_or_piece_id":"i2"', b'"item_or_piece_id":"i1"')
+    (run / "metrics.jsonl").write_bytes(b"".join(data))
+
+
+def swap_two_calls(run):
+    data = (run / "metrics.jsonl").read_bytes().splitlines(keepends=True)
+    one, two = [n for n, line in enumerate(data) if json.loads(line)["row_type"] == "call"]
+    data[one], data[two] = data[two], data[one]
+    (run / "metrics.jsonl").write_bytes(b"".join(data))
+
+
+def drop_a_raw_line(run):
+    data = (run / "outputs/calls.jsonl").read_bytes().splitlines(keepends=True)
+    assert len(data) == 2
+    (run / "outputs/calls.jsonl").write_bytes(data[0])
+
+
+def swap_the_raw_lines(run):
+    data = (run / "outputs/calls.jsonl").read_bytes().splitlines(keepends=True)
+    (run / "outputs/calls.jsonl").write_bytes(data[1] + data[0])
+
+
+def break_a_raw_line(run):
+    data = (run / "outputs/calls.jsonl").read_bytes().splitlines(keepends=True)
+    (run / "outputs/calls.jsonl").write_bytes(data[0] + b"[]\n")
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize(
+    "damage, name",
+    [
+        (change_the_item, "metrics.jsonl: "),
+        (swap_two_calls, "metrics.jsonl: "),
+        (drop_a_raw_line, "outputs/calls.jsonl: "),
+        (swap_the_raw_lines, "outputs/calls.jsonl: "),
+        (break_a_raw_line, "outputs/calls.jsonl: "),
+    ],
+)
+def test_the_rows_and_the_raw_lines_are_compared_one_by_one(tmp_path, damage, name, on_shutdown):
+    with running(config=world_config(1, on_shutdown=on_shutdown)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ask("i2")
+        damage(tmp_path / "runs/r1")
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and end["reason"].startswith(name)
+    assert events(tmp_path, "suspend") == []
+
+
+class ReadingAdapterDouble(doubles.AdapterDouble):
+    """조각을 넣을 때마다 모델을 한 번 부른다."""
+
+    def feed_piece(self, record):
+        self.backend.generate(record.text, max_new_tokens=4)
+        return super().feed_piece(record)
+
+
+def test_a_run_cut_by_the_budget_says_so_first(tmp_path):
+    with running(config=world_config(2), adapter=ReadingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path, budget={"calls": 1}))
+        pieces = {"pieces": [piece(1), piece(2)]}
+        assert client.refused("experience_add", pieces) == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert end["reason"].startswith("over the budget of calls; metrics: ")
+
+
+def test_a_link_in_the_run_folder_makes_the_run_invalid(tmp_path):
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        (tmp_path / "runs/r1/shortcut").symlink_to(tmp_path)
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert end["reason"] == "the run folder has entries that are not plain files"
+    assert end["irregular"] == [{"path": "shortcut", "kind": "link"}]
+
+
+def test_a_shutdown_that_writes_no_end_mark_is_an_error(tmp_path):
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        (tmp_path / "runs/r1/DONE").mkdir()  # 여기에는 표지를 쓸 수 없다
+        assert client.refused("shutdown") == INTERNAL
+    assert client.exit_code == 1
+    assert (tmp_path / "runs/r1/DONE").is_dir()
 
 
 def test_a_tier_without_a_question_makes_the_run_invalid(tmp_path):

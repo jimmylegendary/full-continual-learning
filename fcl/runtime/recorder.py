@@ -11,21 +11,24 @@
 | `totals.json` | 닫을 때. 메모리에 쌓은 행의 합계(`ledger.report_totals`) |
 | `DONE` | 맨 끝. 위 파일의 sha256 목록과 끝 상태 |
 
-`events.jsonl`에 남기는 이벤트: `start`와 `end`(host 상태와 오염 표시), `segment-open`과
-`segment-close`(state digest), `asked`(질문 하나를 마친 뒤의 state digest), `state-mutated`,
+`events.jsonl`에 남기는 이벤트: `start`와 `end`(host 상태와 오염 표시, 그때 잰 기반 가중치의
+sha256. `resume`과 `suspend`도 같다), `segment-open`과 `segment-close`(state digest),
+`asked`(질문 하나를 마친 뒤의 state digest), `state-mutated`,
 `budget-exceeded`, `oracle-blocked`, `save`와 `restore`(저장본의 이름과 bundle의 sha256),
 `rebuild`(철회와 교체 뒤의 재구성: 다시 넣은 조각 수와 state 크기), `suspend`와 `resume`.
 
 **자기 점검.** 계약의 완전성 검사는 투입 밖의 state 행, 마지막 call 행, 마지막 구간의 행이
-빠진 것을 보지 못한다. 그래서 `DONE`을 쓰기 전에 `metrics.jsonl`을 다시 읽어, 파일을 거치지 않은
-메모리의 행과 견준다(`self_check`). 어긋난 것이 하나라도 있으면 `DONE`은 INVALID다.
+빠진 것을 보지 못하고, 합계는 행 둘의 자리나 문항이 바뀐 것을 보지 못한다. 그래서 `DONE`을 쓰기
+전에 `metrics.jsonl`을 다시 읽어, 파일을 거치지 않은 메모리의 행과 하나씩 견주고
+`outputs/calls.jsonl`의 줄이 call 행과 짝이 맞는지 본다(`self_check`). 어긋난 것이 하나라도 있으면
+`DONE`은 INVALID다. 예산을 넘긴 것만으로는 INVALID가 아니다: 그 판정은 채점이 장부에서 한다.
 
 **중단과 이어하기.** 중단은 `DONE`을 쓰지 않는다. 끝나지 않은 장부에 맞춘 자기 점검을 지나면
-`suspend` 이벤트가 마지막 줄이 되고, 거기에 봉인한 manifest, `metrics.jsonl`, source ledger,
-이어받을 저장본의 sha256이 실린다. `read_suspension`이 그 값과 지금의 파일을 견준 run만 잇는다.
-이은 프로세스의 기록은 `release`까지 메모리에 머문다: 저장본을 복원하지 못하고 끝난 프로세스는 run
-폴더에 아무것도 남기지 않고, 그 run은 다시 이을 수 있다. `outputs/`의 파일과 `events.jsonl`은
-견주지 않는다: 이벤트에 그 hash를 실을 자리가 없다(한계).
+`suspend` 이벤트가 마지막 줄이 되고, 거기에 봉인한 manifest, `metrics.jsonl`, `outputs/`의 세 파일,
+그 줄 앞까지의 `events.jsonl`, source ledger, 이어받을 저장본의 sha256이 실린다. `read_suspension`이
+그 값과 지금의 파일을 견준 run만 잇는다. **한계:** 마지막 줄 자신을 고친 것은 견줄 값이 없어 잡지
+못한다. 이은 프로세스의 기록은 `release`까지 메모리에 머문다: 저장본을 복원하지 못하고 끝난
+프로세스는 run 폴더에 아무것도 남기지 않고, 그 run은 다시 이을 수 있다.
 
 `ledger.tsv`의 줄은 runtime이 붙이지 않는다. 채점한 쪽이 `append_run_line`을 부른다.
 """
@@ -33,6 +36,7 @@
 from __future__ import annotations
 
 import contextlib
+import operator
 import os
 import sys
 from collections import Counter
@@ -58,6 +62,13 @@ METRICS_NAME = "metrics.jsonl"
 TOTALS_NAME = "totals.json"
 CALLS_NAME = "outputs/calls.jsonl"
 REASKS_NAME = "outputs/reasks.jsonl"
+# 중단 이벤트의 field → 그것이 hash인 파일
+_SUSPENDED_FILES = {
+    "metrics_sha256": METRICS_NAME,
+    "predictions_sha256": scoring.PREDICTIONS_FILE,
+    "calls_sha256": CALLS_NAME,
+    "reasks_sha256": REASKS_NAME,
+}
 # 오염의 기준(KS-10의 제안값): 10초 평균 CPU·메모리 압박 0.1, 가용 메모리 8GB. 압박은 기계가
 # 보고한 `some avg10`의 수(백분율) 그대로 견준다. 잰 값이 이벤트에 남으므로 기준이 바뀌면 다시
 # 판정할 수 있다.
@@ -104,7 +115,8 @@ def build_run_manifest(
     """session_start의 요청, 실행 설정, 연 backend에서 run manifest를 만든다.
 
     - 생성은 계약의 backend가 하는 greedy이고 최대 출력 길이와 멈춤 규칙은 arm 설정에서 온다.
-    - 종료 token은 모델의 파일(`model.files`)이 정한다. runtime이 더한 것이 없어 목록은 비어 있다.
+    - 종료 token은 backend가 생성을 멈추는 것 그대로다(모델의 파일이 정한다).
+    - 장치는 session_start 요청의 것이고, 읽기 방식은 실행 설정에 있을 때만 적는다.
     - 조각과 질문은 하나씩 넘긴다. 세계의 파일은 runtime이 읽지 않으므로 `inputs`는 비어 있다.
     """
     model, world, seeds = dict(backend.model_record), config.world, spec.seeds
@@ -148,7 +160,7 @@ def build_run_manifest(
                 "temperature": 0,
                 "top_k": 1,
                 "max_new_tokens": arm_manifest["max_new_tokens"],
-                "stop_token_ids": [],
+                "stop_token_ids": list(backend.stop_token_ids),
                 "stop_rule": arm_manifest.get("stop_rule", records.STOP_RULES[0]),
             },
             harness={
@@ -164,6 +176,8 @@ def build_run_manifest(
             session_budget=spec.budget,
             arm_manifest_sha256=arm_manifest_sha256,
             contract_version=CONTRACT_VERSION,
+            readout_mode=config.readout_mode,
+            device=spec.device,
         )
     except records.ManifestError as error:
         raise FormatError(str(error)) from None
@@ -214,35 +228,43 @@ class Suspension:
 def read_suspension(run_dir: Path) -> Suspension:
     """중단된 run을 읽는다. 아무것도 쓰지 않는다.
 
-    `DONE`이 있거나 마지막 이벤트가 `suspend`가 아니면 이미 쓴 폴더다(BAD_REQUEST). manifest나
-    `metrics.jsonl`이 중단할 때의 것과 다르면 LEDGER_MISMATCH다.
+    `DONE`이 있거나 마지막 이벤트가 `suspend`가 아니면 이미 쓴 폴더다(BAD_REQUEST). 마지막 이벤트가
+    hash를 실은 파일이 중단할 때의 것과 다르거나 없으면 LEDGER_MISMATCH다. `events.jsonl`은 그
+    이벤트 앞까지의 bytes를 견준다: 마지막 줄 자신의 변경은 잡지 못한다.
     """
     used = FormatError("the run folder is already used, and not by a run suspended last")
     if os.path.lexists(run_dir / records.DONE_NAME):
         raise used
     try:
-        events = [
-            parse_json(line)
-            for line in (run_dir / records.EVENTS_NAME).read_bytes().splitlines()
-        ]
-        metrics = (run_dir / METRICS_NAME).read_bytes()
+        lines = (run_dir / records.EVENTS_NAME).read_bytes().splitlines(keepends=True)
     except OSError:
         raise used from None
-    if not events or events[-1]["event"] != "suspend":
+    last = parse_json(lines[-1]) if lines else None
+    if not isinstance(last, Mapping) or last.get("event") != "suspend":
         raise used
-    last = events[-1]
+
+    def changed(name: str) -> ContractError:
+        return ContractError(LEDGER_MISMATCH, f"{name} is not the one that was suspended")
+
     try:
         manifest = records.read_manifest(run_dir, last["manifest_sha256"])
     except (OSError, records.ManifestError):
-        raise ContractError(
-            LEDGER_MISMATCH, f"{records.MANIFEST_NAME} is not the one that was suspended"
-        ) from None
-    if sha256_hex(metrics) != last["metrics_sha256"]:
-        raise ContractError(LEDGER_MISMATCH, f"{METRICS_NAME} changed after the suspension")
+        raise changed(records.MANIFEST_NAME) from None
+    if sha256_hex(b"".join(lines[:-1])) != last.get("events_sha256"):
+        raise changed(records.EVENTS_NAME)
+    bodies = {}
+    for field, name in _SUSPENDED_FILES.items():
+        try:
+            bodies[name] = (run_dir / name).read_bytes()
+        except OSError:
+            raise changed(name) from None
+        if sha256_hex(bodies[name]) != last.get(field):
+            raise changed(name)
+    events = [parse_json(line) for line in lines]
     return Suspension(
         event=last,
         manifest=manifest,
-        rows=ledger.parse_metrics(metrics),
+        rows=ledger.parse_metrics(bodies[METRICS_NAME]),
         asks=Counter((e["item_id"], e["tier"]) for e in events if e["event"] == "asked"),
         predictions=scoring.read_predictions(run_dir / scoring.PREDICTIONS_FILE),
     )
@@ -362,22 +384,31 @@ class RunRecorder:
 
     def finish(
         self, *, rows: Sequence[Mapping], used: Mapping, tiers: Sequence[str],
-        reasons: Iterable[str],
+        reasons: Iterable[str], exceeded: Sequence[str] = (), **fields,
     ) -> str:  # fmt: skip
-        """자기 점검을 하고, 끝 이벤트를 적고, 목록을 세어 `DONE`을 쓴다. 끝 상태를 돌려준다."""
+        """자기 점검을 하고, 끝 이벤트를 적고, 목록을 세어 `DONE`을 쓴다. 끝 상태를 돌려준다.
+
+        `exceeded`는 넘긴 예산의 항목이다. 그것만으로는 INVALID가 아니지만, 다른 까닭이 있으면
+        맨 앞에 적는다: 예산에 끊긴 run의 장부가 어긋난 것은 대개 그 결과다. `fields`는 끝 이벤트에
+        더 적을 것이다.
+        """
+        # 예측은 과제 구간을 닫을 때마다 이미 썼다. 닫는 일이 도중에 실패한 run에서도 받은 답이
+        # 남도록 여기서 다시 쓴다.
         with contextlib.suppress(OSError):  # faults에 남는다
             self.write_predictions()
         found = [*reasons, *self.faults]
         found += self_check(self.run_dir, rows=rows, used=used, tiers=tiers)
         if records.hash_outputs(self.run_dir)[1]:
             found.append("the run folder has entries that are not plain files")
+        if found and exceeded:
+            found.insert(0, f"over the budget of {', '.join(exceeded)}")
         status = "INVALID" if found else "OK"
         reason = "; ".join(found)[:_REASON_LIMIT] or None
         host = host_state()
         self.event(
             "end", status=status, host=host, contaminated=contaminated(host),
             metrics_sha256=records.sha256_file(self.run_dir / METRICS_NAME),
-            **({"reason": reason} if reason else {}),
+            **({"reason": reason} if reason else {}), **fields,
         )  # fmt: skip
         outputs, irregular = records.hash_outputs(self.run_dir)
         records.write_done(
@@ -391,8 +422,9 @@ class RunRecorder:
     ) -> bool:
         """끝나지 않은 장부의 자기 점검을 지나면 마지막 이벤트로 `suspend`를 적는다.
 
-        `taken`은 이어받을 저장본과 source ledger의 값이다. 어긋난 것이 있으면 아무것도 적지 않고
-        False다. 그때는 `finish`를 부른다: 그 점검이 여기의 것을 모두 담으므로 `DONE`은 INVALID다.
+        `taken`은 이어받을 저장본, source ledger, 가중치의 값이다. 어긋난 것이 있으면 아무것도 적지
+        않고 False다. 그때는 `finish`를 부른다: 그 점검이 여기의 것을 모두 담으므로 `DONE`은
+        INVALID다.
         """
         with contextlib.suppress(OSError):  # faults에 남는다
             self.write_predictions()
@@ -400,11 +432,13 @@ class RunRecorder:
         if found or self.faults or records.hash_outputs(self.run_dir)[1]:
             return False
         host = host_state()
+        hashes = {
+            field: records.sha256_file(self.run_dir / name)
+            for field, name in {**_SUSPENDED_FILES, "events_sha256": records.EVENTS_NAME}.items()
+        }
         self.event(
             "suspend", host=host, contaminated=contaminated(host),
-            manifest_sha256=self.manifest_sha256,
-            metrics_sha256=records.sha256_file(self.run_dir / METRICS_NAME),
-            **taken,
+            manifest_sha256=self.manifest_sha256, **hashes, **taken,
         )  # fmt: skip
         return True
 
@@ -413,22 +447,23 @@ def self_check(
     run_dir: Path, *, rows: Sequence[Mapping], used: Mapping, tiers: Sequence[str],
     complete: bool = True,
 ) -> list[str]:  # fmt: skip
-    """`metrics.jsonl`을 다시 읽어 넷을 보고 어긋난 까닭의 목록을 돌려준다. `totals.json`을 쓴다.
+    """기록을 다시 읽어 여섯을 보고 어긋난 까닭의 목록을 돌려준다. `totals.json`을 쓴다.
 
     `rows`와 `used`는 계량기가 메모리에 쌓은 것이다. (1) 끝난 run의 장부인가 (2) 과제 구간이 있는
     칸이 설정의 칸과 같은가 (3) 파일에서 센 예산 항목이 `used`와 같은가 (4) `rows`의 합계가 파일의
-    행과 맞는가. (3)과 (4)는 완전성을 따지지 않고 센다: 그것은 (1)의 일이고, 넷의 까닭이 따로
-    남는다.
+    행과 맞는가 (5) `metrics.jsonl`의 행이 `rows`와 차례까지 같은가 (6) `outputs/calls.jsonl`의
+    줄이 `rows`의 call 행과 하나씩 차례대로 짝이 맞는가. (3)과 (4)는 완전성을 따지지 않고 센다:
+    그것은 (1)의 일이고, 까닭이 따로 남는다.
 
     `complete=False`는 중단할 때다. (1)은 끝난 run인지를 보지 않고, (2)는 과제 구간이 있는 칸이
-    설정의 칸 목록의 앞부분인지를 본다. (3)과 (4)는 그대로이고 `totals.json`은 쓰지 않는다.
+    설정의 칸 목록의 앞부분인지를 본다. 나머지는 그대로이고 `totals.json`은 쓰지 않는다.
     """
     found: list[str] = []
 
     def check(name: str, step: Callable[[], object]) -> None:
         try:
             step()
-        except (ContractError, OSError) as error:
+        except (ContractError, OSError, KeyError, TypeError) as error:  # 뒤의 둘은 줄의 꼴이 다르다
             detail = error.message if isinstance(error, ContractError) else type(error).__name__
             found.append(f"{name}: {detail}")
 
@@ -450,11 +485,23 @@ def self_check(
             (run_dir / TOTALS_NAME).write_bytes(json_bytes(totals) + b"\n")
         ledger.check_report(rows_of_file, totals, complete=False)
 
+    def compare_rows() -> None:
+        if rows_of_file != list(rows):
+            raise FormatError("the rows are not those of the meter")
+
+    def pair_calls() -> None:
+        lines = map(parse_json, (run_dir / CALLS_NAME).read_bytes().splitlines())
+        pair = operator.itemgetter("call_index", "call_kind", "item_or_piece_id")
+        if list(map(pair, lines)) != [pair(row) for row in rows if row["row_type"] == "call"]:
+            raise FormatError("the lines do not pair with the call rows")
+
     try:
         rows_of_file = ledger.parse_metrics((run_dir / METRICS_NAME).read_bytes())
     except (ContractError, OSError):
         rows_of_file = []
-        found.append("metrics.jsonl cannot be read")
+        found.append(f"{METRICS_NAME}: cannot be read")
+    check(METRICS_NAME, compare_rows)
+    check(CALLS_NAME, pair_calls)
     check("metrics", lambda: ledger.check_metrics(rows_of_file, complete=complete))
     check("tiers", compare_tiers)
     check("budget", compare_budget)

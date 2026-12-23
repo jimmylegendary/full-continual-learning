@@ -8,6 +8,7 @@ JSON 객체 하나이고 모르는 key는 거부한다.
 | `on_shutdown` | shutdown이 하는 일. `close`(기본값)는 run을 닫고 `DONE`을 쓴다. `suspend`는 저장하고 중단해 다음 프로세스가 같은 run을 잇게 한다 |
 | `rendering` | 조각의 렌더링(`obs`, `doc`) |
 | `tiers` | `[{"tier": "in", "pieces": 12}, …]`. 작은 칸부터, `pieces`는 그 칸까지의 누적 조각 수 |
+| `readout_mode` | run의 읽기 방식(`gen`, `choice-gen`, `choice-pmi`). run manifest에 봉인되고 다른 방식의 질문은 거부된다. 없으면 봉인하지 않고 어느 방식이든 받는다 |
 | `world` | `generator_version`, `world_sha256`, `split_id`, `seal_manifest_sha256`(null 가능), `reference_tokenizer_sha256` |
 
 `world`가 있으면 `rendering`과 `tiers`도 있어야 하고, 없으면 둘 다 없어야 한다. 세계가 없는
@@ -63,6 +64,7 @@ _CONFIG = compile_schema(
                     }
                 ),
             },
+            "readout_mode": {"enum": list(vocab.READOUT_MODES)},
             "world": closed_object(
                 {
                     "generator_version": _DATA["generator_version"],
@@ -92,6 +94,7 @@ class RunConfig:
     rendering: str | None = None
     tiers: tuple[Tier, ...] = (Tier("in", None),)
     world: Mapping[str, str | None] | None = None
+    readout_mode: str | None = None
 
     @classmethod
     def from_record(cls, record: Any) -> RunConfig:

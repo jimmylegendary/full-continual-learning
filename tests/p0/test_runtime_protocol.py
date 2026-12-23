@@ -12,10 +12,13 @@ import os
 import subprocess
 import sys
 import weakref
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from fcl.contracts.adapter import BackendSpec
+from fcl.contracts.canon import sha256_hex
 from fcl.contracts.errors import (
     BAD_REQUEST,
     FEED_CLOSED,
@@ -25,6 +28,7 @@ from fcl.contracts.errors import (
     REVISION_MISMATCH,
     UNSUPPORTED_OP,
 )
+from fcl.runtime.backend.loader import open_backend
 from fcl.runtime.config import read_config
 from fcl.runtime.main import main
 from fcl.runtime.manifest import read_manifest
@@ -132,6 +136,13 @@ def tiny(tmp_path_factory):
     return config
 
 
+def tiny_vocabulary(config) -> dict:
+    """소형 모델의 tokenizer 파일에 적힌 special token의 번호."""
+    folder = Path(json.loads(config.read_text())["model_dir"])
+    added = json.loads((folder / "tokenizer.json").read_text())["added_tokens"]
+    return {token["content"]: token["id"] for token in added}
+
+
 def test_the_command_checks_a_model_without_writing_a_file(tiny, tmp_path):
     def tree():
         return [sorted(folder.rglob("*")) for folder in (tmp_path, tiny.parent, Path.home())]
@@ -181,20 +192,49 @@ def test_models_check_compares_what_was_opened(changes, code):
 def test_models_check_lets_the_backend_go(tmp_path):
     opened = []
 
-    def open_backend(*args, **kwargs):
+    def opener(*args, **kwargs):
         backend = OpenBackendDouble()(*args, **kwargs)
         opened.append(weakref.ref(backend))
         return backend
 
     asked = {"base": f"local:{doubles.MODEL}", "device": "cpu", "dtype": "float32",
              "served_w": 2048}  # fmt: skip
-    with running(config=world_config(0), open_backend=open_backend) as client:
+    with running(config=world_config(0), open_backend=opener) as client:
         client.ok("models_check", asked)
         client.ok("status")
         gc.collect()
         assert [reference() for reference in opened] == [None]
         client.ok("session_start", start_payload(tmp_path))  # 세션의 것은 따로 연다
         assert len(opened) == 2 and opened[1]() is not None
+
+
+def test_models_check_in_a_session_opens_no_other_backend(tmp_path):
+    """세션이 연 모델과 배치를 물으면 그 backend의 값으로 답하고, 다른 것이면 거부한다."""
+    opener = OpenBackendDouble()
+    base = f"local:{doubles.MODEL}"
+    placed = {"device": "cpu", "dtype": "float32", "served_w": 2048}
+    with running(config=world_config(1), open_backend=opener) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        for asked in ({"base": base}, {"base": f"{base}@{doubles.REVISION}", **placed}):
+            data = client.ok("models_check", asked)
+            assert data["model"]["revision"] == doubles.REVISION
+            assert {name: data[name] for name in placed} == placed
+            assert data["model_max_context"] == 4096
+        for changes in (
+            {"base": "local:fcl-tests/other"},
+            {"base": f"{base}@{'e' * 40}"},
+            {"device": "cuda:0"},
+            {"dtype": "bfloat16"},
+            {"served_w": 1024},
+        ):
+            assert client.refused("models_check", {"base": base, **changes}) == BAD_REQUEST
+        assert client.ok("status")["state"] == "feed_open"
+        assert len(opener.backends) == 1
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert doubles.done(tmp_path)["status"] == "OK"
 
 
 def test_a_session_on_the_real_backend_with_the_random_init_model(tiny, tmp_path):
@@ -211,14 +251,118 @@ def test_a_session_on_the_real_backend_with_the_random_init_model(tiny, tmp_path
         client.ok("ask", {**question("i2"), "options": options, "mode": "choice-pmi"})
         client.ok("shutdown")
     assert doubles.done(tmp_path)["status"] == "OK"
-    model = read_manifest(tmp_path / "runs/r1")["model"]
+    manifest = read_manifest(tmp_path / "runs/r1")
+    model = manifest["model"]
     assert (model["revision"], model["weights_origin"]) == (None, "random-init")
+    words = tiny_vocabulary(tiny)
+    assert manifest["execution"]["decode"]["stop_token_ids"] == [words["<|im_end|>"]]
+    assert manifest["execution"]["device"] == "cpu"
     rows = doubles.calls(doubles.metrics(tmp_path))
     raw = doubles.lines(tmp_path / "runs/r1/outputs/calls.jsonl")
     assert [row["call_kind"] for row in rows] == ["generate"] + ["loglik"] * 5
     assert [line["call_index"] for line in raw] == [row["call_index"] for row in rows]
     assert {line["item_or_piece_id"] for line in raw[1:]} == {"i2"}
     assert all(len(line["input_sha256"]) == 64 for line in raw)
+    asked = sha256_hex(b"What happened?")
+    assert all(line["prompt_sha256"] == asked != line["input_sha256"] for line in raw)
+    # 가중치의 hash는 세션과 따로 연 같은 파일의 모델에서 잰 값과 같다
+    spec = BackendSpec(TINY, None, "cpu", "float32", 2048)
+    alone = open_backend(spec, object(), model_dir=read_config(tiny).model_dir)
+    found = [(e["event"], e["weights_sha256"]) for e in doubles.events(tmp_path)
+             if "weights_sha256" in e]  # fmt: skip
+    assert found == [("start", alone.weights_sha256()), ("end", alone.weights_sha256())]
+
+
+class WeightChangingAdapterDouble(doubles.AdapterDouble):
+    """답하면서 `autograd`가 내준 모델의 가중치 한 원소를 제자리에서 바꾼다."""
+
+    def ask(self, asked, mode):
+        import torch
+
+        with self.backend.autograd() as model, torch.no_grad():
+            model.lm_head.weight[0, 0] += 1.0
+        return super().ask(asked, mode)
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_a_run_that_changed_the_base_weights_is_invalid(tiny, tmp_path, on_shutdown):
+    payload = start_payload(tmp_path, base=f"local:{TINY}", seeds={"world_seed": None})
+    config = replace(read_config(tiny), on_shutdown=on_shutdown)
+    with running(
+        config=config, adapter=WeightChangingAdapterDouble, open_backend=None
+    ) as client:
+        client.ok("session_start", payload)
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    end = doubles.done(tmp_path)
+    assert (end["status"], end["reason"]) == (
+        "INVALID", "the base weights changed during the session"
+    )  # fmt: skip
+    assert doubles.events(tmp_path, "suspend") == []
+    first, last = doubles.events(tmp_path)[0], doubles.events(tmp_path)[-1]
+    assert (first["event"], last["event"]) == ("start", "end")
+    assert first["weights_sha256"] != last["weights_sha256"]
+
+
+def _one_block(self):
+    import torch
+
+    with self.backend.autograd() as model:
+        model(input_ids=torch.tensor([[3, 4]]))
+
+
+FOUR_WAYS = {
+    "generate": lambda self: self.backend.generate("Look back.", max_new_tokens=2),
+    "loglik": lambda self: self.backend.loglik("Look back.", ["yes"]),
+    "activations": lambda self: self.backend.activations("Look back.", hidden=[0]),
+    "autograd": _one_block,
+}
+
+
+def test_the_four_ways_to_the_real_model_are_closed_outside_the_window(
+    tiny, tmp_path, monkeypatch
+):
+    """무작위 초기화 소형 모델. 층에 건 hook이 실제로 돈 forward를 센다."""
+    ran = []
+
+    def opener(*args, **kwargs):
+        backend = open_backend(*args, **kwargs)
+        backend._model.model.layers[0].register_forward_hook(lambda *_: ran.append(1))
+        return backend
+
+    adapter = doubles.ReachingAdapterDouble
+    payload = start_payload(tmp_path, base=f"local:{TINY}", seeds={"world_seed": None})
+    with running(config=read_config(tiny), adapter=adapter, open_backend=opener) as client:
+        client.ok("session_start", payload)
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        assert ran
+        run = tmp_path / "runs/r1"
+        before = (len(ran), (run / "metrics.jsonl").read_bytes(),
+                  (run / "outputs/calls.jsonl").read_bytes())  # fmt: skip
+        for where in ("diff", "save"):
+            monkeypatch.setattr(adapter, "where", where)
+            for name, way in FOUR_WAYS.items():
+                monkeypatch.setattr(adapter, "reach", way)
+                assert client.refused(where) == BAD_REQUEST, (where, name)
+        assert before == (len(ran), (run / "metrics.jsonl").read_bytes(),
+                          (run / "outputs/calls.jsonl").read_bytes())  # fmt: skip
+        client.ask("i2")
+        client.ok("shutdown")
+    assert doubles.done(tmp_path)["status"] == "OK"
+    # 여는 중에도 같다
+    for name, way in FOUR_WAYS.items():
+        ran.clear()
+        monkeypatch.setattr(adapter, "where", "open_session")
+        monkeypatch.setattr(adapter, "reach", way)
+        root = tmp_path / name
+        payload = start_payload(root, base=f"local:{TINY}", seeds={"world_seed": None})
+        with running(config=read_config(tiny), adapter=adapter, open_backend=opener) as client:
+            assert client.refused("session_start", payload) == INTERNAL
+        assert ran == [] and not (root / "runs").exists()
 
 
 # --- 명령 ---------------------------------------------------------------------------------------

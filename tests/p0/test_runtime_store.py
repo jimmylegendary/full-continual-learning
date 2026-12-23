@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from fcl.contracts.budget import Budget, check_budget
+from fcl.contracts.adapter import StateChange, StateSize
+from fcl.contracts.budget import Budget, budget_values, check_budget
 from fcl.contracts.canon import root_id
 from fcl.contracts.errors import (
     BAD_REQUEST,
@@ -217,6 +218,38 @@ def test_a_lock_on_a_file_that_is_gone_is_not_a_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(fcntl, "flock", flock)
     with pytest.raises(ContractError, match=STATE_LOCKED):
         StateStore(tmp_path / "state")
+
+
+def test_a_new_save_never_takes_the_number_of_one_that_is_there(session, tmp_path):
+    """같은 이름의 새 판이 옛 판의 폴더를 지운 뒤에는 폴더의 수가 가장 큰 번호보다 작다."""
+    folder = tmp_path / "state/r1"
+    session.ok("save", {"snapshot": "s1"})
+    session.ok("save", {"snapshot": "s1"})  # 판 2. 판 1의 폴더는 지워진다
+    kept = session.ok("save", {"snapshot": "s2"})  # 판 3
+    assert sorted(p.name for p in (folder / "versions").iterdir()) == ["v000002", "v000003"]
+    session.ok("save", {"snapshot": "s3"})
+    assert sorted(p.name for p in (folder / "versions").iterdir()) == [
+        "v000002", "v000003", "v000004"
+    ]  # fmt: skip
+    numbers = {
+        name: json.loads((folder / f"snapshots/{name}.json").read_bytes())["version"]
+        for name in ("s1", "s2", "s3")
+    }
+    assert numbers == {"s1": 2, "s2": 3, "s3": 4}
+    session.ok("shutdown")
+    store = StateStore(folder)
+    try:
+        assert store.read("s2").sha256 == kept["bundle_sha256"]
+    finally:
+        store.release()
+
+
+def test_a_snapshot_manifest_under_another_name_is_not_read(session, tmp_path):
+    folder = tmp_path / "state/r1/snapshots"
+    session.ok("save", {"snapshot": "s1"})
+    (folder / "s2.json").write_bytes((folder / "s1.json").read_bytes())
+    assert session.refused("restore", {"snapshot": "s2"}) == LEDGER_MISMATCH
+    assert session.ok("restore", {"snapshot": "s1"})["snapshot"] == "s1"
 
 
 def test_a_folder_of_someone_else_is_left_alone(tmp_path):
@@ -432,7 +465,7 @@ def test_a_restore_goes_back_to_the_pieces_of_the_snapshot(tmp_path):
         (1, "add", None), (2, "add", None), (3, "add", None), (4, "restore", 1),
         (5, "add", None), (6, "add", None),
     ]  # fmt: skip
-    # 투입 구간의 state 행은 넣은 입력마다 하나다. 복원은 입력이 아니다
+    # 복원은 입력이 아니다: 투입 구간의 입력은 넣은 조각 다섯이다
     rows = check_metrics(metrics(tmp_path), complete=True)
     assert segments(rows) == [("prep", None, 0), ("feed", "in", 5), ("task", "in", 1)]
     assert done(tmp_path)["status"] == "OK"
@@ -544,7 +577,7 @@ def test_a_replaced_piece_keeps_its_place(tmp_path):
     rows = check_metrics(metrics(tmp_path), complete=True)
     assert segments(rows)[1] == ("feed", "in", 3)
     inputs = [r["input_index"] for r in rows if r["row_type"] == "state" and r["segment"] == "feed"]
-    assert inputs == [1, 2, 3, 1]
+    assert inputs == [1, 2, None, 3, None, 1, None]  # 교체와 두 투입의 끝에는 순번이 없다
     (event,) = events(tmp_path, "rebuild")
     assert (event["reason"], event["count"], event["state_bytes"]) == ("source_replace", 2, 27)
     assert done(tmp_path)["status"] == "OK"
@@ -561,6 +594,22 @@ def test_a_retracted_piece_can_be_given_again(tmp_path):
         client.ok("end_feed")
         digest = client.digest()
     assert digest == fresh_digest(tmp_path, piece(2), piece(1))
+
+
+def test_a_piece_given_again_never_makes_more_than_the_tier(session, tmp_path):
+    """교체로 빠진 옛 조각은 이미 받은 것이지만, 다시 넣으면 유효한 조각이 칸의 수를 넘는다."""
+    source = tmp_path / "state/r1/source_ledger.jsonl"
+    session.ok("source_replace", {"root_id": ROOTS[1], "text": "Other."})
+    before = (source.read_bytes(), session.digest(), metrics(tmp_path))
+    assert session.refused("experience_add", {"pieces": [piece(1)]}) == BAD_REQUEST
+    assert (source.read_bytes(), session.digest(), metrics(tmp_path)) == before
+    assert session.ok("status")["session"]["pieces"] == 2
+    # 철회한 조각은 다시 들어가고, 유효한 수가 칸의 수로 돌아온다
+    session.ok("source_retract", {"root_id": ROOTS[2]})
+    assert session.ok("status")["session"]["pieces"] == 1
+    session.feed(2)
+    assert session.ok("status")["session"]["pieces"] == 2
+    session.ok("end_feed")
 
 
 def test_a_source_that_cannot_be_changed_is_refused(session, tmp_path):
@@ -625,12 +674,17 @@ def test_a_rebuild_over_the_state_limit_stops_the_run(tmp_path, after_task):
     assert names.index("budget-exceeded") == names.index("rebuild") + 1
     (rebuilt,), (exceeded,) = events(tmp_path, "rebuild"), events(tmp_path, "budget-exceeded")
     assert rebuilt["state_bytes"] == 23 and exceeded["reason"] == "state_bytes"
-    # 장부만 보면 상한 안이다. 그래서 DONE이 말한다
-    rows = check_metrics(metrics(tmp_path))
-    assert max(r["state_bytes"] for r in rows if r["row_type"] == "state") == 16
-    assert not check_budget(rows, Budget.from_mapping(limit), complete=False).exceeded
+    # 그 크기의 행이 장부에 있어 장부만 보는 판정도 초과다. 과제 뒤의 교체는 온전한 장부다
+    rows = check_metrics(metrics(tmp_path), complete=after_task)
+    assert max(r["state_bytes"] for r in rows if r["row_type"] == "state") == 23
+    judged = check_budget(rows, Budget.from_mapping(limit), complete=after_task)
+    assert [(over.item, over.value) for over in judged.exceeded] == [("state_bytes", 23)]
     end = done(tmp_path)
-    assert end["status"] == "INVALID" and "rebuilt state" in end["reason"]
+    if after_task:
+        assert (end["status"], end["reason"]) == ("OK", None)
+    else:  # 투입 도중에 끊긴 run이다. 까닭은 예산이 먼저다
+        assert end["status"] == "INVALID"
+        assert end["reason"].startswith("over the budget of state_bytes; ")
 
 
 def test_a_rebuild_within_the_limit_goes_on(tmp_path):
@@ -643,3 +697,83 @@ def test_a_rebuild_within_the_limit_goes_on(tmp_path):
         client.ok("shutdown")
     assert events(tmp_path, "budget-exceeded") == []
     assert done(tmp_path)["status"] == "OK"
+
+
+def state_sizes(root):
+    """투입 구간의 state 행의 (순번, 크기)."""
+    return [(r["input_index"], r["state_bytes"]) for r in metrics(root)
+            if r["row_type"] == "state" and r["segment"] == "feed"]  # fmt: skip
+
+
+def totals(root):
+    found = json.loads((root / "runs/r1/totals.json").read_bytes())
+    return found["state_bytes_end"], found["state_bytes_max"]
+
+
+def test_the_largest_size_stays_when_the_state_becomes_smaller(tmp_path):
+    with running(config=world_config(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        replace = {"root_id": ROOTS[1], "text": "A longer piece."}
+        new = client.ok("source_replace", replace)["root_id"]  # 23
+        client.ok("source_retract", {"root_id": new})  # 8
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert state_sizes(tmp_path) == [(1, 8), (2, 16), (None, 23), (None, 8), (None, 8)]
+    assert budget_values(rows)["state_bytes"] == 23
+    assert totals(tmp_path) == (8, 23) and done(tmp_path)["status"] == "OK"
+
+
+def test_a_restore_inside_a_feed_has_its_size(tmp_path):
+    """철회해 작아진 뒤 앞의 저장본으로 돌아간다. 마지막 크기는 저장본의 것이다."""
+    with running(config=world_config(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("save", {"snapshot": "s1"})
+        client.ok("source_retract", {"root_id": ROOTS[1]})
+        client.ok("restore", {"snapshot": "s1"})
+        assert state_sizes(tmp_path) == [(1, 8), (2, 16), (None, 8), (None, 16)]
+        client.ok("shutdown")
+    assert totals(tmp_path) == (16, 16)
+
+
+class HeavyRestoreAdapterDouble(AdapterDouble):
+    """복원한 state의 크기가 저장할 때보다 크다(색인을 다시 만드는 군 등)."""
+
+    def restore(self, directory):
+        super().restore(directory)
+        return StateChange(StateSize(state_bytes=99))
+
+
+def test_a_restore_over_the_limit_stops_the_run(tmp_path):
+    limit = {"state_bytes": 20}
+    with running(config=world_config(2), adapter=HeavyRestoreAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=limit))
+        client.feed(1, 2)
+        client.ok("save", {"snapshot": "s1"})
+        assert client.refused("restore", {"snapshot": "s1"}) == BUDGET_EXCEEDED
+        assert client.refused("end_feed") == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    assert state_sizes(tmp_path) == [(1, 8), (2, 16), (None, 99)]
+    rows = check_metrics(metrics(tmp_path))
+    assert check_budget(rows, Budget.from_mapping(limit), complete=False).exceeded
+    assert done(tmp_path)["reason"].startswith("over the budget of state_bytes; ")
+
+
+def test_an_end_of_a_feed_after_a_restore_has_its_size(tmp_path, monkeypatch):
+    """끝난 투입의 저장본으로 돌아가 다시 부른 end_feed가 state를 키운다."""
+    monkeypatch.setattr(doubles.SummingAdapterDouble, "sizes", [47, 5])
+    with running(config=world_config(1), adapter=doubles.SummingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")  # 8 + 47
+        client.ok("save", {"snapshot": "s1"})
+        client.ask("i1")
+        client.ok("restore", {"snapshot": "s1", "reopen": True})
+        client.ok("end_feed")  # + 5
+        client.ask("i1")
+        client.ok("shutdown")
+    assert state_sizes(tmp_path) == [(1, 8), (None, 55), (None, 55), (None, 60)]
+    assert totals(tmp_path) == (60, 60)

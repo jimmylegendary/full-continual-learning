@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -61,13 +61,14 @@ REPLY = "glowed"
 
 
 class BackendDouble:
-    """정해진 글과 점수를 낸다. 부르는 차례는 실제 backend와 같다: 연산 → 계량 → raw_sink.
+    """정해진 글과 점수를 낸다. 부르는 차례는 실제 backend와 같다: before_op → 연산 → 계량 →
+    raw_sink.
 
-    계량이 예외를 내도 raw_sink를 부른 뒤에 올린다. `forwards`는 실제로 한 연산의 수다. 입력
-    token 수는 빈칸으로 나눈 낱말의 수다.
+    계량이 예외를 내도 raw_sink를 부른 뒤에 올린다. `forwards`는 실제로 한 연산의 수다(거부된 것은
+    들지 않는다). 입력 token 수는 빈칸으로 나눈 낱말의 수다.
     """
 
-    def __init__(self, spec: BackendSpec, meter, raw_sink=None, *, record=None):
+    def __init__(self, spec: BackendSpec, meter, raw_sink=None, before_op=None, *, record=None):
         self.spec = spec
         self.abilities = ("generate", "loglik")
         self.model_record = {
@@ -82,26 +83,38 @@ class BackendDouble:
         self.weights_origin = "pinned-revision"
         self.kv_cache_tokens = 0
         self.forwards = 0
+        self.weights = HASH
         self._meter = meter
         self._raw_sink = raw_sink
+        self._before_op = before_op
 
     @property
     def stop_token_ids(self):
         return (TOKENS_OUT - 1,)  # 생성이 내는 마지막 token
 
     def weights_sha256(self):
-        return HASH
+        return self.weights
 
     def encode(self, text, *, template):
         return tuple(range(len(text.split())))  # 이 대역에는 template이 없다
 
-    def _report(self, call_kind, raw, **amounts):
+    def _report(self, call_kind, prompt, raw, **amounts):
+        if self._before_op is not None:
+            self._before_op()
         self.forwards += 1
+        digest = sha256_hex(prompt.encode())  # template이 없어 넣은 글도 같다
+        record = {
+            "call_kind": call_kind, "prompt_sha256": digest, "input_sha256": digest, **raw
+        }  # fmt: skip
         try:
             self._meter.call(call_kind, wall_ms=1.0, tflop_est=0.5, **amounts)
-        finally:
+        except Exception:
             if self._raw_sink is not None:
-                self._raw_sink({"call_kind": call_kind, **raw})
+                with suppress(Exception):
+                    self._raw_sink(record)
+            raise
+        if self._raw_sink is not None:
+            self._raw_sink(record)
 
     def count_tokens(self, prompt):
         return len(prompt.split())
@@ -110,7 +123,8 @@ class BackendDouble:
         tokens_in = self.count_tokens(prompt)
         self._report(
             "generate",
-            {"input_sha256": sha256_hex(prompt.encode()), "text": REPLY},
+            prompt,
+            {"text": REPLY},
             tokens_in_logical=tokens_in,
             tokens_out=TOKENS_OUT,
             retry_index=retry_index,
@@ -121,7 +135,9 @@ class BackendDouble:
         scores = []
         for text in continuations:
             tokens_in = self.count_tokens(f"{context} {text}")
-            self._report("loglik", {"ll_sum": -1.5}, tokens_in_logical=tokens_in, tokens_out=0)
+            self._report(
+                "loglik", context, {"ll_sum": -1.5}, tokens_in_logical=tokens_in, tokens_out=0
+            )
             scores.append(Score(-1.5, len(text.split())))
         return tuple(scores)
 
@@ -137,18 +153,19 @@ class BackendDouble:
 class OpenBackendDouble:
     """`loader.open_backend` 자리의 대역. `changes`의 값은 청한 것과 다르게 연다."""
 
-    def __init__(self, *, weights_origin="pinned-revision", record=None, **changes):
+    def __init__(self, *, weights_origin="pinned-revision", record=None, weights=HASH, **changes):
         self.backends: list[BackendDouble] = []
+        self._weights = weights
         self._changes = changes
         self._weights_origin = weights_origin
         self._record = record
 
-    def __call__(self, spec, meter, *, model_dir=None, raw_sink=None):
+    def __call__(self, spec, meter, *, model_dir=None, raw_sink=None, before_op=None):
         spec = replace(spec, revision=spec.revision or REVISION)
         backend = BackendDouble(
-            replace(spec, **self._changes), meter, raw_sink, record=self._record
+            replace(spec, **self._changes), meter, raw_sink, before_op, record=self._record
         )
-        backend.weights_origin = self._weights_origin
+        backend.weights_origin, backend.weights = self._weights_origin, self._weights
         self.backends.append(backend)
         return backend
 
@@ -352,6 +369,86 @@ class ForgetfulAdapterDouble(AdapterDouble):
         super().restore(directory)
         self.pieces.pop()
         return self._change()
+
+
+class SummingAdapterDouble(AdapterDouble):
+    """투입이 끝날 때마다 만든 글을 더한다. bytes는 `sizes`의 차례대로이고(시험이 정한다) 다 쓰면
+    더하지 않는다. 모델은 부르지 않는다."""
+
+    sizes: list[int] = []
+
+    def end_feed(self):
+        if self.sizes:
+            self.pieces.append(GeneratedText("s" * self.sizes.pop(0)))
+        return self._change()
+
+
+class DiffAdapterDouble(AdapterDouble):
+    """조각의 목록을 준다. 글에 `mutate`가 있는 조각이 있으면 주면서 state를 바꾼다."""
+
+    def capabilities(self):
+        return Capabilities(reopen_feed=True, diff=True)
+
+    def diff(self):
+        texts = [part.text for part in self.pieces]
+        if any("mutate" in text for text in texts):
+            self.pieces.append(GeneratedText("a note"))
+        return {"added": texts}
+
+
+class ReachingAdapterDouble(DiffAdapterDouble):
+    """이름이 `where`인 method에 들어가자마자 `reach`를 부른다. 둘 다 시험이 정한다.
+
+    `quiet`이면 계약의 예외를 삼킨다. `reach`는 state를 바꾸기 앞이다. open_session만은 backend와
+    계량기를 받은 뒤다.
+    """
+
+    where: str | None = None
+    quiet = False
+
+    def reach(self):
+        raise NotImplementedError
+
+    def _enter(self, name):
+        if name != self.where:
+            return
+        try:
+            self.reach()
+        except ContractError:
+            if not self.quiet:
+                raise
+
+    def open_session(self, spec, backend, meter):
+        super().open_session(spec, backend, meter)
+        self._enter("open_session")
+
+    def capabilities(self):
+        self._enter("capabilities")
+        return super().capabilities()
+
+    def arm_manifest(self):
+        self._enter("arm_manifest")
+        return super().arm_manifest()
+
+    def state_digest(self):
+        self._enter("state_digest")
+        return super().state_digest()
+
+    def end_feed(self):
+        self._enter("end_feed")
+        return super().end_feed()
+
+    def save(self, directory):
+        self._enter("save")
+        super().save(directory)
+
+    def restore(self, directory):
+        self._enter("restore")
+        return super().restore(directory)
+
+    def diff(self):
+        self._enter("diff")
+        return super().diff()
 
 
 def die(*args, **kwargs):

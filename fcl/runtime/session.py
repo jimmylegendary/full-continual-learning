@@ -3,10 +3,11 @@
 runtime은 군이 무엇인지 모른다. 군의 어댑터에는 조각과 질문을 하나씩 넘기고, 어느 칸의 어느
 조각·문항인지는 여기서 정한다.
 
-**여는 차례.** 요청과 설정의 검사 → backend 열기 → 어댑터 열기 → manifest 봉인 → 준비 구간의
-행 → 응답. 봉인 앞에는 run 폴더에 아무것도 쓰지 않고, 그 사이에 군이 모델을 부르면 세션을 열지
-않는다. 모델 적재는 준비 구간의 시간이다. 봉인한 뒤에는 준비 구간이 wall 상한을 이미 넘겼어도
-세션을 열고 다음 요청에서 막는다: 그래야 그 run도 닫혀서 `DONE`이 남는다.
+**여는 차례.** 요청과 설정의 검사 → backend 열기 → 가중치의 hash → 어댑터 열기 → manifest 봉인 →
+준비 구간의 행 → 응답. 봉인 앞에는 run 폴더에 아무것도 쓰지 않고, 그 사이에 군이 모델이나 계량기를
+부르면(거부된 것을 군이 삼켜도) 세션을 열지 않는다. 모델 적재는 준비 구간의 시간이다. 봉인한
+뒤에는 준비 구간이 wall 상한을 이미 넘겼어도 세션을 열고 다음 요청에서 막는다: 그래야 그 run도
+닫혀서 `DONE`이 남는다.
 
 **칸.** 차례는 설정의 칸 목록이다. 지금까지 받은 서로 다른 조각의 수(철회해도 줄지 않는다)를 칸의
 누적 조각 수와 견주어 경계를 지킨다. 다음 칸은 과제 뒤의 `reopen: true`인 요청이 연다: 새 조각이 있으면
@@ -15,7 +16,18 @@ experience_add, 없으면 end_feed 하나다. 앞 칸에서 과제를 받았는�
 
 **구간.** 투입은 첫 조각을 받은 때부터 end_feed의 처리가 끝난 때까지, 과제는 첫 질문을 받은 때부터
 마지막 답까지다. 과제 구간은 다음 투입이나 shutdown이 와야 끝난 줄 알므로 마지막 답의 때를 적어
-두었다가 그때로 닫는다.
+두었다가 그때로 닫는다. 요청을 받은 직후의 시간 대조도 열린 과제 구간을 그때까지만 센다.
+
+**모델 연산의 창.** 군이 모델과 계량기를 쓸 수 있는 때는 feed_piece, end_feed, retract_source,
+replace_source, ask 안이고 구간이 열려 있을 때뿐이다(`meter.window`). save, restore, diff,
+state_digest와 여는 중에 부른 것은 forward 앞에서 거부된다.
+
+**기반 가중치.** backend를 연 직후와 닫기 직전에 가중치의 hash를 재어 시작과 끝의 이벤트에 적는다.
+다르면 중단 설정이어도 중단하지 않고 `DONE`이 INVALID다. 이은 세션은 연 직후의 값이 중단할 때의
+것과 같아야 한다.
+
+**읽기 방식.** 설정에 `readout_mode`가 있으면 manifest에 봉인되고, 다른 방식의 질문은 과제 구간을
+열기 전에 거부한다. 없으면 어느 방식이든 받는다.
 
 **state digest.** 과제 구간을 열 때 한 번 재고, 질문마다 답한 뒤와 구간을 닫을 때 다시 재어 같은지
 본다. 질문의 앞 값은 구간을 열 때나 앞 질문 뒤에 잰 값이다. 다르면 STATE_MUTATED이고 그 뒤로
@@ -30,9 +42,9 @@ status와 shutdown만 받으며 `DONE`은 INVALID다. state를 바꾸는 요청�
 
 **철회와 교체.** source ledger에 줄을 덧붙이고, 남은 조각을 차례대로 어댑터에 주어 state를 다시
 만든다. 같은 칸의 투입 구간에서 하며 과제 뒤에는 그 투입을 다시 연다. 새 입력이 아니므로 구간의
-`n_inputs`와 state 행에 들지 않고 `rebuild` 이벤트로 남는다. 다시 만든 state가 state_bytes 상한을
-넘으면 그 자리에서 BUDGET_EXCEEDED로 멈춘다. 장부에는 그 크기가 실릴 자리가 없으므로(`meter`의
-한계) 그런 run의 `DONE`은 여기서 INVALID로 만든다.
+`n_inputs`에 들지 않고 `rebuild` 이벤트로 남는다. 다시 만든 크기는 순번 없는 state 행으로 장부에
+실리고, state_bytes 상한을 넘으면 그 자리에서 BUDGET_EXCEEDED로 멈춘다. 투입의 끝(end_feed)과 투입
+구간에서 한 복원의 크기도 같은 꼴의 행이다.
 
 **중단.** 설정의 `on_shutdown`이 `suspend`이면 shutdown은 열린 구간을 닫고, 마지막 저장본이 지금
 state의 것이 아니면 스스로 저장하고, 끝나지 않은 장부의 자기 점검을 지난 다음 `suspend` 이벤트로
@@ -40,12 +52,15 @@ state의 것이 아니면 스스로 저장하고, 끝나지 않은 장부의 자
 만들 까닭이 이미 있는 run은 중단하지 않고 끝낸다.
 
 **이어하기.** 중단된 run 폴더로 온 session_start는 `recorder.read_suspension`의 대조, 저장본과 source
-ledger의 대조, manifest의 대조(`recorder.check_same_run`)를 모두 지나야 그 run을 잇는다. 칸의 누적
-조각 수와 장치는 run manifest에 자리가 없어 저장본의 `replay_recipe`와 견준다. 이은 세션은 그
-저장본을 복원하기 전에는 restore, status, models_check, shutdown만 받고, 그 앞에 끝나면 run 폴더를
-바꾸지 않는다. 준비 구간은 세션을 연 때부터 복원이 끝난 때까지다.
+ledger의 대조, manifest의 대조(`recorder.check_same_run`), 가중치의 대조를 모두 지나야 그 run을
+잇는다. 칸의 누적 조각 수는 run manifest에 자리가 없어 저장본의 `replay_recipe`와 견준다. 이은
+세션은 그 저장본을 복원하기 전에는 restore, status, models_check, shutdown만 받고, 그 앞에 끝나면
+run 폴더를 바꾸지 않는다. 준비 구간은 세션을 연 때부터 복원이 끝난 때까지다.
 
-능력이 있어야 하는 op(fork_probe, diff, sleep, store)는 아직 구현이 없어 UNSUPPORTED_OP로 답한다.
+**diff.** 능력을 켠 군의 목록을 그대로 싣는다. 투입이 열려 있든 닫혀 있든 되고 장부와 세션의 상태를
+바꾸지 않는다. 앞뒤의 state digest가 다르면 질문과 같은 길로 세션을 끝낸다.
+
+능력이 있어야 하는 나머지 op(fork_probe, sleep, store)는 아직 구현이 없어 UNSUPPORTED_OP로 답한다.
 checkpoint도 아직 받지 않는다.
 """
 
@@ -283,20 +298,12 @@ class Session:
         self._open_prep()
         self.ledger = SourceLedger(spec.state_dir, utc_now=utc_now)
         self.backend = open_backend(
-            spec.backend, self.meter, model_dir=config.model_dir, raw_sink=self.meter.raw_sink
-        )
+            spec.backend, self.meter, model_dir=config.model_dir,
+            raw_sink=self.meter.raw_sink, before_op=self.meter.check_op,
+        )  # fmt: skip
         check_opened(spec.backend, self.backend)
-        self.adapter = adapter_class()
-        self.adapter.open_session(spec, self.backend, self.meter)
-        self.capabilities = self.adapter.capabilities().names
-        if len(config.tiers) > 1 and "reopen_feed" not in self.capabilities:
-            raise ContractError(
-                UNSUPPORTED_OP, "more than one tier needs the capability reopen_feed"
-            )
-        settings, self.arm_manifest_sha256 = arm_settings(self.adapter)
-        self._digest = self.adapter.state_digest()
-        if self.meter.refused_rows:
-            raise ContractError(INTERNAL, "the group used the model while it was opening")
+        self._weights = self.backend.weights_sha256()
+        settings = self._open_adapter(adapter_class)
         manifest = build_run_manifest(
             run_id=run_dir.name,
             created_at=resumed.manifest["created_at"] if resumed else utc_now(),
@@ -311,19 +318,51 @@ class Session:
         self._origin = self._bundle_origin(manifest["model"])
         if resumed is None:
             self.recorder.seal(
-                manifest, host=host, pid=os.getpid(), state_digest=self._digest
-            )
+                manifest, host=host, pid=os.getpid(), state_digest=self._digest,
+                weights_sha256=self._weights,
+            )  # fmt: skip
             self.meter.allow_rows()
             self._close_prep()
             return
         check_same_run(resumed.manifest, manifest)
+        if self._weights != resumed.event.get("weights_sha256"):
+            raise ContractError(
+                REVISION_MISMATCH, "the base weights are not those of the suspended run"
+            )
         self._check_origin(self._waiting)
         self.recorder.event(
             "resume", pid=os.getpid(), host=host, contaminated=contaminated(host),
             manifest_sha256=self.recorder.manifest_sha256, snapshot=self._waiting.name,
-            bundle_sha256=self._waiting.sha256,
+            bundle_sha256=self._waiting.sha256, weights_sha256=self._weights,
         )  # fmt: skip
         self.meter.allow_rows()  # 준비 구간은 복원이 끝날 때 닫는다
+
+    def _open_adapter(self, adapter_class: type[GroupAdapter]) -> Mapping:
+        """군을 열고 능력, arm 설정, 빈 state의 digest를 읽는다. arm 설정을 돌려준다.
+
+        그 사이에 거부된 모델 연산이나 행이 있으면, 군이 그 예외를 삼켰든 다른 예외로 바꿨든
+        INTERNAL이다.
+        """
+        failure = None
+        try:
+            self.adapter = adapter_class()
+            self.adapter.open_session(self.spec, self.backend, self.meter)
+            self.capabilities = self.adapter.capabilities().names
+            if len(self.config.tiers) > 1 and "reopen_feed" not in self.capabilities:
+                raise ContractError(
+                    UNSUPPORTED_OP, "more than one tier needs the capability reopen_feed"
+                )
+            settings, self.arm_manifest_sha256 = arm_settings(self.adapter)
+            self._digest = self.adapter.state_digest()
+        except Exception as error:
+            if not self.meter.refused:
+                raise
+            failure = error
+        if self.meter.refused:
+            raise ContractError(
+                INTERNAL, "the group used the model or the meter while it was opening"
+            ) from failure
+        return settings
 
     def _open_prep(self) -> None:
         self.clock.open("prep")
@@ -331,13 +370,18 @@ class Session:
 
     def _close_prep(self) -> None:
         """지금 state의 크기를 state 행으로 적고 준비 구간을 닫는다. 상한은 다음에 본다."""
+        self._note_size()
+        self.meter.close_segment()
+        self._segment = None
+
+    def _note_size(self) -> None:
+        """닫을 구간에 지금 state의 크기를 적는다. 상한을 넘겼어도 구간은 닫아야 하므로 그 예외는
+        삼킨다. 닫은 뒤에 `raise_if_exceeded`를 부른다."""
         try:
             self.meter.state(self._size)
         except ContractError as error:
             if error.code != BUDGET_EXCEEDED:
                 raise
-        self.meter.close_segment()
-        self._segment = None
 
     # --- 관리 -------------------------------------------------------------------------
 
@@ -396,12 +440,26 @@ class Session:
                 "rows": self.meter.rows,
                 "used": self.meter.used(),
                 "tiers": [tier.name for tier in self.config.tiers],
+                **self._weights_now(),
             }
-            if taken is not None and self.recorder.suspend(**seen, **taken):
+            if taken is not None and not self._reasons and self.recorder.suspend(**seen, **taken):
                 return "SUSPENDED"
-            return self.recorder.finish(**seen, reasons=[*self._dirty, *self._reasons])
+            return self.recorder.finish(
+                **seen, reasons=[*self._dirty, *self._reasons], exceeded=self.meter.exceeded
+            )
         finally:
             self.release()
+
+    def _weights_now(self) -> dict:
+        """끝 이벤트에 실을 가중치의 hash. 연 직후와 다르거나 재지 못하면 run을 버릴 까닭이다."""
+        try:
+            now = self.backend.weights_sha256()
+        except Exception as error:
+            self._reasons.append(f"the base weights could not be read ({type(error).__name__})")
+            return {}
+        if now != self._weights:
+            self._reasons.append("the base weights changed during the session")
+        return {"weights_sha256": now}
 
     def release(self) -> None:
         """상태 폴더의 잠금을 푼다."""
@@ -427,11 +485,17 @@ class Session:
         """군과 모델을 부를 수 있는 세션인가. status와 shutdown은 묻지 않는다."""
         if self._broken is not None:
             raise ContractError(self._broken.code, self._broken.message)
-        if self._waiting is None:  # 상한을 넘긴 채 중단된 run도 이어받아야 닫을 수 있다
+        if self._waiting is not None:  # 상한을 넘긴 채 중단된 run도 이어받아야 닫을 수 있다
+            return
+        # 여기서 run을 닫으면 장부에 남을 시간과 견준다. 과제 구간은 마지막 답에서 끝난다.
+        if self._segment == "task":
+            with self._time.at(self._last_work):
+                self.meter.check_request()
+        else:
             self.meter.check_request()
 
     def handle(self, request: Request) -> Response:
-        """조각, 투입의 끝, 질문, 저장본, 철회와 교체. 실패한 요청은 상태를 바꾸지 않는다."""
+        """조각, 투입의 끝, 질문, 저장본, 철회와 교체, diff. 실패한 요청은 상태를 바꾸지 않는다."""
         if self._waiting is not None and request.op != "restore":
             raise FormatError(
                 f"this run was suspended; restore the snapshot {self._waiting.name} first"
@@ -446,6 +510,7 @@ class Session:
             "restore": self._restore,
             "source_retract": self._source_retract,
             "source_replace": self._source_replace,
+            "diff": self._diff,
         }
         if request.op not in steps:
             raise ContractError(UNSUPPORTED_OP, f"{request.op}: not implemented yet")
@@ -495,6 +560,8 @@ class Session:
             return
         if self._segment == "task":
             self._close_task()
+            # 이 구간의 시간은 답마다 이미 견줬고 요청을 받을 때도 봤다. 세는 규칙이 바뀌어도 넘긴
+            # run에 투입이 붙지 않게 남겨 둔다.
             self.meter.raise_if_exceeded()
         if self.state is State.FEED_CLOSED and place == self._place:
             # 세계 없는 세션이 같은 칸에 더 넣거나, 과제 뒤에 철회·교체·복원을 한다
@@ -532,6 +599,12 @@ class Session:
         count = self.ledger.received + sum(not self.ledger.is_known(root) for root in new)
         if tier.pieces is not None and count > tier.pieces:
             raise FormatError(f"{count} pieces go over the {tier.pieces} of the tier {tier.name}")
+        live = len(self.ledger) + len(new)
+        if tier.pieces is not None and live > tier.pieces:
+            # 교체로 빠진 옛 조각은 이미 받은 것이라 위의 셈에 걸리지 않는다
+            raise FormatError(
+                f"{live} live pieces go over the {tier.pieces} of the tier {tier.name}"
+            )
         traces: dict[str, Mapping | None] = {}
         if new:
             self._changing = True
@@ -539,7 +612,8 @@ class Session:
         for root, record in new.items():
             piece = self.ledger.add(record)
             with self.meter.feeding(piece.root_id, piece.piece_id):
-                change = self.adapter.feed_piece(piece)
+                with self.meter.window():
+                    change = self.adapter.feed_piece(piece)
                 self._size, traces[root] = change.size, change.trace
                 self.meter.state(change.size)
         return {
@@ -560,13 +634,16 @@ class Session:
             )
         self._changing = True
         if self._fed and self.state is State.FEED_OPEN:  # 앞 프로세스가 이미 끝낸 투입이다
-            change = self.adapter.end_feed()
+            with self.meter.window():  # 열린 구간이 없어 모델 연산은 거부된다
+                change = self.adapter.end_feed()
             if self.adapter.state_digest() != self._digest:
                 raise ContractError(INTERNAL, "end_feed changed a state that was fed to the end")
         else:
             self._open_feed(place)
-            change = self.adapter.end_feed()
+            with self.meter.window():
+                change = self.adapter.end_feed()
             self._size = change.size
+            self._note_size()
             self._close_feed()
         self.meter.raise_if_exceeded()
         return {
@@ -583,7 +660,8 @@ class Session:
         self._changing = True
         self._open_feed(self._place)
         self.ledger.retract(old)
-        change = self.adapter.retract_source(old, self.ledger.pieces)
+        with self.meter.window():
+            change = self.adapter.retract_source(old, self.ledger.pieces)
         return self._rebuilt("source_retract", change, old)
 
     def _source_replace(self, payload: Mapping) -> dict:
@@ -592,17 +670,18 @@ class Session:
         self._changing = True
         self._open_feed(self._place)
         piece = self.ledger.replace(old, text)
-        change = self.adapter.replace_source(old, piece, self.ledger.pieces)
+        with self.meter.window():
+            change = self.adapter.replace_source(old, piece, self.ledger.pieces)
         return {"root_id": piece.root_id, **self._rebuilt("source_replace", change, old)}
 
     def _rebuilt(self, op: str, change: StateChange, old: str) -> dict:
-        """다시 만든 state를 이벤트로 남기고 상한과 견준다."""
+        """다시 만든 state를 이벤트와 state 행으로 남긴다. 상한을 넘겼으면 여기서 멈춘다."""
         self._size, self._digest = change.size, self.adapter.state_digest()
         self._event(
             "rebuild", rebuild=True, reason=op, segment="feed", root_id=old,
             count=len(self.ledger), state_bytes=self._size.state_bytes, state_digest=self._digest,
         )  # fmt: skip
-        self._judge_unlisted()
+        self.meter.state(self._size)
         return {
             "retracted_root_id": old,
             "pieces": len(self.ledger),
@@ -610,17 +689,6 @@ class Session:
             "state_size": self._size.to_record(),
             "trace": change.trace,
         }
-
-    def _judge_unlisted(self) -> None:
-        """장부에 실리지 않는 크기로 상한을 넘겼으면, 장부 대신 `DONE`이 그것을 말하게 한다."""
-        try:
-            self.meter.unlisted_state(self._size)
-        except ContractError:
-            if "state_bytes" in self.meter.exceeded:
-                self._reasons.append(
-                    "a rebuilt state is over the limit of state_bytes; the ledger has no row of it"
-                )
-            raise
 
     # --- 저장과 복원 --------------------------------------------------------------------
 
@@ -719,7 +787,7 @@ class Session:
             self._close_prep()
             self.meter.raise_if_exceeded()
         else:
-            self._judge_unlisted()
+            self.meter.state(self._size)
         return {
             "snapshot": bundle.name,
             "pieces": len(self.ledger),
@@ -771,6 +839,8 @@ class Session:
         }
 
     def _answer_all(self, records: list[Mapping], mode: str) -> list[dict]:
+        if mode != (self.config.readout_mode or mode):
+            raise FormatError(f"this run is sealed to the readout mode {self.config.readout_mode}")
         form = "gen" if mode == "gen" else "choice"
         questions = [Question.from_record(record, form) for record in records]
         self._open_task()
@@ -780,14 +850,16 @@ class Session:
         """질문 하나. 군이 하는 모든 호출은 문맥에 문항 id가 있는 동안이다."""
         item_id = question.item_id
         self._asks[item_id, self.tier] += 1
+        ask_index = self._asks[item_id, self.tier]
         if item_id not in self._asked_here:
             self._asked_here.add(item_id)
             self.clock.current.add_inputs()
         answer: Answer | None = None
         failure: Exception | None = None
-        with self.meter.using(item_or_piece_id=item_id):
+        with self.meter.using(item_or_piece_id=item_id, ask_index=ask_index):
             try:
-                answer = self.adapter.ask(question, mode)
+                with self.meter.window():
+                    answer = self.adapter.ask(question, mode)
             except Exception as error:  # 실패한 질문도 state를 바꾸지 않았는지 본다
                 failure = error
             digest = self.adapter.state_digest()
@@ -801,19 +873,34 @@ class Session:
         asked = Request("answer", "ask", {**question.to_record(), "mode": mode})
         record = dict(reply(asked, answer.to_record()).data)
         self.recorder.answer(
-            item_id, self.tier, record,
-            ask_index=self._asks[item_id, self.tier], state_digest=digest,
-        )  # fmt: skip
+            item_id, self.tier, record, ask_index=ask_index, state_digest=digest
+        )
         return record
+
+    # --- 변경 목록 ----------------------------------------------------------------------
+
+    def _diff(self, payload: Mapping) -> dict:
+        """군이 준 목록. 모델 연산의 창 밖이고 장부에 남는 것이 없다."""
+        before, changes, failure = self.adapter.state_digest(), None, None
+        try:
+            changes = self.adapter.diff()
+        except Exception as error:  # 실패한 diff도 state를 바꾸지 않았는지 본다
+            failure = error
+        digest = self.adapter.state_digest()
+        if digest != before:
+            raise self._mutated(digest, "diff") from failure
+        if failure is not None:
+            raise failure
+        return {"changes": changes}
 
     # ------------------------------------------------------------------------------
 
     def _event(self, name: str, **fields) -> None:
         self.recorder.event(name, tier=self.tier, **fields)
 
-    def _mutated(self, digest: str, **fields) -> ContractError:
+    def _mutated(self, digest: str, what: str = "a question", **fields) -> ContractError:
         self._event("state-mutated", state_digest=digest, **fields)
         self._digest = digest  # 같은 변화를 구간을 닫을 때 다시 알리지 않는다
-        error = ContractError(STATE_MUTATED, "a question changed the state")
-        self._break(error, "a question")
+        error = ContractError(STATE_MUTATED, f"{what} changed the state")
+        self._break(error, what)
         return error
