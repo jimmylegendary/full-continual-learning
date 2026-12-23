@@ -95,7 +95,7 @@ bf16 행은 기반만 bf16이고 가지는 fp32다.
 
 ## 7. M5: 동시 프로세스의 처리량
 
-**방법.** 한 GPU에 독립된 프로세스 p ∈ {1, 2, 4, 8, 12}개를 띄운다. 프로세스마다 모델을 따로 올린다. 일의 단위는 SPK-1을 흉내 낸다: 256 token 조각을 3 step 쓰고, 120 token 질문 20개를 batch 8로 읽어 16 token씩 이어 쓴다. 모든 프로세스가 준비를 마친 뒤 함께 시작한다. 프로세스마다 단위 20개를 돌고(20은 출발값, 근거 없음), 모두 돌고 있던 구간만 센다. 프로세스의 CPU 스레드 수는 vCPU 수 ÷ p의 내림이고 1보다 작으면 1이다. fp32로 잰다.
+**방법.** 한 GPU에 독립된 프로세스 p ∈ {1, 2, 4, 8, 12}개를 띄운다. 프로세스마다 모델을 따로 올린다. 일의 단위는 SPK-1을 흉내 낸다: 256 token 조각을 3 step 쓰고, 120 token 질문 20개를 하나씩(batch 1) 읽어 16 token씩 이어 쓴다. 하나씩 읽는 까닭은 SPK-1의 본 판정 생성이 하나씩이기 때문이다. 모든 프로세스가 준비를 마친 뒤 함께 시작한다. 프로세스마다 단위 20개를 돌고(20은 출발값, 근거 없음), 모두 돌고 있던 구간만 센다. 프로세스의 CPU 스레드 수는 vCPU 수 ÷ p의 내림이고 1보다 작으면 1이다. fp32로 잰다.
 
 **고르는 규칙.** 처리량이 가장 높은 p를 고른다. 5% 안(출발값, 근거 없음)에서 비슷하면 작은 p를 고른다. OOM이 나면 그 p는 「불가」다.
 
@@ -116,7 +116,7 @@ bf16 행은 기반만 bf16이고 가지는 fp32다.
 
 **무엇인가.** OL-1은 「조각을 몇 step 쓴 뒤 질문에 잘 답하도록」 가지의 초기값 A0와 층별 step 크기를 배운다(docs/21 §4.2). 2차 미분은 쓰기 step을 통과해 거꾸로 미분하는 방식이고, 1차 근사는 쓰기의 gradient를 상수로 두는 방식이다. 지금 있는 메모리 어림은 다른 계산에서 옮긴 것이라 상한이 아니다(docs/21 §10.2).
 
-**방법.** batch 하나는 에피소드 1개다. 기본 에피소드는 256 token 조각 3개를 k = 3 step씩 한 가지에 이어 쓰고(쓰기 step 모두 9번), 질문 128 token에서 답 token의 CE를 낸다. 답 token은 질문 128 token의 마지막 8개 위치다(출발값, 근거 없음). 여기까지 896 token이고 조사 기록의 에피소드 어림과 같다([mechanisms.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/mechanisms.md) 9.3). 일반 글 256 token(출발값, 근거 없음)의 KL 항을 더한다. gradient는 A0와 층별 log step 크기에 대해서만 구한다. gradient checkpointing은 쓰지 않는다.
+**방법.** batch 하나는 에피소드 1개다. 기본 에피소드는 256 token 조각 3개를 k = 3 step씩 한 가지에 이어 쓰고(쓰기 step 모두 9번), 질문 128 token에서 답 token의 CE를 낸다. 답 token은 질문 128 token의 마지막 8개 위치다(출발값, 근거 없음). 여기까지 896 token이고 조사 기록의 에피소드 어림과 같다([mechanisms.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/mechanisms.md) 9.3). 일반 글 256 token(출발값, 근거 없음)의 KL 항을 더한다. gradient는 A0와 층별 log step 크기에 대해서만 구한다. gradient checkpointing은 쓰지 않는다. 이 측정은 안쪽 step 크기 0.1(모든 층), KL 무게 1, 바깥 SGD 학습률 0.001로 잰다(출발값, 근거 없음. docs/21의 자리표시를 정하는 값이 아니다).
 
 **바깥 step 하나.** forward, 쓰기 step을 통과하는 backward, A0와 층별 log step 크기의 SGD 갱신 한 번이다(출발값, 근거 없음). 1차 근사에서는 그 backward가 쓰기의 gradient를 상수로 둔다.
 
