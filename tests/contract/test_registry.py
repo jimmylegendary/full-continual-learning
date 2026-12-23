@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import ast
 import inspect
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -115,34 +118,127 @@ def test_commands_are_registered_the_same_way():
 
 # --- import의 방향 (docs/22 §1) -------------------------------------------------------
 
-CHECKED = ("canon", "errors", "vocab", "files", "seal", "protocol", "adapter", "registry")
-FORBIDDEN = ("fcl.model", "fcl.runtime", "fcl.bench", "torch")
+CONTRACTS = Path(fcl.contracts.__file__).parent
+# 폴더를 나열해 얻는다. 모듈이 늘면 저절로 검사 대상이 된다. 패키지는 폴더의 이름이다.
+MODULES = sorted(
+    path.relative_to(CONTRACTS).with_suffix("").as_posix().replace("/", ".")
+    for path in CONTRACTS.rglob("*.py")
+)
+FORBIDDEN = ("fcl.model", "fcl.runtime", "fcl.bench", "fcl.cli", "torch", "numpy", "transformers")
+# 동적 import가 허용되는 자리: (모듈, 함수). 둘 다 표에 적힌 `모듈:이름` 글을 받아 부를
+# 때에만 import한다. 다른 곳에서 동적 import를 쓰면 이 검사가 걸린다.
+DYNAMIC_IMPORTS_ALLOWED = {
+    ("registry", "_load"),  # 등록표의 군 어댑터와 확장 명령
+    ("scoring", "ScoringExtensions.load"),  # 모델 역할의 채점 확장
+}
+DYNAMIC_IMPORTERS = {"import_module", "__import__"}
 
 
-def _imported(source):
+def _is_forbidden(name):
+    return any(name == root or name.startswith(root + ".") for root in FORBIDDEN)
+
+
+def _package_of(module):
+    return ".".join(["fcl", "contracts", *module.split(".")[:-1]])
+
+
+def _source(module):
+    return (CONTRACTS / f"{module.replace('.', '/')}.py").read_text(encoding="utf-8")
+
+
+def _imported(source, package="fcl.contracts"):
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             yield from (alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            package = "fcl.contracts".split(".")[: 3 - node.level] if node.level else []
-            base = ".".join([*package, *filter(None, [node.module])])
+            parts = package.split(".")
+            parent = parts[: len(parts) - node.level + 1] if node.level else []
+            base = ".".join([*parent, *filter(None, [node.module])])
             yield base
             yield from (f"{base}.{alias.name}" for alias in node.names)
 
 
-def _forbidden(source):
-    return [
-        name
-        for name in _imported(source)
-        if any(name == root or name.startswith(root + ".") for root in FORBIDDEN)
-    ]
+def _text(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
-@pytest.mark.parametrize("module", CHECKED)
+def _targets(call):
+    """동적 import 호출이 부르는 모듈의 이름들. 글로 적혀 있지 않으면 None."""
+    keywords = {keyword.arg: keyword.value for keyword in call.keywords}
+    name = _text(call.args[0] if call.args else keywords.get("name"))
+    if name is None:
+        return None
+    if name.startswith("."):  # import_module(".x", "package")
+        package = _text(call.args[1] if len(call.args) > 1 else keywords.get("package"))
+        if package is None:
+            return None
+        dots = len(name) - len(name.lstrip("."))
+        parts = package.split(".")
+        return [".".join([*parts[: len(parts) - dots + 1], name.lstrip(".")])]
+    fromlist = call.args[3] if len(call.args) > 3 else keywords.get("fromlist")
+    if fromlist is None:
+        return [name]
+    if not isinstance(fromlist, (ast.List, ast.Tuple)):
+        return None
+    items = [_text(item) for item in fromlist.elts]
+    return None if None in items else [name, *(f"{name}.{item}" for item in items)]
+
+
+def _dynamic_imports(source):
+    """동적 import를 가리키는 자리마다 (감싼 class와 함수의 이름, 부르는 모듈 또는 None)."""
+    tree = ast.parse(source)
+    names = DYNAMIC_IMPORTERS | {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name in DYNAMIC_IMPORTERS and alias.asname
+    }
+    calls = {node.func: node for node in ast.walk(tree) if isinstance(node, ast.Call)}
+
+    def walk(node, scope):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            scope = [*scope, node.name]
+        used = (isinstance(node, ast.Name) and node.id in names) or (
+            isinstance(node, ast.Attribute) and node.attr in DYNAMIC_IMPORTERS
+        )
+        if used:
+            yield ".".join(scope), _targets(calls[node]) if node in calls else None
+        for child in ast.iter_child_nodes(node):
+            yield from walk(child, scope)
+
+    yield from walk(tree, [])
+
+
+def _forbidden(source, module="x", package="fcl.contracts"):
+    """계약 모듈 하나의 위반: 금지 대상의 import와 허용되지 않은 자리의 동적 import."""
+    found = [name for name in _imported(source, package) if _is_forbidden(name)]
+    for scope, targets in _dynamic_imports(source):
+        found += [name for name in targets or () if _is_forbidden(name)]
+        if (module, scope) not in DYNAMIC_IMPORTS_ALLOWED:
+            found.append(f"dynamic import in {scope or '<module>'}")
+    return found
+
+
+def test_the_scan_covers_every_module_of_the_folder():
+    known = {
+        "__init__", "adapter", "askback", "budget", "canon", "clock", "errors", "files", "ledger",
+        "matching", "prompt", "protocol", "registry", "scoring", "seal", "vocab",
+    }  # fmt: skip
+    assert known <= set(MODULES)
+    assert len(MODULES) == len(list(CONTRACTS.rglob("*.py")))
+
+
+@pytest.mark.parametrize("module", MODULES)
 def test_contract_modules_do_not_import_the_implementations(module):
-    source = Path(fcl.contracts.__file__).with_name(f"{module}.py").read_text(encoding="utf-8")
-    assert "fcl.contracts.errors" in list(_imported(source)) or module in ("errors", "vocab")
-    assert _forbidden(source) == []
+    assert _forbidden(_source(module), module, _package_of(module)) == []
+
+
+def test_the_allowed_sites_of_dynamic_imports_are_the_ones_in_use():
+    found = {
+        (module, scope) for module in MODULES for scope, _ in _dynamic_imports(_source(module))
+    }
+    assert found == DYNAMIC_IMPORTS_ALLOWED
 
 
 @pytest.mark.parametrize(
@@ -151,8 +247,12 @@ def test_contract_modules_do_not_import_the_implementations(module):
         "import torch",
         "import torch.nn as nn",
         "from torch import Tensor",
+        "import numpy as np",
+        "from transformers import AutoModel",
         "from fcl.runtime.manifest import x",
         "from fcl import bench",
+        "import fcl.cli.main",
+        "from fcl import cli",
         "from ..model import x",
         "from .. import runtime",
         "if TYPE_CHECKING:\n    import torch",
@@ -162,3 +262,63 @@ def test_contract_modules_do_not_import_the_implementations(module):
 def test_the_import_scan_sees_every_form(line):
     assert _forbidden(line)
     assert not _forbidden("import torchlike\nfrom fcl.contracts import vocab\nfrom . import canon")
+
+
+DYNAMIC_SOURCES = [
+    "import importlib\nimportlib.import_module('fcl.runtime.manifest')",
+    "from importlib import import_module\ndef f():\n    return import_module('fcl.runtime')",
+    "from importlib import import_module as load\nload('torch')",
+    "import importlib as il\nil.import_module(name='numpy')",
+    "__import__('fcl.bench')",
+    "import builtins\nbuiltins.__import__('transformers')",
+    "__import__('fcl', fromlist=['cli'])",
+    "import importlib\nimportlib.import_module('.manifest', 'fcl.runtime')",
+    "import importlib\nimportlib.import_module('..model', package='fcl.contracts')",
+]
+
+
+@pytest.mark.parametrize("source", DYNAMIC_SOURCES)
+def test_a_dynamic_import_of_a_forbidden_package_is_found(source):
+    assert any(_is_forbidden(name) for name in _forbidden(source))
+
+
+def test_an_allowed_site_cannot_name_a_forbidden_package():
+    source = (
+        "from importlib import import_module\n"
+        "def _load():\n"
+        "    import_module('fcl.runtime')"
+    )
+    assert _forbidden(source, "registry") == ["fcl.runtime"]
+
+
+def test_a_dynamic_import_needs_an_allowed_site():
+    source = "from importlib import import_module\ndef _load(path):\n    import_module(path)"
+    assert _forbidden(source, "registry") == []
+    assert _forbidden(source, "ledger") == ["dynamic import in _load"]
+    reference = "import importlib\nloader = importlib.import_module"
+    assert _forbidden(reference) == ["dynamic import in <module>"]
+
+
+def test_importing_every_contract_module_loads_no_forbidden_package(tmp_path):
+    names = [
+        ".".join(["fcl", "contracts", *module.split(".")]).removesuffix(".__init__")
+        for module in MODULES
+    ]
+    code = (
+        "import importlib, sys\n"
+        "for name in sys.argv[1:]:\n"
+        "    importlib.import_module(name)\n"
+        "print(*sorted(sys.modules), sep='\\n')"
+    )
+    env = {**os.environ, "PYTHONPATH": str(CONTRACTS.parents[1]), "PYTHONDONTWRITEBYTECODE": "1"}
+    result = subprocess.run(
+        [sys.executable, "-c", code, *names],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        check=True,
+    )
+    loaded = result.stdout.split()
+    assert set(names) <= set(loaded)
+    assert [name for name in loaded if _is_forbidden(name)] == []
