@@ -101,10 +101,21 @@ def is_real(base: str, base_dir: str, config) -> bool:
     return found == (known.layers, known.hidden, known.ffn)
 
 
+def mark_weights(job: dict, report: Report) -> None:
+    """실제 가중치인가를 적재 전에 config에서 적는다. 적재 중의 OOM에서도 남는다."""
+    from transformers import AutoConfig
+
+    config = AutoConfig.from_pretrained(
+        job["base_dir"], local_files_only=True, trust_remote_code=False
+    )
+    report.data["real_weights"] = is_real(job["base"], job["base_dir"], config)
+
+
 def load(job: dict, report: Report, attention: str | None = "eager"):
     """모델과 고정 입력. `attention`이 None이면 라이브러리의 기본 구현이다."""
     import torch
 
+    mark_weights(job, report)
     loaded = lm.load_base(
         job["base_dir"],
         dtype=TORCH_DTYPES[job["dtype"]],
@@ -112,7 +123,6 @@ def load(job: dict, report: Report, attention: str | None = "eager"):
         attn_implementation=attention,
     )
     torch.set_num_threads(job["threads"])
-    report.data["real_weights"] = is_real(job["base"], job["base_dir"], loaded.model.config)
     report.data["attention"] = loaded.model.config._attn_implementation
     inputs = fixed_inputs(allowed_ids(loaded.tokenizer))
     report.data["input_sha256"] = {name: ids_sha256(value) for name, value in inputs.items()}
@@ -152,6 +162,7 @@ def preparation(job: dict, report: Report, channel) -> None:
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     device, folder = job["device"], Path(job["base_dir"])
+    mark_weights(job, report)
     lm.set_deterministic()
     torch.set_num_threads(job["threads"])
     sync = sync_for(device)
@@ -172,7 +183,6 @@ def preparation(job: dict, report: Report, channel) -> None:
         model(input_ids=torch.tensor([tokens], device=device), use_cache=False)
     sync()
     first_forward = time.perf_counter() - start
-    report.data["real_weights"] = is_real(job["base"], job["base_dir"], model.config)
     report.data["attention"] = model.config._attn_implementation
     report.row("m2.load", seconds=first_forward, repeats=1, reduced=False)
 

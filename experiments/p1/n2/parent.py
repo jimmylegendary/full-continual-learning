@@ -15,6 +15,10 @@
 - M2~M5의 처리에 쓰는 attention은 SPK-1과 같은 eager다. M6의 1차 근사는 라이브러리의 기본
   구현으로, 2차 미분은 M6의 첫 시도(probe)가 고른 구현으로 잰다. gradient를 견줄 때는 2차
   미분의 구현을 두 방식에 함께 쓴다.
+- GPU에서는 항목마다 측정 중에 본 nvidia-smi 프로세스 사용량 합의 최댓값(GiB)을 항목과 메모리
+  칸의 `gpu_smi_gib`에 적는다. 한 번도 보지 못했으면 None이다. M5의 행은 모두 돌던 구간의
+  값을 따로 갖는다.
+- GPU의 이름은 자식이 알린다. 알리지 못하면 부모가 nvidia-smi에서 읽는다.
 """
 
 from __future__ import annotations
@@ -72,6 +76,7 @@ CHILD = [sys.executable, "-m", "experiments.p1.n2.child"]
 READY_TIMEOUT = 900.0
 ITEM_TIMEOUT = 7200.0
 STOP_SECONDS = 5.0
+UNKNOWN_GPU = "이름을 읽지 못한 GPU"
 SAMPLE_SECONDS = 2.0
 SETTLE_TRIES = 3
 BANNER = "이 측정은 SPK-1 단계 2의 OL-1 측정을 대신하지 않는다."
@@ -219,6 +224,18 @@ def gpu_apps() -> list[float] | None:
     if rows is None:
         return None
     return [_number(row[-1]) or 0.0 for row in rows]
+
+
+def smi_peak_gib(samples) -> float | None:
+    """표본에서 본 compute 프로세스 메모리 합의 최댓값(GiB). 한 번도 보지 못했으면 None."""
+    peak = max((sum(one["apps"]) for one in samples if one["apps"]), default=0.0)
+    return peak / 1024 if peak > 0 else None
+
+
+def gpu_name() -> str:
+    """자식이 GPU의 이름을 알리지 못했을 때 부모가 읽는다."""
+    rows = _smi("--query-gpu=name")
+    return rows[0][0] if rows and rows[0][0] else UNKNOWN_GPU
 
 
 def gpu_state() -> dict | None:
@@ -381,6 +398,18 @@ def _failure(reason: str, status: str = "error") -> dict:
     return {"status": status, "error": reason, "rows": [], "data": {}}
 
 
+def _with_smi(result: Mapping, peak: float | None) -> dict:
+    """nvidia-smi의 프로세스 사용량을 항목과 그 메모리 칸에 적는다."""
+
+    def noted(holder: Mapping) -> dict:
+        if not holder.get("memory"):
+            return dict(holder)
+        return {**holder, "memory": {**holder["memory"], "gpu_smi_gib": peak}}
+
+    rows = [noted(row) for row in result["rows"]]
+    return {**result, "rows": rows, "data": noted(result["data"]), "gpu_smi_gib": peak}
+
+
 def run_single(context: Context, one: Mapping, threads: int, log: Path) -> dict:
     before_apps = settled_apps(context.device)
     before = observe(context.device)
@@ -408,6 +437,7 @@ def run_single(context: Context, one: Mapping, threads: int, log: Path) -> dict:
     reason = contamination(
         context.device, before_apps, [s["apps"] for s in sampler.samples], after_apps, 1
     )
+    result = _with_smi(result, smi_peak_gib(sampler.samples))
     return {**result, "before": before, "after": after, "discard_reason": reason}
 
 
@@ -468,7 +498,9 @@ class _Workers:
 
 
 def _failed_worker(message: Mapping) -> dict:
-    return _failure(message.get("error") or "일꾼이 일을 마치지 못했다", message["status"])
+    """실패를 알린 일꾼의 결과. 자식이 적은 값(GPU의 이름, 실제 가중치인가, 메모리)은 남긴다."""
+    failed = _failure(message.get("error") or "일꾼이 일을 마치지 못했다", message["status"])
+    return {**failed, "data": dict(message.get("data") or {})}
 
 
 def run_parallel(context: Context, one: Mapping, threads: int, logs: Path) -> dict:
@@ -529,9 +561,12 @@ def run_parallel(context: Context, one: Mapping, threads: int, logs: Path) -> di
         context.device, before_apps, [s["apps"] for s in samples], after_apps, p
     )
     extra = {"before": before, "after": after, "discard_reason": reason}
+    peak = smi_peak_gib(samples)
     if failure is not None:
-        return {**failure, **extra}
-    return {**_combine(context, one, finished, samples, go, threads), **extra}
+        return {**_with_smi(failure, peak), **extra}
+    combined = _combine(context, one, finished, samples, go, threads)
+    # M5의 메모리 칸은 일꾼 하나의 값이라 프로세스 모두의 합은 항목에만 적는다
+    return {**combined, "gpu_smi_gib": peak, **extra}
 
 
 def _combine(context, one, finished, samples, go, threads) -> dict:
@@ -551,7 +586,6 @@ def _combine(context, one, finished, samples, go, threads) -> dict:
         if s["gpu"] and s["gpu"]["utilization_percent"] is not None
     ]
     reserved = [w["data"]["memory"] for w in workers]
-    apps = [sum(s["apps"]) for s in inside if s["apps"]]
     row = {
         "measure": "m5",
         "p": one["p"],
@@ -564,7 +598,7 @@ def _combine(context, one, finished, samples, go, threads) -> dict:
         "gpu_reserved_gib": None if None in reserved else sum(
             m["peak_reserved_gib"] for m in reserved
         ),
-        "gpu_smi_gib": max(apps) / 1024 if apps else None,
+        "gpu_smi_gib": smi_peak_gib(inside),
         "gpu_utilization_percent": sum(utilization) / len(utilization) if utilization else None,
         "cpu_utilization_percent": cpu,
         "ram_gib": sum(w["data"]["rss_gib"] for w in workers),
@@ -684,7 +718,10 @@ def assemble(header: Mapping, records: list[dict], repeats: Repeats) -> dict:
                     "run_id",
                 )
             }
-            | {"memory": record["data"].get("memory")}
+            | {
+                "memory": record["data"].get("memory"),
+                "gpu_smi_gib": record.get("gpu_smi_gib"),
+            }
         )
     return {
         "schema_version": SCHEMA_VERSION,
@@ -788,6 +825,8 @@ def run_item(context: Context, one: Mapping) -> dict:
         result = run_parallel(context, one, threads, logs)
     else:
         result = run_single(context, one, threads, logs / f"{one['key']}.log")
+    if context.device == "cuda" and not result["data"].get("device_name"):
+        result = {**result, "data": {**result["data"], "device_name": gpu_name()}}
     return {
         **one,
         **result,

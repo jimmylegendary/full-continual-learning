@@ -15,6 +15,7 @@ gradient checkpointing은 쓰지 않는다. B0은 0으로 고정한다. 이 측�
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -153,20 +154,28 @@ def _flat(tensors: Sequence[torch.Tensor]):
     return torch.cat([t.detach().flatten().to("cpu", torch.float64) for t in tensors]).numpy()
 
 
+def values_sha256(tensors: Sequence[torch.Tensor]) -> str:
+    """이어 붙인 값(little-endian float64 bytes)의 sha256."""
+    return hashlib.sha256(_flat(tensors).astype("<f8").tobytes()).hexdigest()
+
+
 def compare(model, attachment: Attachment, one: Episode) -> dict:
     """첫 바깥 갱신 직전, 같은 A0·에피소드·step 크기·attention에서 두 방식의 A0 gradient."""
     a0, log_eta = start_values(attachment)
     calls, found = [], {}
     for method, first_order in (("first", True), ("second", False)):
+        given_a0, given_eta = a0, log_eta
         calls.append(
             {
                 "method": method,
                 "attention": model.config._attn_implementation,
-                "outer_updates_before": 0,
+                # 이 호출에 넘긴 A0와 log step 크기의 값
+                "a0_sha256": values_sha256(given_a0),
+                "log_eta_sha256": values_sha256([given_eta]),
             }
         )
         _, grad_a0, grad_eta = outer_gradients(
-            model, attachment, a0, log_eta, one, first_order=first_order
+            model, attachment, given_a0, given_eta, one, first_order=first_order
         )
         found[method] = (_flat(grad_a0), float(torch.linalg.vector_norm(grad_eta.double())))
     result = judge_gradients(found["first"][0], found["second"][0])
