@@ -1,8 +1,20 @@
-"""run manifest v0, 끝 표지 `DONE`, `events.jsonl`.
+"""run manifest v1, 끝 표지 `DONE`, `events.jsonl`.
 
 `manifest.json`은 실행 전에 한 번 쓰고 봉인한다(sha256을 돌려준다). 봉인 뒤에는 고치지
 않는다. 실행 뒤에야 정해지는 종료 시각·종료 상태·출력 hash 목록은 `events.jsonl`과
 `DONE`에 둔다(docs/18 §13.4). 만든 시각은 호출하는 쪽이 인자로 준다.
+
+판은 `fcl.run-manifest/v1`이다. 새 기록은 v1으로만 쓴다. v0 기록은 v0의 schema
+(`MANIFEST_SCHEMA_V0`)로 읽고 v1의 field가 든 v0 기록은 거부한다. v1은 v0에 선택 field를
+더한 것이다. 필수 key는 그대로이고, null이 된 key는 다음 둘뿐이며 아래 규칙이 함께 묶는다.
+
+- `data.no_world`가 true일 때, 그리고 그때만 `data.generator_version`, `data.world_sha256`,
+  `data.split_id`, `execution.seeds.world_seed`가 모두 null이다(세계 없는 세션).
+- `model.weights_origin`이 `random-init`일 때, 그리고 그때만 `model.revision`이 null이다.
+
+세션 예산(`execution.session_budget`)은 계약의 `protocol.BUDGET_SCHEMA`와 `Budget`이 정하고,
+있으면 `execution.budget`의 네 칸은 모두 null이다. v1 기록의 정수 자리는 1.0을 받지 않고, 파일에
+그대로 쓸 수 없는 실수(NaN, 무한대, 1e23 꼴)를 거부한다. arm 이름은 `registry.ARMS`에서 온다.
 
 직렬화는 허용 목록 방식이다. JSON Schema가 정한 key만 받고(`additionalProperties: false`),
 환경 변수와 명령 인자는 `ENV_ALLOWLIST`, `VALUE_FLAG_ALLOWLIST`,
@@ -47,6 +59,7 @@
 | 의도: 가설 id | 필수(null 허용) | manifest.intent.hypothesis_id |
 | 의도: 판정 기준 봉인 id | 필수(null 허용) | manifest.intent.seal_id |
 | 코드 commit | 필수 | manifest.code.commit |
+| 코드 상태를 읽은 곳 | 선택(key를 뺄 수 있음) | manifest.code.source |
 | dirty 여부 | 필수 | manifest.code.dirty |
 | dirty diff hash(dirty면 값이 있어야 한다) | 필수(null 허용) | manifest.code.diff_sha256 |
 | 동기화한 코드의 내용 hash | 선택(key를 뺄 수 있음) | manifest.code.content_sha256 |
@@ -66,10 +79,12 @@
 | PyTorch 버전 | 필수 | manifest.environment.libraries.torch |
 | transformers 버전 | 필수 | manifest.environment.libraries.transformers |
 | safetensors 버전 | 필수 | manifest.environment.libraries.safetensors |
+| tokenizers 버전 | 선택(key를 뺄 수 있음) | manifest.environment.libraries.tokenizers |
 | flag(허용 목록) | 필수 | manifest.environment.flags |
 | 환경 변수(허용 목록) | 필수 | manifest.environment.env |
 | 모델 id | 필수 | manifest.model.id |
-| 모델 revision | 필수 | manifest.model.revision |
+| 모델 revision(무작위 초기화 가중치만 null) | 필수(null 허용) | manifest.model.revision |
+| 가중치의 출처 | 선택(key를 뺄 수 있음) | manifest.model.weights_origin |
 | 모델 파일 hash | 필수 | manifest.model.files |
 | dtype | 필수 | manifest.model.dtype |
 | 양자화 | 필수(null 허용) | manifest.model.quantization |
@@ -92,17 +107,21 @@
 | 빈 호출 기준 o | 선택(key를 뺄 수 있음) | manifest.product.empty_call_input_tokens |
 | canary id | 선택(key를 뺄 수 있음) | manifest.product.canary_id |
 | 구독 한도 사용률의 전후(층 R) | 다른 산출물 | 저장소 밖의 비공개 장부(manifest에 넣지 않는다) |
-| 생성기 판 | 필수 | manifest.data.generator_version |
-| 세계 hash | 필수 | manifest.data.world_sha256 |
-| 분할 id | 필수 | manifest.data.split_id |
+| 생성기 판(세계 없는 세션만 null) | 필수(null 허용) | manifest.data.generator_version |
+| 세계 hash(세계 없는 세션만 null) | 필수(null 허용) | manifest.data.world_sha256 |
+| 분할 id(세계 없는 세션만 null) | 필수(null 허용) | manifest.data.split_id |
+| 세계 없는 세션의 표지 | 선택(key를 뺄 수 있음) | manifest.data.no_world |
+| 칸 목록(작은 것부터) | 선택(key를 뺄 수 있음) | manifest.data.tiers |
+| 렌더링 | 선택(key를 뺄 수 있음) | manifest.data.rendering |
+| 기준 tokenizer hash | 선택(key를 뺄 수 있음) | manifest.data.reference_tokenizer_sha256 |
 | 문항 부분집합 id | 필수(null 허용) | manifest.data.question_subset_id |
 | 봉인 manifest hash(split이 sealed면 값이 있어야 한다) | 필수(null 허용) | manifest.data.seal_manifest_sha256 |
-| world seed | 필수 | manifest.execution.seeds.world_seed |
+| world seed(세계 없는 세션만 null) | 필수(null 허용) | manifest.execution.seeds.world_seed |
 | init seed | 필수(null 허용) | manifest.execution.seeds.init_seed |
 | order seed | 필수(null 허용) | manifest.execution.seeds.order_seed |
 | sample seed | 필수(null 허용) | manifest.execution.seeds.sample_seed |
 | harness seed | 필수 | manifest.execution.seeds.harness_seed |
-| decode 설정 | 필수 | manifest.execution.decode |
+| decode 설정(stop_rule은 뺄 수 있음) | 필수 | manifest.execution.decode |
 | harness: batch 구성 | 필수(null 허용) | manifest.execution.harness.batch_composition |
 | harness: 질문 batch | 필수(null 허용) | manifest.execution.harness.question_batch |
 | harness: 조각 묶음 크기 | 필수(null 허용) | manifest.execution.harness.piece_group_size |
@@ -118,6 +137,9 @@
 | 예산: FLOPs | 필수(null 허용) | manifest.execution.budget.flops |
 | 입력 파일 hash 목록 | 필수 | manifest.execution.inputs |
 | 순서 파일 hash | 필수(null 허용) | manifest.execution.order_file_sha256 |
+| 세션 예산(계약의 여섯 항목) | 선택(key를 뺄 수 있음) | manifest.execution.session_budget |
+| arm manifest hash | 선택(key를 뺄 수 있음) | manifest.execution.arm_manifest_sha256 |
+| 계약의 판 | 선택(key를 뺄 수 있음) | manifest.execution.contract_version |
 | 출력 파일 hash 목록 | 다른 산출물 | DONE.outputs |
 | 종료 상태(OK, INVALID, FAILED) | 다른 산출물 | DONE.status |
 | 종료 이유 | 다른 산출물 | DONE.reason |
@@ -128,8 +150,9 @@
 | host 상태: GPU 온도 요약 | 뒤 단위 | events.jsonl host |
 | OL-1 checkpoint id(P1) | 뒤 단위 | 값은 execution.checkpoint.id 자리에 넣는다 |
 | OL-1 checkpoint hash(P1) | 뒤 단위 | 값은 execution.checkpoint.sha256 자리에 넣는다 |
-| 재현 수준 태그(P1) | 뒤 단위 | schema 판을 올려 더한다 |
-| 판정 임계의 버전(P1) | 뒤 단위 | schema 판을 올려 더한다 |
+| 재현 수준 태그(P1) | 선택(key를 뺄 수 있음) | manifest.reproduction |
+| 판정 임계의 버전(P1) | 선택(key를 뺄 수 있음) | manifest.thresholds_version |
+| 빠른 가지의 설정(자리, rank, k, eta) | 선택(key를 뺄 수 있음) | manifest.branch |
 | store 설정: K_res(P1) | 뒤 단위 | schema 판을 올려 더한다 |
 | store 설정: 보관 이동 규칙(P1) | 뒤 단위 | schema 판을 올려 더한다 |
 | Sleep 설정: sleep_ep(P1) | 뒤 단위 | schema 판을 올려 더한다 |
@@ -161,7 +184,11 @@
 | bundle: deletion_dependencies | 다른 산출물 | 저장 상태 manifest |
 | bundle: migration_status | 다른 산출물 | 저장 상태 manifest |
 
-v0의 필수 필드는 층 S 공통이다. 층 R의 `product`는 선택이고, 층 R만의 run(로컬 모델
+`events.jsonl`의 field는 manifest가 아니라 `EVENT_FIELD_ALLOWLIST`에 있는 것만 받는다. v1이 더한
+field는 `EVENT_VALUE_FORMATS`의 형식을 지켜야 하고(hash 자리는 sha256 꼴만), 해당하지 않는
+field는 key를 뺀다. `tier`, `input_index`, `piece_id`만 장부의 행처럼 null을 받는다.
+
+필수 필드는 층 S 공통이다. 층 R의 `product`는 선택이고, 층 R만의 run(로컬 모델
 필드가 없는 run)은 뒤 단위가 schema에 더한다.
 """
 
@@ -180,7 +207,13 @@ from typing import Any
 
 import jsonschema
 
-MANIFEST_SCHEMA_VERSION = "fcl.run-manifest/v0"
+from fcl.contracts import CONTRACT_VERSION, canon, registry, vocab
+from fcl.contracts.budget import Budget
+from fcl.contracts.errors import ContractError, FormatError
+from fcl.contracts.protocol import BUDGET_SCHEMA, OPS
+
+MANIFEST_SCHEMA_VERSION = "fcl.run-manifest/v1"
+MANIFEST_V0_SCHEMA_VERSION = "fcl.run-manifest/v0"
 DONE_SCHEMA_VERSION = "fcl.done/v0"
 MANIFEST_NAME = "manifest.json"
 DONE_NAME = "DONE"
@@ -232,19 +265,10 @@ ENV_VALUE_FORMATS = {
 }
 ENV_ALLOWLIST = tuple(ENV_VALUE_FORMATS)
 
-# docs/18 §4와 실행 행렬의 arm, docs/09의 절제 arm, docs/21의 적응 arm과 TR-1A arm.
-_ARMS = (
-    "base", "ctx-full", "ctx-compact", "rag", "agent", "np0", "oracle-ctx", "oracle-ctx+k",
-    "oracle-ctx-fill", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
-    "hope", "hope-nosleep",
-    "mel-full", "mel-alwayswrite", "mel-fixdepth", "mel-lexroute", "mel-noask",
-    "mel-nosleep", "mel-nostore", "mel-nostore-cap", "mel-noswitch", "mel-oracle",
-    "mel-randalloc", "mel-randdelta", "mel-randjudge", "mel-revalloc", "mel-untrained",
-    "ctx-full-adapt", "rag-adapt", "ft-full", "ft-lora", "ft-replay", "ft-full-adapt",
-    "ft-lora-adapt", "ft-replay-adapt",
-)
+# arm 이름의 원본은 계약의 등록표다. 인자 `--arm`과 `execution.arm`이 같은 목록을 쓴다.
+_ARMS = tuple(arm for arms in registry.ARMS.values() for arm in arms)
 # 실험 설정을 정하는 flag만 남긴다. 접속 정보·state·키를 받는 flag는 표에 없다.
-FLAG_VALUE_FORMATS = {
+_FLAG_VALUE_FORMATS_V0 = {
     "--group": {"enum": ["transformer", "hope", "melete"]},
     "--base": _pattern(
         rf"local:{_REPO_PART}/{_REPO_PART}(?:@[0-9a-f]{{40}})?"
@@ -259,6 +283,15 @@ FLAG_VALUE_FORMATS = {
     "--session-mode": {"enum": ["seq", "single"]},
     # 문서에 값 목록이 없다(docs/21의 `user-answer`가 유일한 예). 소문자 낱말만 받는다.
     "--kind": {**_pattern(r"[a-z]+(?:-[a-z0-9]+)*"), "maxLength": 64},
+}
+# 장치와 dtype의 값은 계약이 요청에서 받는 것과 같은 객체를 쓴다.
+_PLACEMENT = OPS["models_check"].payload["properties"]
+FLAG_VALUE_FORMATS = {
+    **_FLAG_VALUE_FORMATS_V0,
+    "--cell": {"enum": list(vocab.TIERS)},
+    "--served-w": _pattern(r"[1-9][0-9]{0,8}"),
+    "--device": _PLACEMENT["device"],
+    "--dtype": _PLACEMENT["dtype"],
 }
 VALUE_FLAG_ALLOWLIST = tuple(FLAG_VALUE_FORMATS)
 BOOL_FLAG_ALLOWLIST = ("--trace",)
@@ -285,6 +318,35 @@ PRODUCT_VALUE_FORMATS = {
     },
 }
 LIBRARY_ALLOWLIST = ("python", "torch", "transformers", "safetensors")
+# v1에서만 적는 선택 library. 환경 사실에 있을 때만 남긴다.
+OPTIONAL_LIBRARY_ALLOWLIST = ("tokenizers",)
+CODE_SOURCES = ("git", "bootstrap", "test")  # 코드 상태를 어디서 읽었나
+# 앞의 것은 글자가 나온 뒤의 첫 줄바꿈 또는 종료 token에서 멈춘다.
+STOP_RULES = ("newline-after-text", "eos-only")
+_HEX_SHA256 = _pattern(vocab.SHA256_PATTERN)
+_ITEM_ID = _pattern(vocab.ITEM_ID_PATTERN)
+_NON_NEGATIVE = {"type": "integer", "minimum": 0}
+# events의 field 가운데 v1이 더한 것의 형식. null은 장부의 행에서 null일 수 있는 것만 받는다.
+EVENT_VALUE_FORMATS = {
+    # 기계의 boot id(UUID) 또는 32자리 16진 id
+    "boot_id": _pattern(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{32}"),
+    "segment": {"enum": list(vocab.SEGMENTS)},
+    "tier": {"enum": [*vocab.TIERS, None]},
+    "input_index": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
+    "piece_id": {"anyOf": [_ITEM_ID, {"type": "null"}]},
+    "root_id": _HEX_SHA256,
+    "item_id": _ITEM_ID,
+    "state_bytes": _NON_NEGATIVE,
+    "state_digest": _HEX_SHA256,
+    "rebuild": {"type": "boolean"},
+    "contaminated": {"type": "boolean"},
+    "count": _NON_NEGATIVE,
+    "snapshot": _ITEM_ID,
+    "metrics_sha256": _HEX_SHA256,
+    "source_ledger_sha256": _HEX_SHA256,
+    "manifest_sha256": _HEX_SHA256,
+    "bundle_sha256": _HEX_SHA256,
+}
 EVENT_FIELD_ALLOWLIST = (
     "pid",
     "exit_code",
@@ -295,7 +357,11 @@ EVENT_FIELD_ALLOWLIST = (
     "host",
     "waited_seconds",
     "terminated_processes",
+    *EVENT_VALUE_FORMATS,
 )
+_EVENT_CHECKS = {
+    name: canon.compile_schema(schema) for name, schema in EVENT_VALUE_FORMATS.items()
+}
 
 
 class ManifestError(ValueError):
@@ -349,9 +415,9 @@ _PRODUCT = _object(
     },
 )
 
-MANIFEST_SCHEMA = _object(
+MANIFEST_SCHEMA_V0 = _object(
     {
-        "schema_version": {"const": MANIFEST_SCHEMA_VERSION},
+        "schema_version": {"const": MANIFEST_V0_SCHEMA_VERSION},
         "run_id": _RUN_ID,
         "created_at": _UTC,
         "code": _object(
@@ -385,7 +451,7 @@ MANIFEST_SCHEMA = _object(
                     "type": "object",
                     "additionalProperties": False,
                     "properties": {
-                        **FLAG_VALUE_FORMATS,
+                        **_FLAG_VALUE_FORMATS_V0,
                         **{name: {"type": "boolean"} for name in BOOL_FLAG_ALLOWLIST},
                     },
                 },
@@ -469,6 +535,129 @@ MANIFEST_SCHEMA = _object(
         "product": _nullable(_PRODUCT),
     },
 )
+
+def _more(
+    schema: dict, optional: Mapping[str, dict] | None = None,
+    replace: Mapping[str, dict] | None = None,
+) -> dict:
+    """object schema에 선택 key를 더하고 있던 key의 schema를 바꾼 사본. 필수 key는 그대로다."""
+    properties = {**schema["properties"], **(replace or {}), **(optional or {})}
+    return {**schema, "properties": properties}
+
+
+# 구성요소 이름 → 재현 수준 0~3(docs/21 §3.3의 척도)
+_LEVELS = {
+    "type": "object",
+    "minProperties": 1,
+    "propertyNames": _pattern(r"[A-Za-z][A-Za-z0-9_-]{0,31}"),
+    "additionalProperties": {"type": "integer", "minimum": 0, "maximum": 3},
+}
+# 빈칸이 없는 짧은 낱말. 점은 숫자 사이에만 온다.
+_TAG = _pattern(rf"[A-Za-z0-9](?:[A-Za-z0-9_+/=-]|{_VERSION_DOT}){{0,63}}")
+_REPRODUCTION = _object(
+    {
+        "levels": _LEVELS,
+        "base": _pattern(rf"(?:{_REPO_PART}/)?{_REPO_PART}(?:@[0-9a-f]{{40}})?"),
+        "fn": _TAG,
+        "grad": _TAG,
+        "code": _TAG,
+        "scale": _TAG,
+    }
+)
+_BRANCH = _object(
+    {
+        "site": {**_pattern(r"[a-z]+(?:-[a-z0-9]+)*"), "maxLength": 32},
+        "rank": _POSITIVE,
+        "k": {"type": "array", "items": _POSITIVE, "minItems": 1, "uniqueItems": True},
+        "eta": {
+            "type": "array",
+            "items": {"type": "number", "exclusiveMinimum": 0},
+            "minItems": 1,
+            "uniqueItems": True,
+        },
+    }
+)
+
+
+def _v1_schema() -> dict:
+    v0 = MANIFEST_SCHEMA_V0["properties"]
+    environment = v0["environment"]["properties"]
+    execution = v0["execution"]["properties"]
+    data = v0["data"]["properties"]
+    return _more(
+        MANIFEST_SCHEMA_V0,
+        replace={
+            "schema_version": {"const": MANIFEST_SCHEMA_VERSION},
+            "code": _more(v0["code"], {"source": {"enum": list(CODE_SOURCES)}}),
+            "environment": _more(
+                v0["environment"],
+                replace={
+                    "libraries": _more(
+                        environment["libraries"],
+                        {name: _NAME for name in OPTIONAL_LIBRARY_ALLOWLIST},
+                    ),
+                    "flags": _more(
+                        environment["flags"],
+                        {name: FLAG_VALUE_FORMATS[name]
+                         for name in FLAG_VALUE_FORMATS if name not in _FLAG_VALUE_FORMATS_V0},
+                    ),
+                },
+            ),
+            "model": _more(
+                v0["model"],
+                {"weights_origin": {"enum": list(vocab.WEIGHTS_ORIGINS)}},
+                {"revision": _nullable(_COMMIT)},
+            ),
+            "data": _more(
+                v0["data"],
+                {
+                    "no_world": {"type": "boolean"},
+                    "tiers": {
+                        "type": "array",
+                        "items": {"enum": list(vocab.TIERS)},
+                        "minItems": 1,
+                        "uniqueItems": True,
+                    },
+                    "rendering": {"enum": list(vocab.RENDERINGS)},
+                    "reference_tokenizer_sha256": _SHA256,
+                },
+                {
+                    name: _nullable(data[name])
+                    for name in ("generator_version", "world_sha256", "split_id")
+                },
+            ),
+            "execution": _more(
+                v0["execution"],
+                {
+                    "session_budget": BUDGET_SCHEMA,
+                    "arm_manifest_sha256": _HEX_SHA256,
+                    # 판을 올리면 앞 판을 이 목록에 남겨 옛 기록을 계속 읽는다.
+                    "contract_version": {"enum": [CONTRACT_VERSION]},
+                },
+                {
+                    "seeds": _more(
+                        execution["seeds"], replace={"world_seed": _nullable(_INT)}
+                    ),
+                    "decode": _more(
+                        execution["decode"], {"stop_rule": {"enum": list(STOP_RULES)}}
+                    ),
+                },
+            ),
+        },
+        optional={
+            "reproduction": _REPRODUCTION,
+            "thresholds_version": _pattern(
+                rf"[A-Za-z0-9](?:[A-Za-z0-9_-]|{_VERSION_DOT}){{0,63}}"
+            ),
+            "branch": _BRANCH,
+        },
+    )
+
+
+MANIFEST_SCHEMA = _v1_schema()
+# v0 기록은 앞과 같은 검사기로 읽는다. v1은 계약의 검사기라 정수 자리에 1.0을 받지 않는다.
+_V0_CHECK = jsonschema.Draft202012Validator(MANIFEST_SCHEMA_V0)
+_V1_CHECK = canon.compile_schema(MANIFEST_SCHEMA)
 
 DONE_SCHEMA = _object(
     {
@@ -556,8 +745,7 @@ def check_relpath(path: str) -> str:
     return path
 
 
-def _validate(record: Mapping, schema: dict, what: str) -> None:
-    validator = jsonschema.Draft202012Validator(schema)
+def _validate(record: Mapping, validator: jsonschema.protocols.Validator, what: str) -> None:
     error = jsonschema.exceptions.best_match(validator.iter_errors(record))
     if error is not None:
         where = "/".join(str(part) for part in error.absolute_path) or "<root>"
@@ -573,9 +761,9 @@ def _check_list_flags(flags: Mapping) -> None:
                 raise ManifestError(f"flags: {name} repeats an item")
 
 
-def _check_split(split: str, worlds: str | None, seal_sha256: str | None) -> None:
+def _check_split(split: str | None, worlds: str | None, seal_sha256: str | None) -> None:
     """분할 id, `--worlds`, 봉인 hash가 서로 맞는지 본다."""
-    if split != _SEALED_SPLIT and split.lower() == _SEALED_SPLIT:
+    if split is not None and split != _SEALED_SPLIT and split.lower() == _SEALED_SPLIT:
         # 대소문자만 다른 id는 아래의 봉인 hash 검사를 비켜 간다.
         raise ManifestError("manifest: the sealed split id is written in lower case only")
     if worlds == "sealed" and split != _SEALED_SPLIT:
@@ -586,8 +774,44 @@ def _check_split(split: str, worlds: str | None, seal_sha256: str | None) -> Non
         raise ManifestError("manifest: a sealed split needs the seal manifest hash")
 
 
+def _check_v1(manifest: Mapping) -> None:
+    """schema가 보지 못하는 v1의 규칙."""
+    try:
+        canon.json_bytes(manifest)  # 파일에 그대로 쓸 수 없는 실수를 거부한다
+    except FormatError:
+        raise ManifestError("manifest: a number cannot be written as it is") from None
+    data, model, execution = manifest["data"], manifest["model"], manifest["execution"]
+    world = (
+        data["generator_version"],
+        data["world_sha256"],
+        data["split_id"],
+        execution["seeds"]["world_seed"],
+    )
+    if data.get("no_world", False):
+        if any(value is not None for value in world):
+            raise ManifestError("manifest: a session without a world has no world fields")
+    elif any(value is None for value in world):
+        raise ManifestError("manifest: world fields are null only with data.no_world")
+    if (model["revision"] is None) != (model.get("weights_origin") == "random-init"):
+        raise ManifestError("manifest: revision is null exactly for random-init weights")
+    order = list(vocab.TIERS)
+    positions = [order.index(tier) for tier in data.get("tiers", ())]
+    if positions != sorted(positions):
+        raise ManifestError("manifest: data.tiers goes from the smallest up")
+    if "session_budget" in execution:
+        try:
+            Budget.from_mapping(execution["session_budget"])
+        except ContractError:
+            raise ManifestError("manifest: session_budget is not a budget") from None
+        if any(value is not None for value in execution["budget"].values()):
+            raise ManifestError("manifest: budget is all null next to session_budget")
+
+
 def validate_manifest(manifest: Mapping) -> None:
-    _validate(manifest, MANIFEST_SCHEMA, "manifest")
+    """v1 기록, 또는 읽는 v0 기록을 검사한다."""
+    version = manifest.get("schema_version") if isinstance(manifest, Mapping) else None
+    old = version == MANIFEST_V0_SCHEMA_VERSION
+    _validate(manifest, _V0_CHECK if old else _V1_CHECK, "manifest")
     seeds = manifest["execution"]["seeds"]
     for name, value in seeds.items():
         if value is not None and type(value) is not int:
@@ -599,6 +823,8 @@ def validate_manifest(manifest: Mapping) -> None:
     flags = manifest["environment"]["flags"]
     _check_list_flags(flags)
     _check_split(data["split_id"], flags.get("--worlds"), data["seal_manifest_sha256"])
+    if not old:
+        _check_v1(manifest)
     for name in manifest["model"]["files"]:
         check_relpath(name)
     for name in manifest["execution"]["inputs"]:
@@ -655,6 +881,11 @@ def environment_record(
     pinned_cores: Sequence[int] = (),
 ) -> dict:
     """환경 사실(`fcl.runtime.facts`)에서 manifest의 environment 묶음만 뽑는다."""
+    versions = facts["libraries"]
+    libraries = {name: versions.get(name) for name in LIBRARY_ALLOWLIST}
+    libraries.update(
+        {name: versions[name] for name in OPTIONAL_LIBRARY_ALLOWLIST if versions.get(name)}
+    )
     gpus = facts.get("gpus") or []
     gpu = gpus[0] if gpus else {}
     os_facts = facts.get("os") or {}
@@ -671,7 +902,7 @@ def environment_record(
         "gpu_driver": facts.get("gpu_driver"),
         "cuda": (facts.get("torch") or {}).get("cuda_build"),
         "compute_capability": gpu.get("compute_capability"),
-        "libraries": {name: facts["libraries"].get(name) for name in LIBRARY_ALLOWLIST},
+        "libraries": libraries,
         "env": select_env(environ),
         "flags": select_flags(argv),
     }
@@ -685,7 +916,7 @@ def build_manifest(
     environment: Mapping,
     model: Mapping,
     data: Mapping,
-    world_seed: int,
+    world_seed: int | None,
     init_seed: int | None,
     order_seed: int | None,
     sample_seed: int | None,
@@ -701,7 +932,17 @@ def build_manifest(
     parent_run_id: str | None = None,
     intent: Mapping | None = None,
     product: Mapping | None = None,
+    session_budget: Mapping | None = None,
+    arm_manifest_sha256: str | None = None,
+    contract_version: str | None = None,
+    reproduction: Mapping | None = None,
+    thresholds_version: str | None = None,
+    branch: Mapping | None = None,
 ) -> dict:
+    """v1 기록을 만들고 검사한다. v1이 더한 선택 인자는 주지 않으면 key를 두지 않는다.
+
+    `code`, `model`, `data`, `decode`의 선택 key는 그 mapping에 넣어 준다.
+    """
     manifest = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "run_id": run_id,
@@ -731,6 +972,19 @@ def build_manifest(
         },
         "product": None if product is None else dict(product),
     }
+    execution = manifest["execution"]
+    if session_budget is not None:
+        execution["session_budget"] = dict(session_budget)
+    if arm_manifest_sha256 is not None:
+        execution["arm_manifest_sha256"] = arm_manifest_sha256
+    if contract_version is not None:
+        execution["contract_version"] = contract_version
+    if reproduction is not None:
+        manifest["reproduction"] = dict(reproduction)
+    if thresholds_version is not None:
+        manifest["thresholds_version"] = thresholds_version
+    if branch is not None:
+        manifest["branch"] = dict(branch)
     validate_manifest(manifest)
     return manifest
 
@@ -774,13 +1028,16 @@ def sha256_file(path: Path) -> str:
 
 
 def write_manifest(run_dir: str | os.PathLike, manifest: Mapping) -> str:
-    """실행 전에 `manifest.json`을 쓰고 봉인한다. 파일의 sha256을 돌려준다."""
+    """실행 전에 `manifest.json`을 쓰고 봉인한다. 파일의 sha256을 돌려준다. v1만 쓴다."""
     validate_manifest(manifest)
+    if manifest["schema_version"] != MANIFEST_SCHEMA_VERSION:
+        raise ManifestError("manifest: a new record is written as v1")
     run_dir = Path(run_dir)
     # link를 따라가지 않는다. 대상이 없는 link라도 그 이름은 이미 쓰인 것이다.
     if os.path.lexists(run_dir / DONE_NAME):
         raise ManifestError("the run already ended; its manifest cannot be written")
-    payload = _canonical(manifest)
+    # 계약의 직렬화는 `_canonical`과 같은 bytes를 내고 긴 정수에도 한도가 없다.
+    payload = canon.json_bytes(dict(manifest)) + b"\n"
     _create_once(run_dir / MANIFEST_NAME, payload, 0o444)
     return hashlib.sha256(payload).hexdigest()
 
@@ -789,13 +1046,16 @@ def read_manifest(run_dir: str | os.PathLike, expected_sha256: str | None = None
     payload = (Path(run_dir) / MANIFEST_NAME).read_bytes()
     if expected_sha256 is not None and hashlib.sha256(payload).hexdigest() != expected_sha256:
         raise ManifestError("manifest.json does not match its sealed sha256")
-    manifest = json.loads(payload)
+    try:
+        manifest = canon.parse_json(payload)  # 겹치는 key, NaN을 거부하고 긴 정수를 읽는다
+    except FormatError:
+        raise ManifestError("manifest.json is not valid JSON") from None
     validate_manifest(manifest)
     return manifest
 
 
 def validate_done(done: Mapping) -> None:
-    _validate(done, DONE_SCHEMA, "DONE")
+    _validate(done, jsonschema.Draft202012Validator(DONE_SCHEMA), "DONE")
     if done["status"] != "OK" and not done["reason"]:
         raise ManifestError("DONE: a status other than OK needs a reason")
     if done["status"] == "OK" and done["reason"] is not None:
@@ -869,6 +1129,11 @@ def append_event(run_dir: str | os.PathLike, event: str, at: str, **fields: Any)
     unknown = sorted(set(fields) - set(EVENT_FIELD_ALLOWLIST))
     if unknown:
         raise ManifestError(f"events: fields not in the allow list: {', '.join(unknown)}")
+    for name, value in fields.items():
+        check = _EVENT_CHECKS.get(name)
+        if check is not None and not check.is_valid(value):
+            # 값은 싣지 않는다.
+            raise ManifestError(f"events: {name} is outside its format")
     record = {"event": event, "at": at, **fields}
     _check_values(record)
     with open(Path(run_dir) / EVENTS_NAME, "ab") as stream:

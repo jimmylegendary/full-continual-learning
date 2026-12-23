@@ -77,6 +77,7 @@ def collect_facts() -> dict:
             "torch": _version("torch"),
             "transformers": _version("transformers"),
             "safetensors": _version("safetensors"),
+            "tokenizers": _version("tokenizers"),
         },
         "torch": {"cuda_build": None, "cuda_available": False},
         "gpus": [],

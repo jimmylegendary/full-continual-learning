@@ -259,7 +259,8 @@ def test_manifest_rejects_connection_info_and_paths_in_allowed_values(tmp_path):
 # 반례와 기대값은 docs/18 §2·§3·§4와 조사 기록의 실행 행렬에서 손으로 옮겼다.
 
 VALUE_FLAGS = ["--group", "--base", "--arm", "--suite", "--layer", "--worlds", "--volume",
-               "--task-types", "--session-mode", "--kind"]
+               "--task-types", "--session-mode", "--kind", "--cell", "--served-w", "--device",
+               "--dtype"]
 PRODUCT_FIELDS = ["version", "requested_model", "effort", "tools", "options"]
 LIST_PRODUCT_FIELDS = {"tools", "options"}
 BAD_VALUES = {
