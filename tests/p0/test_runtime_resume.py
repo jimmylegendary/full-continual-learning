@@ -1,0 +1,748 @@
+"""중단과 이어하기의 시험: 새 프로세스의 복원, 중단의 자기 점검, 잇기 전의 대조, 이어지는 장부.
+
+모두 시험용 어댑터와 backend(이름에 Double)로 돈다. 모델이 없으므로 통과는 「arm이 돈다」는
+증거가 아니다. 프로세스가 갈리는 것 자체를 보는 시험은 자식 프로세스를 띄우고, 나머지는 `serve`를
+두 번 부른다(이은 세션의 clock_id는 그때도 새것이다).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+
+from fcl.contracts.canon import root_id
+from fcl.contracts.errors import (
+    BAD_REQUEST,
+    BUDGET_EXCEEDED,
+    INTERNAL,
+    LEDGER_MISMATCH,
+    REVISION_MISMATCH,
+    STATE_LOCKED,
+    STATE_MUTATED,
+)
+from fcl.contracts.ledger import check_metrics
+from fcl.contracts.vocab import HOLD_ANSWER
+from tests.p0 import runtime_doubles as doubles
+from tests.p0.runtime_doubles import (
+    CODE,
+    DOUBLE_RUNTIME,
+    HASH,
+    ClockDouble,
+    OpenBackendDouble,
+    calls,
+    child,
+    done,
+    events,
+    lines,
+    metrics,
+    piece,
+    question,
+    running,
+    start_payload,
+    world_config,
+    write_config,
+)
+
+OTHER_HASH = "b" * 64
+OTHER_REVISION = "e" * 40
+
+
+def suspending(*counts, **changes):
+    return world_config(*counts, on_shutdown="suspend", **changes)
+
+
+def contents(folder):
+    """폴더의 모든 파일의 내용."""
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def segments(rows):
+    """segment 행의 (구간, 칸, n_inputs)."""
+    return [(r["segment"], r["tier"], r["n_inputs"]) for r in rows if r["row_type"] == "segment"]
+
+
+def clock_ids(rows):
+    """나온 차례의 clock_id."""
+    return list(dict.fromkeys(row["clock_id"] for row in rows))
+
+
+def suspend_mid_feed(root, *, budget=None, **arguments):
+    """첫 칸의 조각 둘 가운데 하나만 넣고 중단한다."""
+    with running(config=suspending(2, 3), **arguments) as client:
+        client.ok("session_start", start_payload(root, budget=budget))
+        client.feed(1)
+        client.ok("shutdown")
+    assert client.exit_code == 0
+
+
+def suspend_after_task(root, *, budget=None, **arguments):
+    """첫 칸의 과제 바로 뒤에 중단한다. 선택지의 점수가 든 답도 하나 있다."""
+    choice = {**question("c1"), "options": ["a", "b", "c", "d", HOLD_ANSWER], "mode": "choice-pmi"}
+    with running(config=suspending(2, 3), **arguments) as client:
+        client.ok("session_start", start_payload(root, budget=budget))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("ask", choice)
+        client.ok("shutdown")
+    assert client.exit_code == 0
+
+
+# --- 새 프로세스의 복원 ----------------------------------------------------------------
+
+
+def test_a_new_process_goes_on_from_the_saved_state(tmp_path):
+    argv = [*DOUBLE_RUNTIME, "--config", write_config(tmp_path, 2, 3, on_shutdown="suspend")]
+    payload = start_payload(tmp_path)
+    with child(argv, tmp_path) as first:
+        opened = first.ok("session_start", payload)
+        first.feed(1, 2)
+        first.ok("end_feed")
+        saved = first.ok("save", {"snapshot": "s1"})
+        answer = first.ask("i1")
+        first.ok("shutdown")
+    assert first.exit_code == 0
+    predictions = (tmp_path / "runs/r1/outputs/predictions.jsonl").read_bytes()
+    (suspended,) = events(tmp_path, "suspend")
+    assert suspended["snapshot"] == "s1"  # 과제는 state를 바꾸지 않았다
+
+    write_config(tmp_path, 2, 3)
+    with child(argv, tmp_path) as second:
+        again = second.ok("session_start", payload)
+        assert again["pid"] == second.pid != first.pid == opened["pid"]
+        assert again["run_id"] == opened["run_id"] == "r1"
+        restored = second.ok("restore", {"snapshot": "s1"})
+        assert (restored["snapshot"], restored["pieces"]) == ("s1", 2)
+        assert restored["state_digest"] == saved["state_digest"] == second.digest()
+        assert restored["state_size"]["state_bytes"] == 16
+        # 앞 프로세스가 넣은 칸이다: end_feed 뒤에 투입 구간 없이 과제를 연다
+        assert second.ok("end_feed")["state_digest"] == saved["state_digest"]
+        assert second.ask("i1") == answer
+        second.ask("i2")
+        second.feed(3, reopen=True)
+        second.ok("end_feed")
+        second.ask("i1")
+        second.ok("shutdown")
+    assert second.exit_code == 0
+
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert {row["run_id"] for row in rows} == {"r1"}
+    old, new = clock_ids(rows)
+    assert segments([r for r in rows if r["clock_id"] == old]) == [
+        ("prep", None, 0), ("feed", "in", 2), ("task", "in", 1)
+    ]  # fmt: skip
+    assert segments([r for r in rows if r["clock_id"] == new]) == [
+        ("prep", None, 0), ("task", "in", 2), ("feed", "near", 1), ("task", "near", 1)
+    ]  # fmt: skip
+    prep = [r["state_bytes"] for r in rows if r["row_type"] == "state" and r["segment"] == "prep"]
+    assert prep == [0, 16]
+    # 다시 물은 답은 예측을 바꾸지 않는다
+    assert (tmp_path / "runs/r1/outputs/predictions.jsonl").read_bytes().startswith(predictions)
+    (line,) = lines(tmp_path / "runs/r1/outputs/reasks.jsonl")
+    assert (line["item_id"], line["tier"], line["ask_index"]) == ("i1", "in", 2)
+    answered = lines(tmp_path / "runs/r1/outputs/predictions.jsonl")
+    assert [(p["item_id"], p["tier"]) for p in answered] == [("i1", "in"), ("i2", "in"), ("i1", "near")]
+    assert [e["pid"] for e in events(tmp_path) if "pid" in e] == [first.pid, second.pid]
+    assert done(tmp_path)["status"] == "OK"
+
+
+@pytest.mark.parametrize(
+    "opened",
+    [
+        {"record": {"revision": OTHER_REVISION}, "revision": OTHER_REVISION},
+        {"record": {"files": {"model.safetensors": OTHER_HASH}}},
+        {"record": {"tokenizer_sha256": OTHER_HASH}},
+        {"weights_origin": "random-init"},
+        {"base": "local:fcl-tests/other"},
+        {"base": f"local:{doubles.MODEL}@{OTHER_REVISION}"},
+    ],
+)
+def test_another_base_model_does_not_take_the_state(tmp_path, opened):
+    suspend_after_task(tmp_path)
+    before = contents(tmp_path)
+    payload = start_payload(tmp_path)
+    payload["base"] = opened.get("base", payload["base"])
+    changes = {name: value for name, value in opened.items() if name != "base"}
+    with running(config=suspending(2, 3), open_backend=OpenBackendDouble(**changes)) as client:
+        assert client.refused("session_start", payload) == REVISION_MISMATCH
+    assert contents(tmp_path) == before
+
+
+# --- 중단 ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "suspend, seen, state_bytes",
+    [
+        (suspend_mid_feed, [("prep", None, 0), ("feed", "in", 1)], 8),
+        (suspend_after_task, [("prep", None, 0), ("feed", "in", 2), ("task", "in", 2)], 16),
+    ],
+)
+def test_a_suspended_run_has_no_done_and_ends_with_its_event(
+    tmp_path, suspend, seen, state_bytes
+):
+    suspend(tmp_path)
+    run_dir, state_dir = tmp_path / "runs/r1", tmp_path / "state/r1"
+    assert not (run_dir / "DONE").exists() and not (run_dir / "totals.json").exists()
+    rows = check_metrics(metrics(tmp_path))
+    assert segments(rows) == seen  # 열린 구간은 이 프로세스가 닫았다
+    found = events(tmp_path)
+    assert [e["event"] for e in found].count("suspend") == 1
+    last = found[-1]
+    snapshot = state_dir / f"snapshots/{last['snapshot']}.json"
+    bundle = json.loads(snapshot.read_bytes())
+    assert {name: last[name] for name in last if name.endswith(("sha256", "digest", "event"))} == {
+        "event": "suspend",
+        "manifest_sha256": found[0]["manifest_sha256"],
+        "bundle_sha256": sha256(snapshot),
+        "state_digest": bundle["state_digest"],
+        "metrics_sha256": sha256(run_dir / "metrics.jsonl"),
+        "source_ledger_sha256": sha256(state_dir / "source_ledger.jsonl"),
+    }
+    assert sha256(run_dir / "manifest.json") == last["manifest_sha256"]
+    assert bundle["state_size"]["state_bytes"] == state_bytes
+
+
+def test_a_suspension_saves_only_a_state_that_is_not_saved(tmp_path):
+    with running(config=suspending(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        client.feed(2)
+        client.ok("shutdown")
+    (last,) = events(tmp_path, "suspend")
+    assert last["snapshot"] != "s1"
+    with running(config=suspending(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.ok("restore")["pieces"] == 2
+        client.ok("shutdown")  # 복원한 그대로다
+    assert events(tmp_path, "suspend")[-1]["snapshot"] == last["snapshot"]
+    assert len(list((tmp_path / "state/r1/snapshots").glob("*.json"))) == 2
+
+
+def test_an_arm_whose_state_never_changes_is_saved_with_its_place(tmp_path):
+    """state digest가 그대로여도 받은 조각이 늘었으면 앞의 저장본으로는 이을 수 없다."""
+    with running(config=suspending(2), adapter=EmptyAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        first = client.ok("save", {"snapshot": "s1"})
+        client.feed(1, 2)
+        client.ok("shutdown")
+    (last,) = events(tmp_path, "suspend")
+    assert last["state_digest"] == first["state_digest"] and last["snapshot"] != "s1"
+    with running(config=world_config(2), adapter=EmptyAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.ok("restore")["pieces"] == 2
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
+
+
+class EmptyAdapterDouble(doubles.AdapterDouble):
+    """조각을 갖지 않는 arm."""
+
+    def feed_piece(self, piece):
+        return self._change()
+
+
+def _drop_the_last_line(path):
+    path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:-1]))
+
+
+def _change_a_number(path):
+    data = path.read_bytes()
+    assert data.count(b'"tokens_out":3,') == 1
+    path.write_bytes(data.replace(b'"tokens_out":3,', b'"tokens_out":4,'))
+
+
+@pytest.mark.parametrize("damage", [_drop_the_last_line, _change_a_number])
+def test_a_ledger_that_does_not_match_ends_the_run_instead(tmp_path, damage):
+    with running(config=suspending(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ask("i1")
+        damage(tmp_path / "runs/r1/metrics.jsonl")
+        client.ok("shutdown")
+    assert events(tmp_path, "suspend") == []
+    assert events(tmp_path)[-1]["event"] == "end"
+    assert done(tmp_path)["status"] == "INVALID"
+
+
+def test_a_skipped_task_ends_the_run_instead(tmp_path):
+    with running(config=suspending(1, 2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.feed(2, reopen=True)  # 앞 칸에서 묻지 않았다
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert events(tmp_path, "suspend") == []
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "tiers" in end["reason"]
+
+
+def test_a_broken_session_is_not_suspended(tmp_path):
+    with running(config=suspending(1), adapter=doubles.MutatingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        assert client.refused("ask", {**question("i1", "mutate"), "mode": "gen"}) == STATE_MUTATED
+        client.ok("shutdown")
+    assert events(tmp_path, "suspend") == [] and done(tmp_path)["status"] == "INVALID"
+
+
+def test_a_rebuild_over_the_limit_is_not_suspended(tmp_path):
+    with running(config=suspending(2)) as client:
+        client.ok("session_start", start_payload(tmp_path, budget={"state_bytes": 10}))
+        client.feed(1)
+        root = client.feed(1)["pieces"][0]["root_id"]
+        replace = {"root_id": root, "text": "A longer piece."}
+        assert client.refused("source_replace", replace) == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    # 장부에 그 크기가 없으므로 이으면 넘긴 줄 모르게 된다
+    assert events(tmp_path, "suspend") == [] and done(tmp_path)["status"] == "INVALID"
+
+
+# --- 잇기 전의 대조 --------------------------------------------------------------------
+
+
+def _change_the_manifest(root):
+    path = root / "runs/r1/manifest.json"
+    path.chmod(0o644)
+    data = path.read_bytes()
+    assert data.count(b'"harness_seed":5') == 1
+    path.write_bytes(data.replace(b'"harness_seed":5', b'"harness_seed":6'))
+
+
+def _drop_a_metric(root):
+    _drop_the_last_line(root / "runs/r1/metrics.jsonl")
+
+
+def _drop_a_source(root):
+    _drop_the_last_line(root / "state/r1/source_ledger.jsonl")
+
+
+def _change_the_bundle(root):
+    (path,) = (root / "state/r1/versions").glob("*/*")
+    path.write_bytes(path.read_bytes().replace(b"Piece 1.", b"Piece 9."))
+
+
+def _change_the_bundle_manifest(root):
+    (path,) = (root / "state/r1/snapshots").iterdir()
+    path.write_bytes(path.read_bytes().replace(b'"feed_ended":true', b'"feed_ended":false'))
+
+
+def _remove_the_snapshot(root):
+    (path,) = (root / "state/r1/snapshots").iterdir()
+    path.unlink()
+
+
+def _add_an_event(root):
+    with open(root / "runs/r1/events.jsonl", "ab") as stream:
+        stream.write(b'{"at":"2026-12-23T01:00:00Z","event":"resume"}\n')
+
+
+@pytest.mark.parametrize(
+    "damage, code",
+    [
+        (_change_the_manifest, LEDGER_MISMATCH),
+        (_drop_a_metric, LEDGER_MISMATCH),
+        (_drop_a_source, LEDGER_MISMATCH),
+        (_change_the_bundle, LEDGER_MISMATCH),
+        (_change_the_bundle_manifest, LEDGER_MISMATCH),
+        (_remove_the_snapshot, BAD_REQUEST),
+        (_add_an_event, BAD_REQUEST),
+    ],
+)
+def test_a_changed_record_is_not_continued(tmp_path, damage, code):
+    suspend_after_task(tmp_path)
+    damage(tmp_path)
+    before = contents(tmp_path)
+    with running(config=suspending(2, 3)) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == code
+        assert client.ok("status")["state"] == "before_session"
+    assert contents(tmp_path) == before
+
+
+WORLD = dict(world_config(2, 3).world)
+
+
+@pytest.mark.parametrize(
+    "config, changes",
+    [
+        (suspending(2), {}),  # 칸 하나
+        (suspending(2, 3, 4), {}),
+        (suspending(2, 4), {}),  # 이름은 같고 누적 조각 수가 다르다
+        (suspending(2, 3, rendering="obs"), {}),
+        (suspending(2, 3, world={**WORLD, "world_sha256": OTHER_HASH}), {}),
+        (suspending(2, 3), {"arm": "base"}),
+        (suspending(2, 3), {"seeds": {"harness_seed": 6}}),
+        (suspending(2, 3), {"budget": {"calls": 100}}),
+        (suspending(2, 3), {"served_w": 1024}),
+        (suspending(2, 3), {"dtype": "bfloat16"}),
+        (suspending(2, 3), {"device": "cuda:0"}),
+    ],
+)
+def test_another_run_is_not_continued(tmp_path, config, changes):
+    suspend_after_task(tmp_path)
+    before = contents(tmp_path)
+    with running(config=config) as client:
+        payload = start_payload(tmp_path, **changes)
+        assert client.refused("session_start", payload) == BAD_REQUEST
+    assert contents(tmp_path) == before
+    with running(config=suspending(2, 3)) as client:  # 맞는 청은 여전히 잇는다
+        client.ok("session_start", start_payload(tmp_path))
+
+
+def test_other_code_does_not_continue_the_run(tmp_path):
+    suspend_after_task(tmp_path)
+    before = contents(tmp_path)
+    with running(config=suspending(2, 3), code_state={**CODE, "commit": "f" * 40}) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == BAD_REQUEST
+    assert contents(tmp_path) == before
+
+
+def test_a_run_that_ended_is_not_continued(tmp_path):
+    suspend_after_task(tmp_path)
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "INVALID"  # 다음 칸을 돌지 않았다
+    before = contents(tmp_path)
+    with running(config=suspending(2, 3)) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == BAD_REQUEST
+    assert contents(tmp_path) == before
+    # DONE만 보태도 끝난 run이다
+    suspend_after_task(tmp_path / "two")
+    (tmp_path / "two/runs/r1/DONE").write_bytes((tmp_path / "runs/r1/DONE").read_bytes())
+    before = contents(tmp_path / "two")
+    with running(config=suspending(2, 3)) as client:
+        assert client.refused("session_start", start_payload(tmp_path / "two")) == BAD_REQUEST
+    assert contents(tmp_path / "two") == before
+
+
+def test_a_run_whose_process_died_is_not_continued(tmp_path):
+    with running(config=suspending(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+    assert client.exit_code == 1  # shutdown 없이 입력이 끝났다
+    before = contents(tmp_path)
+    with running(config=suspending(2, 3)) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == BAD_REQUEST
+    assert contents(tmp_path) == before
+
+
+# --- 복원하기 전의 이은 세션 -----------------------------------------------------------
+
+
+def test_a_resumed_session_first_restores_the_suspended_snapshot(tmp_path):
+    with running(config=suspending(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "earlier"})
+        root = client.feed(2)["pieces"][0]["root_id"]
+        client.ok("save", {"snapshot": "s1"})
+        digest = client.digest()
+        client.ok("shutdown")
+    before = contents(tmp_path)
+    with running(config=suspending(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        for op, payload in [
+            ("experience_add", {"pieces": [piece(2)]}),
+            ("end_feed", {}),
+            ("ask", {**question("i1"), "mode": "gen"}),
+            ("task_batch", {"questions": [question("i1")], "mode": "gen"}),
+            ("source_retract", {"root_id": root}),
+            ("source_replace", {"root_id": root, "text": "Another."}),
+            ("save", {"snapshot": "s1"}),
+            ("restore", {"snapshot": "earlier"}),
+            ("restore", {"snapshot": "unknown"}),
+        ]:
+            assert client.refused(op, payload) == BAD_REQUEST, op
+        status = client.ok("status")
+        assert (status["state"], status["session"]["pieces"]) == ("feed_open", 0)
+        assert contents(tmp_path) == before  # 아직 아무것도 쓰지 않았다
+        assert client.ok("restore", {"snapshot": "s1"})["state_digest"] == digest
+        assert client.ok("status")["session"]["pieces"] == 2
+        client.ok("end_feed")
+        client.ask("i1")
+        # 복원한 뒤에는 그 칸의 다른 저장본도 된다
+        assert client.ok("restore", {"snapshot": "earlier", "reopen": True})["pieces"] == 1
+        client.ok("shutdown")
+    names = [event["event"] for event in events(tmp_path)]
+    assert names.count("resume") == 1 and names.index("resume") == names.index("suspend") + 1
+
+
+@pytest.mark.parametrize("ending", ["shutdown", "end of input", "failed restore"])
+def test_a_process_that_ends_before_the_restore_leaves_the_run_suspended(tmp_path, ending):
+    suspend_mid_feed(tmp_path)
+    before = contents(tmp_path)
+    adapter = doubles.ForgetfulAdapterDouble if ending == "failed restore" else (
+        doubles.AdapterDouble
+    )  # fmt: skip
+    # 닫으라는 설정이어도 복원하지 않은 run은 끝내지 않는다
+    with running(config=world_config(2, 3), adapter=adapter) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        if ending == "failed restore":
+            assert client.refused("restore") == INTERNAL
+            assert client.refused("restore") == INTERNAL
+        if ending != "end of input":
+            client.ok("shutdown")
+    assert contents(tmp_path) == before
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.ok("restore")["pieces"] == 1
+
+
+def test_only_one_process_continues_a_run(tmp_path):
+    suspend_mid_feed(tmp_path)
+    argv = [*DOUBLE_RUNTIME, "--config", write_config(tmp_path, 2, 3)]
+    payload = start_payload(tmp_path)
+    payload["base"] += "@" + doubles.REVISION
+    with running(config=world_config(2, 3)) as here, child(argv, tmp_path) as there:
+        here.ok("session_start", payload)
+        assert there.refused("session_start", payload) == STATE_LOCKED
+        here.ok("shutdown")  # 복원하지 않고 놓는다
+        there.ok("session_start", payload)
+        assert there.ok("restore")["pieces"] == 1
+
+
+# --- 이은 프로세스의 장부 --------------------------------------------------------------
+
+
+def test_a_tier_suspended_mid_feed_is_fed_to_the_end(tmp_path):
+    suspend_mid_feed(tmp_path)
+    before = metrics(tmp_path)
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        assert client.refused("end_feed") == BAD_REQUEST  # 칸의 조각이 아직 남았다
+        client.feed(2)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert rows[: len(before)] == before
+    old, new = clock_ids(rows)
+    mine = [row for row in rows if row["clock_id"] == new]
+    assert segments(mine) == [
+        ("prep", None, 0), ("feed", "in", 1), ("task", "in", 1), ("feed", "near", 1),
+        ("task", "near", 1),
+    ]  # fmt: skip
+    fed = [(r["input_index"], r["piece_id"], r["state_bytes"]) for r in mine
+           if r["row_type"] == "state" and r["segment"] == "feed"]  # fmt: skip
+    assert fed == [(1, "p2", 16), (1, "p3", 24)]
+    assert done(tmp_path)["status"] == "OK"
+    # 이어 넣은 state는 한 번에 넣은 state와 같다
+    with running(config=world_config(3)) as client:
+        client.ok("session_start", start_payload(tmp_path / "scratch"))
+        client.feed(1, 2, 3)
+        assert client.digest() == events(tmp_path, "segment-close")[-1]["state_digest"]
+
+
+def test_a_run_suspended_after_a_task_goes_on_to_the_next_tier(tmp_path):
+    suspend_after_task(tmp_path)
+    before = metrics(tmp_path)
+    predictions = (tmp_path / "runs/r1/outputs/predictions.jsonl").read_bytes()
+    assert predictions.count(b"\n") == 2
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("end_feed")
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert rows[: len(before)] == before
+    last = calls(before)[-1]["call_index"]
+    assert last == 6  # 생성 하나와 선택지 다섯
+    assert [row["call_index"] for row in calls(rows)] == [1, 2, 3, 4, 5, 6, 7]
+    old, new = clock_ids(rows)
+    assert segments([row for row in rows if row["clock_id"] == new]) == [
+        ("prep", None, 0), ("feed", "near", 1), ("task", "near", 1)
+    ]  # fmt: skip
+    after = (tmp_path / "runs/r1/outputs/predictions.jsonl").read_bytes()
+    assert after.startswith(predictions) and after.count(b"\n") == 3
+    raw = lines(tmp_path / "runs/r1/outputs/calls.jsonl")
+    assert [line["call_index"] for line in raw] == [1, 2, 3, 4, 5, 6, 7]
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_the_budget_counts_the_earlier_process(tmp_path):
+    suspend_after_task(tmp_path, budget={"calls": 6})  # 여섯을 모두 썼다
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path, budget={"calls": 6}))
+        client.ok("restore")
+        client.ok("end_feed")
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    assert calls(metrics(tmp_path))[-1]["call_index"] == 7  # 넘긴 연산은 장부에 남는다
+    (exceeded,) = events(tmp_path, "budget-exceeded")
+    assert exceeded["reason"] == "calls"
+
+
+def test_a_run_suspended_over_its_budget_can_still_be_closed(tmp_path):
+    limit = {"calls": 1}
+    with running(config=suspending(1)) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=limit))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["event"] == "suspend"
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=limit))
+        assert client.refused("restore") == BUDGET_EXCEEDED
+        assert client.refused("end_feed") == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["event"] == "end"
+    assert done(tmp_path)["status"] == "OK"  # 넘긴 것은 채점이 장부에서 본다
+
+
+def test_the_time_of_the_earlier_process_counts(tmp_path):
+    clock = ClockDouble()
+    limit = {"wall_ms": 100}
+    with running(config=suspending(2, 3), monotonic_ns=clock) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=limit))
+        client.feed(1)
+        clock.advance(90)
+        client.ok("shutdown")
+    later = ClockDouble()  # 다른 프로세스의 단조 시계는 다른 값에서 시작한다
+    with running(config=suspending(2, 3), monotonic_ns=later) as client:
+        client.ok("session_start", start_payload(tmp_path, budget=limit))
+        client.ok("restore")
+        later.advance(5)  # 구간 밖의 시간이다
+        client.feed(2)
+        later.advance(11)
+        assert client.refused("end_feed") == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    walls = [r["wall_ms"] for r in metrics(tmp_path) if r["row_type"] == "segment"]
+    assert walls == [0, 90, 0, 11]
+
+
+def test_a_run_goes_through_three_processes(tmp_path):
+    with running(config=suspending(3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("shutdown")
+    with running(config=suspending(3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        root = client.feed(2)["pieces"][0]["root_id"]
+        client.ok("source_retract", {"root_id": root})
+        client.ok("shutdown")
+    with running(config=world_config(3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.ok("restore")["pieces"] == 1
+        client.feed(3)  # 철회한 것까지 셋을 받았다
+        client.ok("end_feed")
+        client.ask("i1")
+        digest = client.digest()
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert len(clock_ids(rows)) == 3
+    assert [s for s in segments(rows) if s[0] == "feed"] == [("feed", "in", 1)] * 3
+    assert done(tmp_path)["status"] == "OK"
+    with running(config=world_config(3)) as client:
+        client.ok("session_start", start_payload(tmp_path / "scratch"))
+        client.feed(1, 3)
+        assert client.digest() == digest
+
+
+def test_a_source_is_retracted_after_a_resumption(tmp_path):
+    suspend_after_task(tmp_path)
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        root = root_id("p1", "Piece 1.")
+        assert client.ok("source_retract", {"root_id": root})["pieces"] == 1
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        digest = client.digest()
+        client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert segments([row for row in rows if row["clock_id"] == clock_ids(rows)[1]]) == [
+        ("prep", None, 0), ("feed", "in", 0), ("task", "in", 1), ("feed", "near", 1),
+        ("task", "near", 1),
+    ]  # fmt: skip
+    assert done(tmp_path)["status"] == "OK"
+    with running(config=world_config(3)) as client:
+        client.ok("session_start", start_payload(tmp_path / "scratch"))
+        client.feed(2, 3)
+        assert client.digest() == digest
+
+
+def test_a_session_without_a_world_is_continued(tmp_path):
+    payload = start_payload(tmp_path, seeds={"world_seed": None})
+    config = doubles.RunConfig(on_shutdown="suspend")
+    with running(config=config) as client:
+        client.ok("session_start", payload)
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    with running(config=doubles.RunConfig()) as client:
+        client.ok("session_start", payload)
+        client.ok("restore")
+        client.feed(2)
+        client.ok("end_feed")
+        client.ask("i2")
+        client.ok("shutdown")
+    check_metrics(metrics(tmp_path), complete=True)
+    assert done(tmp_path)["status"] == "OK"
+
+
+def test_a_run_of_changed_code_can_be_suspended_but_not_become_ok(tmp_path):
+    dirty = {**CODE, "dirty": True, "diff_sha256": HASH}
+    suspend_after_task(tmp_path, code_state=dirty)
+    assert events(tmp_path)[-1]["event"] == "suspend"
+    with running(config=world_config(2, 3), code_state=dirty) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("end_feed")
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    end = done(tmp_path)
+    assert end["status"] == "INVALID" and "dirty" in end["reason"]
+
+
+def test_an_end_feed_that_changes_a_finished_feed_ends_the_session(tmp_path):
+    with running(config=suspending(2), adapter=GrowingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ok("shutdown")
+    with running(config=world_config(2), adapter=GrowingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        assert client.refused("end_feed") == INTERNAL
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "INVALID"
+
+
+class GrowingAdapterDouble(doubles.AdapterDouble):
+    """end_feed를 부를 때마다 만든 글이 하나 는다. 계약을 어긴 것이다."""
+
+    def end_feed(self):
+        self.pieces.append(doubles.GeneratedText("a note"))
+        return self._change()
