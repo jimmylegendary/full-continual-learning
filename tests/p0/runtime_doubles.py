@@ -611,6 +611,12 @@ def child(argv: list[str], folder: Path):
                 client.stderr = errors.read().decode()
 
 
+def kill(client: Client) -> None:
+    """`child`가 띄운 그 프로세스만 강제로 끝내고, 끝날 때까지 기다린다(거두는 것은 `child`다)."""
+    os.kill(client.pid, signal.SIGKILL)
+    os.waitid(os.P_PID, client.pid, os.WEXITED | os.WNOWAIT)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.p0.runtime_doubles")
     parser.add_argument("--config", type=Path)

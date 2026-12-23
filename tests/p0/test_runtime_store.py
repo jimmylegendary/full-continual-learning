@@ -1,7 +1,7 @@
 """상태 폴더의 시험: 잠금, 원자적 저장, bundle manifest, 같은 세션의 복원, 철회와 교체.
 
 모두 시험용 어댑터와 backend(이름에 Double)로 돈다. 모델이 없으므로 통과는 「arm이 돈다」는
-증거가 아니다. 신호는 이 시험이 띄운 자식의 PID에만 가고, 자식은 자기 자신만 죽인다.
+증거가 아니다. 신호는 이 시험이 띄운 자식의 PID에만 간다.
 """
 
 from __future__ import annotations
@@ -186,9 +186,7 @@ def test_a_state_folder_has_one_runtime_and_the_lock_dies_with_it(tmp_path):
         assert second.refused("session_start", other_run) == STATE_LOCKED
         assert sorted(tmp_path.rglob("*")) == before  # 거부된 쪽은 아무것도 남기지 않는다
         holder.feed(1)
-        os.kill(holder.pid, signal.SIGKILL)  # 이 시험이 띄운 자식이다
-        with pytest.raises(ContractError):
-            holder.send("status")
+        doubles.kill(holder)
         store = StateStore(tmp_path / "state/r1")
         assert not store.fresh  # 조각이 있다: 새 run이 쓸 폴더가 아니다
         store.release()
@@ -203,9 +201,7 @@ def test_a_folder_left_by_a_session_without_pieces_can_be_used(tmp_path):
         holder.ok("session_start", payload)
         other_run = {**payload, "run_dir": str(tmp_path / "runs/r2")}
         assert second.refused("session_start", other_run) == STATE_LOCKED
-        os.kill(holder.pid, signal.SIGKILL)  # 이 시험이 띄운 자식이다
-        with pytest.raises(ContractError):
-            holder.send("status")
+        doubles.kill(holder)
         assert second.ok("session_start", other_run)["pid"] == second.pid
         second.feed(1)
 
@@ -519,14 +515,14 @@ def test_a_retracted_piece_leaves_the_state_it_was_never_in(tmp_path):
 
 
 def test_a_replaced_piece_keeps_its_place(tmp_path):
-    changed = {**piece(2), "text": "Piece 2, corrected."}
-    new_root = root_id("p2", "Piece 2, corrected.")
+    changed = {**piece(1), "text": "Piece 1, corrected."}
+    new_root = root_id("p1", "Piece 1, corrected.")
     with running(config=world_config(3, 4)) as client:
         client.ok("session_start", start_payload(tmp_path))
         client.feed(1, 2)
         before = ledger_lines(tmp_path)
-        answer = client.ok("source_replace", {"root_id": ROOTS[2], "text": changed["text"]})
-        assert (answer["retracted_root_id"], answer["root_id"]) == (ROOTS[2], new_root)
+        answer = client.ok("source_replace", {"root_id": ROOTS[1], "text": changed["text"]})
+        assert (answer["retracted_root_id"], answer["root_id"]) == (ROOTS[1], new_root)
         assert answer["pieces"] == 2
         client.feed(3)  # 도중의 교체 뒤에도 같은 투입이 이어진다
         client.ok("end_feed")
@@ -536,15 +532,15 @@ def test_a_replaced_piece_keeps_its_place(tmp_path):
         client.ok("end_feed")
         client.ask("i1")
         client.ok("shutdown")
-    assert digest == fresh_digest(tmp_path, piece(1), changed, piece(3))
+    assert digest == fresh_digest(tmp_path, changed, piece(2), piece(3))
     entries = ledger_lines(tmp_path)
     assert entries[:2] == before
     assert entries[2] == {
-        "index": 3, "at": UTC, "action": "replace", "replaces": ROOTS[2], "root_id": new_root,
+        "index": 3, "at": UTC, "action": "replace", "replaces": ROOTS[1], "root_id": new_root,
         "origin": "observed", **changed,
     }  # fmt: skip
     live = SourceLedger(tmp_path / "state/r1", utc_now=lambda: UTC)
-    assert [p.root_id for p in live.pieces] == [ROOTS[1], new_root, ROOTS[3], ROOTS[4]]
+    assert [p.root_id for p in live.pieces] == [new_root, ROOTS[2], ROOTS[3], ROOTS[4]]
     rows = check_metrics(metrics(tmp_path), complete=True)
     assert segments(rows)[1] == ("feed", "in", 3)
     inputs = [r["input_index"] for r in rows if r["row_type"] == "state" and r["segment"] == "feed"]
@@ -559,8 +555,9 @@ def test_a_retracted_piece_can_be_given_again(tmp_path):
         client.ok("session_start", start_payload(tmp_path))
         client.feed(1, 2)
         client.ok("source_retract", {"root_id": ROOTS[1]})
-        client.feed(1)  # 받은 적이 있는 조각이라 칸의 경계를 넘지 않는다
+        # 철회했어도 둘을 받은 것이다. 받은 적이 있는 조각만 다시 들어간다
         assert client.refused("experience_add", {"pieces": [piece(3)]}) == BAD_REQUEST
+        client.feed(1)
         client.ok("end_feed")
         digest = client.digest()
     assert digest == fresh_digest(tmp_path, piece(2), piece(1))

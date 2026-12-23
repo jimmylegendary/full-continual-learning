@@ -74,6 +74,13 @@ def clock_ids(rows):
     return list(dict.fromkeys(row["clock_id"] for row in rows))
 
 
+def suspend_before_feed(root):
+    """아무것도 넣지 않고 중단한다."""
+    with running(config=suspending(2, 3)) as client:
+        client.ok("session_start", start_payload(root))
+        client.ok("shutdown")
+
+
 def suspend_mid_feed(root, *, budget=None, **arguments):
     """첫 칸의 조각 둘 가운데 하나만 넣고 중단한다."""
     with running(config=suspending(2, 3), **arguments) as client:
@@ -149,7 +156,9 @@ def test_a_new_process_goes_on_from_the_saved_state(tmp_path):
     (line,) = lines(tmp_path / "runs/r1/outputs/reasks.jsonl")
     assert (line["item_id"], line["tier"], line["ask_index"]) == ("i1", "in", 2)
     answered = lines(tmp_path / "runs/r1/outputs/predictions.jsonl")
-    assert [(p["item_id"], p["tier"]) for p in answered] == [("i1", "in"), ("i2", "in"), ("i1", "near")]
+    assert [(p["item_id"], p["tier"]) for p in answered] == [
+        ("i1", "in"), ("i2", "in"), ("i1", "near")
+    ]  # fmt: skip
     assert [e["pid"] for e in events(tmp_path) if "pid" in e] == [first.pid, second.pid]
     assert done(tmp_path)["status"] == "OK"
 
@@ -215,6 +224,7 @@ def test_the_real_backend_goes_on_only_with_the_same_random_weights(tmp_path):
 @pytest.mark.parametrize(
     "suspend, seen, state_bytes",
     [
+        (suspend_before_feed, [("prep", None, 0)], 0),
         (suspend_mid_feed, [("prep", None, 0), ("feed", "in", 1)], 8),
         (suspend_after_task, [("prep", None, 0), ("feed", "in", 2), ("task", "in", 2)], 16),
     ],
@@ -544,12 +554,14 @@ def test_only_one_process_continues_a_run(tmp_path):
     argv = [*DOUBLE_RUNTIME, "--config", write_config(tmp_path, 2, 3)]
     payload = start_payload(tmp_path)
     payload["base"] += "@" + doubles.REVISION
-    with running(config=world_config(2, 3)) as here, child(argv, tmp_path) as there:
-        here.ok("session_start", payload)
-        assert there.refused("session_start", payload) == STATE_LOCKED
-        here.ok("shutdown")  # 복원하지 않고 놓는다
-        there.ok("session_start", payload)
-        assert there.ok("restore")["pieces"] == 1
+    before = contents(tmp_path)
+    with child(argv, tmp_path) as holder, child(argv, tmp_path) as second:
+        holder.ok("session_start", payload)
+        assert second.refused("session_start", payload) == STATE_LOCKED
+        doubles.kill(holder)
+        assert contents(tmp_path) == before  # 복원하기 전에 죽은 프로세스는 흔적이 없다
+        second.ok("session_start", payload)
+        assert second.ok("restore")["pieces"] == 1
 
 
 # --- 이은 프로세스의 장부 --------------------------------------------------------------
