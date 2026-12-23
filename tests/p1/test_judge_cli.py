@@ -276,6 +276,30 @@ def test_a_rehearsal_is_marked_and_is_no_evidence(tmp_path):
     assert table(shown, "E")[0][1] == "예비 성공(가장 작은 k = 1); 리허설(근거 아님)"
     assert [row[1] for row in table(shown, "E")[1:]] == ["NOT RUN", "NOT RUN"]
     assert "**리허설(근거 아님).**" in shown
+    assert record["weights_compared"] == {"s135": "shard의 기록"}
+
+
+def test_a_rehearsal_says_which_bases_had_their_weights_compared(tmp_path):
+    """모든 기반의 모델 폴더를 요구하지 않는 것은 리허설뿐이다. 주지 않은 기반은 견주었다고 적지 않는다."""
+    folder = tmp_path / "sources"
+    worlds = write_worlds(folder / "worlds", MAIN)
+    text = folder / "general_text.jsonl"
+    text.write_text("a general text\n")
+    path = save(tmp_path / "settings.json", make_settings(worlds, text, rehearsal=True, k=[1]))
+    model = tmp_path / "model"
+    model.mkdir()
+    (model / "model.safetensors").write_text("s135 weights")
+    (model / "tokenizer.json").write_text("tokenizer")
+    Maker(path).shard(tmp_path / "runs", "s135", None)
+    code = command.main(
+        ["judge", "--settings", str(path), "--worlds-dir", str(worlds), "--general-text", str(text),
+         "--weights", f"s135={model}", "--out", str(tmp_path / "out"), str(tmp_path / "runs")]
+    )  # fmt: skip
+    record = json.loads((tmp_path / "out/result.json").read_bytes())
+    assert code == 0 and record["weights_compared"] == {
+        "s135": "모델 폴더의 파일과 shard의 기록",
+        "s360": "shard의 기록",
+    }
 
 
 def test_a_registered_run_has_no_rehearsal_mark(stage, tmp_path):
