@@ -10,8 +10,10 @@
 줄의 경계는 byte `\\n` 하나다. 본문에 U+2028 같은 글자가 그대로 들어가므로 text 모드나
 `str.splitlines`로 나누지 않고 binary 스트림의 `readline`으로 읽는다.
 
-`Request`와 `Response`는 만들 때 형식을 검사한다. 형식이 어긋난 메시지는 객체로 존재할 수
-없고, 그래서 보낼 수도 없다. runtime이 요청 하나를 받는 순서는 이렇다.
+`Request`와 `Response`는 만들 때 형식을 검사하고 payload, data, usage를 독립 사본으로
+갖는다. 만든 뒤에 원래 사전을 고쳐도 메시지는 그대로다. 객체가 가진 사전은 그래도 고칠 수
+있으므로 `encode_line`이 보낼 bytes를 다시 읽어 봉투와 op별 형식(금지 키 포함)을 검사한다.
+그래서 형식이 어긋난 메시지는 보낼 수 없다. runtime이 요청 하나를 받는 순서는 이렇다.
 
 1. `decode_line`과 `Request.from_record`. 실패하면 `req_id_of`로 id를 건져 오류로 답한다.
 2. `next_state`로 지금 받을 수 있는 op인지 본다.
@@ -37,15 +39,16 @@ from fcl.contracts.canon import (
     nullable,
     parse_json,
     pattern,
+    root_id,
 )
 from fcl.contracts.errors import ContractError, FormatError
 
 # --- 프로토콜만의 어휘 -----------------------------------------------------------
 
-READOUT_MODES = ("gen", "choice-gen", "choice-pmi")  # data-spec §8.1
+READOUT_MODES = vocab.READOUT_MODES
 # 조각의 종류. 사용자의 답은 되묻기 뒤에 들어온다(docs/21 §8.1 ⑨).
 PIECE_KINDS = (*vocab.RENDERINGS, "user-answer")
-ASK_BACK_KINDS = ("clean", "askback", "estimate")
+ASK_BACK_KINDS = vocab.ASK_BACK_KINDS
 STORE_ACTIONS = ("ls", "show", "offload", "load")  # docs/21 §8.1 ⑧
 # schema store의 세 층(docs/21 §3.4): 상주, 내린 것, 보관
 STORE_LAYERS = ("resident", "lowered", "archived")
@@ -53,7 +56,7 @@ SEEDS = ("world_seed", "init_seed", "order_seed", "sample_seed", "harness_seed")
 DTYPES = ("float32", "bfloat16", "float16")
 # backend가 할 수 있는 일. `tool`은 도구 호출 형식을 지원한다는 뜻이다.
 ABILITIES = tuple(kind for kind in vocab.CALL_KINDS if kind != "sleep")
-FORMAT_RETRIES = 1  # 형식 실패 뒤의 재질문(docs/18 §3.5의 r_max)
+FORMAT_RETRIES = vocab.FORMAT_RETRIES
 
 
 class State(StrEnum):
@@ -65,12 +68,12 @@ class State(StrEnum):
 
 # --- schema의 부품 --------------------------------------------------------------
 
-_ID = pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-_RUN_ID = pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+_ID = pattern(vocab.ITEM_ID_PATTERN)  # 문항 id의 꼴. req_id와 다른 id도 같은 꼴이다
+_RUN_ID = pattern(vocab.RUN_ID_PATTERN)
 # 군과 arm의 이름. 있는 이름인지는 registry가 본다(모르는 이름과 아직 없는 이름의 오류가
 # 다르다). `oracle-ctx+k`의 `+`도 받는다.
 _NAME = {**pattern(r"[a-z][a-z0-9]*(?:[-+][a-z0-9]+)*"), "maxLength": 64}
-_SHA256 = pattern(r"[0-9a-f]{64}")
+_SHA256 = pattern(vocab.SHA256_PATTERN)
 _REVISION = r"[0-9a-f]{40}"
 _TEXT = {"type": "string", "minLength": 1}
 _PATH = pattern(r"[^\x00]+")
@@ -83,6 +86,8 @@ _DTYPE = {"enum": list(DTYPES)}
 _TRACE = {"type": ["object", "null"]}  # 안쪽은 군이 정한다
 _EMPTY = closed_object({})
 _AMOUNTS = {name: _COUNT for name in vocab.BUDGET_KEYS} | {"wall_ms": _DURATION}
+# 세션을 여는 요청의 예산 여섯 항목. null은 상한 없음이다. `budget.Budget`이 받는 것과 같다.
+BUDGET_SCHEMA = closed_object({name: nullable(schema) for name, schema in _AMOUNTS.items()})
 
 # run manifest의 `--base`가 받는 `local:` 꼴과 같다. 이름의 점은 숫자 사이에만 온다.
 _REPO_PART = r"[A-Za-z0-9](?:[A-Za-z0-9_-]|(?<=[0-9])\.(?=[0-9])){0,95}"
@@ -110,14 +115,22 @@ _PIECE = {
     },
 }
 _QUESTION = {"item_id": _ID, "question": _TEXT}
-_OPTIONS = {"options": _array(_TEXT, minItems=5, maxItems=5, uniqueItems=True)}
+_OPTIONS = {
+    "options": _array(
+        _TEXT, minItems=vocab.OPTION_COUNT, maxItems=vocab.OPTION_COUNT, uniqueItems=True
+    )
+}
 _MODE = {"enum": list(READOUT_MODES)}
 
 LOGPROBS_BY_OPTION = nullable(
     _array(
         closed_object(
             {
-                "option_index": {"type": "integer", "minimum": 0, "maximum": 4},
+                "option_index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": vocab.OPTION_COUNT - 1,
+                },
                 # context, 질문, 「Answer:」 뒤에서 선택지 token들의 log 확률의 합
                 "ll_cond_sum": _NUMBER,
                 # 「Answer:」만 준 뒤의 합
@@ -125,8 +138,8 @@ LOGPROBS_BY_OPTION = nullable(
                 "n_tokens": _POSITIVE,
             }
         ),
-        minItems=5,
-        maxItems=5,
+        minItems=vocab.OPTION_COUNT,
+        maxItems=vocab.OPTION_COUNT,
     )
 )
 ASK_BACK_STRUCT = nullable(
@@ -254,10 +267,7 @@ OPS: Mapping[str, Op] = {
                     {name: nullable({"type": "integer"}) for name in SEEDS}
                     | {"harness_seed": {"type": "integer"}}
                 ),
-                # null은 상한 없음
-                "budget": closed_object(
-                    {name: nullable(schema) for name, schema in _AMOUNTS.items()}
-                ),
+                "budget": BUDGET_SCHEMA,
             },
             {"checkpoint": nullable(_PATH)},
         ),
@@ -386,7 +396,9 @@ def _check_payload(op: str, payload: Any) -> None:
 
 def _check_answer(answer: Mapping) -> None:
     scores = answer.get("logprobs_by_option")
-    if scores is not None and {score["option_index"] for score in scores} != set(range(5)):
+    if scores is not None and {score["option_index"] for score in scores} != set(
+        range(vocab.OPTION_COUNT)
+    ):
         raise FormatError("answer: logprobs_by_option must cover each option once")
     if answer["response_kind"] == "unavailable" and answer["answer_line"] is not None:
         raise FormatError("answer: an unavailable response has no answer line")
@@ -426,17 +438,27 @@ _RESPONSE = compile_schema(
 )
 
 
+def _own(value: Any) -> Any:
+    """선로를 한 번 거친 독립 사본. 보낼 수 없는 값(NaN, JSON이 아닌 객체)은 FormatError."""
+    return parse_json(json_bytes(value))
+
+
 @dataclass(frozen=True)
 class Request:
-    """만들 때 검사한다. 모르는 op는 UNSUPPORTED_OP, 나머지 어긋남은 BAD_REQUEST다."""
+    """만들 때 검사하고 payload의 사본을 갖는다. 모르는 op는 UNSUPPORTED_OP, 나머지 어긋남은
+    BAD_REQUEST다."""
 
     req_id: str
     op: str
     payload: Mapping
 
     def __post_init__(self) -> None:
-        check_record(self.to_record(), _REQUEST, "request")
-        _check_payload(self.op, self.payload)
+        self._check(self.to_record())
+        object.__setattr__(self, "payload", _own(self.payload))
+
+    def _check(self, record: Any) -> None:
+        check_record(record, _REQUEST, "request")
+        _check_payload(record["op"], record["payload"])
 
     @classmethod
     def from_record(cls, record: Any) -> Request:
@@ -462,13 +484,18 @@ class Response:
     error: ContractError | None = None
 
     def __post_init__(self) -> None:
-        check_record(self.to_record(), _RESPONSE, "response")
-        if (self.data is None) == (self.error is None):
+        self._check(self.to_record())
+        object.__setattr__(self, "data", _own(self.data))
+        object.__setattr__(self, "usage", _own(self.usage))
+
+    def _check(self, record: Any) -> None:
+        check_record(record, _RESPONSE, "response")
+        if (record["data"] is None) == (record["error"] is None):
             raise FormatError("response: exactly one of data and error")
-        if self.error is None:
-            if self.req_id is None or self.op is None:
+        if record["error"] is None:
+            if record["req_id"] is None or self.op is None:
                 raise FormatError("response: a success answers a known request")
-            _check_data(self.op, self.data)
+            _check_data(self.op, record["data"])
 
     @property
     def ok(self) -> bool:
@@ -500,28 +527,53 @@ class Response:
 
 
 def _check_reply(request: Request, response: Response) -> None:
+    """성공 응답이 그 요청의 답인가. 요청의 내용과 맞지 않는 성공은 성공이 아니다."""
     if response.req_id != request.req_id and not (response.req_id is None and response.error):
         raise FormatError("response: it answers another request")
     if response.error is not None:
         return
-    if request.op == "ask":
-        answers = [response.data]
-    elif request.op in ("task_batch", "fork_probe"):
-        answers = response.data["answers"]
-        asked = [question["item_id"] for question in request.payload["questions"]]
-        if [answer["item_id"] for answer in answers] != asked:
-            raise FormatError("response: the answers do not follow the questions")
-    else:
-        return
-    if request.payload["mode"] != "choice-pmi" and any(
-        answer.get("logprobs_by_option") is not None for answer in answers
-    ):
-        raise FormatError("response: option scores in a generation mode")
+    payload, data = request.payload, response.data
+    match request.op:
+        case "ask":
+            _check_scores(payload["mode"], [data])
+        case "task_batch" | "fork_probe":
+            asked = [question["item_id"] for question in payload["questions"]]
+            if [answer["item_id"] for answer in data["answers"]] != asked:
+                raise FormatError("response: the answers do not follow the questions")
+            _check_scores(payload["mode"], data["answers"])
+        case "experience_add":
+            # 결과는 조각마다 하나이고 조각의 순서다. root ID는 `SourcePiece`의 것과 같다.
+            given = [root_id(piece.get("piece_id"), piece["text"]) for piece in payload["pieces"]]
+            if [piece["root_id"] for piece in data["pieces"]] != given:
+                raise FormatError("response: the results do not follow the pieces")
+        case "source_retract" | "source_replace":
+            if data["retracted_root_id"] != payload["root_id"]:
+                raise FormatError("response: another source was retracted")
+        case "session_start":
+            for name in ("group", "arm", "device"):
+                if data[name] != payload[name]:
+                    raise FormatError(f"response: the session's {name} is not the one asked for")
+
+
+def _check_scores(mode: str, answers: Collection[Mapping]) -> None:
+    """선택지의 점수는 choice-pmi에만 있고, 그 방식에서는 unavailable이 아닌 답마다 있다."""
+    for answer in answers:
+        scored = answer.get("logprobs_by_option") is not None
+        if scored and mode != "choice-pmi":
+            raise FormatError("response: option scores in a generation mode")
+        if not scored and mode == "choice-pmi" and answer["response_kind"] != "unavailable":
+            raise FormatError("response: no option scores in the likelihood mode")
 
 
 def encode_line(message: Request | Response) -> bytes:
-    """메시지 하나를 줄 끝이 붙은 한 줄로 만든다."""
-    return json_bytes(message.to_record()) + b"\n"
+    """메시지 하나를 줄 끝이 붙은 한 줄로 만든다.
+
+    객체가 가진 사전은 만든 뒤에도 고칠 수 있다. 그래서 보낼 bytes를 다시 읽어 봉투와 op별
+    형식을 검사한 뒤에 돌려준다. 어긋나면 FormatError이고 아무것도 나가지 않는다.
+    """
+    body = json_bytes(message.to_record())
+    message._check(parse_json(body))
+    return body + b"\n"
 
 
 def decode_line(line: bytes) -> Any:

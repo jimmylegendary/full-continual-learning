@@ -5,15 +5,21 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import fields
 
 import pytest
 
-from fcl.contracts import protocol
+from fcl.contracts import protocol, vocab
+from fcl.contracts.budget import Budget
+from fcl.contracts.canon import compile_schema
 from fcl.contracts.errors import ContractError, FormatError
 from fcl.contracts.files import Piece, Question
 from fcl.contracts.protocol import Request, Response, decode_line, encode_line, next_state
 
 H = "a" * 64
+# 셸의 sha256sum으로 따로 계산한 root ID: 정규 JSON {"piece_id", "text"}
+ROOT_P1 = "9f5d067192f23cc14a09fc685d21bc53fbf79d10abc62f2da7db5b4a013df92b"  # p1의 PIECE
+ROOT_TYPED = "c01afff0e5f4de52f89c680b3b4c6d4e648c93c3ffa9c0c3652ac3d8f715fa9b"  # "It froze."
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 BASE = "local:HuggingFaceTB/SmolLM2-135M-Instruct"
 MODEL = {
@@ -77,7 +83,10 @@ EXAMPLES = {
     ),
     "experience_add": (
         {"pieces": [PIECE, {"kind": "user-answer", "text": "It froze."}]},
-        {"pieces": [{"root_id": H, "trace": None}] * 2, "state_size": SIZE},
+        {
+            "pieces": [{"root_id": ROOT_P1, "trace": None}, {"root_id": ROOT_TYPED, "trace": None}],
+            "state_size": SIZE,
+        },
     ),
     "end_feed": ({}, CHANGE),
     "ask": ({"item_id": "q1", "question": "Which?", "mode": "gen"}, ANSWER),
@@ -528,6 +537,213 @@ def test_option_scores_come_only_in_the_likelihood_mode():
     _refused(lambda: Response.from_record(record, gen))
     _refused(lambda: Response.from_record(record, choice))
     assert Response.from_record(record, pmi).ok
+
+
+# --- 요청과 응답의 불변 -----------------------------------------------------------------
+
+
+def test_a_sent_request_does_not_follow_later_changes_of_the_payload():
+    ask = {"item_id": "q1", "question": "Which?", "mode": "choice-gen", "options": list(OPTIONS)}
+    piece = dict(PIECE)
+    feed = {"pieces": [piece]}
+    question = {"item_id": "q1", "question": "Which?"}
+    batch = {"questions": [question], "mode": "gen"}
+    start = {**START, "seeds": dict(START["seeds"]), "budget": dict(START["budget"])}
+    requests = [
+        Request("r", "ask", ask),
+        Request("r", "experience_add", feed),
+        Request("r", "task_batch", batch),
+        Request("r", "session_start", start),
+    ]
+    lines = [encode_line(request) for request in requests]
+    ask["gold"] = "froze"
+    ask["options"].reverse()
+    piece["context"] = "c1"
+    piece["schema_case"] = "form"
+    feed["pieces"].append({"kind": "obs", "text": "extra"})
+    question["gold"] = "froze"
+    batch["questions"].append({"item_id": "q2", "question": "Who?"})
+    start["seeds"]["oracle_seed"] = 1
+    start["budget"]["usd"] = 1
+    assert [encode_line(request) for request in requests] == lines
+    for line in lines:
+        assert b"gold" not in line and b"context" not in line and b"schema_case" not in line
+
+
+def test_a_sent_response_does_not_follow_later_changes():
+    trace = {"calls": [1]}
+    data = {"pieces": [{"root_id": ROOT_P1, "trace": trace}], "state_size": dict(SIZE)}
+    usage = {
+        "calls": 1, "tokens_in": 9, "tokens_out": 2, "state_bytes": 0, "tool_calls": 0,
+        "wall_ms": 1.5,
+    }  # fmt: skip
+    response = Response("r", "experience_add", data, usage)
+    line = encode_line(response)
+    trace["calls"].append(2)
+    trace["gold"] = "froze"
+    data["pieces"].append({"root_id": H, "trace": None})
+    data["state_size"]["state_bytes"] = 99
+    usage["calls"] = 7
+    assert encode_line(response) == line
+
+
+@pytest.mark.parametrize(
+    ("op", "change"),
+    [
+        ("ask", lambda payload: payload.update(gold="froze")),
+        ("ask", lambda payload: payload["options"].reverse()),
+        ("experience_add", lambda payload: payload["pieces"][0].update(context="c1")),
+        ("experience_add", lambda payload: payload["pieces"][0].update(schema_case="form")),
+        ("experience_add", lambda payload: payload.update(oracle_dir="x")),
+        ("task_batch", lambda payload: payload["questions"][1].update(gold="froze")),
+        ("session_start", lambda payload: payload["seeds"].update(oracle_seed=1)),
+        ("store", lambda payload: payload.update(item_id="e1")),
+    ],
+)
+def test_a_key_put_into_the_request_object_is_refused_at_send(op, change):
+    payload = json.loads(json.dumps(EXAMPLES[op][0]))
+    if op == "ask":
+        payload |= {"mode": "choice-gen", "options": list(OPTIONS)}
+    request = Request("r", op, payload)
+    encode_line(request)
+    change(request.payload)
+    _refused(lambda: encode_line(request))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda response: response.data.update(oracle_dir="x"),
+        lambda response: response.data.pop("state_size"),
+        lambda response: response.data["pieces"][0].update(gold="froze"),
+        lambda response: response.usage.update(usd=1),
+    ],
+)
+def test_a_key_put_into_the_response_object_is_refused_at_send(change):
+    usage = {
+        "calls": 1, "tokens_in": 9, "tokens_out": 2, "state_bytes": 0, "tool_calls": 0,
+        "wall_ms": 1.5,
+    }  # fmt: skip
+    data = {"pieces": [{"root_id": ROOT_P1, "trace": None}], "state_size": dict(SIZE)}
+    response = Response("r", "experience_add", data, usage)
+    encode_line(response)
+    change(response)
+    _refused(lambda: encode_line(response))
+
+
+def test_a_value_that_cannot_be_sent_is_refused_when_the_message_is_made():
+    for trace in ({"when": object()}, {"score": float("nan")}):
+        _refused(lambda trace=trace: Response("r", "ask", {**ANSWER, "trace": trace}))
+
+
+# --- 응답과 요청의 대조 -----------------------------------------------------------------
+
+
+def _pmi_request(op):
+    question = {"item_id": "q1", "question": "Which?", "options": OPTIONS}
+    if op == "ask":
+        return Request("r", "ask", {**question, "mode": "choice-pmi"})
+    return Request("r", op, {"questions": [question], "mode": "choice-pmi"})
+
+
+def _pmi_response(op, request, **changes):
+    answer = {**ANSWER, "logprobs_by_option": SCORES, **changes}
+    answer = {key: value for key, value in answer.items() if value is not Ellipsis}
+    data = answer if op == "ask" else {"answers": [{"item_id": "q1", **answer}]}
+    return Response.from_record(Response("r", op, data).to_record(), request)
+
+
+@pytest.mark.parametrize("op", ["ask", "task_batch", "fork_probe"])
+@pytest.mark.parametrize("kind", ["answer", "hold"])
+def test_the_likelihood_mode_needs_option_scores(op, kind):
+    request = _pmi_request(op)
+    assert _pmi_response(op, request, response_kind=kind).ok
+    for missing in (None, Ellipsis):  # null이거나 key가 없거나
+        _refused(
+            lambda missing=missing: _pmi_response(
+                op, request, response_kind=kind, logprobs_by_option=missing
+            )
+        )
+
+
+@pytest.mark.parametrize("op", ["ask", "task_batch", "fork_probe"])
+def test_an_unavailable_answer_needs_no_option_scores(op):
+    request = _pmi_request(op)
+    changes = {"response_kind": "unavailable", "raw_text": "", "answer_line": None}
+    assert _pmi_response(op, request, logprobs_by_option=None, **changes).ok
+
+
+def test_the_results_of_a_feed_follow_the_pieces():
+    request = Request("r", "experience_add", EXAMPLES["experience_add"][0])
+
+    def answer(*roots):
+        data = {
+            "pieces": [{"root_id": root, "trace": None} for root in roots],
+            "state_size": SIZE,
+        }
+        return Response.from_record(Response("r", "experience_add", data).to_record(), request)
+
+    assert answer(ROOT_P1, ROOT_TYPED).ok
+    for roots in ((ROOT_P1,), (ROOT_TYPED, ROOT_P1), (ROOT_P1, ROOT_P1), (ROOT_P1, H)):
+        _refused(lambda roots=roots: answer(*roots))
+    _refused(lambda: answer(ROOT_P1, ROOT_TYPED, ROOT_TYPED))
+
+
+@pytest.mark.parametrize("op", ["source_retract", "source_replace"])
+def test_the_answer_names_the_root_that_was_asked_for(op):
+    payload, data = EXAMPLES[op]
+    request = Request("r", op, payload)
+    assert Response.from_record(Response("r", op, data).to_record(), request).ok
+    other = Response("r", op, {**data, "retracted_root_id": "c" * 64}).to_record()
+    _refused(lambda: Response.from_record(other, request))
+
+
+@pytest.mark.parametrize(
+    "change", [{"group": "melete"}, {"arm": "base"}, {"device": "cuda:0"}]
+)
+def test_the_session_answers_for_the_group_arm_and_device_asked_for(change):
+    payload, data = EXAMPLES["session_start"]
+    request = Request("r", "session_start", payload)
+    assert Response.from_record(Response("r", "session_start", data).to_record(), request).ok
+    record = Response("r", "session_start", {**data, **change}).to_record()
+    _refused(lambda: Response.from_record(record, request))
+
+
+# --- 함께 쓰는 이름 ---------------------------------------------------------------------
+
+
+def test_the_shared_names_are_the_objects_of_vocab():
+    assert protocol.ASK_BACK_KINDS is vocab.ASK_BACK_KINDS
+    assert protocol.READOUT_MODES is vocab.READOUT_MODES
+    assert protocol.FORMAT_RETRIES is vocab.FORMAT_RETRIES
+
+
+def test_the_budget_schema_of_a_session_is_public():
+    schema = protocol.BUDGET_SCHEMA
+    items = ("calls", "tokens_in", "tokens_out", "state_bytes", "tool_calls", "wall_ms")
+    assert tuple(schema["properties"]) == tuple(schema["required"]) == items
+    assert schema["additionalProperties"] is False
+    assert tuple(item.name for item in fields(Budget)) == items
+    assert protocol.OPS["session_start"].payload["properties"]["budget"] is schema
+
+
+@pytest.mark.parametrize("name", vocab.BUDGET_KEYS)
+def test_the_budget_schema_and_the_budget_take_the_same_values(name):
+    validator = compile_schema(protocol.BUDGET_SCHEMA)
+    unlimited = dict.fromkeys(vocab.BUDGET_KEYS)
+    cases = [(None, True), (0, True), (7, True), (-1, False), (True, False), ("1", False)]
+    cases.append((1.5, name == "wall_ms"))
+    for value, accepted in cases:
+        record = {**unlimited, name: value}
+        assert validator.is_valid(record) is accepted
+        if accepted:
+            Budget.from_mapping(record)
+        else:
+            with pytest.raises(FormatError):
+                Budget.from_mapping(record)
+    assert not validator.is_valid({**unlimited, "usd": 1})
+    with pytest.raises(FormatError):
+        Budget.from_mapping({**unlimited, "usd": 1})
 
 
 # --- 상태 전이표 ---------------------------------------------------------------------
