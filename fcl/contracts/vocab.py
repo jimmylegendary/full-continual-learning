@@ -494,3 +494,6 @@ SEGMENTS = ("feed", "task", "sleep", "prep")
 BUDGET_KEYS = ("calls", "tokens_in", "tokens_out", "state_bytes", "tool_calls", "wall_ms")
 CAPABILITIES = ("fork_probe", "sleep", "store", "diff", "reopen_feed")
 STORE_LAYERS = ("resident", "lowered", "archived")  # schema store의 세 층(docs/21 §3.4)
+# 가중치의 출처: 고정한 revision의 가중치, 무작위 초기화. 뒤의 것으로 돈 run은 경로만 확인하는
+# 리허설이고 판정용 결과가 아니다(docs/22 C5).
+WEIGHTS_ORIGINS = ("pinned-revision", "random-init")

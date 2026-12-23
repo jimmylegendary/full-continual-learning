@@ -250,12 +250,27 @@ def test_the_meter_methods_keep_their_names_and_arguments():
 
 def test_backend_interface():
     assert _members(Backend) == {
-        "spec", "abilities", "model_record", "count_tokens", "generate", "loglik",
-        "activations", "autograd", "attach_delta", "replace_delta", "detach_delta",
+        "spec", "abilities", "model_record", "model_max_context", "weights_origin",
+        "count_tokens", "generate", "loglik", "activations",
+        "autograd", "attach_delta", "replace_delta", "detach_delta",
         "kv_cache_tokens", "drop_kv_cache",
     }  # fmt: skip
     assert {"hidden", "ffn"} == {field.name for field in fields(adapter.Activations)}
     assert {"device", "dtype"} <= {field.name for field in fields(adapter.BackendSpec)}
+
+
+def test_the_backend_says_its_longest_input_and_where_its_weights_come_from():
+    for name, kind in (("model_max_context", int), ("weights_origin", str)):
+        attribute = vars(Backend)[name]
+        assert isinstance(attribute, property) and attribute.fset is None  # 읽기 전용
+        assert get_type_hints(attribute.fget)["return"] is kind
+    assert "served W는 model_max_context보다 크지 않다" in Backend.model_max_context.__doc__
+    assert "vocab.WEIGHTS_ORIGINS" in Backend.weights_origin.__doc__
+    toy = ToyBackend()
+    assert (toy.model_max_context, toy.weights_origin) == (8192, "random-init")
+    for name in ("model_max_context", "weights_origin"):
+        with pytest.raises(AttributeError):
+            setattr(toy, name, None)
 
 
 def test_the_kv_cache_duty_is_written_down():
@@ -273,6 +288,14 @@ class ToyBackend:
         self.hides = hides  # 남은 cache를 0이라고 말한다
         self.deltas = {}
         self.cache = None
+
+    @property
+    def model_max_context(self):
+        return 8192
+
+    @property
+    def weights_origin(self):
+        return "random-init"
 
     @property
     def kv_cache_tokens(self):

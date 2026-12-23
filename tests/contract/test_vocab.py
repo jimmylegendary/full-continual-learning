@@ -191,6 +191,7 @@ def test_ledger_and_protocol_names():
         "calls", "tokens_in", "tokens_out", "state_bytes", "tool_calls", "wall_ms"
     )  # fmt: skip
     assert vocab.CAPABILITIES == ("fork_probe", "sleep", "store", "diff", "reopen_feed")
+    assert vocab.WEIGHTS_ORIGINS == ("pinned-revision", "random-init")
 
 
 def test_the_layers_of_the_store_have_one_name():

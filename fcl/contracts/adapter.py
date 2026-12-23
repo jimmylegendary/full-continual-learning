@@ -319,6 +319,17 @@ class Backend(Protocol):
     def model_record(self) -> Mapping:
         """session manifest에 적는 id, revision, 파일 hash(프로토콜의 `model`과 같은 꼴)."""
 
+    @property
+    def model_max_context(self) -> int:
+        """모델이 받는 가장 긴 입력의 token 수. 양의 정수다.
+
+        served W는 model_max_context보다 크지 않다.
+        """
+
+    @property
+    def weights_origin(self) -> str:
+        """가중치의 출처(vocab.WEIGHTS_ORIGINS의 이름). run manifest에 적는다."""
+
     def count_tokens(self, prompt: str) -> int:
         """`generate`가 이 prompt를 받을 때의 입력 token 수(chat template 포함)."""
 
@@ -513,7 +524,8 @@ class GroupAdapter(ABC):
     def end_feed(self) -> StateChange:
         """투입의 끝. 앞선 end_feed 뒤에 넣은 것이 없으면 state를 바꾸지 않는다.
 
-        복원한 뒤에도 과제 전에 다시 불리므로 필요한 성질이다.
+        복원한 뒤에도 과제 전에 다시 불리고, 새 조각이 없는 다음 칸의 빈 투입(프로토콜의
+        `reopen: true`인 end_feed)에서도 불리므로 필요한 성질이다.
         """
 
     @abstractmethod
