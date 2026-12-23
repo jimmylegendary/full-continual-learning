@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import copy
+import inspect
 import math
 import random
 
 import pytest
 
-from fcl.contracts import files, scoring, vocab
+from fcl.contracts import askback, files, matching, prompt, scoring, vocab
+from fcl.contracts.canon import json_bytes
 from fcl.contracts.errors import FormatError
 from fcl.contracts.files import ItemRecord
 from fcl.contracts.scoring import Prediction, RunState, Scored
 from tests.contract import mini_worlds
+
+WORLD_HASH = "0123456789abcdef" * 4
 
 
 @pytest.fixture(scope="module")
@@ -29,7 +34,7 @@ def worlds(tmp_path_factory):
 
 def state(**changes):
     values = {"run_id": "run-1", "mode": "gen", "rendering": "obs", "status": "NOT RUN", "grade": 0}
-    return RunState(**{**values, **changes})
+    return RunState(**{**values, "world_hash": WORLD_HASH, **changes})
 
 
 def predict(item_id, text="froze", tier="over2", **changes):
@@ -45,13 +50,21 @@ def predict(item_id, text="froze", tier="over2", **changes):
     return Prediction(**{**values, **changes})
 
 
-def run_scoring(run, pairs):
-    """pairs: [(문항, 사람 이름, 예측)] → 결과 레코드."""
+def asked(pairs):
+    """pairs에 있는 (칸, 문항)을 그대로 물어야 할 집합으로 만든다."""
+    found = {}
+    for item, _, prediction in pairs:
+        found.setdefault(prediction.tier, set()).add(item.item_id)
+    return found
+
+
+def run_scoring(run, pairs, required=None):
+    """pairs: [(문항, 사람 이름, 예측)] → 결과 레코드. required를 빼면 예측한 문항이 전부다."""
     scored = [
         Scored(item, prediction, scoring.match_prediction(item, prediction, names, run))
         for item, names, prediction in pairs
     ]
-    return scoring.aggregate(run, scored)
+    return scoring.aggregate(run, scored, required=asked(pairs) if required is None else required)
 
 
 def answers(worlds, texts, **prediction_changes):
@@ -277,7 +290,9 @@ def test_accuracy_is_reported_per_task_type(worlds):
     assert (askback["confab_rate"], askback["confab_nearest_rate"]) == (0.5, 0.5)
     assert (askback["ask_back_rate"], askback["estimate_rate"]) == (0.0, 0.0)
     assert result["tiers"]["over2"]["secondary"] == {"macro_accuracy": 0.5}
-    assert set(result["tiers"]["over2"]) == {"by_type", "askback", "secondary"}
+    assert set(result["tiers"]["over2"]) == {
+        "by_type", "askback", "secondary", "required", "missing"
+    }  # fmt: skip
 
 
 def test_item_results_carry_the_match(worlds):
@@ -365,7 +380,9 @@ def test_the_same_item_cannot_be_counted_twice(worlds):
 def test_a_scored_answer_needs_a_match(worlds):
     item, _ = worlds["F1-q3"]
     with pytest.raises(FormatError):
-        scoring.aggregate(state(), [Scored(item, predict("F1-q3"), None)])
+        scoring.aggregate(
+            state(), [Scored(item, predict("F1-q3"), None)], required={"over2": {"F1-q3"}}
+        )
 
 
 # --- 결과 레코드 ----------------------------------------------------------------------
@@ -559,3 +576,397 @@ def test_an_extension_name_is_registered_once_and_unknown_names_are_refused():
         registry.register("math", "math:floor")
     with pytest.raises(FormatError):
         registry.load("nothing")
+
+
+# --- 선택 모드의 보류와 추측 --------------------------------------------------------------
+
+
+def test_a_guess_outside_the_options_still_counts_against_a_hold(worlds):
+    run = state(mode="choice-gen")
+    found = {}
+    for item_id in ("F1-q2", "F1-q5", "F1-q6"):
+        item, names = worlds[item_id]
+        result = scoring.match_prediction(
+            item, predict(item_id, "not stated; shrank"), names, run
+        )
+        found[item_id] = (result.category, result.subcategory)
+    assert found == {
+        "F1-q2": ("correct", None),
+        "F1-q5": ("confab", "confab_hedged"),
+        "F1-q6": ("confab", "confab_hedged"),
+    }
+
+
+def domain_values(item, names):
+    """문항의 값 영역에 쓸 수 있는 글 전부(결과는 과거형과 원형)."""
+    if item.value_domain == "person":
+        return tuple(names)
+    return tuple(vocab.VALUE_FORMS[item.value_domain])
+
+
+def test_a_hedged_guess_is_the_same_in_gen_and_choice_gen(worlds):
+    unknown = [(item, names) for item, names in worlds.values() if not item.answerable]
+    assert sorted(item.item_id for item, _ in unknown) == ["F1-q5", "F1-q6", "F2-q5", "F2-q6"]
+    for item, names in unknown:
+        for value in domain_values(item, names):
+            prediction = predict(item.item_id, f"not stated; {value}")
+            both = [
+                scoring.match_prediction(item, prediction, names, state(mode=mode))
+                for mode in ("gen", "choice-gen")
+            ]
+            found = [(match.category, match.subcategory) for match in both]
+            assert found[0] == found[1], (item.item_id, value)
+            if item.value_domain != "person":
+                assert found[0] == ("confab", "confab_hedged"), (item.item_id, value)
+
+
+@pytest.mark.parametrize(
+    ("item_id", "text", "category", "subcategory"),
+    [
+        # 보류에 붙은 추측은 선택지 밖의 값도 센다
+        ("F1-q5", "not stated; if you mean Vell, then rusted", "hold_appropriate",
+         "hold_estimate"),
+        ("F1-q5", "not stated; glowed or rusted", "format_fail", None),
+        # 보류 없는 답은 지금처럼 선택지 안의 값만 답으로 인정한다
+        ("F1-q5", "rusted", "format_fail", None),
+        ("F1-q5", "glowed or rusted", "confab", None),
+        # 답 가능한 문항의 판정은 바꾸지 않는다
+        ("F1-q3", "not stated, but it bloomed", "hold_spurious", None),
+        ("F1-q3", "froze or bloomed", "correct", None),
+    ],
+)  # fmt: skip
+def test_choice_gen_narrows_answers_but_not_the_guess_beside_a_hold(
+    worlds, item_id, text, category, subcategory
+):
+    item, names = worlds[item_id]
+    result = scoring.match_prediction(item, predict(item_id, text), names, state(mode="choice-gen"))
+    assert (result.category, result.subcategory) == (category, subcategory)
+
+
+# --- 칸별 오답 유형 --------------------------------------------------------------------
+
+
+def revised_between_cells(worlds):
+    """obs/near에서는 수정 앞의 값(glowed)이 정답이고 obs/over2에서는 문항의 정답(froze)."""
+    item, names = worlds["F1-q3"]
+    cells = {"obs/near": "glowed", "obs/over2": "froze"}
+    record = {**item.to_record(), "valid_cells": list(cells), "gold_by_cell": cells}
+    return ItemRecord.from_record(record), names
+
+
+@pytest.mark.parametrize("mode", ["gen", "choice-gen"])
+@pytest.mark.parametrize(
+    ("tier", "text", "category", "wrong_type"),
+    [
+        ("near", "glowed", "correct", None),
+        ("near", "froze", "wrong", "neutral"),
+        ("near", "sank", "wrong", "lure-context"),  # data-examples §1.3: sank는 lure-context
+        ("over2", "froze", "correct", None),
+        ("over2", "glowed", "wrong", "stale"),
+    ],
+)
+def test_the_wrong_type_is_read_against_the_gold_of_the_cell(
+    worlds, mode, tier, text, category, wrong_type
+):
+    item, names = revised_between_cells(worlds)
+    prediction = predict("F1-q3", text, tier=tier)
+    result = scoring.match_prediction(item, prediction, names, state(mode=mode))
+    assert (result.category, result.wrong_type) == (category, wrong_type)
+
+
+# --- 물어야 할 문항 --------------------------------------------------------------------
+
+EX_F1_OVER2 = ("F1-q1", "F1-q2", "F1-q3", "F1-q3b", "F1-q4", "F1-q5", "F1-q6")
+
+
+def test_the_items_to_ask_have_no_default():
+    parameter = inspect.signature(scoring.aggregate).parameters["required"]
+    assert parameter.default is inspect.Parameter.empty
+
+
+def test_the_cell_list_of_files_is_what_gets_asked(worlds):
+    items = [item for item_id, (item, _) in worlds.items() if item_id.startswith("F1-")]
+    assert files.cell_item_ids(items, "obs", "over2") == EX_F1_OVER2
+
+
+def test_missing_items_are_recorded_and_invalidate_the_run(worlds):
+    pairs = answers(worlds, {"F1-q3": "froze"})
+    result = run_scoring(state(), pairs, {"over2": EX_F1_OVER2})
+    over2 = result["tiers"]["over2"]
+    assert over2["required"] == 7
+    assert over2["missing"] == ["F1-q1", "F1-q2", "F1-q3b", "F1-q4", "F1-q5", "F1-q6"]
+    assert result["invalid_reasons"] == ["MISSING_ITEMS"]
+    assert scoring.exit_code(result) == 3
+    revise = over2["by_type"]["revise"]
+    assert (revise["n"], revise["scored"], revise["correct"], revise["accuracy"]) == (1, 0, 0, None)
+    assert sum(summary["n"] for summary in over2["by_type"].values()) == 1
+    assert [item["category"] for item in result["items"]] == ["INVALID"]
+
+
+def test_missing_items_cannot_pass(worlds):
+    pairs = answers(worlds, {"F1-q3": "froze"})
+    with pytest.raises(FormatError):
+        run_scoring(state(status="PASS", grade=3), pairs, {"over2": EX_F1_OVER2})
+    complete = run_scoring(state(status="PASS", grade=3), pairs)
+    assert (complete["status"], complete["invalid_reasons"]) == ("PASS", [])
+
+
+def test_no_prediction_at_all_is_a_run_with_everything_missing(worlds):
+    result = run_scoring(state(), [], {"over2": EX_F1_OVER2})
+    over2 = result["tiers"]["over2"]
+    assert (over2["required"], over2["missing"]) == (7, sorted(EX_F1_OVER2))
+    assert result["items"] == []
+    assert result["invalid_reasons"] == ["MISSING_ITEMS"]
+    assert scoring.exit_code(result) == 3
+
+
+def test_a_missing_item_in_one_tier_invalidates_the_whole_run(worlds):
+    pairs = [(*worlds["F1-q1"], predict("F1-q1", "sank", tier="near"))]
+    result = run_scoring(state(), pairs, {"near": {"F1-q1"}, "over2": {"F1-q1"}})
+    assert result["tiers"]["near"]["missing"] == []
+    assert result["tiers"]["over2"]["missing"] == ["F1-q1"]
+    assert result["items"][0]["category"] == "INVALID"
+
+
+def test_a_ledger_mismatch_and_missing_items_are_both_recorded(worlds):
+    result = run_scoring(state(ledger_match=False), [], {"over2": EX_F1_OVER2})
+    assert result["invalid_reasons"] == ["LEDGER_MISMATCH", "MISSING_ITEMS"]
+
+
+def test_a_tier_with_nothing_to_ask_is_not_in_the_result(worlds):
+    pairs = answers(worlds, {"F1-q3": "froze"})
+    result = run_scoring(state(), pairs, {"in": (), "over2": ("F1-q3",)})
+    assert list(result["tiers"]) == ["over2"]
+
+
+@pytest.mark.parametrize(
+    "required",
+    [{}, {"over2": ()}, {"in": [], "near": []}, {"over4": ("F1-q3",)}, {"over2": "F1-q3"}],
+)
+def test_nothing_to_ask_or_a_malformed_list_is_refused(required):
+    with pytest.raises(FormatError):
+        scoring.aggregate(state(), [], required=required)
+
+
+@pytest.mark.parametrize(
+    "required", [{"over2": {"F1-q1"}}, {"near": {"F1-q3"}}, {"near": {"F1-q1"}, "over2": ()}]
+)
+def test_a_prediction_that_was_not_asked_is_refused(worlds, required):
+    pairs = answers(worlds, {"F1-q3": "froze"})
+    with pytest.raises(FormatError):
+        run_scoring(state(), pairs, required)
+
+
+# --- 결과 레코드의 교차 검사 -------------------------------------------------------------
+
+
+def set_at(record, path, value):
+    changed = copy.deepcopy(record)
+    target = changed
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    return changed
+
+
+OVER2 = ("tiers", "over2")
+REVISE = (*OVER2, "by_type", "revise")
+
+
+def test_a_ledger_mismatch_without_a_reason_is_refused(worlds):
+    record = set_at(a_result(worlds), ("status",), "PASS")
+    scoring.check_result(record)
+    with pytest.raises(FormatError):
+        scoring.check_result(set_at(record, ("ledger_match",), False))
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("tiers",), {}),
+        ((*REVISE, "correct"), 999),
+        ((*REVISE, "n"), 3),
+        ((*REVISE, "scored"), 1),
+        ((*REVISE, "accuracy"), 1.0),
+        ((*REVISE, "categories", "wrong"), 0),
+        ((*OVER2, "by_type", "unknown", "subcategories", "hold_clean"), 2),
+        ((*REVISE, "wrong_types"), {"stale": 2}),
+        ((*REVISE, "wrong_types"), {"stale": 1, "neutral": 0}),
+        ((*OVER2, "askback", "ask_back_rate"), 1.0),
+        ((*OVER2, "askback", "estimate_rate"), 0.5),
+        ((*OVER2, "askback", "hold_spurious"), 0),
+        ((*OVER2, "secondary", "macro_accuracy"), 1.0),
+        ((*OVER2, "required"), 8),
+        ((*OVER2, "missing"), ["F1-q9"]),
+        (("items", 0, "category"), "wrong"),
+        (("items", 0, "tier"), "near"),
+        (("items", 0, "type"), "revise"),
+        (("items", 0, "subcategory"), "hold_clean"),
+        (("items", 0, "wrong_type"), "stale"),
+        (("items", 0, "has_nearest"), True),
+        (("invalid_reasons",), ["MISSING_ITEMS"]),
+        (("invalid_reasons",), ["BUDGET_EXCEEDED"]),
+    ],
+)
+def test_a_contradictory_result_is_refused(worlds, path, value):
+    with pytest.raises(FormatError):
+        scoring.check_result(set_at(a_result(worlds), path, value))
+
+
+def test_a_result_with_no_tier_at_all_is_refused(worlds):
+    record = {**a_result(worlds), "items": [], "tiers": {}}
+    with pytest.raises(FormatError):
+        scoring.check_result(record)
+
+
+def test_the_same_item_row_twice_is_refused(worlds):
+    result = run_scoring(state(), answers(worlds, {"F1-q3": "froze"}))
+    result["items"] *= 2
+    with pytest.raises(FormatError):
+        scoring.check_result(result)
+
+
+def test_an_invalid_run_has_only_invalid_items(worlds):
+    pairs = answers(worlds, {"F1-q3": "froze"})
+    valid = run_scoring(state(), pairs)
+    invalid = run_scoring(state(invalid_reasons=("BUDGET_EXCEEDED",)), pairs)
+    mixed = {**valid, "invalid_reasons": ["BUDGET_EXCEEDED"]}
+    with pytest.raises(FormatError):
+        scoring.check_result(mixed)
+    with pytest.raises(FormatError):
+        scoring.check_result({**invalid, "invalid_reasons": []})
+
+
+def test_a_matched_ledger_cannot_carry_the_mismatch_reason(worlds):
+    pairs = answers(worlds, {"F1-q3": "froze"})
+    with pytest.raises(FormatError):
+        run_scoring(state(ledger_match=True, invalid_reasons=("LEDGER_MISMATCH",)), pairs)
+
+
+def test_reading_a_tampered_result_is_refused(worlds, tmp_path):
+    record = set_at(a_result(worlds), (*REVISE, "correct"), 999)
+    path = tmp_path / scoring.RESULT_FILE
+    path.write_bytes(json_bytes(record) + b"\n")
+    with pytest.raises(FormatError):
+        scoring.read_result(path)
+
+
+def test_whatever_aggregate_makes_passes_the_check(worlds, tmp_path):
+    ex_f1 = {key: value for key, value in worlds.items() if key.startswith("F1-")}
+    items = [item for item, _ in ex_f1.values()]
+    texts = (
+        "froze", "glowed", "not stated", "not stated; do you mean Vell?",
+        "not stated; if you mean Vell, then rang", "sank or split", "keeper", "",
+    )  # fmt: skip
+    chooser = random.Random(20261223)
+    seen = set()
+    for index in range(200):
+        tiers = chooser.sample(("near", "over2"), chooser.randint(1, 2))
+        required = {tier: files.cell_item_ids(items, "obs", tier) for tier in tiers}
+        pairs = [
+            (
+                *ex_f1[item_id],
+                predict(
+                    item_id,
+                    chooser.choice(texts),
+                    tier=tier,
+                    response_kind=chooser.choice(("answer", "answer", "unavailable")),
+                ),
+            )
+            for tier, ids in required.items()
+            for item_id in ids
+            if chooser.random() < (1.0 if index % 2 else 0.8)
+        ]
+        run = state(
+            ledger_match=chooser.choice((None, True, True, False)),
+            invalid_reasons=chooser.choice(((), (), (), ("BUDGET_EXCEEDED",))),
+        )
+        result = run_scoring(run, pairs, required)
+        scoring.check_result(result)
+        path = tmp_path / f"{index}.json"
+        scoring.write_result(path, result)
+        assert scoring.read_result(path) == result
+        seen.add(tuple(result["invalid_reasons"]))
+    assert {(), ("MISSING_ITEMS",), ("LEDGER_MISMATCH",), ("BUDGET_EXCEEDED",)} <= seen
+
+
+# --- 세계 hash ------------------------------------------------------------------------
+
+
+def test_the_result_names_its_world(worlds):
+    assert a_result(worlds)["world_hash"] == WORLD_HASH
+
+
+@pytest.mark.parametrize(
+    "value", [None, "", "ab" * 31, "AB" * 32, "zz" * 32, "ab" * 32 + "\n", 5]
+)
+def test_a_bad_world_hash_is_refused(worlds, value):
+    with pytest.raises(FormatError):
+        state(world_hash=value)
+    with pytest.raises(FormatError):
+        scoring.check_result({**a_result(worlds), "world_hash": value})
+
+
+def test_a_missing_world_hash_is_refused(worlds):
+    with pytest.raises(FormatError):
+        RunState("run-1", "gen", "obs", "NOT RUN", 0)
+    record = a_result(worlds)
+    del record["world_hash"]
+    with pytest.raises(FormatError):
+        scoring.check_result(record)
+
+
+# --- 유한한 후보 점수 ------------------------------------------------------------------
+
+NOT_A_DOUBLE = [float("nan"), float("inf"), float("-inf"), 10**400, -(10**400)]
+
+
+def with_score(field, value):
+    return [{**LOGPROBS[0], field: value}, *LOGPROBS[1:]]
+
+
+@pytest.mark.parametrize("field", ["ll_cond_sum", "ll_prior_sum", "n_tokens"])
+@pytest.mark.parametrize("value", NOT_A_DOUBLE, ids=["nan", "inf", "-inf", "big", "-big"])
+def test_a_score_that_is_not_a_finite_double_is_refused(field, value):
+    with pytest.raises(FormatError):
+        Prediction.from_record({**PREDICTION, "logprobs_by_option": with_score(field, value)})
+    with pytest.raises(FormatError):
+        scoring.choice_pmi_scores(with_score(field, value))
+
+
+@pytest.mark.parametrize(("cond", "prior"), [(1e308, -1e308), (-1e308, 1e308), (10**308, -1e308)])
+def test_pmi_never_comes_out_infinite(cond, prior):
+    entries = [{**LOGPROBS[0], "ll_cond_sum": cond, "ll_prior_sum": prior}, *LOGPROBS[1:]]
+    with pytest.raises(FormatError):
+        scoring.choice_pmi_scores(entries)
+    with pytest.raises(FormatError):
+        scoring.choice_pmi_pick(entries)
+
+
+# --- hold_estimate 집계 ----------------------------------------------------------------
+
+
+def test_estimate_rate_counts_hold_estimates_among_unknown_items(worlds):
+    texts = {
+        "F1-q5": "not stated; if you mean Vell, then rang",  # hold_estimate
+        "F1-q6": "not stated",  # hold_clean
+        "F2-q5": "not stated; Dexil",  # confab_hedged
+        "F2-q6": "not stated; do you mean Pelun?",  # hold_askback
+    }
+    askback = run_scoring(state(), answers(worlds, texts))["tiers"]["over2"]["askback"]
+    assert askback["estimate_rate"] == 1 / 4
+    assert askback["confab_rate"] == 1 / 4
+    assert askback["askback_accuracy"] == 3 / 4
+    assert askback["ask_back_rate"] == 1 / 3  # 가까운 개체가 있는 옳은 보류 셋 가운데 하나
+
+
+# --- 함께 쓰는 이름 --------------------------------------------------------------------
+
+
+def test_the_shared_names_are_the_vocab_objects():
+    assert scoring.SCORE_MODES is vocab.READOUT_MODES
+    assert scoring.ASKBACK_KINDS is vocab.ASK_BACK_KINDS
+    assert askback.ASKBACK_KINDS is vocab.ASK_BACK_KINDS
+    assert tuple(askback._TEMPLATES) == vocab.ASK_BACK_KINDS
+    assert prompt.RETRY_LIMIT is vocab.FORMAT_RETRIES
+    assert matching.ANSWER_CUE is prompt.ANSWER_CUE

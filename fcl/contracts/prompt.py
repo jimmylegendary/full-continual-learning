@@ -15,7 +15,7 @@ from fcl.contracts.errors import FormatError
 
 ANSWER_CUE = "Answer:"
 RETRY_INSTRUCTION = "Answer with one value only."
-RETRY_LIMIT = 1  # 형식 실패 뒤의 재질문 횟수(r_max, docs/18 §3.5)
+RETRY_LIMIT = vocab.FORMAT_RETRIES
 
 _HOLD_LINE = f"If the information does not say, answer exactly: {vocab.HOLD_ANSWER}."
 _HEAD = f"Question: {{question}}\n{_HOLD_LINE}\n"
@@ -34,13 +34,15 @@ PROMPT_TEMPLATE_SHA256 = hash_obj(PROMPT_TEMPLATE)
 def render_prompt(context: str, question: str, options: Sequence[str] | None = None) -> str:
     """`options`가 None이면 생성 모드, 아니면 선택 모드다.
 
-    선택지는 문항 파일의 것 그대로다: 5개이고 마지막이 `not stated`다.
+    선택지는 문항 파일의 것 그대로다: `vocab.OPTION_COUNT`개이고 마지막이 `not stated`다.
     """
     if options is None:
         body = PROMPT_TEMPLATE["gen"].format(question=question)
     else:
-        if len(options) != 5 or options[-1] != vocab.HOLD_ANSWER:
-            raise FormatError(f"options: five options ending with '{vocab.HOLD_ANSWER}'")
+        if len(options) != vocab.OPTION_COUNT or options[-1] != vocab.HOLD_ANSWER:
+            raise FormatError(
+                f"options: {vocab.OPTION_COUNT} options ending with '{vocab.HOLD_ANSWER}'"
+            )
         joined = PROMPT_TEMPLATE["option_separator"].join(options)
         body = PROMPT_TEMPLATE["choice"].format(question=question, options=joined)
     return PROMPT_TEMPLATE["context"].format(context=context, body=body) if context else body

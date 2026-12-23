@@ -386,13 +386,13 @@ POSITION_BINS = ("front", "middle", "back")  # band 안에서 근거의 자리
 
 # --- 채점 (docs/18 §3.5, data-spec §8.1) ----------------------------------------
 
-_ANSWERABLE = ("recall", "combine", "revise", "transfer")
+ANSWERABLE_TYPES = ("recall", "combine", "revise", "transfer")  # 정답이 있는 과제 종류
 # 오답 유형 → 쓰이는 문항 종류(data-spec §8.1의 표에 docs/18 §3.4의 lure-value를 더했다).
 # 선택지에는 이 표 밖의 짝도 나온다(data-examples F1-q3의 lure-role, F1-q6의 lure-context).
 # 그래서 파일 검사는 이 짝을 강제하지 않는다. data-examples의 lure-head는 lure-context다.
 WRONG_TYPES: Mapping[str, tuple[str, ...]] = {
     "stale": ("revise",),
-    "lure-context": _ANSWERABLE,
+    "lure-context": ANSWERABLE_TYPES,
     "lure-role": ("combine", "transfer"),
     "lure-cell": ("combine", "transfer"),
     "lure-value": ("combine",),
@@ -428,6 +428,16 @@ RESPONSE_KINDS = ("answer", "hold", "unavailable")  # runtime이 붙인다. 정�
 READOUT_MODES = ("gen", "choice-gen", "choice-pmi")
 # 되묻기 종류: 보류만, 가까운 이름을 되물음, 이름과 조건부 추정을 함께 냄
 ASK_BACK_KINDS = ("clean", "askback", "estimate")
+OPTION_COUNT = 5  # 선택 모드의 선택지 수: 값 넷과 마지막의 not stated
+FORMAT_RETRIES = 1  # 형식 실패 뒤의 재질문 횟수(r_max, docs/18 §3.5)
+# 채점 결과의 `invalid_reasons`에 채점기가 더하는 사유: 물어야 할 문항의 예측이 빠졌다
+MISSING_ITEMS = "MISSING_ITEMS"
+
+# --- 식별자의 꼴 -----------------------------------------------------------------
+
+ITEM_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+RUN_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}"
+SHA256_PATTERN = r"[0-9a-f]{64}"
 
 # --- 장부와 통신 (docs/18 §4.2, §5, docs/22 C2·C3) --------------------------------
 

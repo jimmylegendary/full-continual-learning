@@ -19,7 +19,7 @@ _TEMPLATES = {
     "askback": (ASKBACK_NAME, ("nearest_name",)),
     "estimate": (ASKBACK_ESTIMATE, ("nearest_name", "value")),
 }
-ASKBACK_KINDS = tuple(_TEMPLATES)
+ASKBACK_KINDS = vocab.ASK_BACK_KINDS  # `_TEMPLATES`의 키와 같은 순서다
 
 
 def render_askback(kind: str, nearest_name: str | None = None, value: str | None = None) -> str:
