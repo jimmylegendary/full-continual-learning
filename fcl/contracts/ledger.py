@@ -44,9 +44,11 @@ store 행과 write 행은 어느 쪽에도 세지 않는다.
 
 - 옮긴 예측(`carried`)은 뺀다. context가 칸에 따라 달라지지 않는 방식은 앞 칸에서 물은 문항을 뒤
   칸에서 다시 묻지 않고 앞 칸의 예측을 뒤 칸의 예측으로 옮길 수 있다. 그런 문항은 뒤 칸의 결과에는
-  있고 뒤 칸의 과제 구간에는 호출이 없다.
+  있고 뒤 칸의 과제 구간에는 호출이 없다. 대신 같은 run의 더 작은 칸(`vocab.TIERS`의 순서)에서
+  물은 문항이어야 한다: 한 번도 묻지 않은 문항에는 옮길 예측이 없다. 여러 칸을 거쳐 옮긴 문항도 처음
+  물은 칸이 더 작은 칸이다. 예측의 글이 앞 칸의 것과 같은지는 여기서 보지 못한다(채점 명령이 본다).
 - unavailable인 문항도 뺀다. 방식이 그 분량에서 성립하지 않아 답하지 못한 문항이라 모델을 부르지
-  않았을 수 있다.
+  않았을 수 있다. 옮겼다고 적은 문항이 그럴 때도 앞 칸의 호출을 요구하지 않는다.
 - probe 행은 세지 않는다. state의 복사본에 묻는 진단이고 그 답은 채점하지 않으므로, probe로만 물은
   문항은 묻지 않은 것이다.
 - 재질문은 같은 문항 id의 행이 하나 더 있는 것이라 물은 문항의 집합을 바꾸지 않는다.
@@ -55,7 +57,8 @@ store 행과 write 행은 어느 쪽에도 세지 않는다.
 
 `ledger.tsv`는 첫 줄이 열 이름이고 run마다 한 줄이다. 합계 열은 run 전체의 값이고 `tiers`는
 과제 구간이 있는 칸, `task_score`는 칸마다의 점수다. 칸별 비용은 줄에 없고 `metrics.jsonl`에서
-다시 계산하므로 그 파일의 hash(`metrics_sha256`)를 줄에 적는다.
+다시 계산하므로 그 파일의 hash(`metrics_sha256`)를 줄에 적는다. 점수가 적힌 줄에는 점수가 온 채점
+결과 파일의 hash(`result_sha256`)가 꼭 있다.
 
 FAILED와 INVALID인 run의 줄은 장부가 깨져 있어도 남긴다. 실패한 run이 사라지면 성공한 run만
 보이기 때문이다. 장부가 깨져 있으면 계산 열과 점수를 비우고, 결과의 칸이 장부와 어긋나면 점수를
@@ -656,7 +659,8 @@ def _check_asked_items(
 ) -> None:
     """장부가 물었다고 적은 문항과 결과의 문항이 칸마다 같은가(모듈 설명). 아니면 LEDGER_MISMATCH."""
     asked = _asked_items(rows)
-    for tier in {**asked, **carried}:
+    earlier: frozenset[str] = frozenset()  # 더 작은 칸들에서 물은 문항
+    for tier in _TIER_ORDER:
         summary = result["tiers"].get(tier, {"missing": ()})
         entries = [item for item in result["items"] if item["tier"] == tier]
         listed = {item["item_id"] for item in entries} | set(summary["missing"])
@@ -667,9 +671,11 @@ def _check_asked_items(
             (listed - moved - unavailable - found, "are in the result but were not asked"),
             (moved & found, "are said to be carried but were asked"),
             (moved - listed, "are said to be carried but are not in the result"),
+            (moved - unavailable - earlier, "are said to be carried but no smaller tier asked"),
         ):
             if wrong:
                 raise _mismatch(f"tier {tier}: the items {sorted(wrong)} {what}")
+        earlier |= found
 
 
 def five_values(
@@ -914,7 +920,8 @@ def check_ledger_row(row: Mapping) -> None:
 
     붙이기와 읽기가 함께 쓴다. `build_ledger_row`가 만들 수 없는 줄을 받지 않으려는 것이다: OK인
     줄에서 비지 않는 열(`_OK_COLUMNS`)이 비었거나, 점수가 줄의 칸이나 자기 수와 어긋나거나, INVALID인
-    줄이나 과제 칸이 없는 줄에 점수가 적힌 것이다.
+    줄이나 과제 칸이 없는 줄에 점수가 적혔거나, 점수가 적힌 줄에 채점 결과 파일의
+    hash(`result_sha256`)가 없는 것이다. 「채점 전」은 점수가 아니라서 hash가 없어도 된다.
     """
     _reject_account_names(row, "ledger row")
     _check_finite(row, "ledger row")
@@ -926,6 +933,8 @@ def check_ledger_row(row: Mapping) -> None:
             raise FormatError("ledger row: a row that is INVALID or has no tiers has no score")
         if row["task_score"] != UNSCORED:
             _check_score(row["task_score"], row["tiers"])
+            if row["result_sha256"] is None:
+                raise FormatError("ledger row: a score needs the sha256 of its result file")
 
 
 def _score_text(scores: Mapping) -> str:
@@ -958,7 +967,8 @@ def build_ledger_row(
     """`prev_row_sha256`을 뺀 `ledger.tsv` 한 행. 비용은 `metrics`에서만 계산한 run 전체의 값이다.
 
     `metrics_sha256`은 `metrics.jsonl` 파일 bytes의 sha256이고 부르는 쪽이 준다(행이 하나도 없을
-    때만 None일 수 있다). `result`는 채점 결과 레코드이고 없으면 점수는 「채점 전」이다.
+    때만 None일 수 있다). `result`는 채점 결과 레코드이고 없으면 점수는 「채점 전」이다. `result`를
+    주면 그 파일 bytes의 sha256(`result_sha256`)도 준다. None이면 `status`와 무관하게 FormatError다.
     `carried`는 칸 → 앞 칸의 예측을 옮겨 그 칸에서 묻지 않은 문항 id의 모음이고, 없으면 모두 물었다는
     뜻이다.
 
@@ -967,7 +977,8 @@ def build_ledger_row(
 
     - 물은 문항(`asked_items`)은 모두 그 칸의 결과에 있다
     - 결과의 문항은 옮긴 것과 unavailable을 빼고 모두 물은 문항이다
-    - 옮긴 문항은 그 칸에서 묻지 않았고 그 칸의 결과에 있다
+    - 옮긴 문항은 그 칸에서 묻지 않았고 그 칸의 결과에 있다. 그 결과에서 unavailable인 것을 빼고
+      모두 더 작은 칸에서 물은 문항이다
 
     FAILED와 INVALID는 장부가 어긋나 있어도 행이 남아야 하므로 그때는 계산 열을 비운다. 결과의
     run_id, 세계 hash, 렌더링이 인자와 다르면 상태와 무관하게 LEDGER_MISMATCH다.
@@ -977,6 +988,8 @@ def build_ledger_row(
     metrics = list(metrics)
     if metrics and metrics_sha256 is None:
         raise FormatError("ledger row: metrics rows need the sha256 of their file")
+    if result is not None and result_sha256 is None:
+        raise FormatError("ledger row: a result needs the sha256 of its file")
     # 잘못된 결과 레코드와 잘못된 인자는 status와 무관하게 오류다
     scores, moved = achievement(result), _carried_items(carried)
     if result is not None:

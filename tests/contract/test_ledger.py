@@ -878,6 +878,7 @@ def test_the_tiers_column_lists_the_tiers_from_the_smallest(tiers):
 def test_bad_tiers_and_scores_are_refused_in_a_ledger_line(change):
     row = {"prev_row_sha256": HASH, **ledger_row()}
     score = "in:recall=0/0/3;near:recall=1/2/3,combine=0/0/0"
+    row["result_sha256"] = HASH  # 점수가 거부될 때 결과 hash가 없어서인 것이 아니게 한다
     ledger.check_ledger_row({**row, "tiers": "in,near", "task_score": score})
     with pytest.raises(FormatError):
         ledger.check_ledger_row({**row, **change})
@@ -920,7 +921,8 @@ def refused_in_both_ways(row, **cells):
 )
 def test_a_score_that_contradicts_its_line_is_refused(tiers, score):
     for status in ("OK", "FAILED"):
-        refused_in_both_ways(ledger_row(status=status), tiers=tiers, task_score=score)
+        row = ledger_row(status=status, result_sha256=HASH)
+        refused_in_both_ways(row, tiers=tiers, task_score=score)
 
 
 def test_scores_that_fit_their_line():
@@ -929,7 +931,7 @@ def test_scores_that_fit_their_line():
         ("near", "near:recall=1/1/2,combine=10/10/10"),
         ("in,over2", "in:recall=1/2/3;over2:recall=0/9/10"),
     ):
-        data = _line_with(ledger_row(), tiers=tiers, task_score=score)
+        data = _line_with(ledger_row(result_sha256=HASH), tiers=tiers, task_score=score)
         (row,) = ledger.verify_ledger(data)
         assert (row["tiers"], row["task_score"]) == (tiers, score)
 
@@ -966,8 +968,22 @@ def test_an_ok_line_of_a_run_without_model_operations_or_states():
 
 def test_an_invalid_line_has_no_score():
     for score in ("near:recall=1/1/1", "채점 전"):
-        refused_in_both_ways(ledger_row(status="INVALID"), task_score=score)
+        row = ledger_row(status="INVALID", result_sha256=HASH)
+        refused_in_both_ways(row, task_score=score)
     refused_in_both_ways(ledger_row(status="FAILED"), tiers="", task_score="채점 전")
+
+
+def test_a_line_without_a_score_needs_no_result_hash():
+    lines = [
+        (ledger_row(), "채점 전"),
+        (ledger_row(status="FAILED"), "채점 전"),
+        (ledger_row(status="INVALID"), None),
+        ({**ledger_row(status="FAILED"), "task_score": None}, None),
+    ]
+    for row, score in lines:
+        assert row["result_sha256"] is None
+        (read,) = ledger.verify_ledger(ledger.append_ledger(b"", row))
+        assert (read["task_score"], read["result_sha256"]) == (score, None)
 
 
 @pytest.mark.parametrize("wall", [2**53 + 1, 10**23])
