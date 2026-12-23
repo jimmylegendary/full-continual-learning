@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from fcl.contracts import vocab
 from fcl.contracts.canon import (
     check_record,
     closed_object,
@@ -33,12 +34,11 @@ from fcl.contracts.errors import FormatError, SealError
 SEAL_NAME = "seal_manifest.json"
 SEAL_SCHEMA_VERSION = "fcl.seal-manifest/v0"
 
-_SHA256 = r"[0-9a-f]{64}"
 SEAL_SCHEMA = closed_object(
     {
         "schema_version": {"const": SEAL_SCHEMA_VERSION},
         "manifest": {"type": "object", "minProperties": 1},
-        "manifest_sha256": pattern(_SHA256),
+        "manifest_sha256": pattern(vocab.SHA256_PATTERN),
         "tag": pattern(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}"),
     }
 )
@@ -83,7 +83,7 @@ def derive_sealed_seed(seal_hash: str, i: int) -> int:
     SHA-256(manifest hash의 raw 32바이트 + ASCII `sealed` + `i`의 부호 없는 64-bit
     big-endian)의 앞 8바이트를 big-endian으로 읽는다.
     """
-    if not isinstance(seal_hash, str) or re.fullmatch(_SHA256, seal_hash) is None:
+    if not isinstance(seal_hash, str) or re.fullmatch(vocab.SHA256_PATTERN, seal_hash) is None:
         raise SealError("the manifest hash must be 64 lowercase hex digits")
     if type(i) is not int or not 0 <= i < 2**64:
         raise SealError("the sealed world index must be an unsigned 64-bit integer")

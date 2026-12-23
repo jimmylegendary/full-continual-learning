@@ -363,6 +363,13 @@ SUBTYPES: Mapping[str, Subtype] = {
 # 장소(u3). u1-near와 u2에는 정의상 반드시 있고 u1-far와 u4에는 없다. u3은 같은 칸이 드러난
 # 다른 장소가 없을 수 있어 어느 쪽에도 넣지 않는다.
 NEAREST_KINDS = ("entity", "context", "cell")
+# nearest 종류 → `nearest.name`이 될 수 있는 그 세계의 이름 종류(data-spec §5.6).
+# 개체는 사람, 장소, 사물이고 동사는 아니다. context와 cell은 장소 이름으로 부른다.
+NEAREST_NAME_KINDS: Mapping[str, tuple[str, ...]] = {
+    "entity": ("person", "place", "thing"),
+    "context": ("place",),
+    "cell": ("place",),
+}
 SUBTYPES_WITH_NEAREST = ("u1-near", "u2")
 SUBTYPES_WITHOUT_NEAREST = ("u1-far", "u4")
 
