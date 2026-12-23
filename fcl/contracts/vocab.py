@@ -360,8 +360,10 @@ SUBTYPES: Mapping[str, Subtype] = {
 
 # 되묻기 문항의 가장 가까운 개체. entity = 철자가 가까운 개체(장소도 된다. u1-near),
 # context = 물은 개체가 원래 있는 context(u2), cell = 같은 (직책, 동사)가 드러난 다른
-# 장소(u3). u1-far와 u4에는 가까운 개체가 없다.
+# 장소(u3). u1-near와 u2에는 정의상 반드시 있고 u1-far와 u4에는 없다. u3은 같은 칸이 드러난
+# 다른 장소가 없을 수 있어 어느 쪽에도 넣지 않는다.
 NEAREST_KINDS = ("entity", "context", "cell")
+SUBTYPES_WITH_NEAREST = ("u1-near", "u2")
 SUBTYPES_WITHOUT_NEAREST = ("u1-far", "u4")
 
 # --- 분량 칸과 할당 (docs/18 §3.3) ----------------------------------------------
@@ -422,6 +424,10 @@ RESPONSE_SUBCATEGORIES: Mapping[str, str] = {
     "confab_hedged": "confab",
 }
 RESPONSE_KINDS = ("answer", "hold", "unavailable")  # runtime이 붙인다. 정답을 모르고 정한다
+# 읽기 방식: 생성, 선택지를 보인 생성, 선택지의 log 확률(PMI)
+READOUT_MODES = ("gen", "choice-gen", "choice-pmi")
+# 되묻기 종류: 보류만, 가까운 이름을 되물음, 이름과 조건부 추정을 함께 냄
+ASK_BACK_KINDS = ("clean", "askback", "estimate")
 
 # --- 장부와 통신 (docs/18 §4.2, §5, docs/22 C2·C3) --------------------------------
 

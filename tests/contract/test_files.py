@@ -299,6 +299,19 @@ def test_split_materials(tmp_path):
             files.write_split_materials(path, {**SPLIT_MATERIALS, **change})
 
 
+def test_sealed_split_materials_have_no_seed_range(tmp_path):
+    path = tmp_path / files.SPLIT_MATERIALS_NAME
+    sealed = {**SPLIT_MATERIALS, "split": "sealed", "seed_ranges": []}
+    files.write_split_materials(path, sealed)
+    assert files.read_split_materials(path) == sealed
+    ranged = {**sealed, "seed_ranges": SPLIT_MATERIALS["seed_ranges"]}
+    with pytest.raises(FormatError):
+        files.write_split_materials(path, ranged)
+    path.write_text(json.dumps(ranged), encoding="utf-8")
+    with pytest.raises(FormatError):
+        files.read_split_materials(path)
+
+
 # --- learner schema ----------------------------------------------------------------
 
 ORACLE_KEYS = {
@@ -380,18 +393,38 @@ def test_items_accept_the_four_value_domains(domain):
         "person": ("Dexil", "Hobrek", "Sunel", "Mirru"),
     }[domain]
     item = replace(
-        NEAR_ITEM, value_domain=domain, options=(*options, "not stated"), nearest=None
-    )
+        NEAR_ITEM, subtype="u1-far", value_domain=domain, options=(*options, "not stated"),
+        nearest=None,
+    )  # fmt: skip
     assert ItemRecord.from_record(item.to_record()) == item
 
 
-def test_nearest_is_null_or_a_full_object():
+@pytest.mark.parametrize(
+    ("subtype", "case_q", "may_be_null", "may_be_set"),
+    [
+        ("u1-far", "form", True, False),
+        ("u1-near", "form", False, True),
+        ("u2", "accommodate", False, True),
+        ("u3", "accommodate", True, True),
+    ],
+)
+def test_the_subtype_decides_whether_there_is_a_nearest(subtype, case_q, may_be_null, may_be_set):
+    record = {**NEAR_ITEM.to_record(), "subtype": subtype, "case_q": case_q}
+    for nearest, allowed in ((None, may_be_null), (record["nearest"], may_be_set)):
+        changed = {**record, "nearest": nearest}
+        if allowed:
+            assert ItemRecord.from_record(changed).to_record() == changed
+        else:
+            with pytest.raises(FormatError):
+                ItemRecord.from_record(changed)
+
+
+def test_nearest_is_a_full_object():
     record = NEAR_ITEM.to_record()
     assert record["nearest"] == {
         "kind": "entity", "name": "Vell", "current_value": "froze", "stale_values": ["glowed"]
     }  # fmt: skip
     assert ItemRecord.from_record(record).nearest.current_value == "froze"
-    assert ItemRecord.from_record({**record, "nearest": None}).nearest is None
     hole = {"kind": "cell", "name": "Vell", "current_value": None, "stale_values": []}
     assert ItemRecord.from_record({**record, "nearest": hole}).nearest.current_value is None
     for change in ({"kind": "piece"}, {"name": ""}, {"current_value": "freeze"}, {"gold": "x"}):
@@ -418,6 +451,12 @@ def test_nearest_is_null_or_a_full_object():
         (RULE_ITEM, {"evidence_stmts": []}),
         (RULE_ITEM, {"gold_by_cell": {"obs/over2": "froze"}}),
         (RULE_ITEM, {"valid_cells": ["obs/over4"]}),
+        (RULE_ITEM, {"valid_cells": [], "gold_by_cell": {}}),
+        (NEAR_ITEM, {"valid_cells": [], "gold_by_cell": {}}),
+        # 유효한 결과값이지만 선택지에 없다
+        (RULE_ITEM, {"gold_by_cell": {**RULE_ITEM.gold_by_cell, "obs/over2": "bloomed"}}),
+        (RULE_ITEM, {"gold_by_cell": {**RULE_ITEM.gold_by_cell, "doc/in": "not stated"}}),
+        (NEAR_ITEM, {"gold_by_cell": {**NEAR_ITEM.gold_by_cell, "doc/in": "froze"}}),
         (RULE_ITEM, {"nearest": NEAR_ITEM.to_record()["nearest"]}),
         (RULE_ITEM, {"band": 3}),
         (RULE_ITEM, {"band": 1.0}),
@@ -432,6 +471,37 @@ def test_items_refuse_contradictions(item, change):
     ItemRecord.from_record(record)
     with pytest.raises(FormatError):
         ItemRecord.from_record({**record, **change})
+
+
+def test_option_types_of_a_cell_before_the_revision():
+    record = {
+        **RULE_ITEM.to_record(),
+        "option_types": ["stale", "gold", "lure-context", "lure-role", "hold"],
+        "gold_by_cell": {**RULE_ITEM.gold_by_cell, "doc/in": "glowed"},
+    }
+    item = ItemRecord.from_record(record)
+    # 앞 칸에서는 옛 값이 정답이고 froze는 아직 어디에도 나오지 않은 값이다
+    assert item.option_types_in("doc/in") == (
+        "gold", "neutral", "lure-context", "lure-role", "hold"
+    )  # fmt: skip
+    for cell in ("obs/over2", "doc/near", "doc/over2"):
+        assert item.option_types_in(cell) == ("stale", "gold", "lure-context", "lure-role", "hold")
+    assert NEAR_ITEM.option_types_in("obs/in") == (
+        "lure-nearest", "lure-nearest", "neutral", "neutral", "hold"
+    )  # fmt: skip
+    for cell in ("obs/in", "obs/over4", "in"):
+        with pytest.raises(FormatError):
+            item.option_types_in(cell)
+
+
+def test_the_items_of_a_cell():
+    late = replace(RULE_ITEM, item_id="q0")
+    assert files.cell_item_ids([NEAR_ITEM, RULE_ITEM, late], "obs", "over2") == ("q0", "q1", "q2")
+    assert files.cell_item_ids(iter([NEAR_ITEM, RULE_ITEM]), "obs", "near") == ("q2",)
+    assert files.cell_item_ids([RULE_ITEM], "obs", "in") == ()
+    for rendering, tier in (("text", "in"), ("obs", "over4")):
+        with pytest.raises(FormatError):
+            files.cell_item_ids(ITEMS, rendering, tier)
 
 
 @pytest.mark.parametrize("field", ["family", "value_domain", "nearest", "gold", "band"])
@@ -678,6 +748,12 @@ CASES = {
     ),
     "cuts-differ-from-valid-cells": (
         _edit_cuts("obs", "near", item_ids=["q1", "q2"]), {("id", files.ITEMS_FILE)}
+    ),
+    "valid-cells-differ-from-the-cuts": (
+        _edit_line(
+            files.ITEMS_FILE, 0, valid_cells=["obs/over2"], gold_by_cell={"obs/over2": "froze"}
+        ),
+        {("id", files.ITEMS_FILE)},
     ),
     "same-piece-id-in-one-stream": (
         _edit_line(OBS_FILE, 1, piece_id="o1"), {("schema", OBS_FILE)}

@@ -397,6 +397,35 @@ def test_cuts_and_valid_cells(worlds, world_id):
             assert needed <= said, (item_id, rendering, tier)
 
 
+# 칸 → 물어야 할 문항. 칸의 조각 수(CUT_PIECES)와 문항마다의 근거 조각(문서의 「근거
+# 표지」)에서 손으로 셌다.
+CELL_ITEMS = {
+    "ex-f1": {
+        "obs/in": (),
+        "obs/near": ("F1-q1", "F1-q2", "F1-q4"),
+        "obs/over2": ("F1-q1", "F1-q2", "F1-q3", "F1-q3b", "F1-q4", "F1-q5", "F1-q6"),
+        "doc/in": ("F1-q2",),
+        "doc/near": ("F1-q1", "F1-q2", "F1-q4", "F1-q5"),
+        "doc/over2": ("F1-q1", "F1-q2", "F1-q3", "F1-q3b", "F1-q4", "F1-q5", "F1-q6"),
+    },
+    "ex-f2": {
+        "obs/in": ("F2-q4", "F2-q5"),
+        "obs/near": ("F2-q1", "F2-q2", "F2-q3", "F2-q4", "F2-q5", "F2-q6"),
+        "obs/over2": ("F2-q1", "F2-q2", "F2-q3", "F2-q4", "F2-q5", "F2-q6"),
+        "doc/in": ("F2-q4", "F2-q5"),
+        "doc/near": ("F2-q1", "F2-q2", "F2-q4", "F2-q5"),
+        "doc/over2": ("F2-q1", "F2-q2", "F2-q3", "F2-q4", "F2-q5", "F2-q6"),
+    },
+}
+
+
+@pytest.mark.parametrize("world_id", WRITERS)
+def test_items_to_ask_in_each_cell(worlds, world_id):
+    items = list(_items(worlds[world_id][0]).values())
+    found = {cell: files.cell_item_ids(reversed(items), *cell.split("/")) for cell in files.CELLS}
+    assert found == CELL_ITEMS[world_id]
+
+
 # revise 문항의 관측 min에 드는 조각. F2-q3은 규칙 증거(p01, p03)가 함께 든다.
 REVISE_MIN_PIECES = {"F1-q3": ["o14"], "F1-q3b": ["o13"], "F2-q3": ["p01", "p02", "p03", "p08"]}
 
@@ -536,6 +565,132 @@ def test_a_broken_copy_is_reported(worlds, tmp_path, world_id, fault):
 
     _reseal(root, manifest)
     assert {(v.code, v.path) for v in files.validate_world_dir(root)} == expected
+
+
+def _edit_item(item_id, **changes):
+    def edit(root):
+        number = list(_items(root)).index(item_id)
+        _edit_line(root / files.ITEMS_FILE, number, **changes)
+
+    return edit
+
+
+def _edit_label(piece_id, **changes):
+    def edit(root):
+        number = list(_labels(root)).index(piece_id)
+        _edit_line(root / files.PIECES_FILE, number, **changes)
+
+    return edit
+
+
+def _edit_doc_boundaries(piece_id, *boundaries, **changes):
+    """문단마다의 경계 표지를 바꾸고, 조각의 표지를 그 규칙대로 맞춘다."""
+
+    def edit(root):
+        paragraphs = [
+            {**paragraph, "boundary": boundary}
+            for paragraph, boundary in zip(
+                _labels(root)[piece_id]["paragraphs"], boundaries, strict=True
+            )
+        ]
+        first = next((boundary for boundary in boundaries if boundary != "none"), "none")
+        _edit_label(piece_id, paragraphs=paragraphs, boundary=first, **changes)(root)
+
+    return edit
+
+
+def _an_item_asked_nowhere(root):
+    def drop(cuts):
+        for tiers in cuts.values():
+            for cell in tiers.values():
+                cell["item_ids"] = [name for name in cell["item_ids"] if name != "F1-q1"]
+
+    path = root / files.CUTS_FILE
+    cuts = json.loads(path.read_text(encoding="utf-8"))
+    drop(cuts)
+    path.write_text(json.dumps(cuts) + "\n", encoding="utf-8")
+    _edit_item("F1-q1", valid_cells=[], gold_by_cell={})(root)
+
+
+def _no_items_at_all(root):
+    path = root / files.CUTS_FILE
+    cuts = json.loads(path.read_text(encoding="utf-8"))
+    for tiers in cuts.values():
+        for cell in tiers.values():
+            cell["item_ids"] = []
+    path.write_text(json.dumps(cuts) + "\n", encoding="utf-8")
+    for name in (*files.QUESTION_FILES.values(), files.ITEMS_FILE):
+        (root / name).write_bytes(b"")
+    shutil.rmtree(root / files.ORACLE_CTX_DIR)
+
+
+_ITEMS_SCHEMA = [("schema", "oracle/items.jsonl")]
+_LABEL = ("id", "oracle/pieces.jsonl")
+# ex-f1에 심는 고장 → 검사가 내야 하는 (code, path) 전부
+F1_FAULTS = {
+    "gold outside the options in one cell": (
+        _edit_item("F1-q3", gold_by_cell={"obs/over2": "bloomed", "doc/over2": "froze"}),
+        _ITEMS_SCHEMA,
+    ),
+    "an item asked in no cell": (_an_item_asked_nowhere, _ITEMS_SCHEMA),
+    "no items at all": (_no_items_at_all, _ITEMS_SCHEMA),
+    "u1-near without a nearest": (_edit_item("F1-q6", nearest=None), _ITEMS_SCHEMA),
+    "the first piece returns": (_edit_label("o01", boundary="return"), [_LABEL]),
+    "the first piece returns, unaligned": (
+        _edit_label("o01", boundary="return", session_aligned=False), [_LABEL, _LABEL],
+    ),
+    "the first piece has no boundary": (
+        _edit_label("o01", boundary="none", session_aligned=False), [_LABEL],
+    ),
+    "a later piece opens": (_edit_label("o08", boundary="open"), [_LABEL]),
+    "the first document switches": (_edit_doc_boundaries("d1", "switch"), [_LABEL]),
+    "a later document opens": (_edit_doc_boundaries("d2", "open"), [_LABEL]),
+    "a later paragraph opens": (_edit_doc_boundaries("d3", "return", "open"), [_LABEL]),
+    "an opening that is not aligned": (_edit_label("o01", session_aligned=False), [_LABEL]),
+    "a switch inside a session, aligned": (_edit_label("o08", session_aligned=True), [_LABEL]),
+    "a session start without boundary, aligned": (
+        _edit_label("o05", session_aligned=True), [_LABEL],
+    ),
+    "a document inside a session, aligned": (_edit_label("d2", session_aligned=True), [_LABEL]),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("fault", F1_FAULTS)
+def test_a_broken_ex_f1_is_reported(worlds, tmp_path, fault):
+    root = Path(shutil.copytree(worlds["ex-f1"][0], tmp_path / "copy"))
+    break_it, expected = F1_FAULTS[fault]
+    manifest = files.read_world_manifest(root)
+    break_it(root)
+    _reseal(root, manifest)
+    assert [(v.code, v.path) for v in files.validate_world_dir(root)] == expected
+
+
+def test_a_boundary_at_a_session_start_is_aligned(worlds, tmp_path):
+    """context 전환이 세션의 첫 조각에 온 세계: 참이어야 하고 거짓이면 위반이다."""
+    root = Path(shutil.copytree(worlds["ex-f1"][0], tmp_path / "copy"))
+    manifest = files.read_world_manifest(root)
+    path = root / files.STREAM_FILES["obs"]
+    # o08(switch)부터 새 세션으로 자른다: s2의 o08 하나가 sx가 된다
+    _edit_line(path, 7, session="sx", seq=1)
+    _reseal(root, manifest)
+    assert [(v.code, v.path) for v in files.validate_world_dir(root)] == [_LABEL]
+    _edit_label("o08", session_aligned=True)(root)
+    _reseal(root, manifest)
+    assert files.validate_world_dir(root) == []
+
+
+def test_option_types_of_a_revised_item_in_an_earlier_cell(worlds):
+    item = _items(worlds["ex-f1"][0])["F1-q3"]
+    assert item.option_types_in("obs/over2") == (
+        "stale", "gold", "lure-context", "lure-role", "hold"
+    )  # fmt: skip
+    cells = {**item.gold_by_cell, "obs/near": "glowed"}  # Day 30의 수정 앞
+    earlier = files.ItemRecord.from_record(
+        {**item.to_record(), "valid_cells": list(cells), "gold_by_cell": cells}
+    )
+    assert earlier.option_types_in("obs/near") == (
+        "gold", "neutral", "lure-context", "lure-role", "hold"
+    )  # fmt: skip
 
 
 @pytest.mark.parametrize("world_id", WRITERS)

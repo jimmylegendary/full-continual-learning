@@ -396,7 +396,8 @@ def normalize_piece_label(record: Mapping) -> dict:
     - `context`, `schema`, `family`: 모든 문단이 같으면 그 값, 다르면 null
     - `boundary`: none이 아닌 첫 문단의 표지, 없으면 none
 
-    `session_aligned`는 경계가 있고 그 조각이 세션의 첫 조각일 때 참이다.
+    `session_aligned`는 경계가 있고 그 조각이 세션의 첫 조각일 때 참이다. 세션은 stream에
+    있으므로 이 값과 open의 자리(세계의 첫 조각에만)는 `validate_world_dir`가 본다.
     """
     record = {"cue_hard": False, **record} if isinstance(record, Mapping) else record
     rendering = record.get("rendering") if isinstance(record, dict) else None
@@ -472,7 +473,7 @@ _ITEM = compile_schema(
                     }
                 )
             ),
-            "valid_cells": _unique(_enum(CELLS)),
+            "valid_cells": _unique(_enum(CELLS), minItems=1),
             "gold_by_cell": closed_object({}, {cell: _TEXT for cell in CELLS}),
         },
         {"neutral_absent": _BOOL},
@@ -502,7 +503,9 @@ class ItemRecord:
       gold가 하나, 되묻기 문항에는 gold가 없다(정답이 마지막 선택지다).
     - `gold`와 선택지의 결과 값은 과거형이다.
     - `gap_class`, `n_sim`, `position_bin`은 그 하위유형에 뜻이 없으면 None이다.
-    - `gold_by_cell`의 키는 `valid_cells`와 같다.
+    - `valid_cells`에는 칸이 하나 이상 있고 `gold_by_cell`의 키는 그 칸들이다. 답 가능한
+      문항에서는 모든 칸의 정답이 선택지에 있고, 되묻기 문항에서는 모두 not stated다.
+    - `nearest`는 `vocab.SUBTYPES_WITH_NEAREST`에 꼭 있고 `SUBTYPES_WITHOUT_NEAREST`에 없다.
     - `neutral_absent`는 언급 횟수를 맞춘 neutral 선택지를 찾지 못했다는 표지다.
     """
 
@@ -557,6 +560,31 @@ class ItemRecord:
         record["gold_by_cell"] = dict(self.gold_by_cell)
         return record
 
+    def option_types_in(self, cell: str) -> tuple[str, ...]:
+        """그 칸(`cell_key`의 꼴)의 정답을 기준으로 읽은 선택지 유형.
+
+        칸의 정답이 `gold`와 다르면(수정 앞의 칸) 그 칸의 정답이 gold다. 문항의 정답은 그
+        칸에서 아직 어디에도 나오지 않은 값이므로 neutral이다.
+        """
+        if cell not in self.gold_by_cell:
+            raise FormatError(f"item {self.item_id} is not valid in this cell")
+        gold = self.gold_by_cell[cell]
+        if gold == self.gold:
+            return self.option_types
+        changed = {gold: "gold", self.gold: "neutral"}
+        return tuple(
+            changed.get(option, kind)
+            for option, kind in zip(self.options, self.option_types, strict=True)
+        )
+
+
+def cell_item_ids(items: Iterable[ItemRecord], rendering: str, tier: str) -> tuple[str, ...]:
+    """한 칸에서 물어야 할 문항의 id 전부. 정렬돼 있고, 물을 문항이 없는 칸이면 비어 있다."""
+    cell = cell_key(rendering, tier)
+    if cell not in CELLS:
+        raise FormatError("unknown rendering or tier")
+    return tuple(sorted(item.item_id for item in items if cell in item.valid_cells))
+
 
 def _check_value(domain: str, value: str, what: str) -> None:
     """닫힌 값 영역(결과, 색, 직책)의 값은 파일에 쓰는 꼴이어야 한다."""
@@ -587,10 +615,14 @@ def _check_item(record: Mapping) -> None:
             _check_value(domain, gold, "item: a gold answer")
         if (gold == vocab.HOLD_ANSWER) == subtype.answerable:
             raise FormatError(f"item: '{vocab.HOLD_ANSWER}' is gold exactly for unknown items")
+        if subtype.answerable and gold not in options[:-1]:  # 선택지는 서로 다르다
+            raise FormatError("item: the gold answer of a cell is not among the options")
     if subtype.answerable and not record["evidence_stmts"]:
         raise FormatError("item: an answerable item needs evidence statements")
 
     nearest = record["nearest"]
+    if nearest is None and record["subtype"] in vocab.SUBTYPES_WITH_NEAREST:
+        raise FormatError(f"item: subtype {record['subtype']} needs its nearest entity")
     if nearest is not None:
         if subtype.answerable or record["subtype"] in vocab.SUBTYPES_WITHOUT_NEAREST:
             raise FormatError(f"item: subtype {record['subtype']} has no nearest entity")
@@ -681,6 +713,8 @@ def _check_split_materials(record: Mapping) -> None:
     check_record(record, _SPLIT_MATERIALS, "split materials")
     if record["split"] == "train" and "F3" in record["families"]:
         raise FormatError("split materials: F3 is never in the train split")
+    if record["split"] == "sealed" and record["seed_ranges"]:
+        raise FormatError("split materials: the sealed split has no seed ranges")
     if any(item["first"] > item["last"] for item in record["seed_ranges"]):
         raise FormatError("split materials: a seed range ends before it starts")
 
@@ -818,15 +852,21 @@ def write_piece_labels(path: str | os.PathLike, labels: Iterable[Mapping]) -> No
     _write_jsonl(path, labels)
 
 
+def _check_items(items: Sequence[ItemRecord]) -> None:
+    if not items:
+        raise FormatError("a world needs at least one item")
+    _check_unique((item.item_id for item in items), "item_id")
+
+
 def read_items(path: str | os.PathLike) -> list[ItemRecord]:
     items = _read_jsonl(path, ItemRecord.from_record)
-    _check_unique((item.item_id for item in items), "item_id")
+    _check_items(items)
     return items
 
 
 def write_items(path: str | os.PathLike, items: Iterable[ItemRecord]) -> None:
     items = [ItemRecord.from_record(item.to_record()) for item in items]
-    _check_unique((item.item_id for item in items), "item_id")
+    _check_items(items)
     _write_jsonl(path, (item.to_record() for item in items))
 
 
@@ -1010,7 +1050,8 @@ class Violation:
 
     - missing-file: 있어야 할 파일이 없다
     - unknown-file: 링크·특수 파일이거나, learner 폴더에 정해지지 않은 파일이 있다
-    - schema: 파일의 형식이나 한 파일 안의 규칙(겹치는 id, 칸의 포함 관계)을 어겼다
+    - schema: 파일의 형식이나 한 파일 안의 규칙(겹치는 id, 칸의 포함 관계, 문항이 없음)을
+      어겼다
     - id: 파일 사이의 id나 내용의 짝이 맞지 않는다
     - file-hash, world-hash: 적힌 hash와 실제가 다르다
     """
@@ -1018,6 +1059,20 @@ class Violation:
     code: str
     path: str
     detail: str
+
+
+def _find_label_faults(pieces: Sequence[Piece], labels: Sequence[Mapping]) -> list[str]:
+    """한 렌더링의 조각과 그 표지(같은 순서)에서 다시 계산되는 표지가 틀린 곳."""
+    faults = []
+    for index, (piece, label) in enumerate(zip(pieces, labels, strict=True)):
+        # open은 세계의 첫 조각(문서면 그 첫 문단)에만, 그리고 거기에는 꼭 있다
+        parts = label.get("paragraphs", [label])
+        opens = [part["boundary"] == "open" for part in parts]
+        if opens != [index == 0 and number == 0 for number in range(len(parts))]:
+            faults.append(f"{piece.piece_id}: 'open' marks exactly the first piece of the world")
+        if label["session_aligned"] != (label["boundary"] != "none" and piece.seq == 1):
+            faults.append(f"{piece.piece_id}: session_aligned does not follow the sessions")
+    return faults
 
 
 def validate_world_dir(path: str | os.PathLike) -> list[Violation]:
@@ -1084,10 +1139,13 @@ def validate_world_dir(path: str | os.PathLike) -> list[Violation]:
         for piece_id in _find_duplicates(sum(stream_ids.values(), [])):
             mismatch(STREAM_FILES["doc"], f"piece_id {piece_id} is also in the other stream")
     for key, ids in stream_ids.items():
-        if labels is not None and ids != [
-            label["piece_id"] for label in labels if label["rendering"] == key
-        ]:
-            mismatch(PIECES_FILE, f"the {key} labels do not follow the {key} stream")
+        if labels is not None:
+            own = [label for label in labels if label["rendering"] == key]
+            if ids != [label["piece_id"] for label in own]:
+                mismatch(PIECES_FILE, f"the {key} labels do not follow the {key} stream")
+            else:
+                for detail in _find_label_faults(streams[key], own):
+                    mismatch(PIECES_FILE, detail)
         if cuts is not None and cuts[key][list(vocab.TIERS)[-1]]["pieces"] > len(ids):
             mismatch(CUTS_FILE, f"{key}: a tier has more pieces than the stream")
     for name, counts in token_counts.items():

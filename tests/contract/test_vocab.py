@@ -95,6 +95,15 @@ def test_subtypes():
     }
 
 
+def test_subtypes_with_and_without_a_nearest_entity():
+    """data-spec §5.6의 nearest 열. u3의 「같은 (role, verb)의 다른 장소」는 없을 수 있다."""
+    assert vocab.SUBTYPES_WITH_NEAREST == ("u1-near", "u2")
+    assert vocab.SUBTYPES_WITHOUT_NEAREST == ("u1-far", "u4")
+    unknown = {name for name, subtype in vocab.SUBTYPES.items() if not subtype.answerable}
+    both = {*vocab.SUBTYPES_WITH_NEAREST, *vocab.SUBTYPES_WITHOUT_NEAREST}
+    assert unknown - both == {"u3"}
+
+
 def test_question_slots():
     def slots(name):
         return [set(form.slots) for form in vocab.SUBTYPES[name].forms]
@@ -182,6 +191,15 @@ def test_ledger_and_protocol_names():
         "calls", "tokens_in", "tokens_out", "state_bytes", "tool_calls", "wall_ms"
     )  # fmt: skip
     assert vocab.CAPABILITIES == ("fork_probe", "sleep", "store", "diff", "reopen_feed")
+
+
+def test_ask_back_kinds_and_readout_modes_have_one_name():
+    from fcl.contracts import askback, protocol, scoring
+
+    assert vocab.ASK_BACK_KINDS == ("clean", "askback", "estimate")
+    assert vocab.ASK_BACK_KINDS == askback.ASKBACK_KINDS == protocol.ASK_BACK_KINDS
+    assert vocab.READOUT_MODES == ("gen", "choice-gen", "choice-pmi")
+    assert vocab.READOUT_MODES == scoring.SCORE_MODES == protocol.READOUT_MODES
 
 
 def test_names_match_the_command_argument_formats():
