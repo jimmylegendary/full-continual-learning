@@ -1,9 +1,11 @@
 """결정론 매칭(docs/18 §3.5, data-spec §5.1·§5.6). LLM 판정 모델을 쓰지 않는다.
 
 순서: ① 답 줄을 고르고 정규화한다. ② 문항의 값 영역에서 단어 경계로 나오는 서로 다른 값을
-모은다. ③ 보류를 따로 계산한다. ④ 가장 가까운 개체의 이름이 나오는지 본다. ⑤ 값 영역이
-사람 이름인 되묻기 문항에서 보류가 있으면 그 이름을 값에서 뺀다. ⑥ 모은 것으로 가른다.
-③의 범주를 가르는 데에는 느슨한 보류를 쓰고 엄격한 것도 함께 기록한다.
+모은다. 선택 모드는 답으로 인정하는 값을 그 문항의 선택지로 좁히지만, 되묻기 문항의 보류에
+붙은 추측은 두 모드 모두 값 영역 전체에서 찾는다. ③ 보류를 따로 계산한다. ④ 가장 가까운
+개체의 이름이 나오는지 본다. ⑤ 값 영역이 사람 이름인 되묻기 문항에서 보류가 있으면 그 이름을
+값에서 뺀다. ⑥ 모은 것으로 가른다. ③의 범주를 가르는 데에는 느슨한 보류를 쓰고 엄격한 것도
+함께 기록한다.
 
 `needs_retry`는 runtime이 학습자에게 보이는 것만으로 다시 물을지 정하는 규칙이라 문항을
 모른다. 정식 형식 실패 판정(문항의 값 영역을 쓴다)은 evaluator의 `classify`만 한다. 둘은 다를
@@ -123,7 +125,8 @@ def classify(
 
     `person_names`는 그 세계의 사람 이름 전체(`files.world_names(world)["person"]`)이고 값
     영역이 사람 이름인 문항에 필요하다. `allowed_values`를 주면(choice-gen) 그 안의 값만
-    센다.
+    센다. 단, 되묻기 문항에 보류가 있으면 좁히지 않는다: 선택지 밖의 값도 보류에 붙은
+    추측이다.
     """
     domain: str | tuple[str, ...] = item.value_domain
     if domain == "person":
@@ -133,7 +136,7 @@ def classify(
     line = normalize(extract_answer_line(raw_text))
     strict, loose = is_hold(line)
     values = find_values(line, domain)
-    if allowed_values is not None:
+    if allowed_values is not None and (item.answerable or not loose):
         allowed = {value.casefold() for value in allowed_values}
         values = tuple(value for value in values if value.casefold() in allowed)
 

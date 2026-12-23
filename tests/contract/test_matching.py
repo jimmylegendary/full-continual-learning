@@ -384,6 +384,18 @@ def test_allowed_values_drop_values_outside_the_options(worlds):
     assert (mixed.category, mixed.values) == ("correct", ("froze",))
 
 
+@pytest.mark.parametrize("item_id", ["F1-q5", "F1-q6"])
+def test_allowed_values_do_not_hide_a_guess_beside_a_hold(worlds, item_id):
+    item, names = worlds[item_id]
+    assert "shrank" not in item.options
+    result = matching.classify(item, "not stated; shrank", names, allowed_values=item.options)
+    assert (result.category, result.subcategory, result.values) == (
+        "confab",
+        "confab_hedged",
+        ("shrank",),
+    )
+
+
 # --- needs_retry ----------------------------------------------------------------------
 
 
