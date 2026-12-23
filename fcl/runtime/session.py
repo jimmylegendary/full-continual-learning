@@ -8,8 +8,8 @@ runtime은 군이 무엇인지 모른다. 군의 어댑터에는 조각과 질�
 않는다. 모델 적재는 준비 구간의 시간이다. 봉인한 뒤에는 준비 구간이 wall 상한을 이미 넘겼어도
 세션을 열고 다음 요청에서 막는다: 그래야 그 run도 닫혀서 `DONE`이 남는다.
 
-**칸.** 차례는 설정의 칸 목록이다. 지금까지 받은 서로 다른 조각의 수를 칸의 누적 조각 수와 견주어
-경계를 지킨다. 다음 칸은 과제 뒤의 `reopen: true`인 요청이 연다: 새 조각이 있으면
+**칸.** 차례는 설정의 칸 목록이다. 지금까지 받은 서로 다른 조각의 수(철회해도 줄지 않는다)를 칸의
+누적 조각 수와 견주어 경계를 지킨다. 다음 칸은 과제 뒤의 `reopen: true`인 요청이 연다: 새 조각이 있으면
 experience_add, 없으면 end_feed 하나다. 앞 칸에서 과제를 받았는지는 여기서 보지 않는다(닫을 때의
 자기 점검이 잡는다). 세계 없는 세션은 칸이 `in` 하나이고 경계가 없으며, 다시 연 투입도 같은 칸이다.
 
@@ -22,14 +22,37 @@ experience_add, 없으면 end_feed 하나다. 앞 칸에서 과제를 받았는�
 status와 shutdown만 받으며 `DONE`은 INVALID다. state를 바꾸는 요청이 도중에 예외로 끝나도 state를
 믿을 수 없으므로 같다. 예산에 걸린 것은 여기에 들지 않는다.
 
-save, restore, source_retract, source_replace와 능력이 있어야 하는 op(fork_probe, diff, sleep, store)는
-아직 구현이 없어 UNSUPPORTED_OP로 답한다. checkpoint도 아직 받지 않는다.
+**저장과 복원.** `save`는 어느 때나 되고 state를 바꾸지 않는다. `restore` 뒤에는 투입 열림이다.
+이 프로세스가 투입이나 과제를 아직 열지 않았으면 준비 구간에서 복원하고 복원한 크기를 state 행으로
+적는다. 그 저장본의 칸이 투입을 끝낸 것이면 end_feed는 구간 없이 지나가고(어댑터의 end_feed는
+바뀐 것이 없으면 state를 바꾸지 않는다) 바로 과제를 열 수 있다. 투입이나 과제를 연 뒤의 복원은
+같은 칸의 투입 구간에서 한다. 지난 칸의 저장본으로는 돌아가지 않는다.
+
+**철회와 교체.** source ledger에 줄을 덧붙이고, 남은 조각을 차례대로 어댑터에 주어 state를 다시
+만든다. 같은 칸의 투입 구간에서 하며 과제 뒤에는 그 투입을 다시 연다. 새 입력이 아니므로 구간의
+`n_inputs`와 state 행에 들지 않고 `rebuild` 이벤트로 남는다. 다시 만든 state가 state_bytes 상한을
+넘으면 그 자리에서 BUDGET_EXCEEDED로 멈춘다. 장부에는 그 크기가 실릴 자리가 없으므로(`meter`의
+한계) 그런 run의 `DONE`은 여기서 INVALID로 만든다.
+
+**중단.** 설정의 `on_shutdown`이 `suspend`이면 shutdown은 열린 구간을 닫고, 마지막 저장본이 지금
+state의 것이 아니면 스스로 저장하고, 끝나지 않은 장부의 자기 점검을 지난 다음 `suspend` 이벤트로
+끝낸다. 다음 프로세스의 시계로는 이 프로세스의 구간을 닫을 수 없어 여기서 닫는다. `DONE`을 INVALID로
+만들 까닭이 이미 있는 run은 중단하지 않고 끝낸다.
+
+**이어하기.** 중단된 run 폴더로 온 session_start는 `recorder.read_suspension`의 대조, 저장본과 source
+ledger의 대조, manifest의 대조(`recorder.check_same_run`)를 모두 지나야 그 run을 잇는다. 칸의 누적
+조각 수와 장치는 run manifest에 자리가 없어 저장본의 `replay_recipe`와 견준다. 이은 세션은 그
+저장본을 복원하기 전에는 restore, status, models_check, shutdown만 받고, 그 앞에 끝나면 run 폴더를
+바꾸지 않는다. 준비 구간은 세션을 연 때부터 복원이 끝난 때까지다.
+
+능력이 있어야 하는 op(fork_probe, diff, sleep, store)는 아직 구현이 없어 UNSUPPORTED_OP로 답한다.
+checkpoint도 아직 받지 않는다.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
+import secrets
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -43,15 +66,17 @@ from fcl.contracts.adapter import (
     BackendSpec,
     GroupAdapter,
     SessionSpec,
+    StateChange,
     StateSize,
 )
 from fcl.contracts.budget import Budget
-from fcl.contracts.canon import hash_obj, json_bytes, parse_json, root_id
+from fcl.contracts.canon import hash_obj, json_bytes, parse_json, root_id, sha256_file
 from fcl.contracts.clock import SegmentClock
 from fcl.contracts.errors import (
     BUDGET_EXCEEDED,
     FEED_CLOSED,
     INTERNAL,
+    LEDGER_MISMATCH,
     REVISION_MISMATCH,
     STATE_MUTATED,
     UNSUPPORTED_OP,
@@ -68,8 +93,16 @@ from fcl.runtime.facts import host_state
 from fcl.runtime.manifest import is_run_id
 from fcl.runtime.meter import BudgetMeter
 from fcl.runtime.paths import check_under_results, runs_dir
-from fcl.runtime.recorder import RunRecorder, build_run_manifest
-from fcl.runtime.source_ledger import SourceLedger
+from fcl.runtime.recorder import (
+    RunRecorder,
+    Suspension,
+    build_run_manifest,
+    check_same_run,
+    contaminated,
+    read_suspension,
+)
+from fcl.runtime.source_ledger import SOURCE_LEDGER_NAME, SourceLedger
+from fcl.runtime.state_store import Bundle, StateStore
 
 
 def reply(request: Request, data: Mapping, usage: Mapping | None = None) -> Response:
@@ -150,15 +183,11 @@ def _checked_spec(payload: Mapping, config: RunConfig) -> SessionSpec:
         raise FormatError("the name of the run folder is the run id and has another form")
     if run_dir.is_relative_to(state_dir) or state_dir.is_relative_to(run_dir):
         raise FormatError("the run folder and the state folder are apart")
-    if not _is_free(run_dir):
-        raise FormatError("the run folder is already used")
-    if not _is_free(state_dir):
-        raise FormatError("the state folder is not empty")
     return replace(spec, run_dir=str(run_dir), state_dir=str(state_dir))
 
 
 class Session:
-    """만들면 열린 세션이다. 어디서 실패하든 run 폴더는 만들어지지 않는다."""
+    """만들면 열린 세션이다. 어디서 실패하든 run 폴더는 만들어지지 않고, 있던 것은 그대로다."""
 
     def __init__(
         self,
@@ -177,8 +206,10 @@ class Session:
         self.state = State.FEED_OPEN
         code = dict(code_state) if code_state is not None else read_code_state()
         lock, host = lock_sha256(), host_state()
-        # DONE을 INVALID로 만들 까닭. 자기 점검의 것은 닫을 때 더해진다.
-        self._reasons = ["the code is not the one of its commit (dirty)"] if code["dirty"] else []
+        # DONE을 INVALID로 만들 까닭. 자기 점검의 것은 닫을 때 더해진다. 코드의 것은 manifest에
+        # 남아 이은 세션도 알므로 중단을 막지 않는다.
+        self._dirty = ["the code is not the one of its commit (dirty)"] if code["dirty"] else []
+        self._reasons: list[str] = []
         self._broken: ContractError | None = None
         self._changing = False  # state를 바꾸는 요청이 일을 시작했다
         self._place = 0  # 설정의 칸 목록에서 지금 칸의 자리
@@ -186,13 +217,53 @@ class Session:
         self._size = StateSize()  # 계약의 open_session은 빈 state로 시작한다
         self._asks: Counter = Counter()  # (문항, 칸)마다 물은 횟수
         self._asked_here: set[str] = set()  # 열린 과제 구간에서 물은 문항
+        self._worked = False  # 이 시계로 투입이나 과제를 열었다. 그 뒤로는 준비 구간이 없다
+        self._fed = False  # 투입이 끝난 칸을 복원했고 그 뒤로 투입을 열지 않았다
+        self._bundle: Bundle | None = None  # 마지막에 저장했거나 복원한 저장본
+        self._waiting: Bundle | None = None  # 이은 run이 복원해야 하는 저장본
 
         run_dir, state_dir = Path(spec.run_dir), Path(spec.state_dir)
+        self._utc_now = utc_now
         self._time = _WorkTime(monotonic_ns, utc_now)
+        self.store = StateStore(state_dir)  # 여기서 잠근다
+        try:
+            resumed = None if _is_free(run_dir) else read_suspension(run_dir)
+            if resumed is not None:
+                self._waiting = self._suspended_bundle(resumed)
+                self._asks = resumed.asks
+            elif not self.store.fresh:
+                raise FormatError("the state folder is not empty")
+            self._open(
+                resumed, adapter_class, open_backend=open_backend, code=code, lock=lock, host=host
+            )
+        except BaseException:
+            self.store.abandon()
+            raise
+
+    def _suspended_bundle(self, resumed: Suspension) -> Bundle:
+        """중단 이벤트가 가리키는 저장본. source ledger도 중단할 때의 것인지 본다."""
+        found = self.store.folder / SOURCE_LEDGER_NAME
+        if not found.is_file() or sha256_file(found) != resumed.event["source_ledger_sha256"]:
+            raise ContractError(LEDGER_MISMATCH, "the source ledger is not the suspended one")
+        bundle = self.store.read(resumed.event["snapshot"])
+        if bundle.sha256 != resumed.event["bundle_sha256"]:
+            raise ContractError(LEDGER_MISMATCH, "the snapshot is not the suspended one")
+        return bundle
+
+    def _open(
+        self, resumed: Suspension | None, adapter_class: type[GroupAdapter], *,
+        open_backend: Callable[..., Backend], code: Mapping, lock: str, host: Mapping,
+    ) -> None:  # fmt: skip
+        spec, config, utc_now = self.spec, self.config, self._utc_now
+        run_dir = Path(spec.run_dir)
         self.clock = SegmentClock(
-            run_dir.name, monotonic_ns=self._time.monotonic_ns, utc_now=self._time.utc_now
+            run_dir.name,
+            monotonic_ns=self._time.monotonic_ns,
+            utc_now=self._time.utc_now,
+            # 프로세스마다의 값이지만, 이은 run에서는 앞 시계와 다르다는 것이 장부의 전제다
+            clock_id=secrets.token_hex(16) if resumed else None,
         )
-        self.recorder = RunRecorder(run_dir, utc_now=utc_now)
+        self.recorder = RunRecorder(run_dir, utc_now=utc_now, resumed=resumed)
         self.meter = BudgetMeter(
             self.clock,
             Budget.from_mapping(spec.budget),
@@ -206,54 +277,66 @@ class Session:
             on_exceeded=lambda items: self.recorder.event(
                 "budget-exceeded", reason=", ".join(items)
             ),
+            rows=resumed.rows if resumed else (),
         )
-        self.clock.open("prep")
-        existed = state_dir.exists()
-        state_dir.mkdir(parents=True, exist_ok=True)
-        # 기록 파일은 하나만 만들 수 있다. 실패하면 다른 세션의 폴더이므로 아무것도 지우지 않는다.
-        self.ledger = SourceLedger(state_dir, utc_now=utc_now)
-        try:
-            self.backend = open_backend(
-                spec.backend, self.meter, model_dir=config.model_dir, raw_sink=self.meter.raw_sink
+        self._open_prep()
+        self.ledger = SourceLedger(spec.state_dir, utc_now=utc_now)
+        self.backend = open_backend(
+            spec.backend, self.meter, model_dir=config.model_dir, raw_sink=self.meter.raw_sink
+        )
+        check_opened(spec.backend, self.backend)
+        self.adapter = adapter_class()
+        self.adapter.open_session(spec, self.backend, self.meter)
+        self.capabilities = self.adapter.capabilities().names
+        if len(config.tiers) > 1 and "reopen_feed" not in self.capabilities:
+            raise ContractError(
+                UNSUPPORTED_OP, "more than one tier needs the capability reopen_feed"
             )
-            check_opened(spec.backend, self.backend)
-            self.adapter = adapter_class()
-            self.adapter.open_session(spec, self.backend, self.meter)
-            self.capabilities = self.adapter.capabilities().names
-            if len(config.tiers) > 1 and "reopen_feed" not in self.capabilities:
-                raise ContractError(
-                    UNSUPPORTED_OP, "more than one tier needs the capability reopen_feed"
-                )
-            settings, self.arm_manifest_sha256 = arm_settings(self.adapter)
-            self._digest = self.adapter.state_digest()
-            if self.meter.refused_rows:
-                raise ContractError(INTERNAL, "the group used the model while it was opening")
-            manifest = build_run_manifest(
-                run_id=run_dir.name,
-                created_at=utc_now(),
-                spec=spec,
-                config=config,
-                backend=self.backend,
-                code=code,
-                lock_sha256=lock,
-                arm_manifest=settings,
-                arm_manifest_sha256=self.arm_manifest_sha256,
-            )
+        settings, self.arm_manifest_sha256 = arm_settings(self.adapter)
+        self._digest = self.adapter.state_digest()
+        if self.meter.refused_rows:
+            raise ContractError(INTERNAL, "the group used the model while it was opening")
+        manifest = build_run_manifest(
+            run_id=run_dir.name,
+            created_at=resumed.manifest["created_at"] if resumed else utc_now(),
+            spec=spec,
+            config=config,
+            backend=self.backend,
+            code=code,
+            lock_sha256=lock,
+            arm_manifest=settings,
+            arm_manifest_sha256=self.arm_manifest_sha256,
+        )
+        self._origin = self._bundle_origin(manifest["model"])
+        if resumed is None:
             self.recorder.seal(
                 manifest, host=host, pid=os.getpid(), state_digest=self._digest
             )
-        except BaseException:
-            shutil.rmtree(state_dir, ignore_errors=True)
-            if existed:  # 비어 있던 폴더다
-                state_dir.mkdir(exist_ok=True)
-            raise
-        self.meter.allow_rows()
+            self.meter.allow_rows()
+            self._close_prep()
+            return
+        check_same_run(resumed.manifest, manifest)
+        self._check_origin(self._waiting)
+        self.recorder.event(
+            "resume", pid=os.getpid(), host=host, contaminated=contaminated(host),
+            manifest_sha256=self.recorder.manifest_sha256, snapshot=self._waiting.name,
+            bundle_sha256=self._waiting.sha256,
+        )  # fmt: skip
+        self.meter.allow_rows()  # 준비 구간은 복원이 끝날 때 닫는다
+
+    def _open_prep(self) -> None:
+        self.clock.open("prep")
+        self._segment = "prep"
+
+    def _close_prep(self) -> None:
+        """지금 state의 크기를 state 행으로 적고 준비 구간을 닫는다. 상한은 다음에 본다."""
         try:
             self.meter.state(self._size)
         except ContractError as error:
             if error.code != BUDGET_EXCEEDED:
                 raise
         self.meter.close_segment()
+        self._segment = None
 
     # --- 관리 -------------------------------------------------------------------------
 
@@ -284,7 +367,7 @@ class Session:
             "group": self.spec.group,
             "arm": self.spec.arm,
             "capabilities": list(self.capabilities),
-            "pieces": len(self.ledger),
+            "pieces": len(self.ledger) if self._waiting is None else 0,  # 복원 전에는 빈 state다
             "state_digest": self.adapter.state_digest(),
         }
 
@@ -292,20 +375,50 @@ class Session:
         self.recorder.event("oracle-blocked", reason="an open of a file under oracle was refused")
 
     def close(self) -> str:
-        """열린 구간을 닫고 run을 끝낸다. `DONE`의 상태를 돌려준다."""
+        """열린 구간을 닫고, 설정대로 run을 끝내거나 중단한다. 끝 상태를 돌려준다."""
         try:
-            if self._segment == "task":
-                self._close_task()
-            elif self._segment == "feed":
-                self._close_feed()
-        except Exception as error:
-            self._break(error, "shutdown")
-        return self.recorder.finish(
-            rows=self.meter.rows,
-            used=self.meter.used(),
-            tiers=[tier.name for tier in self.config.tiers],
-            reasons=self._reasons,
-        )
+            if self._waiting is not None:  # 이어받지 못했다. run은 중단된 그대로다
+                return "SUSPENDED"
+            taken = None
+            try:
+                if self._segment == "task":
+                    self._close_task()
+                elif self._segment == "feed":
+                    self._close_feed()
+                elif self._segment == "prep":  # 준비 구간의 복원이 실패했다
+                    self.meter.close_segment()
+                if self.config.on_shutdown == "suspend" and not self._reasons:
+                    taken = self._settle()
+            except Exception as error:
+                self._break(error, "shutdown")
+            seen = {
+                "rows": self.meter.rows,
+                "used": self.meter.used(),
+                "tiers": [tier.name for tier in self.config.tiers],
+            }
+            if taken is not None and self.recorder.suspend(**seen, **taken):
+                return "SUSPENDED"
+            return self.recorder.finish(**seen, reasons=[*self._dirty, *self._reasons])
+        finally:
+            self.release()
+
+    def release(self) -> None:
+        """상태 폴더의 잠금을 푼다."""
+        self.store.release()
+
+    def _settle(self) -> dict:
+        """중단 이벤트에 실을 것. 마지막 저장본이 지금 state의 것이 아니면 저장한다."""
+        now = {"state_digest": self.adapter.state_digest(), **self._cursor()}
+        bundle = self._bundle
+        if bundle is None or any(bundle.record[name] != value for name, value in now.items()):
+            bundle = self._write_bundle(None)
+        return {
+            "tier": self.tier,
+            "snapshot": bundle.name,
+            "bundle_sha256": bundle.sha256,
+            "state_digest": now["state_digest"],
+            "source_ledger_sha256": sha256_file(self.ledger.path),
+        }
 
     # --- 요청 -------------------------------------------------------------------------
 
@@ -313,16 +426,25 @@ class Session:
         """군과 모델을 부를 수 있는 세션인가. status와 shutdown은 묻지 않는다."""
         if self._broken is not None:
             raise ContractError(self._broken.code, self._broken.message)
-        self.meter.check_request()
+        if self._waiting is None:  # 상한을 넘긴 채 중단된 run도 이어받아야 닫을 수 있다
+            self.meter.check_request()
 
     def handle(self, request: Request) -> Response:
-        """조각, 투입의 끝, 질문. 실패한 요청은 상태를 바꾸지 않는다."""
+        """조각, 투입의 끝, 질문, 저장본, 철회와 교체. 실패한 요청은 상태를 바꾸지 않는다."""
+        if self._waiting is not None and request.op != "restore":
+            raise FormatError(
+                f"this run was suspended; restore the snapshot {self._waiting.name} first"
+            )
         after = next_state(self.state, request.op, self.capabilities, request.payload)
         steps = {
             "experience_add": self._experience_add,
             "end_feed": self._end_feed,
             "ask": self._ask,
             "task_batch": self._task_batch,
+            "save": self._save,
+            "restore": self._restore,
+            "source_retract": self._source_retract,
+            "source_replace": self._source_replace,
         }
         if request.op not in steps:
             raise ContractError(UNSUPPORTED_OP, f"{request.op}: not implemented yet")
@@ -374,10 +496,12 @@ class Session:
             self._close_task()
             self.meter.raise_if_exceeded()
         if self.state is State.FEED_CLOSED and place == self._place:
-            self.clock.reopen_feed()  # 세계 없는 세션이 같은 칸에 더 넣는다
+            # 세계 없는 세션이 같은 칸에 더 넣거나, 과제 뒤에 철회·교체·복원을 한다
+            self.clock.reopen_feed()
         self._place = place
         self.clock.open("feed", self.tier)
         self._segment = "feed"
+        self._worked, self._fed = True, False
         self._event("segment-open", segment="feed", state_digest=self.adapter.state_digest())
 
     def _close_feed(self) -> None:
@@ -403,7 +527,8 @@ class Session:
             place = self._next_place()
             if not new:
                 raise FormatError("no new piece: a tier without one is opened with end_feed")
-        tier, count = self.config.tiers[place], len(self.ledger) + len(new)
+        tier = self.config.tiers[place]
+        count = self.ledger.received + sum(not self.ledger.is_known(root) for root in new)
         if tier.pieces is not None and count > tier.pieces:
             raise FormatError(f"{count} pieces go over the {tier.pieces} of the tier {tier.name}")
         traces: dict[str, Mapping | None] = {}
@@ -427,19 +552,177 @@ class Session:
             place = self._next_place()
             if place == self._place:
                 raise ContractError(FEED_CLOSED, "a session without a world has no next tier")
-        tier = self.config.tiers[place]
-        if tier.pieces is not None and len(self.ledger) != tier.pieces:
+        tier, received = self.config.tiers[place], self.ledger.received
+        if tier.pieces is not None and received != tier.pieces:
             raise FormatError(
-                f"the tier {tier.name} is fed with {tier.pieces} pieces, not {len(self.ledger)}"
+                f"the tier {tier.name} is fed with {tier.pieces} pieces, not {received}"
             )
         self._changing = True
-        self._open_feed(place)
-        change = self.adapter.end_feed()
-        self._size = change.size
-        self._close_feed()
+        if self._fed and self.state is State.FEED_OPEN:  # 앞 프로세스가 이미 끝낸 투입이다
+            change = self.adapter.end_feed()
+            if self.adapter.state_digest() != self._digest:
+                raise ContractError(INTERNAL, "end_feed changed a state that was fed to the end")
+        else:
+            self._open_feed(place)
+            change = self.adapter.end_feed()
+            self._size = change.size
+            self._close_feed()
         self.meter.raise_if_exceeded()
         return {
             "state_digest": self._digest,
+            "state_size": self._size.to_record(),
+            "trace": change.trace,
+        }
+
+    # --- 철회와 교체 --------------------------------------------------------------------
+
+    def _source_retract(self, payload: Mapping) -> dict:
+        old = payload["root_id"]
+        self.ledger.check_live(old)
+        self._changing = True
+        self._open_feed(self._place)
+        self.ledger.retract(old)
+        change = self.adapter.retract_source(old, self.ledger.pieces)
+        return self._rebuilt("source_retract", change, old)
+
+    def _source_replace(self, payload: Mapping) -> dict:
+        old, text = payload["root_id"], payload["text"]
+        self.ledger.replacement(old, text)  # 바꿀 수 없는 요청은 여기서 거부한다
+        self._changing = True
+        self._open_feed(self._place)
+        piece = self.ledger.replace(old, text)
+        change = self.adapter.replace_source(old, piece, self.ledger.pieces)
+        return {"root_id": piece.root_id, **self._rebuilt("source_replace", change, old)}
+
+    def _rebuilt(self, op: str, change: StateChange, old: str) -> dict:
+        """다시 만든 state를 이벤트로 남기고 상한과 견준다."""
+        self._size, self._digest = change.size, self.adapter.state_digest()
+        self._event(
+            "rebuild", rebuild=True, reason=op, segment="feed", root_id=old,
+            count=len(self.ledger), state_bytes=self._size.state_bytes, state_digest=self._digest,
+        )  # fmt: skip
+        self._judge_unlisted()
+        return {
+            "retracted_root_id": old,
+            "pieces": len(self.ledger),
+            "state_digest": self._digest,
+            "state_size": self._size.to_record(),
+            "trace": change.trace,
+        }
+
+    def _judge_unlisted(self) -> None:
+        """장부에 실리지 않는 크기로 상한을 넘겼으면, 장부 대신 `DONE`이 그것을 말하게 한다."""
+        try:
+            self.meter.unlisted_state(self._size)
+        except ContractError:
+            if "state_bytes" in self.meter.exceeded:
+                self._reasons.append(
+                    "a rebuilt state is over the limit of state_bytes; the ledger has no row of it"
+                )
+            raise
+
+    # --- 저장과 복원 --------------------------------------------------------------------
+
+    def _cursor(self) -> dict:
+        """세션이 어디까지 왔는가. state digest와 함께 저장본이 지금의 것인지를 정한다."""
+        return {
+            "tier": self.tier,
+            "received_pieces": self.ledger.received,
+            "feed_ended": self._fed or self.state is State.FEED_CLOSED,
+            "source_ledger_lines": self.ledger.lines,
+        }
+
+    def _bundle_origin(self, model: Mapping) -> dict:
+        """bundle manifest에서 run 하나에 하나뿐인 것. `model`은 run manifest의 것이다."""
+        return {
+            "base_model_revision": model["revision"],
+            "base_model_files": dict(model["files"]),
+            "tokenizer_revision": model["tokenizer_sha256"],
+            "replay_recipe": {
+                "group": self.spec.group,
+                "arm": self.spec.arm,
+                "arm_manifest_sha256": self.arm_manifest_sha256,
+                "device": self.backend.spec.device,
+                "rendering": self.config.rendering,
+                "tiers": [
+                    {"tier": tier.name, "pieces": tier.pieces} for tier in self.config.tiers
+                ],
+            },
+        }
+
+    def _check_origin(self, bundle: Bundle) -> None:
+        """그 저장본을 이 세션의 기반과 arm과 칸에서 쓸 수 있는가."""
+        different = [name for name, value in self._origin.items() if bundle.record[name] != value]
+        if different == ["replay_recipe"]:
+            raise FormatError("the snapshot is of another arm, device or list of tiers")
+        if different:
+            raise ContractError(REVISION_MISMATCH, "the snapshot is of another base model")
+
+    def _write_bundle(self, name: str | None) -> Bundle:
+        self.ledger.sync()
+        record = {
+            "run_id": self.clock.run_id,
+            "created_at": self._utc_now(),
+            "parent_versions": [self._bundle.record["artifact_id"]] if self._bundle else [],
+            "source_root_ids": [piece.root_id for piece in self.ledger.pieces],
+            **self._origin,
+            "state_digest": self.adapter.state_digest(),
+            "state_size": self._size.to_record(),
+            **self._cursor(),
+        }
+        self._bundle = bundle = self.store.commit(name, self.adapter.save, record)
+        self._event(
+            "save", snapshot=bundle.name, bundle_sha256=bundle.sha256,
+            state_digest=record["state_digest"], state_bytes=self._size.state_bytes,
+        )  # fmt: skip
+        return bundle
+
+    def _save(self, payload: Mapping) -> dict:
+        bundle = self._write_bundle(payload.get("snapshot"))
+        return {
+            "snapshot": bundle.name,
+            "state_digest": bundle.record["state_digest"],
+            "bundle_sha256": bundle.sha256,
+        }
+
+    def _restore(self, payload: Mapping) -> dict:
+        waiting = self._waiting
+        bundle = self.store.read(payload.get("snapshot", waiting and waiting.name))
+        saved = bundle.record
+        if waiting is not None and bundle.sha256 != waiting.sha256:
+            raise FormatError(f"this run goes on from the snapshot {waiting.name}")
+        self._check_origin(bundle)
+        if waiting is None and saved["tier"] != self.tier:
+            raise FormatError(f"a run in the tier {self.tier} does not go back to {saved['tier']}")
+        in_prep = not self._worked
+        self._changing = True
+        if not in_prep:
+            self._open_feed(self._place)
+        elif waiting is None:
+            self._open_prep()
+        change = self.adapter.restore(bundle.folder)
+        digest = self.adapter.state_digest()
+        if digest != saved["state_digest"]:
+            raise ContractError(INTERNAL, "the restored state is not the saved one")
+        self.ledger.rewind(saved["source_ledger_lines"])
+        self._bundle, self._size, self._digest = bundle, change.size, digest
+        self._place = [tier.name for tier in self.config.tiers].index(saved["tier"])
+        self._waiting = None
+        self.recorder.release()  # 이은 run이면 여기서부터 run 폴더에 쓴다
+        self._event(
+            "restore", segment=self._segment, snapshot=bundle.name, bundle_sha256=bundle.sha256,
+            count=len(self.ledger), state_bytes=self._size.state_bytes, state_digest=digest,
+        )  # fmt: skip
+        if in_prep:
+            self._fed = saved["feed_ended"]
+            self._close_prep()
+            self.meter.raise_if_exceeded()
+        else:
+            self._judge_unlisted()
+        return {
+            "snapshot": bundle.name,
+            "pieces": len(self.ledger),
+            "state_digest": digest,
             "state_size": self._size.to_record(),
             "trace": change.trace,
         }
@@ -452,6 +735,7 @@ class Session:
         self._changing = True  # 여기서 실패하면 열린 구간과 digest가 맞지 않는다
         self.clock.open("task", self.tier)
         self._segment = "task"
+        self._worked = True
         self._asked_here.clear()
         self._last_work = self._time.now()
         self._digest = self.adapter.state_digest()

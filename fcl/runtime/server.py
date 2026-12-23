@@ -8,8 +8,9 @@
 세션 전의 models_check와 status는 run을 만들지 않고 파일을 쓰지 않는다. models_check는 backend를
 열어 값을 읽고 놓는다. 세션이 쓸 backend는 session_start가 따로 연다.
 
-shutdown에 답하면 끝난다. shutdown 없이 입력이 끝나면, 열린 세션의 run은 `DONE` 없이 남고 종료
-코드는 1이다: 끝까지 돈 run으로 보이면 안 된다.
+shutdown에 답하면 끝난다. run을 닫을지 중단할지는 설정의 `on_shutdown`이 정한다(`session`).
+shutdown 없이 입력이 끝나면, 열린 세션의 run은 `DONE`도 중단 이벤트도 없이 남고 종료 코드는 1이다:
+끝까지 돈 run이나 이을 수 있는 run으로 보이면 안 된다.
 """
 
 from __future__ import annotations
@@ -186,14 +187,18 @@ def serve(
         monotonic_ns=monotonic_ns or time.monotonic_ns,
         utc_now=utc_now or _utc_now,
     )
-    with guard.watching(runtime.oracle_blocked):
-        while line := stdin.readline():
-            response = runtime.answer(line)
-            stdout.write(encode_line(response))
-            stdout.flush()
-            if runtime.ended:
-                return 0 if response.ok else 1
-    if runtime.session is not None:
-        print("fcl-runtime: the input ended with a session open; no DONE", file=sys.stderr)
-        return 1
-    return 0
+    try:
+        with guard.watching(runtime.oracle_blocked):
+            while line := stdin.readline():
+                response = runtime.answer(line)
+                stdout.write(encode_line(response))
+                stdout.flush()
+                if runtime.ended:
+                    return 0 if response.ok else 1
+        if runtime.session is not None:
+            print("fcl-runtime: the input ended with a session open; no DONE", file=sys.stderr)
+            return 1
+        return 0
+    finally:
+        if runtime.session is not None:
+            runtime.session.release()

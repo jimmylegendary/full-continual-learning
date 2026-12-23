@@ -20,13 +20,23 @@ INVALID인지는 채점이 장부에서 판정한다.
 시간을 더한 값이다. 열린 과제 구간에는 요청을 기다린 시간도 든다(장부의 segment 행은 마지막 답에서
 끝난다).
 
+**장부에 실리지 않는 크기.** 투입 구간의 state 행은 넣은 입력마다 하나이므로(`ledger.check_metrics`)
+철회와 교체 뒤의 재구성, 투입을 연 뒤의 복원으로 바뀐 크기는 `metrics.jsonl`에 실을 자리가 없다.
+그 크기는 `unlisted_state`가 그 자리에서 상한과 견주어 넘으면 멈추고, 크기는 `events.jsonl`에만
+남는다. **한계:** 장부만으로 하는 예산 판정(`budget.check_budget`, 채점)은 재구성 뒤의 크기를 보지
+못하므로 그 때문에 넘긴 run을 상한 안이라고 본다. 그래서 세션이 그런 run의 `DONE`을 INVALID로
+만든다. `used()`에도 이 크기는 들지 않는다: 파일에서 다시 센 값과 견주는 수이기 때문이다.
+
+**이어하기.** 중단한 run을 잇는 프로세스는 앞 프로세스의 행(`rows`)에서 시작한다. 여섯 누적에 그
+행이 모두 들고 `call_index`는 마지막 번호의 다음부터다.
+
 manifest를 봉인하기 전(`allow_rows` 전)에 온 행은 거부하고 센다. 군이 여는 중에 모델을 부르고
 예외를 삼켜도 세션이 그것을 알 수 있다.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from fractions import Fraction
 
 from fcl.contracts import vocab
@@ -42,6 +52,7 @@ class BudgetMeter:
     """`adapter.Meter`의 구현. 세션 하나에 하나다.
 
     `on_exceeded(항목들)`은 처음 넘겼을 때 한 번 불린다. `write_raw`는 원시 출력 한 줄을 받는다.
+    `rows`는 앞 프로세스가 같은 run에 남긴 행이다. 다시 쓰지 않는다.
     """
 
     def __init__(
@@ -53,6 +64,7 @@ class BudgetMeter:
         write_row: Callable[[Mapping], object],
         write_raw: Callable[[Mapping], object],
         on_exceeded: Callable[[tuple[str, ...]], object],
+        rows: Iterable[Mapping] = (),
     ):
         self.clock = clock
         self.rows: list[dict] = []
@@ -66,8 +78,11 @@ class BudgetMeter:
         self._write_row = write_row
         self._write_raw = write_raw
         self._on_exceeded = on_exceeded
+        for row in rows:
+            self._keep(dict(row))
         self._last_call: dict | None = None
-        self._recorder = MeterRecorder(clock, self._emit, context)
+        last = max((row["call_index"] for row in self.rows if row["row_type"] == "call"), default=0)
+        self._recorder = MeterRecorder(clock, self._emit, context, next_call_index=last + 1)
         self.using = self._recorder.using
         self.feeding = self._recorder.feeding
 
@@ -129,6 +144,11 @@ class BudgetMeter:
                 BUDGET_EXCEEDED, f"over the limit of {', '.join(self.exceeded)}"
             )
 
+    def unlisted_state(self, size: StateSize) -> None:
+        """장부에 실리지 않는 state 크기. 넘겼으면 BUDGET_EXCEEDED."""
+        self._compare(size.state_bytes)
+        self.raise_if_exceeded()
+
     def used(self) -> dict:
         """닫힌 구간까지의 사용량. 계약의 `budget_values`와 같은 꼴이다."""
         return {name: shown(value) for name, value in self._used.items()}
@@ -140,6 +160,9 @@ class BudgetMeter:
             self.refused_rows += 1
             raise ContractError(INTERNAL, "nothing is metered before the manifest is sealed")
         self._write_row(row)
+        self._keep(row)
+
+    def _keep(self, row: dict) -> None:
         self.rows.append(row)
         self._count(row)
 
@@ -159,10 +182,11 @@ class BudgetMeter:
         elif kind == "segment":
             used["wall_ms"] += exact(row["wall_ms"])
 
-    def _compare(self) -> None:
+    def _compare(self, state_bytes: int = 0) -> None:
         if self.exceeded:
             return
         used = dict(self._used)
+        used["state_bytes"] = max(used["state_bytes"], Fraction(state_bytes))
         try:
             start = self.clock.current.start
         except ContractError:  # 열린 구간이 없다

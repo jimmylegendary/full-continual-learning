@@ -5,7 +5,7 @@ JSON 객체 하나이고 모르는 key는 거부한다.
 | key | 값 |
 |---|---|
 | `model_dir` | 모델 파일이 있는 폴더. 없으면 backend가 로컬 cache에서 찾는다 |
-| `on_shutdown` | shutdown이 하는 일. 지금은 `close`(run을 닫고 `DONE`을 쓴다)만 받는다 |
+| `on_shutdown` | shutdown이 하는 일. `close`(기본값)는 run을 닫고 `DONE`을 쓴다. `suspend`는 저장하고 중단해 다음 프로세스가 같은 run을 잇게 한다 |
 | `rendering` | 조각의 렌더링(`obs`, `doc`) |
 | `tiers` | `[{"tier": "in", "pieces": 12}, …]`. 작은 칸부터, `pieces`는 그 칸까지의 누적 조각 수 |
 | `world` | `generator_version`, `world_sha256`, `split_id`, `seal_manifest_sha256`(null 가능), `reference_tokenizer_sha256` |
@@ -42,7 +42,7 @@ from fcl.contracts.canon import (
 from fcl.contracts.errors import FormatError
 from fcl.runtime.manifest import MANIFEST_SCHEMA_V0
 
-ON_SHUTDOWN = ("close",)
+ON_SHUTDOWN = ("close", "suspend")
 
 _SHA256 = pattern(vocab.SHA256_PATTERN)
 _DATA = MANIFEST_SCHEMA_V0["properties"]["data"]["properties"]  # manifest에 적을 수 있는 꼴

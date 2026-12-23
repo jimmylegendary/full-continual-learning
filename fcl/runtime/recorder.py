@@ -3,7 +3,7 @@
 | 파일 | 언제 |
 |---|---|
 | `manifest.json` | 가장 먼저, 한 번. 세션의 state를 바꾸는 첫 호출과 첫 모델 연산의 앞이다 |
-| `events.jsonl` | 덧붙인다. 첫 줄 `start`가 manifest의 sha256을 싣고 끝 줄은 `end`다 |
+| `events.jsonl` | 덧붙인다. 첫 줄 `start`가 manifest의 sha256을 싣고 끝 줄은 `end`(중단이면 `suspend`)다 |
 | `metrics.jsonl` | 장부의 행을 낼 때마다 덧붙인다 |
 | `outputs/calls.jsonl` | 모델 연산과 도구 호출마다 원시 출력 한 줄. call 행과 `call_index`로 짝이 맞는다 |
 | `outputs/predictions.jsonl` | (문항, 칸)마다 처음 받은 답. 과제 구간을 닫을 때와 run을 닫을 때 통째로 쓴다 |
@@ -13,11 +13,19 @@
 
 `events.jsonl`에 남기는 이벤트: `start`와 `end`(host 상태와 오염 표시), `segment-open`과
 `segment-close`(state digest), `asked`(질문 하나를 마친 뒤의 state digest), `state-mutated`,
-`budget-exceeded`, `oracle-blocked`.
+`budget-exceeded`, `oracle-blocked`, `save`와 `restore`(저장본의 이름과 bundle의 sha256),
+`rebuild`(철회와 교체 뒤의 재구성: 다시 넣은 조각 수와 state 크기), `suspend`와 `resume`.
 
 **자기 점검.** 계약의 완전성 검사는 투입 밖의 state 행, 마지막 call 행, 마지막 구간의 행이
 빠진 것을 보지 못한다. 그래서 `DONE`을 쓰기 전에 `metrics.jsonl`을 다시 읽어, 파일을 거치지 않은
 메모리의 행과 견준다(`self_check`). 어긋난 것이 하나라도 있으면 `DONE`은 INVALID다.
+
+**중단과 이어하기.** 중단은 `DONE`을 쓰지 않는다. 끝나지 않은 장부에 맞춘 자기 점검을 지나면
+`suspend` 이벤트가 마지막 줄이 되고, 거기에 봉인한 manifest, `metrics.jsonl`, source ledger,
+이어받을 저장본의 sha256이 실린다. `read_suspension`이 그 값과 지금의 파일을 견준 run만 잇는다.
+이은 프로세스의 기록은 `release`까지 메모리에 머문다: 저장본을 복원하지 못하고 끝난 프로세스는 run
+폴더에 아무것도 남기지 않고, 그 run은 다시 이을 수 있다. `outputs/`의 파일과 `events.jsonl`은
+견주지 않는다: 이벤트에 그 hash를 실을 자리가 없다(한계).
 
 `ledger.tsv`의 줄은 runtime이 붙이지 않는다. 채점한 쪽이 `append_run_line`을 부른다.
 """
@@ -27,14 +35,21 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from fcl.contracts import CONTRACT_VERSION, ledger, scoring
 from fcl.contracts.adapter import SessionSpec
 from fcl.contracts.budget import budget_values
 from fcl.contracts.canon import json_bytes, parse_json, sha256_hex
-from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
+from fcl.contracts.errors import (
+    LEDGER_MISMATCH,
+    REVISION_MISMATCH,
+    ContractError,
+    FormatError,
+)
 from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig
 from fcl.runtime.facts import collect_facts, host_state
@@ -154,17 +169,105 @@ def build_run_manifest(
         raise FormatError(str(error)) from None
 
 
+def check_same_run(sealed: Mapping, now: Mapping) -> None:
+    """이을 run의 봉인한 manifest와, 지금의 요청·설정·모델·코드로 만든 것이 같은가.
+
+    `environment`(기계, 스레드 수, 환경 변수)는 견주지 않는다: 다른 기계에서 이을 수 있고 시간
+    값은 구간마다 `clock_id`로 갈린다. 모델이 다르면 REVISION_MISMATCH, 나머지는 BAD_REQUEST다.
+    """
+
+    def flat(manifest: Mapping) -> dict:
+        found = {}
+        for section, body in manifest.items():
+            inside = body.items() if isinstance(body, Mapping) else [("", body)]
+            found |= {f"{section}.{name}".rstrip("."): value for name, value in inside}
+        return found
+
+    old, new = flat(sealed), flat(now)
+    different = sorted(
+        name
+        for name in {*old, *new}
+        if old.get(name) != new.get(name) and not name.startswith("environment.")
+    )
+    if not different:
+        return
+    message = f"the suspended run has another {', '.join(different)}"
+    if any(name.startswith("model.") and name != "model.dtype" for name in different):
+        raise ContractError(REVISION_MISMATCH, message)
+    raise FormatError(message)
+
+
+# --- 이어하기 -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Suspension:
+    """중단된 run 폴더에서 읽은 것."""
+
+    event: Mapping  # 마지막 이벤트
+    manifest: Mapping
+    rows: list[dict]  # `metrics.jsonl`의 행
+    asks: Counter  # (문항, 칸)마다 물은 횟수
+    predictions: list[scoring.Prediction]
+
+
+def read_suspension(run_dir: Path) -> Suspension:
+    """중단된 run을 읽는다. 아무것도 쓰지 않는다.
+
+    `DONE`이 있거나 마지막 이벤트가 `suspend`가 아니면 이미 쓴 폴더다(BAD_REQUEST). manifest나
+    `metrics.jsonl`이 중단할 때의 것과 다르면 LEDGER_MISMATCH다.
+    """
+    used = FormatError("the run folder is already used, and not by a run suspended last")
+    if os.path.lexists(run_dir / records.DONE_NAME):
+        raise used
+    try:
+        events = [
+            parse_json(line)
+            for line in (run_dir / records.EVENTS_NAME).read_bytes().splitlines()
+        ]
+        metrics = (run_dir / METRICS_NAME).read_bytes()
+    except OSError:
+        raise used from None
+    if not events or events[-1]["event"] != "suspend":
+        raise used
+    last = events[-1]
+    try:
+        manifest = records.read_manifest(run_dir, last["manifest_sha256"])
+    except (OSError, records.ManifestError):
+        raise ContractError(
+            LEDGER_MISMATCH, f"{records.MANIFEST_NAME} is not the one that was suspended"
+        ) from None
+    if sha256_hex(metrics) != last["metrics_sha256"]:
+        raise ContractError(LEDGER_MISMATCH, f"{METRICS_NAME} changed after the suspension")
+    return Suspension(
+        event=last,
+        manifest=manifest,
+        rows=ledger.parse_metrics(metrics),
+        asks=Counter((e["item_id"], e["tier"]) for e in events if e["event"] == "asked"),
+        predictions=scoring.read_predictions(run_dir / scoring.PREDICTIONS_FILE),
+    )
+
+
 # --- 기록 ----------------------------------------------------------------------------
 
 
 class RunRecorder:
-    """run 폴더 하나에 쓰는 유일한 쪽. `seal` 앞에는 아무것도 쓰지 않는다."""
+    """run 폴더 하나에 쓰는 유일한 쪽. `seal` 앞에는 아무것도 쓰지 않는다.
 
-    def __init__(self, run_dir: Path, *, utc_now: Callable[[], str]):
+    `resumed`를 주면 그 run을 잇는다. 그때는 `release`를 부를 때까지 쓸 것을 모아만 둔다.
+    """
+
+    def __init__(
+        self, run_dir: Path, *, utc_now: Callable[[], str], resumed: Suspension | None = None
+    ):
         self.run_dir = run_dir
         self.faults: list[str] = []  # 쓰지 못한 기록. 있으면 DONE이 INVALID다
+        self.manifest_sha256 = resumed and resumed.event["manifest_sha256"]
         self._utc_now = utc_now
-        self._predictions: dict[tuple[str, str], scoring.Prediction] = {}
+        self._predictions: dict[tuple[str, str], scoring.Prediction] = {
+            (item.item_id, item.tier): item for item in (resumed.predictions if resumed else ())
+        }
+        self._held: list[Callable[[], object]] | None = [] if resumed else None
 
     def seal(self, manifest: Mapping, *, host: Mapping, **fields) -> None:
         """`manifest.json`을 쓰고 봉인한 다음 첫 이벤트와 빈 파일들을 만든다.
@@ -174,7 +277,7 @@ class RunRecorder:
         existed = self.run_dir.exists()
         self.run_dir.mkdir(parents=True, exist_ok=True)
         try:
-            sha256 = records.write_manifest(self.run_dir, manifest)
+            self.manifest_sha256 = records.write_manifest(self.run_dir, manifest)
         except Exception as error:
             if not existed:
                 with contextlib.suppress(OSError):
@@ -182,23 +285,39 @@ class RunRecorder:
             if isinstance(error, FileExistsError):
                 raise FormatError("the run folder already has a manifest") from None
             raise
-        self.event("start", manifest_sha256=sha256, host=host, contaminated=contaminated(host),
-                   **fields)  # fmt: skip
+        self.event("start", manifest_sha256=self.manifest_sha256, host=host,
+                   contaminated=contaminated(host), **fields)  # fmt: skip
         (self.run_dir / CALLS_NAME).parent.mkdir()
         for name in (METRICS_NAME, CALLS_NAME, scoring.PREDICTIONS_FILE, REASKS_NAME):
             (self.run_dir / name).touch(exist_ok=False)
 
+    def release(self) -> None:
+        """이은 run에 모아 둔 것을 차례로 쓴다. 이 뒤로는 바로 쓴다."""
+        held, self._held = self._held or [], None
+        for step in held:
+            step()
+
+    def _do(self, step: Callable[[], object]) -> None:
+        if self._held is None:
+            step()
+        else:
+            self._held.append(step)
+
     def event(self, name: str, **fields) -> None:
-        records.append_event(self.run_dir, name, self._utc_now(), **fields)
+        at = self._utc_now()
+        self._do(lambda: records.append_event(self.run_dir, name, at, **fields))
 
     def _append(self, name: str, record: Mapping) -> None:
-        try:
-            line = json_bytes(record) + b"\n"
-            with open(self.run_dir / name, "ab") as stream:
-                stream.write(line)
-        except (FormatError, OSError):
-            self.faults.append(f"a line of {name} could not be written")
-            raise
+        def write() -> None:
+            try:
+                line = json_bytes(record) + b"\n"
+                with open(self.run_dir / name, "ab") as stream:
+                    stream.write(line)
+            except (FormatError, OSError):
+                self.faults.append(f"a line of {name} could not be written")
+                raise
+
+        self._do(write)
 
     def row(self, row: Mapping) -> None:
         """기록기가 검사한 장부의 행 하나."""
@@ -267,16 +386,42 @@ class RunRecorder:
         )  # fmt: skip
         return status
 
+    def suspend(
+        self, *, rows: Sequence[Mapping], used: Mapping, tiers: Sequence[str], **taken
+    ) -> bool:
+        """끝나지 않은 장부의 자기 점검을 지나면 마지막 이벤트로 `suspend`를 적는다.
+
+        `taken`은 이어받을 저장본과 source ledger의 값이다. 어긋난 것이 있으면 아무것도 적지 않고
+        False다. 그때는 `finish`를 부른다: 그 점검이 여기의 것을 모두 담으므로 `DONE`은 INVALID다.
+        """
+        with contextlib.suppress(OSError):  # faults에 남는다
+            self.write_predictions()
+        found = self_check(self.run_dir, rows=rows, used=used, tiers=tiers, complete=False)
+        if found or self.faults or records.hash_outputs(self.run_dir)[1]:
+            return False
+        host = host_state()
+        self.event(
+            "suspend", host=host, contaminated=contaminated(host),
+            manifest_sha256=self.manifest_sha256,
+            metrics_sha256=records.sha256_file(self.run_dir / METRICS_NAME),
+            **taken,
+        )  # fmt: skip
+        return True
+
 
 def self_check(
-    run_dir: Path, *, rows: Sequence[Mapping], used: Mapping, tiers: Sequence[str]
-) -> list[str]:
+    run_dir: Path, *, rows: Sequence[Mapping], used: Mapping, tiers: Sequence[str],
+    complete: bool = True,
+) -> list[str]:  # fmt: skip
     """`metrics.jsonl`을 다시 읽어 넷을 보고 어긋난 까닭의 목록을 돌려준다. `totals.json`을 쓴다.
 
     `rows`와 `used`는 계량기가 메모리에 쌓은 것이다. (1) 끝난 run의 장부인가 (2) 과제 구간이 있는
     칸이 설정의 칸과 같은가 (3) 파일에서 센 예산 항목이 `used`와 같은가 (4) `rows`의 합계가 파일의
     행과 맞는가. (3)과 (4)는 완전성을 따지지 않고 센다: 그것은 (1)의 일이고, 넷의 까닭이 따로
     남는다.
+
+    `complete=False`는 중단할 때다. (1)은 끝난 run인지를 보지 않고, (2)는 과제 구간이 있는 칸이
+    설정의 칸 목록의 앞부분인지를 본다. (3)과 (4)는 그대로이고 `totals.json`은 쓰지 않는다.
     """
     found: list[str] = []
 
@@ -290,7 +435,8 @@ def self_check(
     def compare_tiers() -> None:
         asked = [r["tier"] for r in rows_of_file
                  if r["row_type"] == "segment" and r["segment"] == "task"]  # fmt: skip
-        if list(dict.fromkeys(asked)) != list(tiers):
+        asked = list(dict.fromkeys(asked))
+        if asked != list(tiers if complete else tiers[: len(asked)]):
             raise FormatError(f"asked in {asked}, configured {list(tiers)}")
 
     def compare_budget() -> None:
@@ -298,9 +444,10 @@ def self_check(
         if different := [name for name in counted if counted[name] != used[name]]:
             raise FormatError(f"the file and the meter differ in {different}")
 
-    def write_totals() -> None:
+    def compare_totals() -> None:
         totals = ledger.report_totals(rows, complete=False)
-        (run_dir / TOTALS_NAME).write_bytes(json_bytes(totals) + b"\n")
+        if complete:
+            (run_dir / TOTALS_NAME).write_bytes(json_bytes(totals) + b"\n")
         ledger.check_report(rows_of_file, totals, complete=False)
 
     try:
@@ -308,10 +455,10 @@ def self_check(
     except (ContractError, OSError):
         rows_of_file = []
         found.append("metrics.jsonl cannot be read")
-    check("metrics", lambda: ledger.check_metrics(rows_of_file, complete=True))
+    check("metrics", lambda: ledger.check_metrics(rows_of_file, complete=complete))
     check("tiers", compare_tiers)
     check("budget", compare_budget)
-    check("totals", write_totals)
+    check("totals", compare_totals)
     return found
 
 

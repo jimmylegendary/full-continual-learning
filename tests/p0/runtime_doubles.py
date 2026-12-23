@@ -7,14 +7,16 @@
 이 모듈을 띄운다. 끝날 때 표준 오류의 마지막 줄에 올라와 있는 `fcl.bench`, `fcl.model`의 모듈을
 적는다.
 
-    python -m tests.p0.runtime_doubles [--config <파일>] [--adapter <이름>]
+    python -m tests.p0.runtime_doubles [--config <파일>] [--adapter <이름>] [--die <자리>]
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -32,6 +34,7 @@ from fcl.contracts.adapter import (
     Generation,
     GroupAdapter,
     Score,
+    SourcePiece,
     StateChange,
     StateSize,
     digest_state,
@@ -194,10 +197,27 @@ class AdapterDouble(GroupAdapter):
     def sleep(self):
         return super().sleep()
 
-    def _absent(self, *args, **kwargs):
-        raise NotImplementedError
+    def save(self, directory):
+        with open(directory / "parts.jsonl", "w", encoding="utf-8") as stream:
+            for part in self.pieces:
+                values = {name: value for name, value in vars(part).items() if name != "origin"}
+                stream.write(json.dumps({"origin": part.origin, "values": values}) + "\n")
 
-    save = restore = retract_source = replace_source = _absent
+    def restore(self, directory):
+        kinds = {"observed": SourcePiece, "generated": GeneratedText}
+        self.pieces = [
+            kinds[part["origin"]](**part["values"]) for part in lines(directory / "parts.jsonl")
+        ]
+        return self._change()
+
+    def retract_source(self, root_id, remaining):
+        assert root_id not in [piece.root_id for piece in remaining]
+        self.pieces = list(remaining)
+        return self._change()
+
+    def replace_source(self, root_id, replacement, remaining):
+        assert replacement in remaining
+        return self.retract_source(root_id, remaining)
 
 
 class NoReopenAdapterDouble(AdapterDouble):
@@ -304,6 +324,59 @@ class NoisyAdapterDouble(AdapterDouble):
         print("noise from print", flush=True)
         os.write(1, b"noise from the descriptor\n")
         return super().ask(question, mode)
+
+
+class FailingSaveAdapterDouble(AdapterDouble):
+    """조각이 셋이면 파일을 쓰다가 예외를 낸다."""
+
+    def save(self, directory):
+        super().save(directory)
+        if len(self.pieces) == 3:
+            raise RuntimeError("the adapter broke")
+
+
+class ForgetfulAdapterDouble(AdapterDouble):
+    """복원하면서 마지막 조각을 빠뜨린다."""
+
+    def restore(self, directory):
+        super().restore(directory)
+        self.pieces.pop()
+        return self._change()
+
+
+def die(*args, **kwargs):
+    """이 프로세스를 그 자리에서 강제로 끝낸다. 정리하는 코드는 돌지 않는다."""
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+class DyingAdapterDouble(AdapterDouble):
+    """두 번째 save가 `step`에 이르면 자기 프로세스를 강제로 끝낸다.
+
+    `before`, `half`, `after`는 어댑터가 임시 폴더에 쓰기 앞, 도중, 뒤다. `fsync`, `rename`,
+    `replace`는 그 뒤에 runtime이 처음 부르는 `os`의 그 함수이고(부르기 앞에서 죽는다),
+    `replaced`는 manifest를 바꾼 바로 뒤다.
+    """
+
+    STEPS = ("before", "half", "after", "fsync", "rename", "replace", "replaced")
+    step = None
+    saves = 0
+
+    def save(self, directory):
+        self.saves += 1
+        dying = self.saves == 2
+        if dying and self.step == "before":
+            die()
+        if dying and self.step == "half":
+            (directory / "parts.jsonl").write_text('{"origin": "obs')
+            die()
+        super().save(directory)
+        if dying and self.step == "after":
+            die()
+        if dying and self.step == "replaced":
+            replace_file = os.replace
+            os.replace = lambda *args: die(replace_file(*args))
+        elif dying:
+            setattr(os, self.step, die)
 
 
 def table(adapter: type[AdapterDouble]) -> dict[str, str]:
@@ -488,10 +561,11 @@ def calls(rows: list[dict]) -> list[dict]:
 # --- 자식 프로세스 -----------------------------------------------------------------------------
 
 
-def write_config(folder: Path, *counts: int) -> str:
-    """`world_config(*counts)`와 같은 설정의 파일."""
+def write_config(folder: Path, *counts: int, on_shutdown="close") -> str:
+    """`world_config(*counts, on_shutdown=…)`와 같은 설정의 파일."""
     config = world_config(*counts)
     record = {
+        "on_shutdown": on_shutdown,
         "rendering": config.rendering,
         "tiers": [{"tier": tier.name, "pieces": tier.pieces} for tier in config.tiers],
         "world": dict(config.world),
@@ -541,7 +615,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.p0.runtime_doubles")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--adapter", default="AdapterDouble")
+    parser.add_argument("--die", choices=DyingAdapterDouble.STEPS)
     options = parser.parse_args()
+    if options.die:
+        # 등록표는 이 파일을 다시 import한다. 어댑터는 `__main__`이 아니라 그 모듈의 class다
+        imported = importlib.import_module("tests.p0.runtime_doubles")
+        imported.DyingAdapterDouble.step = options.die
     code = serve(
         sys.stdin.buffer,
         claim_stdout(),

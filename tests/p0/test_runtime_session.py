@@ -597,7 +597,7 @@ def test_the_config_is_read_from_a_file(tmp_path):
     "record",
     [
         {"oracle_dir": "x"},
-        {"on_shutdown": "suspend"},
+        {"on_shutdown": "pause"},
         {"world": WORLD},  # 렌더링과 칸이 없다
         {"rendering": "doc"},
         {"tiers": TWO},
