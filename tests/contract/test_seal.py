@@ -74,6 +74,19 @@ def test_a_broken_file_is_refused(tmp_path):
     _refused(_write(tmp_path, extra=1))
 
 
+def test_a_number_that_would_be_rounded_into_the_sealed_one_is_refused(tmp_path):
+    # {"seed":"9007199254740992"}의 sha256을 따로 계산한 값
+    digest = "fdd106011db4e56c151475830ec0e12ac237ad617c4720212e270cd1ca7e089c"
+    body = {"seed": 9007199254740992}
+    path = _write(tmp_path, manifest=body, manifest_sha256=digest)
+    assert seal.verify_seal(path, digest).manifest == body
+    text = path.read_text(encoding="utf-8")
+    assert text.count("9007199254740992") == 1
+    for number in ("9007199254740993.0", "9007199254740993"):
+        path.write_text(text.replace("9007199254740992", number), encoding="utf-8")
+        _refused(path, digest)
+
+
 SEAL_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 

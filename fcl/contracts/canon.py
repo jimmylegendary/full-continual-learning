@@ -5,6 +5,12 @@ JSON을 쓰는 방법이 둘이다. 섞어 쓰지 않는다.
 - `canonical_json`: hash를 내는 데에만 쓴다(data-spec §9.6). 숫자가 십진 문자열이 되므로
   다시 읽어도 원래 자료형이 나오지 않는다. 숫자 5와 문자열 "5"의 hash는 같다.
 - `json_bytes`: 파일에 쓰는 JSON이다. 숫자는 숫자로 남고, 같은 값이면 bytes가 같다.
+
+읽는 방법은 `parse_json` 하나이고 값을 잃는 수를 받지 않는다. 실수의 뜻은 가장 짧은 표기의
+십진 값이다. 그래서 실수는 가장 짧은 표기로 써야 읽힌다(Python의 json.dumps가 그렇게
+쓴다). 큰 정수는 정수로 쓴다: 2^53을 넘으면 정수 값인 실수의 실제 값이 가장 짧은 표기와
+다를 수 있고, 그런 실수(예: `1e23`)는 읽기와 정규화가 모두 거부한다. 뒤의 0과 지수
+(`0.10`, `1e-1`)는 십진 값이 같으므로 받는다.
 """
 
 from __future__ import annotations
@@ -24,15 +30,24 @@ from fcl.contracts.errors import FormatError
 # --- canonical JSON and hashes ----------------------------------------------
 
 
+def _shortest_decimal(value: float) -> Decimal | None:
+    """유한한 실수의 뜻인 가장 짧은 표기의 십진 값. 정수 값인데 실제 값과 다르면 None."""
+    shortest = Decimal(repr(value))
+    return None if value.is_integer() and shortest != Decimal(value) else shortest
+
+
 def _decimal(value: int | float) -> str:
     """지수 표기와 뒤의 0이 없는 십진 문자열. 2와 2.0은 같다."""
     if isinstance(value, int):
-        return str(int(value))
+        return str(Decimal(value))  # str(int)와 달리 자릿수 한도가 없다
     if not math.isfinite(value):
         raise FormatError("canonical JSON has no NaN or infinity")
     if value == 0:
         return "0"  # -0.0
-    text = format(Decimal(repr(value)), "f")
+    shortest = _shortest_decimal(value)
+    if shortest is None:
+        raise FormatError("canonical JSON: pass a large integer as an integer, not as a float")
+    text = format(shortest, "f")
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
@@ -100,13 +115,33 @@ def _no_constant(name: str) -> None:
     raise ValueError(f"{name} is not JSON")
 
 
+def _exact_int(text: str) -> int:
+    return int(Decimal(text))  # int(글)과 달리 자릿수 한도가 없다
+
+
+def _exact_float(text: str) -> float:
+    """소수점이나 지수가 있는 표기. 표기의 십진 값과 읽은 값이 다르면 ValueError."""
+    value = float(text)
+    if not math.isfinite(value) or _shortest_decimal(value) != Decimal(text):
+        raise ValueError("the number does not fit a float")
+    return value
+
+
 def parse_json(data: bytes) -> Any:
-    """UTF-8 JSON 하나를 읽는다. 겹치는 키와 NaN·Infinity를 거부한다."""
+    """UTF-8 JSON 하나를 읽는다. 겹치는 키, NaN·Infinity, 값을 잃는 실수 표기를 거부한다.
+
+    정수 표기는 크기와 무관하게 정확한 정수이고, 실수 표기는 정수 값이어도 실수다.
+    """
     try:
         return json.loads(
-            data.decode("utf-8"), object_pairs_hook=_unique_pairs, parse_constant=_no_constant
+            data.decode("utf-8"),
+            object_pairs_hook=_unique_pairs,
+            parse_constant=_no_constant,
+            parse_int=_exact_int,
+            parse_float=_exact_float,
         )
-    except (ValueError, RecursionError) as error:
+    # Decimal은 지수가 너무 큰 글을 InvalidOperation(ArithmeticError)으로 거부한다
+    except (ValueError, ArithmeticError, RecursionError) as error:
         # 원문을 싣지 않는다. 정답 파일의 내용이 로그에 남으면 안 된다.
         raise FormatError(f"not valid JSON ({type(error).__name__})") from None
 
