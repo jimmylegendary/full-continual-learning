@@ -681,6 +681,24 @@ def _sealed_manifest(run_dir: Path) -> str | None:
     return first.get("manifest_sha256") if is_start else None
 
 
+def _without_end_mark(run_dir: Path, *scored: object) -> dict:
+    """`DONE` 없이 죽은 run인가를 보고, `DONE` 대신 쓸 것을 준다. 아니면 FormatError.
+
+    죽으면서 쓰다 만 마지막 줄은 `suspend`로 읽히지 않는다. 이벤트를 읽지 못하면 OSError다.
+    """
+    if any(given is not None for given in scored):
+        raise FormatError("a run without DONE has no result")
+    if records.may_exist(run_dir / records.DONE_NAME):
+        raise FormatError("a run with DONE is not appended as a failed one")
+    try:
+        last = parse_json((run_dir / records.EVENTS_NAME).read_bytes().splitlines()[-1])
+    except (FileNotFoundError, IndexError, FormatError):  # 봉인한 값도 없으면 신원의 대조가 거부한다
+        last = None
+    if isinstance(last, Mapping) and last.get("event") == "suspend":
+        raise FormatError("the run is suspended, not ended")
+    return {"status": "FAILED"}
+
+
 def append_run_line(
     ledger_path: str | os.PathLike,
     run_dir: str | os.PathLike,
@@ -689,6 +707,7 @@ def append_run_line(
     layer: str = "S",
     result_file: str | os.PathLike | None = None,
     carried: Mapping[str, Collection[str]] | None = None,
+    failed: bool = False,
 ) -> dict:
     """닫힌 run 하나의 줄을 만들어 `ledger.tsv`에 붙이고 그 줄(사슬의 hash 제외)을 돌려준다.
 
@@ -698,17 +717,27 @@ def append_run_line(
 
     다른 run의 신원으로 줄을 만들지 않는다. manifest가 봉인할 때의 것이 아니거나, 봉인한 값을 읽을 수
     없거나, 폴더의 이름과 `DONE`과 manifest의 run_id가 다르면 LEDGER_MISMATCH이고 `ledger.tsv`는 그대로다.
+
+    `failed`는 `DONE`을 남기지 못한 run의 FAILED 줄이다. 부르는 쪽이 그 run이 죽었다고 말하는 것이고,
+    `DONE`이 있거나 중단된(마지막 이벤트가 `suspend`인) run이면 거부한다. 채점하지 않으므로 점수 칸은
+    비고, 장부가 없거나 깨졌으면 계산 열도 빈다. 신원의 대조는 `DONE`의 것만 빼고 같다.
     """
     run_dir = Path(run_dir)
-    done = records.read_done(run_dir)
+    if failed:
+        done = _without_end_mark(run_dir, result_file, carried)
+    else:
+        done = records.read_done(run_dir)
     manifest_sha256 = records.sha256_file(run_dir / records.MANIFEST_NAME)  # 없으면 여기서 멈춘다
-    compared = records.verify_outputs(run_dir, done)
-    if compared["missing"] or compared["mismatched"]:
-        raise ContractError(LEDGER_MISMATCH, "the run folder differs from the list of its DONE")
+    if not failed:
+        compared = records.verify_outputs(run_dir, done)
+        if compared["missing"] or compared["mismatched"]:
+            raise ContractError(
+                LEDGER_MISMATCH, "the run folder differs from the list of its DONE"
+            )
     if manifest_sha256 != _sealed_manifest(run_dir):
         raise ContractError(LEDGER_MISMATCH, "manifest.json is not known to be the sealed one")
     manifest = records.read_manifest(run_dir, manifest_sha256)
-    if not run_dir.resolve().name == done["run_id"] == manifest["run_id"]:
+    if not run_dir.resolve().name == done.get("run_id", manifest["run_id"]) == manifest["run_id"]:
         raise ContractError(LEDGER_MISMATCH, "the folder, DONE and manifest.json name other runs")
     data, model, execution = manifest["data"], manifest["model"], manifest["execution"]
     if data["world_sha256"] is None:
@@ -718,9 +747,14 @@ def append_run_line(
         body = Path(result_file).read_bytes()
         result, result_sha256 = parse_json(body), sha256_hex(body)
         scoring.check_result(result)
-    metrics = (run_dir / METRICS_NAME).read_bytes()
     try:
-        rows = ledger.parse_metrics(metrics)
+        metrics = (run_dir / METRICS_NAME).read_bytes()
+    except FileNotFoundError:
+        if not failed:
+            raise
+        metrics = None  # 장부를 만들기 전에 죽었다
+    try:
+        rows = ledger.parse_metrics(metrics or b"")
     except FormatError:  # 장부가 깨진 run도 줄은 남긴다. OK인 run이면 아래에서 거부된다
         rows = []
     revision = model["revision"]
@@ -735,11 +769,13 @@ def append_run_line(
         rendering=data["rendering"],
         status="INVALID" if result and result["invalid_reasons"] else done["status"],
         manifest_sha256=manifest_sha256,
-        metrics_sha256=sha256_hex(metrics),
+        metrics_sha256=None if metrics is None else sha256_hex(metrics),
         result_sha256=result_sha256,
         metrics=rows,
         result=result,
         carried=carried,
     )
+    if failed:
+        row["task_score"] = None  # 「채점 전」이 아니다: 채점하지 않는다
     ledger.append_ledger_file(ledger_path, row)
     return row
