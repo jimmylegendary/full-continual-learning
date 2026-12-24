@@ -27,7 +27,8 @@
   있는 곳에서 채점 명령을 따로 돌린다.
 - 리허설(무작위 초기화 소형 모델)은 두 기반 가운데 `TINY_SLOT` 하나의 자리에서 돈다. 실행의 이름이
   기반 둘의 이름만 받기 때문이다. 산출물에는 `random-init-tiny`와 `counts_as_evidence: false`가 적힌다.
-- 보정한 코드와 지금 코드의 내용 hash가 다른 것은 막지 않고 알린다. 등록 문서가 정하지 않았다.
+- 보정한 코드와 지금 코드의 내용 hash가 다르면 판정 설정을 만들지 않는다. 일반 글, 기반의 revision과
+  파일, 쓰기 설정이 보정 때와 다를 때도 그렇다(`judge/settings.py`의 `calibration_problems`).
 """
 
 from __future__ import annotations
@@ -35,7 +36,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 import tempfile
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -44,7 +44,6 @@ from pathlib import Path
 
 from experiments.p1.spk1.common import codehash, ids, shard
 from experiments.p1.spk1.common.rows import create_once
-from experiments.p1.spk1.judge import eta as eta_rules
 from experiments.p1.spk1.judge import limits
 from experiments.p1.spk1.judge import settings as formats
 from experiments.p1.spk1.runner import general_text, plan, pool
@@ -474,7 +473,7 @@ def _judgement_settings(options) -> tuple[dict, bytes | None]:
         raise Refused("the judgement settings are made from --settings and --calibration")
     before = formats.load(options.settings)
     payload = Path(options.calibration).read_bytes()
-    found = formats.parse(payload)
+    found = formats.read_calibration(payload)
     if before.record["phase"] != formats.CALIBRATION or (
         before.record["rehearsal"] != options.rehearsal
     ):
@@ -484,15 +483,11 @@ def _judgement_settings(options) -> tuple[dict, bytes | None]:
     now = _sources(options, worlds_of(formats.JUDGEMENT, options.world_seeds))
     if now["general_text"] != before.record["general_text"]:
         raise Refused("the general text is not the one of the calibration")
-    if now["code_sha256"] != found["code_sha256"]:
-        print("알림: 보정을 돌린 코드와 지금 코드의 내용 hash가 다르다", file=sys.stderr)
     steps = options.k or before.record["k"]
-    etas = {}
-    for base, one in found["bases"].items():
-        chosen = eta_rules.chosen_etas(one, steps, rehearsal=options.rehearsal)
-        if isinstance(chosen, dict):
-            chosen = {str(k): text for k, text in chosen.items()}
-        etas[base] = chosen
+    etas = {
+        base: formats.chosen_steps(found, base, steps, rehearsal=options.rehearsal)
+        for base in found["bases"]
+    }
     batch = options.aux_batch or before.record["generation"]["auxiliary_batch"]
     return {
         **before.record,

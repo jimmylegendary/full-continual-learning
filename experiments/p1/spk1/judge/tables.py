@@ -27,6 +27,7 @@ RESULT_FORMAT = "spk1-result-1"
 NOT_RUN = rules.NOT_RUN
 UNDEFINED = "정의되지 않음"
 REHEARSAL = "리허설(근거 아님)"
+NO_CALIBRATION = "보정 대조 없음"
 WHOLE_WHY = "첫 부분만으로 채우지 않는다"
 BASE_NAMES = {"s135": "135M", "s360": "360M"}
 
@@ -161,10 +162,13 @@ def result(
     problems: Iterable[str] = (),
     repeats: Sequence[CellOutcome] = (),
     weights: Iterable[str] = (),
+    calibration: str | None = None,
 ) -> dict:
     """`repeats`는 되풀이 세계로 낸 칸이다. 판정 세계의 칸이나 묶음과 합치지 않는다.
 
     `weights`는 모델 폴더의 실제 파일을 견준 기반이다. 나머지는 shard의 기록만 견주었다.
+    `calibration`은 읽어서 설정과 견준 보정 결과 파일의 sha256이다. `calibration_sha256`은 설정에
+    적힌 값이고, 견준 파일의 것은 `compared_calibration_sha256`이다.
     """
     record = settings.record
     rehearsal = record["rehearsal"]
@@ -176,6 +180,7 @@ def result(
         "documents": dict(record["documents"]),
         "code_sha256": record["code_sha256"],
         "calibration_sha256": record["calibration_sha256"],
+        "compared_calibration_sha256": calibration or NO_CALIBRATION,
         "auxiliary_batch": record["generation"]["auxiliary_batch"],
         "auxiliary_equivalence": record["generation"]["auxiliary_equivalence"],
         "problems": list(problems),
@@ -430,6 +435,7 @@ def markdown(record: Mapping) -> str:
         f"- 실행 설정 sha256: `{record['settings_sha256']}`",
         f"- 코드 경로의 내용 hash: `{record['code_sha256']}`",
         *(f"- {Path(name).name} sha256: `{sha}`" for name, sha in record["documents"].items()),
+        f"- 견준 보정 결과 파일 sha256: `{record['compared_calibration_sha256']}`",
     ]
     invalid = [(cell, one) for cell in record["cells"] for one in cell.get("problems", ())]
     for name, rows in table_rows(record).items():

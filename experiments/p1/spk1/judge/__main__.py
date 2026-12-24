@@ -2,18 +2,19 @@
 
     python -m experiments.p1.spk1.judge score --worlds-dir <폴더> --out <파일> <run 폴더>...
     python -m experiments.p1.spk1.judge judge --settings <파일> --worlds-dir <폴더>
-        --general-text <파일> [--calibration <파일>] --weights <기반>=<모델 폴더>...
+        --general-text <파일> --calibration <파일> --weights <기반>=<모델 폴더>...
         --out <폴더> <run 폴더>...
     python -m experiments.p1.spk1.judge eta --settings <파일> --worlds-dir <폴더>
         --general-text <파일> [--out <파일>] <run 폴더>...
 
 - `score`: 답마다의 표지를 한 줄씩 적는다. 답 행이 그 shard의 것이 아니면 적지 않고 끝낸다.
 - `judge`: 판정 단계의 shard를 모아 result.json과 tables.md를 만든다. 인스턴스가 바뀌었으면 run
-  폴더를 모두 준다. `--calibration`을 주면 설정과 맞는지 보고 관문에 걸린 조건을 결과에 적는다.
-  `--weights`는 그 폴더의 파일의 sha256을 설정과 견준다(올리지 않는다). 설정의 기반마다 한 번씩
-  주어야 하고, 보정 단계에서 걸린 기반도 마찬가지다. 하나라도 없으면 판정하지 않는다. 리허설에서는
-  주지 않아도 된다. 그때는 shard가 적재할 때 기록한 sha256만 견주고, 기반마다 어느 쪽이었는지를
-  result.json에 적는다.
+  폴더를 모두 준다. `--calibration`의 보정 결과가 설정과 맞는지 보고, 관문에 걸린 조건과 그 파일의
+  sha256을 결과에 적는다. 없으면 판정하지 않는다. 리허설에서는 주지 않아도 되고, 그때는 결과에
+  「보정 대조 없음」을 적는다. `--weights`는 그 폴더의 파일의 sha256을 설정과 견준다(올리지 않는다).
+  설정의 기반마다 한 번씩 주어야 하고, 보정 단계에서 걸린 기반도 마찬가지다. 하나라도 없으면 판정하지
+  않는다. 리허설에서는 주지 않아도 된다. 그때는 shard가 적재할 때 기록한 sha256만 견주고, 기반마다
+  어느 쪽이었는지를 result.json에 적는다.
 - `eta`: 보정 단계의 shard에서 다음에 돌릴 η나 고른 값을 표준 출력에 JSON으로 쓴다. 다 돌았으면
   커밋할 보정 결과를 `--out`에 쓴다.
 
@@ -28,6 +29,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -80,28 +82,33 @@ def judge(options) -> int:
     chosen = settings.load(options.settings)
     if chosen.record["phase"] != settings.JUDGEMENT:
         raise settings.SettingsError("the settings are not of the judgement phase")
-    calibration = None
+    calibration = compared = None
     if options.calibration is not None:
         payload = Path(options.calibration).read_bytes()
         if problems := settings.calibration_problems(chosen.record, payload):
             raise settings.SettingsError("; ".join(problems))
-        calibration = settings.parse(payload)
+        calibration = settings.read_calibration(payload)
+        compared = hashlib.sha256(payload).hexdigest()
+    elif not chosen.record["rehearsal"]:
+        raise settings.SettingsError("--calibration is missing: nothing is judged")
     problems = settings.source_problems(chosen.record, options.worlds_dir, options.general_text)
     found = runs.collect(options.run)
     worlds = runs.load_worlds(chosen.record["worlds"], options.worlds_dir)
     weights = _weights(chosen, options.weights)
     outcomes = runs.judge(chosen, worlds, found, problems, calibration, weights)
-    record = tables.result(chosen, outcomes, found, problems=problems, weights=weights)
+    record = tables.result(
+        chosen, outcomes, found, problems=problems, weights=weights, calibration=compared
+    )
     out.mkdir(parents=True, exist_ok=True)
     rows.create_once(out / "result.json", json_bytes(record, indent=1))
     rows.create_once(out / "tables.md", tables.markdown(record).encode("utf-8"))
     return 0
 
 
-def _eta_state(record: dict) -> tuple[dict, bool]:
+def _eta_state(bases: dict) -> tuple[dict, bool]:
     """(표준 출력에 쓸 기반마다의 상태, 다 돌았는가)."""
     shown, complete = {}, True
-    for base, found in record["bases"].items():
+    for base, found in bases.items():
         if found is None:
             shown[base], complete = {"to_run": "base와 ctx"}, False
             continue
@@ -126,13 +133,14 @@ def choose_eta(options) -> int:
     if not problems:
         try:
             bases = runs.calibrate(chosen, world, found)
+            shown, complete = _eta_state(bases)
+            if complete:
+                record = runs.calibration_file(chosen, world, found, bases)
         except eta.MeasurementError as error:
             problems = [str(error)]
     if problems:
         print(json.dumps({"state": "stopped", "problems": problems}, ensure_ascii=False))
         return 1
-    record = runs.calibration_file(chosen, world, bases)
-    shown, complete = _eta_state(record)
     if complete and options.out is not None:
         rows.create_once(_output(options.out), json_bytes(record, indent=1))
     state = {"state": "chosen" if complete else "more", "bases": shown}

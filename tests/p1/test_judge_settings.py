@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 import shutil
 from decimal import Decimal
 from pathlib import Path
@@ -196,6 +197,10 @@ def test_a_repeated_key_and_a_nonfinite_number_are_refused(record):
         settings.parse(payload[:-1] + b', "gpu": "another"}')
     with pytest.raises(SettingsError):
         settings.parse(b'{"eta": NaN}')
+    for text in (b"Infinity", b"-Infinity", b"1e309", b"-1e309", b"9" * 400):
+        with pytest.raises(SettingsError):
+            settings.parse(b'{"eta": ' + text + b"}")
+    assert settings.parse(b'{"eta": [1e308, 10, -0.5]}') == {"eta": [1e308, 10, -0.5]}
     with pytest.raises(SettingsError):
         settings.parse(b"eta: 1")
 
@@ -328,21 +333,50 @@ def _calibrated(chosen: dict) -> dict:
 
 
 STOPPED = eta.calibration_record(eta.Gate(200, 46, 160, 0), {})
+ONE_STOPPED = {"s135": {"1": "0.1", "3": "1", "10": "0.1"}, "s360": "보정 단계에서 걸림"}
+
+
+def calibration_file(record: dict, bases: dict) -> dict:
+    """`record`와 같은 코드, 일반 글, 기반, 쓰기 설정으로 돈 보정의 결과 파일."""
+    return {
+        "format": "spk1-calibration-1", "rehearsal": record["rehearsal"],
+        "settings_sha256": sha("the settings of the calibration"),
+        "code_sha256": record["code_sha256"],
+        "world": CAL, "world_sha256": sha("the world of the calibration"),
+        "general_text_sha256": record["general_text"]["sha256"],
+        "models": {
+            base: {"revision": one["revision"], "files": dict(one["files"])}
+            for base, one in record["bases"].items()
+        },
+        "write_settings": {k: v for k, v in record["write_settings"].items() if k != "eta"},
+        "bases": json.loads(json.dumps(bases)),
+    }  # fmt: skip
+
+
+def one_stopped(record: dict) -> dict:
+    """η가 `ONE_STOPPED`가 되는 보정 결과 파일."""
+    passed = _calibrated({1: "0.1", 3: "1", 10: "0.1"})
+    return calibration_file(record, {"s135": passed, "s360": STOPPED})
 
 
 @pytest.fixture
 def pair(record) -> tuple[dict, dict]:
     """(설정, 그 설정의 η를 낸 보정 결과)."""
-    record["eta"] = {"s135": {"1": "0.1", "3": "1", "10": "0.1"}, "s360": "보정 단계에서 걸림"}
-    found = {
-        "format": "spk1-calibration-1", "rehearsal": False,
-        "bases": {"s135": _calibrated({1: "0.1", 3: "1", 10: "0.1"}), "s360": STOPPED},
-    }  # fmt: skip
-    return record, found
+    record["eta"] = copy.deepcopy(ONE_STOPPED)
+    return record, one_stopped(record)
+
+
+def raw(literal: str) -> str:
+    """`written`이 따옴표 없이 적을 JSON 글자. `1e309`는 Python의 수로 적을 수 없다."""
+    return f"raw:{literal}"
+
+
+def written(found: dict) -> bytes:
+    return re.sub(r'"raw:([^"]*)"', r"\1", json.dumps(found)).encode()
 
 
 def compare(record: dict, found: dict, digest: str | None = None) -> list[str]:
-    payload = json.dumps(found).encode()
+    payload = written(found)
     record["calibration_sha256"] = digest or hashlib.sha256(payload).hexdigest()
     settings.check(record)
     return settings.calibration_problems(record, payload)
@@ -381,7 +415,6 @@ def test_a_base_that_passed_cannot_be_written_as_stopped(pair):
 def test_the_step_size_is_computed_again_and_the_written_choice_is_not_read(pair):
     record, found = pair
     found["bases"]["s135"]["k"]["1"]["chosen"] = "100"
-    found["bases"]["s360"]["gate"]["conditions"] = []
     assert compare(record, found) == []
     # 결과를 고치면 다시 셈한 η가 달라진다.
     for one in found["bases"]["s135"]["k"]["1"]["candidates"]:
@@ -402,6 +435,231 @@ def test_the_calibration_of_a_rehearsal_is_refused(pair):
     record, found = pair
     assert len(compare(record, found | {"rehearsal": True})) == 1
     assert len(compare(record, found | {"format": "spk1-calibration-0"})) == 1
+
+
+# --- 보정 결과의 값 ------------------------------------------------------------------------
+
+
+def solo(c: int, piece: int, k: int = 1) -> str:
+    """보정 세계의 조각 직후 가지 하나."""
+    digest = eta.write_hash({**ids.write_settings(eta=1.0), "eta": None}, "0.01")
+    context = ids.context_id(CAL, c)
+    return ids.branch_id(context, "s135", "down-all-r8", digest, k, 100, f"solo-p{piece}")
+
+
+def first(**changes):
+    """s135의 k = 1의 첫 후보(η 0.01)를 고친다."""
+    return lambda found: found["bases"]["s135"]["k"]["1"]["candidates"][0].update(changes)
+
+
+def gate(where: str = "s135", /, **changes):
+    return lambda found: found["bases"][where]["gate"].update(changes)
+
+
+def twice(text: str, place: int, **changes):
+    """k = 1에 η 0.1의 결과를 하나 더 넣는다. 넣은 것은 맞힌 수가 다르다."""
+
+    def change(found: dict) -> None:
+        listed = found["bases"]["s135"]["k"]["1"]["candidates"]
+        (one,) = [one for one in listed if one["eta"] == "0.1"]
+        listed.insert(place, {**one, "eta": text, "correct": 60, **changes})
+
+    return change
+
+
+def dropped(name: str):
+    def change(found: dict) -> None:
+        del found["bases"]["s135"]["k"]["1"]["candidates"][0][name]
+
+    return change
+
+
+EIGHT = [solo(c, piece) for c in (0, 1) for piece in (1, 2, 3, 4)]
+HIGH, LOW = "바닥이 높다", "천장이 낮다"
+COUNT = "0 이상 200 이하의 정수가 아니다"
+LISTED = "발산 목록이 서로 다른 조각 직후 가지의 id가 아니다"
+TWICE = "k = 1: η 0.1의 결과가 2번 있다"
+REFUSED = {
+    # 같은 η가 두 번
+    "a second 0.1 before": (twice("0.1", 0), TWICE),
+    "a second 0.1 after": (twice("0.1", 7), TWICE),
+    "a second 0.1 written as 0.10": (twice("0.10", 7), TWICE),
+    "an equal second 0.1": (twice("0.1", 7, correct=150), TWICE),
+    # 문항 수
+    "gate questions 1": (gate(questions=1), "관문: 문항 수가 1이다"),
+    "gate questions 0": (gate(questions=0), "관문: 문항 수가 0이다"),
+    "gate questions 200.0": (gate(questions=200.0), "관문: 문항 수가 200.0이다"),
+    "candidate questions 1": (first(questions=1), "k = 1, η 0.01: 문항 수가 1이다"),
+    "candidate questions 0": (first(questions=0), "문항 수가 0이다"),
+    "candidate questions 400": (first(questions=400), "문항 수가 400이다"),
+    # 개수
+    "gate base -1": (gate(base=-1), COUNT),
+    "gate ctx 201": (gate(ctx=201), COUNT),
+    "gate format_fail true": (gate(ctx_format_fail=True), COUNT),
+    "gate base 20.0": (gate(base=20.0), COUNT),
+    "gate ctx null": (gate(ctx=None), COUNT),
+    "candidate correct -1": (first(correct=-1), COUNT),
+    "candidate correct 201": (first(correct=201), COUNT),
+    "candidate correct true": (first(correct=True), COUNT),
+    "candidate correct 50.0": (first(correct=50.0), COUNT),
+    "candidate correct text": (first(correct="50"), COUNT),
+    # 실수
+    "ratio 0": (first(mean_ratio=0), "perplexity의 비율은 0보다 크다"),
+    "ratio 0.0": (first(mean_ratio=0.0), "perplexity의 비율은 0보다 크다"),
+    "ratio -1.0": (first(mean_ratio=-1.0), "perplexity의 비율은 0보다 크다"),
+    "ratio true": (first(mean_ratio=True), "유한한 수도 null도 아니다"),
+    "ratio text": (first(mean_ratio="1.0"), "유한한 수도 null도 아니다"),
+    "ratio missing": (dropped("mean_ratio"), "유한한 수도 null도 아니다"),
+    "logprob false": (first(mean_logprob=False), "유한한 수도 null도 아니다"),
+    "logprob missing": (dropped("mean_logprob"), "유한한 수도 null도 아니다"),
+    "ratio 1e309": (first(mean_ratio=raw("1e309")), "the file has 1e309"),
+    "logprob -1e309": (first(mean_logprob=raw("-1e309")), "the file has -1e309"),
+    "ratio of 400 digits": (first(mean_ratio=raw("9" * 400)), "is not finite in float64"),
+    "correct 1e309": (first(correct=raw("1e309")), "the file has 1e309"),
+    "ratio NaN": (first(mean_ratio=raw("NaN")), "the file has NaN"),
+    "ratio Infinity": (first(mean_ratio=raw("Infinity")), "the file has Infinity"),
+    "logprob -Infinity": (first(mean_logprob=raw("-Infinity")), "the file has -Infinity"),
+    "eta NaN": (first(eta="NaN"), "η가 유한한 양수의 십진 글자가 아닌"),
+    "eta 1e400": (first(eta="1e400"), "η가 유한한 양수의 십진 글자가 아닌"),
+    # 발산 목록
+    "a logprob with a diverged branch": (
+        first(diverged=[solo(0, 2)]), "평균 log-prob이 null이 아니다",
+    ),
+    "a ratio with a diverged branch of the text": (
+        first(diverged=[solo(1, 4)], mean_logprob=None), "비율 평균이 null이 아니다",
+    ),
+    "181 correct with one diverged branch": (
+        first(diverged=[solo(0, 2)], mean_logprob=None, correct=181), "많아야 180이다",
+    ),
+    "41 correct with eight diverged branches": (
+        first(diverged=EIGHT, mean_logprob=None, mean_ratio=None, correct=41), "많아야 40이다",
+    ),
+    "a branch listed twice": (
+        first(diverged=[solo(0, 2)] * 2, mean_logprob=None), LISTED,
+    ),
+    "a branch of another k": (first(diverged=[solo(0, 2, k=3)], mean_logprob=None), LISTED),
+    "a name that is no branch": (first(diverged=["b"], mean_logprob=None), LISTED),
+    "a list of null": (first(diverged=[None], mean_logprob=None), LISTED),
+    "no list": (first(diverged=None), LISTED),
+    # 걸린 조건
+    "a missing condition": (gate("s360", conditions=[]), "s360: 관문: 개수에서 다시 낸"),
+    "an extra condition": (gate("s360", conditions=[HIGH, LOW]), "s360: 관문: 개수에서 다시 낸"),
+    "another condition": (gate("s360", conditions=[LOW]), "s360: 관문: 개수에서 다시 낸"),
+    "a condition of a passed base": (gate(conditions=[HIGH]), "s135: 관문: 개수에서 다시 낸"),
+    "conditions of null": (gate(conditions=None), "s135: 관문: 개수에서 다시 낸"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", REFUSED)
+def test_a_value_that_makes_no_sense_is_refused(name, pair):
+    record, found = pair
+    change, why = REFUSED[name]
+    change(found)
+    (problem,) = compare(record, found)
+    assert why in problem
+
+
+def test_the_place_of_a_repeated_step_size_does_not_change_the_reason(pair):
+    """먼저 온 것이든 나중 온 것이든 어느 하나를 고르지 않는다."""
+    record, found = pair
+    listed = found["bases"]["s135"]["k"]["1"]["candidates"]
+    ((place, one),) = [(n, one) for n, one in enumerate(listed) if one["eta"] == "0.1"]
+    other = {**one, "correct": 60}
+    problems = []
+    for rows in ([one, other], [other, one]):
+        listed[place : place + 1] = rows
+        problems.append(compare(record, found))
+        listed[place : place + 2] = [one]
+    assert problems == [[f"s135: {TWICE}"]] * 2 and compare(record, found) == []
+
+
+ACCEPTED = {
+    "a ratio of null without a diverged branch": first(mean_ratio=None),
+    "a logprob of null without a diverged branch": first(mean_logprob=None),
+    "one diverged branch": first(diverged=[solo(0, 2)], mean_logprob=None),
+    "a diverged branch of the text": first(
+        diverged=[solo(0, 1)], mean_logprob=None, mean_ratio=None
+    ),
+    "40 correct with eight diverged branches": first(
+        diverged=EIGHT, mean_logprob=None, mean_ratio=None, correct=40
+    ),
+    "an integer ratio": first(mean_ratio=1),
+}
+
+
+@pytest.mark.parametrize("name", ACCEPTED)
+def test_what_a_calibration_can_write_is_accepted(name, pair):
+    record, found = pair
+    ACCEPTED[name](found)
+    assert compare(record, found) == []
+
+
+def test_the_values_of_a_rehearsal_are_checked_too(registered):
+    record = copy.deepcopy(registered)
+    record["rehearsal"] = True
+    for one in record["bases"].values():
+        one.update(model_id="random-init-tiny", revision="0" * 40)
+    record["eta"] = {"s135": ONE_STOPPED["s135"], "s360": ONE_STOPPED["s135"]}
+    passed = _calibrated({1: "0.1", 3: "1", 10: "0.1"})
+    found = calibration_file(record, {"s135": passed, "s360": passed})
+    assert compare(record, found) == []
+    for name in ("a second 0.1 after", "ratio 0", "a condition of a passed base"):
+        spoiled = copy.deepcopy(found)
+        REFUSED[name][0](spoiled)
+        (problem,) = compare(record, spoiled)
+        assert REFUSED[name][1] in problem
+
+
+# --- 보정과 판정이 같은 조건에서 도는가 ------------------------------------------------------------
+
+
+def _set(*path, value=KeyError):
+    return lambda found: _with(found, path, value)
+
+
+OTHER = "9" * 64
+ANOTHER = {
+    "the code": (_set("code_sha256", value=OTHER), "코드 경로의 내용 hash"),
+    "no code": (_set("code_sha256"), "코드 경로의 내용 hash"),
+    "the text": (_set("general_text_sha256", value=OTHER), "일반 글"),
+    "a text of null": (_set("general_text_sha256", value=None), "일반 글"),
+    "the revision": (_set("models", "s135", "revision", value="9" * 40), "s135의 revision"),
+    "no revision": (_set("models", "s135", "revision"), "s135의 revision"),
+    "the files of the stopped base": (
+        _set("models", "s360", "files", "tokenizer.json", value=OTHER), "s360의 파일",
+    ),
+    "a missing file": (_set("models", "s135", "files", "model.safetensors"), "s135의 파일"),
+    "the write settings": (_set("write_settings", "norm_clip", value=2.0), "쓰기 설정"),
+    "no write settings": (_set("write_settings"), "쓰기 설정"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ANOTHER)
+def test_a_calibration_of_another_run_is_refused(name, pair):
+    record, found = pair
+    change, what = ANOTHER[name]
+    change(found)
+    assert compare(record, found) == [f"보정 결과의 {what}이(가) 설정에 등록한 것과 다르다"]
+
+
+@pytest.mark.parametrize(
+    "path, what",
+    [
+        (("code_sha256",), "코드 경로의 내용 hash"),
+        (("general_text", "sha256"), "일반 글"),
+        (("bases", "s360", "files", "model.safetensors"), "s360의 파일"),
+    ],
+)
+def test_settings_that_changed_after_the_calibration_are_refused(path, what, pair):
+    record, found = pair
+    _with(record, path, OTHER)
+    assert compare(record, found) == [f"보정 결과의 {what}이(가) 설정에 등록한 것과 다르다"]
+
+
+def test_a_calibration_without_its_models_is_refused(pair):
+    record, found = pair
+    del found["models"]
+    assert len(compare(record, found)) == 4  # 두 기반의 revision과 파일
 
 
 def test_the_write_hash_of_a_cell_has_its_step_size(record):

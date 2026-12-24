@@ -5,8 +5,19 @@
 - `step(results)`: 지금까지의 결과에서 다음에 돌릴 η나, 고른 값을 준다. 규칙을 처음부터 다시
   따라가므로 결과를 넣은 순서와 상관없다.
 - `calibration_record`, `chosen_etas`: 보정 결과 파일의 한 기반과, 그 파일에서 η를 다시 셈하기.
+- `read_gate`, `read_candidates`: 그 파일의 값이 말이 되는가를 보고 읽기. 아니면 `RecordError`다.
 
 η는 `Decimal`로 셈하고 글자는 지수 없는 십진 표기(`decimal_text`)다.
+
+보정 결과 파일에서 거부하는 것:
+
+- 한 k에 같은 η가 두 번 있다. 십진값으로 견주므로 `0.1`과 `0.10`도 같은 것이다
+- 관문이나 후보의 문항 수가 200이 아니다. 개수가 0 이상 200 이하의 정수가 아니다
+- 평균 log-prob이나 비율 평균이 유한한 수도 null도 아니다. 비율 평균이 0보다 크지 않다
+- 발산 목록이 그 k의 서로 다른 조각 직후 가지가 아니다. 목록이 비어 있지 않은데 평균 log-prob이
+  있거나, 일반 글을 재는 넷 가운데 하나가 목록에 있는데 비율 평균이 있거나, 맞힌 수가 발산하지 않은
+  가지의 문항 수보다 크다
+- 관문에 걸린 조건이 개수에서 다시 낸 것과 다르다
 
 문서가 비워 둔 것과 여기서 정한 것:
 
@@ -21,9 +32,10 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 
 from experiments.p1.spk1.common import ids
@@ -34,6 +46,13 @@ FIRST_GRID = tuple(map(Decimal, ("0.01", "0.1", "1", "10", "100")))
 WIDENINGS = 2
 NARROW = (Decimal("0.3"), Decimal("3"))
 STOPPED_AT_GATE = "보정 단계에서 걸림"
+
+# 보정 세계의 다른 표면 질문(criteria.md 4절)과, 조각 직후 가지 하나의 몫.
+QUESTIONS = 200
+BRANCH_QUESTIONS = 20
+CONTEXTS = 2
+# 일반 글을 재는 조각 직후 가지의 (context 번호, 조각 번호). criteria.md 4절 6번.
+TEXT_PIECES = frozenset({(0, 1), (0, 3), (1, 2), (1, 4)})
 
 HIGH_BASE = "바닥이 높다"
 LOW_CEILING = "천장이 낮다"
@@ -49,9 +68,24 @@ class MeasurementError(ValueError):
     """재는 쪽의 오류다. 관문도 η 고르기도 여기서 멈춘다(3절의 순서 1과 같다)."""
 
 
+class RecordError(ValueError):
+    """보정 결과 파일의 값이 말이 되지 않는다."""
+
+
 def decimal_text(eta: Decimal) -> str:
     """지수 없는 십진 표기. `Decimal("1E+1")` → `10`."""
     return format(eta.normalize(), "f")
+
+
+def read_eta(text) -> Decimal | None:
+    """파일에 적힌 η. float64로 유한한 양수의 글자가 아니면 None이다."""
+    try:
+        value = Decimal(text) if isinstance(text, str) else None
+    except InvalidOperation:
+        return None
+    if value is None or not value.is_finite() or not 0 < float(value) < math.inf:
+        return None
+    return value
 
 
 # --- 관문 ----------------------------------------------------------------------------
@@ -254,6 +288,96 @@ def _candidate_record(found: Candidate) -> dict:
     }
 
 
+def _count_problems(what: str, record: Mapping, names: Iterable[str]) -> list[str]:
+    questions = record.get("questions")
+    if type(questions) is not int or questions != QUESTIONS:
+        return [f"{what}: 문항 수가 {questions!r}이다. 등록한 수는 {QUESTIONS}이다"]
+    return [
+        f"{what}: {name}이(가) {record.get(name)!r}이다. 0 이상 {QUESTIONS} 이하의 정수가 아니다"
+        for name in names
+        if type(record.get(name)) is not int or not 0 <= record[name] <= QUESTIONS
+    ]
+
+
+def read_gate(record: Mapping) -> Gate:
+    """한 기반의 관문. 적힌 조건이 개수에서 다시 낸 것과 달라도 `RecordError`다."""
+    counts, names = record.get("gate"), ("base", "ctx", "ctx_format_fail")
+    if not isinstance(counts, Mapping):
+        raise RecordError("관문의 기록이 없다")
+    if problems := _count_problems("관문", counts, names):
+        raise RecordError("; ".join(problems))
+    found = Gate(QUESTIONS, *(counts[name] for name in names))
+    if counts.get("conditions") != found.conditions:
+        raise RecordError(
+            f"관문: 개수에서 다시 낸 걸린 조건은 {found.conditions}인데 파일에는 "
+            f"{counts.get('conditions')!r}이(가) 적혀 있다"
+        )
+    return found
+
+
+def _piece_of(branch, k: str) -> tuple[int, int] | None:
+    """보정 세계의 이 k의 조각 직후 가지면 (context 번호, 조각 번호)."""
+    try:
+        found = ids.parse_branch_id(branch)
+    except ValueError:
+        return None
+    world, context = ids.parse_context_id(found.context)
+    solo = found.reading.startswith("solo-p") and context < CONTEXTS
+    if ids.parse_world_id(world).split != "cal" or str(found.k) != k or not solo:
+        return None
+    return context, int(found.reading.removeprefix("solo-p"))
+
+
+def _candidate_problems(what: str, k: str, record: Mapping) -> list[str]:
+    problems = _count_problems(what, record, ("correct",))
+    for name in ("mean_logprob", "mean_ratio"):
+        value = record.get(name, "없음")
+        if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
+            problems.append(f"{what}: {name}이(가) {value!r}이다. 유한한 수도 null도 아니다")
+        elif name == "mean_ratio" and value is not None and value <= 0:
+            problems.append(f"{what}: mean_ratio가 {value!r}이다. perplexity의 비율은 0보다 크다")
+    listed = record.get("diverged")
+    pieces = [_piece_of(one, k) for one in listed] if isinstance(listed, list) else [None]
+    if None in pieces or len(set(pieces)) != len(pieces):
+        problems.append(f"{what}: 발산 목록이 서로 다른 조각 직후 가지의 id가 아니다: {listed!r}")
+    if problems or not pieces:
+        return problems
+    if record["mean_logprob"] is not None:
+        problems.append(f"{what}: 발산한 가지가 있는데 평균 log-prob이 null이 아니다")
+    if TEXT_PIECES & set(pieces) and record["mean_ratio"] is not None:
+        problems.append(f"{what}: 일반 글을 재는 가지가 발산했는데 비율 평균이 null이 아니다")
+    if record["correct"] > (most := QUESTIONS - BRANCH_QUESTIONS * len(pieces)):
+        problems.append(
+            f"{what}: 가지 {len(pieces)}개가 발산했는데 맞힌 수가 {record['correct']}이다. "
+            f"많아야 {most}이다"
+        )
+    return problems
+
+
+def read_candidates(k: str, record) -> dict[Decimal, Candidate]:
+    """k(글자) 하나의 후보들. 까닭은 행의 순서와 상관없다."""
+    listed = record.get("candidates") if isinstance(record, Mapping) else None
+    if not isinstance(listed, list):
+        raise RecordError(f"k = {k}: 후보의 목록이 없다")
+    found, times, problems = {}, Counter(), []
+    for one in listed:
+        value = read_eta(one.get("eta")) if isinstance(one, Mapping) else None
+        if value is None:
+            problems.append(f"k = {k}: η가 유한한 양수의 십진 글자가 아닌 후보가 있다")
+            continue
+        times[value] += 1
+        if wrong := _candidate_problems(f"k = {k}, η {decimal_text(value)}", k, one):
+            problems += wrong
+        else:
+            found[value] = _candidate(one)
+    for value, number in times.items():
+        if number > 1:
+            problems.append(f"k = {k}: η {decimal_text(value)}의 결과가 {number}번 있다")
+    if problems:
+        raise RecordError("; ".join(sorted(problems)))
+    return found
+
+
 def _candidate(record: Mapping) -> Candidate:
     logprob, ratio = record["mean_logprob"], record["mean_ratio"]
     return Candidate(
@@ -287,19 +411,21 @@ def calibration_record(found: Gate, results: Mapping[int, Mapping[Decimal, Candi
 def chosen_etas(record: Mapping, ks: Sequence[int], *, rehearsal: bool = False):
     """보정 결과 파일의 한 기반에서 다시 셈한 것: k -> η의 글자, 또는 `STOPPED_AT_GATE`.
 
-    적힌 `chosen`과 `conditions`는 읽지 않는다. `rehearsal`(소형 모델)에서는 관문에 걸려도 η를
-    셈한다. 무작위 초기화 모델은 언제나 관문에 걸려 뒤의 경로를 돌려 볼 수 없기 때문이다.
+    적힌 `chosen`은 읽지 않는다. 파일에 있는 모든 k의 값을 보고, 말이 되지 않으면 `RecordError`다.
+    `rehearsal`(소형 모델)에서는 관문에 걸려도 η를 셈한다. 무작위 초기화 모델은 언제나 관문에 걸려
+    뒤의 경로를 돌려 볼 수 없기 때문이다. 값의 검사는 리허설에서도 같다.
     """
-    counts = record["gate"]
-    found = Gate(*(counts[name] for name in ("questions", "base", "ctx", "ctx_format_fail")))
-    if found.conditions and not rehearsal:
+    if not isinstance(record, Mapping) or not isinstance(record.get("k"), Mapping):
+        raise RecordError("보정 결과의 기록이 없다")
+    conditions = read_gate(record).conditions
+    results = {k: read_candidates(k, found) for k, found in record["k"].items()}
+    if conditions and not rehearsal:
         return STOPPED_AT_GATE
     etas = {}
     for k in ks:
-        results = {
-            Decimal(one["eta"]): _candidate(one) for one in record["k"][str(k)]["candidates"]
-        }
-        state = step(results)
+        if str(k) not in results:
+            raise RecordError(f"k = {k}: 후보의 목록이 없다")
+        state = step(results[str(k)])
         if state.chosen is None:
             missing = ", ".join(map(decimal_text, state.to_run))
             raise Incomplete(f"k = {k}: the calibration has not run η {missing}")

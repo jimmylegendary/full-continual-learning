@@ -32,8 +32,9 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
     - 답이나 일반 글 행이 있는 가지에 meta.json이 없다. 같은 context의 앞 snapshot이 발산해 만들지
       않은 누적 가지에 「생성하지 않음」 행만 있는 것은 정상이다
 
-보정(`calibrate`)은 같은 shard의 문제를 `MeasurementError`로 낸다. 세계 폴더의 조각과 질문의 수가
-등록한 것과 다르면 읽지 않는다(`load_worlds`의 `RunError`).
+보정(`calibrate`)은 같은 shard의 문제를 `MeasurementError`로 낸다. shard들이 적은 세계나 일반 글의
+sha256이 없거나 null이거나 서로 다를 때도 그렇다. 보정 결과 파일에는 그렇게 읽은 값을 적는다. 세계
+폴더의 조각과 질문의 수가 등록한 것과 다르면 읽지 않는다(`load_worlds`의 `RunError`).
 
 끝나지 않은 그 밖의 shard는 출력이 없는 것이다(유효하지 않은 조각, 보지 못한 가지). 쓴 가지에 일반 글
 행이 하나도 없으면 재지 않은 것이다(순서 9). 어느 세계의 write shard도 시작한 적이 없는 칸은
@@ -87,7 +88,7 @@ QUESTIONS = {
 # 가지이기도 하다(toy_world_spec.md 9.4절). 보정 세계의 가지는 저장하지 않는다.
 TEXT_PIECES = {
     "main": {(c, c % ids.ORIGINAL_PIECES + 1) for c in range(CONTEXTS["main"])},
-    "cal": {(0, 1), (0, 3), (1, 2), (1, 4)},
+    "cal": set(eta_rules.TEXT_PIECES),
 }
 CONTROL_CONDITIONS, WRITE_CONDITIONS = ("base", "ctx"), ("write", "wrong")
 
@@ -512,8 +513,9 @@ def judge(
         for k in record["k"]:
             steps = record["eta"][base]
             if steps == eta_rules.STOPPED_AT_GATE:
-                gate = None if calibration is None else calibration["bases"][base]["gate"]
-                found = None if gate is None else gate["conditions"]
+                found = None
+                if calibration is not None:  # 적힌 글자가 아니라 개수에서 다시 낸 조건이다
+                    found = eta_rules.read_gate(calibration["bases"][base]).conditions
                 stopped = rules.stopped_at_calibration(Cell(base, k), found)
                 outcomes.append(CellOutcome(Cell(base, k), None, stopped, None, []))
                 continue
@@ -576,11 +578,52 @@ def score_rows(worlds: Mapping[str, World], runs: Runs) -> Iterator[dict]:
 # --- 보정 ----------------------------------------------------------------------------
 
 
+def measured_sources(settings: Settings, world: World, runs: Runs) -> dict[str, str]:
+    """보정이 실제로 쓴 세계와 일반 글의 sha256(`world_sha256`, `general_text_sha256`).
+
+    세계는 control과 write shard의 config.json에서, 일반 글은 write와 일반 글 shard의 것에서 읽는다.
+    실제 sha256이 아니거나 서로 다르면 `MeasurementError`다. 설정에 등록한 값이 있으면 그것도
+    견준다. 적은 shard가 아직 없는 이름은 빠진다.
+    """
+    record = settings.record
+    names = {"world_sha256": "세계", "general_text_sha256": "일반 글"}
+    registered = (record["worlds"][world.id], record["general_text"]["sha256"])
+    written: dict[str, dict[str, str | None]] = {name: {} for name in names}
+    for key, one in runs.finished.items():
+        if key.base not in record["bases"] or key.world not in (None, world.id):
+            continue
+        if key.kind == "general-text":
+            written["general_text_sha256"][one.shard_id] = one.config.get("world_sha256")
+            continue
+        written["world_sha256"][one.shard_id] = one.config.get("world_sha256")
+        if key.kind == "write":
+            text = one.config.get("general_text_sha256")
+            written["general_text_sha256"][one.shard_id] = text
+    sources = {}
+    for (name, what), expected in zip(names.items(), registered):
+        found = written[name]
+        if not found:
+            continue
+        if wrong := sorted(one for one, digest in found.items() if not formats.is_sha256(digest)):
+            raise eta_rules.MeasurementError(f"{what}의 sha256이 없는 shard: {', '.join(wrong)}")
+        if expected is not None:
+            found = {**found, "설정": expected}
+        shards = defaultdict(list)
+        for where, digest in sorted(found.items()):
+            shards[digest].append(where)
+        if len(shards) != 1:
+            listed = " / ".join(f"{one}: {', '.join(where)}" for one, where in shards.items())
+            raise eta_rules.MeasurementError(f"{what}의 sha256이 서로 다르다: {listed}")
+        (sources[name],) = shards
+    return sources
+
+
 def calibrate(settings: Settings, world: World, runs: Runs) -> dict:
     """보정 세계의 shard에서 기반마다의 관문과 η의 상태를 낸다(`eta.calibration_record`의 꼴).
 
     `base`와 `ctx`의 shard가 없는 기반은 None이다. 재는 쪽의 오류가 있으면 `MeasurementError`다.
     """
+    measured_sources(settings, world, runs)
     found = {}
     for base in settings.record["bases"]:
         control_key = shard.Key(base, world.id, "control", None, None)
@@ -641,16 +684,25 @@ def calibrate(settings: Settings, world: World, runs: Runs) -> dict:
     return found
 
 
-def calibration_file(settings: Settings, world: World, bases: Mapping) -> dict:
-    """커밋할 보정 결과 파일의 내용. 시각이나 폴더의 이름을 넣지 않는다."""
-    record = settings.record
+def calibration_file(settings: Settings, world: World, runs: Runs, bases: Mapping) -> dict:
+    """커밋할 보정 결과 파일의 내용(형식은 settings.py). 시각이나 폴더의 이름을 넣지 않는다.
+
+    세계나 일반 글의 sha256을 적은 shard가 하나도 없으면 `MeasurementError`다.
+    """
+    record, sources = settings.record, measured_sources(settings, world, runs)
+    if missing := {"world_sha256", "general_text_sha256"} - set(sources):
+        raise eta_rules.MeasurementError(f"{sorted(missing)}을(를) 적은 shard가 없다")
     return {
         "format": formats.CALIBRATION_FORMAT,
         "rehearsal": record["rehearsal"],
         "settings_sha256": settings.sha256,
         "code_sha256": record["code_sha256"],
         "world": world.id,
-        "world_sha256": record["worlds"][world.id],
-        "general_text_sha256": record["general_text"]["sha256"],
+        **sources,
+        "models": {
+            base: {"revision": one["revision"], "files": dict(one["files"])}
+            for base, one in record["bases"].items()
+        },
+        "write_settings": formats.without_eta(record["write_settings"]),
         "bases": dict(bases),
     }

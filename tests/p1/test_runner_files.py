@@ -109,23 +109,20 @@ class Place:
 
     def settings(self, name: str, **changes) -> Path:
         """판정 단계의 리허설 설정과, 그 옆의 보정 결과(지어낸 것). η는 k마다 1이다."""
-        from tests.p1.test_judge_settings import _calibrated
+        from tests.p1.test_judge_settings import _calibrated, calibration_file
 
         folder = self.root / name
         folder.mkdir()
         steps, batch = changes.get("k", [1]), changes.get("batch", 8)
         eta = changes.get("eta", "1")
-        found = {
-            "format": settings.CALIBRATION_FORMAT, "rehearsal": True,
-            "bases": {"s135": _calibrated(dict.fromkeys(steps, eta))},
-        }  # fmt: skip
-        payload = json.dumps(found).encode()
-        (folder / "calibration.json").write_bytes(payload)
         options = command.parser().parse_args(
             self.argv("settings", folder, "--phase", "calibration", "--aux-batch", batch)
         )
         options.base_dir = dict(options.base_dir)
         record = stages._calibration_settings(options)[0]
+        bases = {"s135": _calibrated(dict.fromkeys(steps, eta))}
+        payload = json.dumps(calibration_file(record, bases)).encode()
+        (folder / "calibration.json").write_bytes(payload)
         record |= {
             "phase": settings.JUDGEMENT,
             "worlds": {MAIN: files.world_sha256(self.worlds / MAIN)},

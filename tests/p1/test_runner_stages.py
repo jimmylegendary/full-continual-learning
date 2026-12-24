@@ -254,6 +254,47 @@ def test_a_base_stopped_at_the_gate_is_not_written(one_stopped, elsewhere, tmp_p
     assert shown["shard_count"] == 13 and shown["counts"]["generations"] == 56400
 
 
+def test_the_judgement_settings_are_not_made_with_another_code(
+    passed, real, tmp_path, monkeypatch, capsys
+):
+    """보정한 뒤에 코드 경로의 파일 하나를 고쳐 커밋했다. 알리고 넘어가지 않는다."""
+    root = tmp_path / "code"
+    shutil.copytree(real.code, root)
+    here(monkeypatch, root)
+    assert passed.judgement_settings(tmp_path / "same") == 0
+    with open(root / "experiments/p1/spk1/runner/plan.py", "a", encoding="utf-8") as handle:
+        handle.write("# a change\n")
+    commit(root)
+    capsys.readouterr()
+    assert passed.judgement_settings(tmp_path / "set") == 2
+    error = capsys.readouterr().err
+    assert "보정 결과의 코드 경로의 내용 hash이(가) 설정에 등록한 것과 다르다" in error
+    assert not (tmp_path / "set").exists()
+
+
+def _twice(found: dict) -> None:
+    listed = found["bases"]["s135"]["k"]["1"]["candidates"]
+    listed.append(dict(listed[0]))
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [
+        (_twice, "의 결과가 2번 있다"),
+        (lambda found: found["write_settings"].update(norm_clip=2.0), "보정 결과의 쓰기 설정"),
+        (lambda found: found["models"]["s360"].update(files={}), "보정 결과의 s360의 파일"),
+    ],
+)
+def test_the_judgement_settings_are_not_made_from_a_changed_calibration(
+    change, why, passed, elsewhere, tmp_path, capsys
+):
+    found = json.loads(passed.file.read_bytes())
+    change(found)
+    other = save(tmp_path / "calibration.json", found)
+    assert passed.judgement_settings(tmp_path / "set", "--calibration", other) == 2
+    assert why in capsys.readouterr().err and not (tmp_path / "set").exists()
+
+
 def test_two_stopped_bases_leave_nothing_to_judge(real, elsewhere, tmp_path, capsys):
     both = Calibrated(real, tmp_path / "both", high=BASES)
     assert both.code == 0 and both.stage["stopped_at_gate"] == list(BASES)

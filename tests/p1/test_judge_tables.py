@@ -99,6 +99,9 @@ def test_the_titles_and_columns_are_those_of_the_procedure(name):
 def test_the_written_file_has_the_same_headers():
     record, _ = rows([outcome(Sheet(GOOD))])
     text = tables.markdown(record)
+    assert (record["calibration_sha256"], record["compared_calibration_sha256"]) == (
+        "3", "보정 대조 없음",
+    )  # fmt: skip
     for name in "ABCDE":
         title, header = registered(name)
         part = text.split(f"**{title}**")[1]

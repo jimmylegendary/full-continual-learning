@@ -27,6 +27,17 @@ null일 수 있다. 판정 단계에서는 어느 것도 null일 수 없다.
 
 `auxiliary_equivalence`는 묶음 크기에서 따라 나오는 글자다. 다른 값을 적으면 거부한다.
 
+보정 결과 파일의 형식(쓰는 쪽은 `runs.calibration_file`):
+
+    format, rehearsal, settings_sha256, code_sha256     보정한 설정과 코드
+    world, world_sha256, general_text_sha256            shard의 config.json에서 읽은 것
+    models             기반 -> {revision, files{이름: sha256}}. 관문에 걸린 기반도 있다
+    write_settings     쓰기 설정에서 eta를 뺀 일곱 키
+    bases              기반 -> {gate, k}. 값의 검사는 `eta.py`에 있다
+
+판정 설정과 코드, 일반 글, 기반의 revision과 files, 쓰기 설정이 같은 보정 결과만 쓴다. 두 파일 모두
+NaN, Infinity와 float64에서 넘치는 수를 거부한다.
+
 문서가 비워 둔 것과 여기서 정한 것:
 
 - 판정 단계의 실제 설정은 두 기반, 세 판정 세계, k 셋을 모두 적는다. 리허설은 그 일부여도 된다.
@@ -39,11 +50,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from experiments.p1.spk1.common import codehash, ids, rows
@@ -106,8 +117,12 @@ def _keys(record, expected: Iterable[str], what: str) -> None:
         raise SettingsError(f"{what}: exactly the keys {sorted(expected)}, not {found}")
 
 
+def is_sha256(value) -> bool:
+    return isinstance(value, str) and _SHA256.fullmatch(value) is not None
+
+
 def _sha(value, what: str) -> None:
-    if not isinstance(value, str) or not _SHA256.fullmatch(value):
+    if not is_sha256(value):
         raise SettingsError(f"{what}: a sha256 is required")
 
 
@@ -216,11 +231,7 @@ def _check_eta(settings: Mapping) -> None:
             continue
         _keys(steps, map(str, settings["k"]), f"eta.{base}")
         for k, text in steps.items():
-            try:
-                value = Decimal(text) if isinstance(text, str) else None
-            except InvalidOperation:
-                value = None
-            if value is None or not value.is_finite() or value <= 0:
+            if (value := eta_rules.read_eta(text)) is None:
                 raise SettingsError(f"eta.{base}.{k}: a decimal string is required")
             if text != eta_rules.decimal_text(value):
                 raise SettingsError(f"eta.{base}.{k}: write {eta_rules.decimal_text(value)}")
@@ -316,9 +327,21 @@ def _constant(text: str):
     raise SettingsError(f"the file has {text}")
 
 
+def _finite(kind: type) -> Callable[[str], int | float]:
+    """`1e309`처럼 float64에서 무한이 되는 글자를 거부하고 읽는다."""
+
+    def read(text: str) -> int | float:
+        if not math.isfinite(float(text)):
+            raise SettingsError(f"the file has {text[:20]}, which is not finite in float64")
+        return kind(text)
+
+    return read
+
+
 def parse(payload: bytes) -> dict:
+    hooks = {"parse_constant": _constant, "parse_float": _finite(float), "parse_int": _finite(int)}
     try:
-        return json.loads(payload, object_pairs_hook=_unique, parse_constant=_constant)
+        return json.loads(payload, object_pairs_hook=_unique, **hooks)
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise SettingsError(f"not JSON: {error}") from None
 
@@ -383,30 +406,74 @@ def committed_problems(
 # --- (나) 보정 결과와 η ------------------------------------------------------------------
 
 
+def without_eta(write_settings: Mapping) -> dict:
+    """쓰기 설정에서 칸마다 다른 eta를 뺀 일곱 키."""
+    return {name: value for name, value in write_settings.items() if name != "eta"}
+
+
+def read_calibration(payload: bytes) -> dict:
+    record = parse(payload)
+    if (
+        not isinstance(record, Mapping)
+        or record.get("format") != CALIBRATION_FORMAT
+        or not isinstance(record.get("bases"), Mapping)
+    ):
+        raise SettingsError(f"the calibration file is not in the format {CALIBRATION_FORMAT}")
+    return record
+
+
+def chosen_steps(record: Mapping, base: str, ks: Iterable[int], *, rehearsal: bool) -> dict | str:
+    """보정 결과에서 다시 셈한 한 기반의 η. 설정의 `eta`에 적는 꼴이다.
+
+    값이 말이 되지 않거나 돌지 않은 η가 있으면 SettingsError다.
+    """
+    try:
+        found = eta_rules.chosen_etas(record["bases"][base], ks, rehearsal=rehearsal)
+    except (eta_rules.Incomplete, eta_rules.RecordError) as error:
+        raise SettingsError(f"{base}: {error}") from None
+    return found if isinstance(found, str) else {str(k): text for k, text in found.items()}
+
+
+def _origin_problems(settings: Mapping, record: Mapping) -> list[str]:
+    """보정이 판정 설정과 같은 코드, 일반 글, 기반, 쓰기 설정으로 돈 것인가. 빠진 것도 다른 것이다."""
+    models = record.get("models")
+    pairs = [
+        ("코드 경로의 내용 hash", settings["code_sha256"], record.get("code_sha256")),
+        ("일반 글", settings["general_text"]["sha256"], record.get("general_text_sha256")),
+        ("쓰기 설정", without_eta(settings["write_settings"]), record.get("write_settings")),
+    ]
+    for base, registered in settings["bases"].items():
+        found = models.get(base) if isinstance(models, Mapping) else None
+        found = found if isinstance(found, Mapping) else {}
+        pairs += [
+            (f"{base}의 revision", registered["revision"], found.get("revision")),
+            (f"{base}의 파일", dict(registered["files"]), found.get("files")),
+        ]
+    return [text for what, *pair in pairs for text in differs(f"보정 결과의 {what}", *pair)]
+
+
 def calibration_problems(settings: Mapping, payload: bytes) -> list[str]:
-    """보정 결과 파일의 bytes가 설정의 sha256과 같고, 거기서 다시 셈한 η가 설정의 η와 같은가."""
+    """보정 결과 파일의 bytes가 설정의 sha256과 같고, 그 보정이 이 설정과 같은 조건에서 돈 것이며,
+    거기서 다시 셈한 η가 설정의 η와 같은가."""
     digest = hashlib.sha256(payload).hexdigest()
     if digest != settings["calibration_sha256"]:
         return ["the calibration file is not the one in the settings"]
-    record = parse(payload)
-    if record.get("format") != CALIBRATION_FORMAT:
-        return [f"the calibration file is not in the format {CALIBRATION_FORMAT}"]
-    if record["rehearsal"] != settings["rehearsal"]:
+    try:
+        record = read_calibration(payload)
+    except SettingsError as error:
+        return [str(error)]
+    if record.get("rehearsal") is not settings["rehearsal"]:
         return ["a rehearsal and a registered run do not share a calibration"]
-    problems = []
+    problems = _origin_problems(settings, record)
     for base, written in settings["eta"].items():
         if base not in record["bases"]:
             problems.append(f"{base}: no calibration")
             continue
         try:
-            found = eta_rules.chosen_etas(
-                record["bases"][base], settings["k"], rehearsal=settings["rehearsal"]
-            )
-        except eta_rules.Incomplete as error:
-            problems.append(f"{base}: {error}")
+            found = chosen_steps(record, base, settings["k"], rehearsal=settings["rehearsal"])
+        except SettingsError as error:
+            problems.append(str(error))
             continue
-        if isinstance(found, dict):
-            found = {str(k): text for k, text in found.items()}
         if found != written:
             problems.append(f"{base}: the calibration gives {found}, the settings have {written}")
     return problems

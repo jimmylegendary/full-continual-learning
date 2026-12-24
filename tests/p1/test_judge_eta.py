@@ -340,6 +340,31 @@ def test_a_base_that_stopped_at_the_gate_has_no_step_size():
     assert eta.chosen_etas(ran_anyway, [1], rehearsal=True) == {1: "1"}
 
 
+@pytest.mark.parametrize("k", ["1", "3"])
+def test_the_values_of_every_step_count_are_read(k):
+    """판정이 쓰지 않는 k의 값이나, 관문에 걸린 기반의 값이라도 말이 되지 않으면 거부한다."""
+    values = [*FIRST, "0.3", "3"]
+    results = {n: {D(v): one(v, 0, 90 if v == "1" else 50) for v in values} for n in (1, 3)}
+    for gate in (eta.Gate(200, 20, 160, 0), eta.Gate(200, 46, 160, 0)):
+        record = eta.calibration_record(gate, results)
+        eta.chosen_etas(record, [1])
+        record["k"][k]["candidates"][2]["questions"] = 0
+        with pytest.raises(eta.RecordError, match=f"k = {k}, η 1: 문항 수가 0이다"):
+            eta.chosen_etas(record, [1])
+
+
+def test_a_gate_is_read_from_its_counts():
+    gate = eta.Gate(200, 46, 160, 0)
+    record = eta.calibration_record(gate, {})
+    assert eta.read_gate(record) == gate
+    for written in ([], ["천장이 낮다"], ["바닥이 높다", "천장이 낮다"], None):
+        with pytest.raises(eta.RecordError, match="개수에서 다시 낸 걸린 조건"):
+            eta.read_gate({**record, "gate": {**record["gate"], "conditions": written}})
+    for broken in ({}, {"gate": None}, {"gate": {}}):
+        with pytest.raises(eta.RecordError):
+            eta.read_gate(broken)
+
+
 def test_every_combination_of_outcomes_gives_one_step_size():
     """5번의 규칙은 어떤 보정 결과에서도 값 하나를 낸다."""
     kinds = [(0.0, 80), (0.0, 40), (0.05, 80), (INF, 0)]

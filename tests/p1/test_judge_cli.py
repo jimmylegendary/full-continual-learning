@@ -19,6 +19,7 @@ import pytest
 
 from experiments.p1.spk1.common import codehash, ids, shard
 from experiments.p1.spk1.judge import __main__ as command
+from experiments.p1.spk1.judge import runs as run_folders
 from experiments.p1.spk1.judge import settings
 from tests.p1.test_judge_files import (
     CAL,
@@ -32,7 +33,16 @@ from tests.p1.test_judge_files import (
     sha,
     write_worlds,
 )
-from tests.p1.test_judge_settings import STOPPED, _calibrated
+from tests.p1.test_judge_settings import (
+    ANOTHER,
+    ONE_STOPPED,
+    REFUSED,
+    STOPPED,
+    _calibrated,
+    calibration_file,
+    one_stopped,
+    written,
+)
 from tests.p1.test_world_common import world as real_world
 
 STEPS = (1, 3, 10)
@@ -54,13 +64,11 @@ class Stage:
         self.worlds = write_worlds(root / "worlds", MAIN)
         self.text = root / "general_text.jsonl"
         self.text.write_text("a general text\n")
+        bases = {base: _calibrated(dict.fromkeys(STEPS, "0.1")) for base in BASES}
         self.calibration = save(
             root / "calibration.json",
-            {
-                "format": "spk1-calibration-1", "rehearsal": False,
-                "bases": {base: _calibrated(dict.fromkeys(STEPS, "0.1")) for base in BASES},
-            },
-        )  # fmt: skip
+            calibration_file(make_settings(self.worlds, self.text), bases),
+        )
         self.folders = {base: root / "models" / base for base in BASES}
         for base, folder in self.folders.items():
             folder.mkdir(parents=True)
@@ -94,15 +102,20 @@ class Stage:
             found += [self.run(kind, base, k) for kind, k in zip(given.split(), STEPS)]
         return found
 
-    def judge(self, out: Path, runs, *extra, weights=None) -> tuple[dict, str]:
+    def judge(self, out: Path, runs, *extra, **given) -> tuple[dict, str]:
         """명령줄로 판정한다. (result.json, tables.md)."""
-        code = command.main(self.argv(out, runs, *extra, weights=weights))
+        code = command.main(self.argv(out, runs, *extra, **given))
         assert code == 0
         return json.loads((out / "result.json").read_bytes()), (out / "tables.md").read_text()
 
-    def argv(self, out: Path, runs, *extra, weights=None) -> list[str]:
-        """`weights`는 기반 -> 모델 폴더. 주지 않으면 설정의 두 기반을 모두 준다."""
+    def argv(self, out: Path, runs, *extra, weights=None, calibration=True) -> list[str]:
+        """`weights`는 기반 -> 모델 폴더. 주지 않으면 설정의 두 기반을 모두 준다.
+
+        `calibration`이 거짓이면 `--calibration`을 뺀다.
+        """
         given = self.folders if weights is None else weights
+        if calibration:
+            extra = (f"--calibration={self.calibration}", *extra)
         return [
             "judge", "--settings", str(self.settings), "--worlds-dir", str(self.worlds),
             "--general-text", str(self.text), "--out", str(out),
@@ -138,7 +151,7 @@ def table(text: str, name: str) -> list[list[str]]:
 )
 def test_six_equal_cells_do_not_decide_the_whole(kind, judgement, order, stage, tmp_path):
     runs = stage.runs(s135=" ".join([kind] * 3), s360=" ".join([kind] * 3))
-    record, text = stage.judge(tmp_path / "out", runs, "--calibration", stage.calibration)
+    record, text = stage.judge(tmp_path / "out", runs)
     assert [(c["cell"]["base"], c["cell"]["k"]) for c in record["cells"]] == [
         (base, k) for base in BASES for k in STEPS
     ]
@@ -238,7 +251,7 @@ def test_a_stopped_base_is_undecided_and_the_other_base_goes_on(stage, tmp_path,
     for name in MAIN:
         maker.shard(runs, "s135", name)
         maker.shard(runs, "s135", name, k=1)
-    record, text = stage.judge(tmp_path / "out", [runs], "--calibration", path)
+    record, text = stage.judge(tmp_path / "out", [runs])
     judgements = [cell["judgement"] for cell in record["cells"]]
     assert judgements == ["예비 성공", "NOT RUN", "NOT RUN"] + ["판정 불가(보정 단계)"] * 3
     assert record["groups"]["s360"]["result"] == "판정 불가"
@@ -277,6 +290,63 @@ def test_a_rehearsal_is_marked_and_is_no_evidence(tmp_path):
     assert [row[1] for row in table(shown, "E")[1:]] == ["NOT RUN", "NOT RUN"]
     assert "**리허설(근거 아님).**" in shown
     assert record["weights_compared"] == {"s135": "shard의 기록"}
+    # 보정 결과를 주지 않은 리허설은 돌지만, 대조하지 않았다고 적는다.
+    assert record["compared_calibration_sha256"] == "보정 대조 없음"
+    assert "- 견준 보정 결과 파일 sha256: `보정 대조 없음`" in shown
+
+
+def test_a_rehearsal_compares_the_calibration_that_it_is_given(tmp_path, capsys):
+    worlds = write_worlds(tmp_path / "worlds", MAIN)
+    text = tmp_path / "general_text.jsonl"
+    text.write_text("a general text\n")
+    given = {"rehearsal": True, "bases": ["s135"], "k": [1]}
+    bases = {"s135": _calibrated({1: "0.1"})}
+    found = calibration_file(make_settings(worlds, text, **given), bases)
+
+    def judge(name: str) -> int:
+        """`found`의 지금 내용으로 판정한다."""
+        payload = written(found)
+        (tmp_path / f"{name}.json").write_bytes(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        record = make_settings(worlds, text, **given, calibration_sha256=digest)
+        path = save(tmp_path / f"{name}-settings.json", record)
+        Maker(path).shard(tmp_path / f"{name}-runs", "s135", None)
+        return command.main(
+            ["judge", "--settings", str(path), "--worlds-dir", str(worlds),
+             "--general-text", str(text), "--calibration", str(tmp_path / f"{name}.json"),
+             "--out", str(tmp_path / name), str(tmp_path / f"{name}-runs")]
+        )  # fmt: skip
+
+    assert judge("same") == 0
+    record = json.loads((tmp_path / "same/result.json").read_bytes())
+    digest = hashlib.sha256((tmp_path / "same.json").read_bytes()).hexdigest()
+    assert record["compared_calibration_sha256"] == digest and record["mark"] is not None
+    found["code_sha256"] = "9" * 64
+    assert judge("other") == 2 and not (tmp_path / "other").exists()
+    assert "보정 결과의 코드 경로의 내용 hash이(가)" in capsys.readouterr().err
+
+
+def test_a_registered_run_is_not_judged_without_its_calibration(stage, tmp_path, capsys):
+    out, runs = tmp_path / "out", stage.runs(s135="good")
+    assert command.main(stage.argv(out, runs, calibration=False)) == 2
+    assert "--calibration is missing: nothing is judged" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_the_result_has_the_hash_of_the_calibration_that_was_read(stage, tmp_path, monkeypatch):
+    """설정에 적힌 값을 옮긴 것이 아니라 읽은 bytes에서 낸 것이다."""
+    record, text = stage.judge(tmp_path / "out", stage.runs(s135="good"))
+    digest = hashlib.sha256(stage.calibration.read_bytes()).hexdigest()
+    assert record["compared_calibration_sha256"] == digest == record["calibration_sha256"]
+    assert f"- 견준 보정 결과 파일 sha256: `{digest}`" in text
+    # 대조를 건너뛰게 만들면 두 값이 갈린다.
+    other = tmp_path / "other.json"
+    other.write_bytes(stage.calibration.read_bytes() + b"\n")
+    monkeypatch.setattr(stage, "calibration", other)
+    monkeypatch.setattr(settings, "calibration_problems", lambda *_: [])
+    record, _ = stage.judge(tmp_path / "again", stage.runs(s135="good"))
+    digest = hashlib.sha256(other.read_bytes()).hexdigest()
+    assert record["compared_calibration_sha256"] == digest != record["calibration_sha256"]
 
 
 def test_a_rehearsal_says_which_bases_had_their_weights_compared(tmp_path):
@@ -386,17 +456,71 @@ def test_wrong_arguments_and_unreadable_inputs_give_exit_code_2(stage, tmp_path,
         assert "--weights: <base>=<folder> once a base" in capsys.readouterr().err
     other = save(tmp_path / "other.json", json.loads(stage.calibration.read_bytes()))
     other.write_text(other.read_text() + "\n")
-    assert command.main(stage.argv(out, runs, "--calibration", other)) == 2
+    argv = stage.argv(out, runs, "--calibration", other, calibration=False)
+    assert command.main(argv) == 2
+    assert "the calibration file is not the one in the settings" in capsys.readouterr().err
     argv = stage.argv(out, runs)
     argv[argv.index(str(stage.settings))] = str(stage.calibration)
     assert command.main(argv) == 2
     assert not out.exists() and "Traceback" not in capsys.readouterr().err
 
 
+def _spoiled(stage: Stage, folder: Path, change) -> list[str]:
+    """`change`로 고친 보정 결과와, 그 파일의 sha256을 적은 설정으로 판정하는 인자."""
+    record = make_settings(stage.worlds, stage.text, eta=ONE_STOPPED)
+    found = one_stopped(record)
+    change(record, found)
+    payload = written(found)
+    (folder / "calibration.json").write_bytes(payload)
+    record["calibration_sha256"] = hashlib.sha256(payload).hexdigest()
+    path = save(folder / "settings.json", record)
+    argv = stage.argv(folder / "out", [stage.controls["s135"]], calibration=False)
+    argv[argv.index(str(stage.settings))] = str(path)
+    return [*argv, "--calibration", str(folder / "calibration.json")]
+
+
+def test_the_calibration_of_the_refusals_is_itself_accepted(stage, tmp_path):
+    assert command.main(_spoiled(stage, tmp_path, lambda *_: None)) == 0
+    assert (tmp_path / "out/result.json").is_file()
+
+
+@pytest.mark.parametrize("name", REFUSED)
+def test_a_calibration_with_a_senseless_value_is_not_judged(name, stage, tmp_path, capsys):
+    change, why = REFUSED[name]
+    assert command.main(_spoiled(stage, tmp_path, lambda _, found: change(found))) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("SettingsError: ") and why in error
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("name", ANOTHER)
+def test_a_calibration_of_another_run_is_not_judged(name, stage, tmp_path, capsys):
+    change, what = ANOTHER[name]
+    assert command.main(_spoiled(stage, tmp_path, lambda _, found: change(found))) == 2
+    assert f"보정 결과의 {what}이(가)" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "change, what",
+    [
+        (lambda one: one.update(code_sha256="9" * 64), "코드 경로의 내용 hash"),
+        (lambda one: one["general_text"].update(sha256="9" * 64), "일반 글"),
+        (lambda one: one["bases"]["s135"]["files"].update({"a.json": "9" * 64}), "s135의 파일"),
+    ],
+)
+def test_settings_that_differ_from_their_calibration_are_not_judged(
+    change, what, stage, tmp_path, capsys
+):
+    assert command.main(_spoiled(stage, tmp_path, lambda record, _: change(record))) == 2
+    assert f"보정 결과의 {what}이(가)" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
 def test_a_command_refuses_the_settings_of_the_other_phase(stage, calibrating, tmp_path, capsys):
     maker, runs, _ = calibrating
     out = tmp_path / "out"
-    argv = stage.argv(out, stage.runs(s135="good"), weights={})
+    argv = stage.argv(out, stage.runs(s135="good"), weights={}, calibration=False)
     assert command.main(["eta", *argv[1:]]) == 2
     assert "not of the calibration phase" in capsys.readouterr().err
     argv = stage.argv(out, [runs])
@@ -499,8 +623,8 @@ def test_the_steps_are_chosen_from_the_shards_of_the_calibration(calibrating, tm
     record = json.loads(payload)
     assert record["settings_sha256"] == maker.sha256 and record["world"] == CAL
     assert record["bases"]["s360"]["k"] == {}
-    chosen = {
-        "k": [1, 3, 10], "rehearsal": False,
+    chosen = maker.record | {
+        "phase": "judgement",
         "calibration_sha256": hashlib.sha256(payload).hexdigest(),
         "eta": {"s135": {"1": "0.1", "3": "1", "10": "100"}, "s360": "보정 단계에서 걸림"},
     }  # fmt: skip
@@ -553,6 +677,153 @@ def test_the_calibration_stops_when_a_registered_file_changed(calibrating, tmp_p
     code, shown = call(capsys)
     assert code == 1
     assert shown["problems"] == ["일반 글이(가) 설정에 등록한 것과 다르다"]
+
+
+# --- 보정이 실제로 쓴 세계와 일반 글 ------------------------------------------------------------
+
+
+class Measured:
+    """두 기반이 모두 관문에 걸려 대조 shard만으로 끝나는 보정.
+
+    `registered`가 거짓이면 설정의 세계와 일반 글의 sha256이 null이다. shard는 실제 값을 적는다.
+    """
+
+    def __init__(self, root: Path, registered: bool):
+        worlds, text = write_worlds(root / "worlds", [CAL]), root / "general_text.jsonl"
+        text.write_text("a general text\n")
+        record = make_settings(worlds, text, phase="calibration")
+        self.world, self.text = record["worlds"][CAL], record["general_text"]["sha256"]
+        if not registered:
+            record["worlds"] = {CAL: None}
+            record["general_text"] = {**record["general_text"], "sha256": None}
+        path = save(root / "settings.json", record)
+        self.record, self.maker, self.runs = record, Maker(path), root / "runs"
+        self.out = root / "calibration.json"
+        self.argv = [
+            "eta", "--settings", str(path), "--worlds-dir", str(worlds), "--general-text",
+            str(text), "--out", str(self.out), str(self.runs),
+        ]  # fmt: skip
+
+    def controls(self, base: str, **config) -> None:
+        given = {"world_sha256": self.world, **config}
+        self.maker.shard(self.runs, base, CAL, counts=(10, 32, 0, 0), config=given)
+
+    def general_text(self, base: str, **config) -> None:
+        self.maker.shard(self.runs, base, None, config={"world_sha256": self.text, **config})
+
+    def write(self, base: str, **config) -> None:
+        given = {"world_sha256": self.world, "general_text_sha256": self.text, **config}
+        self.maker.shard(self.runs, base, CAL, k=1, eta="0.1", config=given)
+
+    def call(self, capsys) -> tuple[int, dict]:
+        capsys.readouterr()
+        code = command.main(self.argv)
+        return code, json.loads(capsys.readouterr().out)
+
+
+@pytest.fixture(params=[True, False], ids=["registered", "null"])
+def measured(request, tmp_path) -> Measured:
+    return Measured(tmp_path, request.param)
+
+
+def test_the_calibration_file_has_the_hashes_that_the_shards_wrote(measured, capsys):
+    for base in BASES:
+        measured.controls(base)
+        measured.general_text(base)
+    code, _ = measured.call(capsys)
+    record, given = json.loads(measured.out.read_bytes()), measured.record
+    assert code == 0 and record["bases"].keys() == set(BASES)
+    assert record["world_sha256"] == measured.world
+    assert record["general_text_sha256"] == measured.text
+    assert record["code_sha256"] == given["code_sha256"]
+    # 관문에 걸린 기반의 것도 있다.
+    assert [one["gate"]["conditions"] for one in record["bases"].values()] == [["바닥이 높다"]] * 2
+    assert record["models"] == {
+        base: {name: given["bases"][base][name] for name in ("revision", "files")}
+        for base in BASES
+    }
+    assert record["write_settings"] == {
+        name: value for name, value in given["write_settings"].items() if name != "eta"
+    }
+    assert len(record["write_settings"]) == 7
+
+
+OTHER_HASH = "9" * 64
+ELSEWHERE = {
+    "the world of a control shard": ("controls", {"world_sha256": OTHER_HASH}, "세계"),
+    "the world of a write shard": ("write", {"world_sha256": OTHER_HASH}, "세계"),
+    "the text of a write shard": ("write", {"general_text_sha256": OTHER_HASH}, "일반 글"),
+    "the text of the text shard": ("general_text", {"world_sha256": OTHER_HASH}, "일반 글"),
+}
+
+
+@pytest.mark.parametrize("name", ELSEWHERE)
+def test_shards_of_two_worlds_or_texts_are_not_calibrated(name, measured, capsys):
+    kind, config, what = ELSEWHERE[name]
+    for one in ("controls", "general_text", "write"):
+        getattr(measured, one)("s135", **(config if one == kind else {}))
+    for one in ("controls", "general_text"):
+        getattr(measured, one)("s360")
+    code, shown = measured.call(capsys)
+    assert code == 1 and shown["state"] == "stopped" and not measured.out.exists()
+    (problem,) = shown["problems"]
+    assert f"{what}의 sha256이 서로 다르다" in problem and OTHER_HASH in problem
+
+
+@pytest.mark.parametrize("value", [None, "missing", "9" * 63, "A" * 64, 9])
+@pytest.mark.parametrize(
+    "kind, name, what",
+    [
+        ("control", "world_sha256", "세계"),
+        ("write", "world_sha256", "세계"),
+        ("write", "general_text_sha256", "일반 글"),
+        ("general-text", "world_sha256", "일반 글"),
+    ],
+)
+def test_a_shard_without_a_real_hash_is_not_calibrated(
+    kind, name, what, value, tmp_path, monkeypatch, capsys
+):
+    """세계의 sha256이 빈 shard는 저장 모듈이 만들지 않는다. 읽은 기록에서 지운다."""
+    measured = Measured(tmp_path, registered=False)
+    for base in BASES:
+        measured.controls(base)
+        measured.general_text(base)
+    measured.write("s135")
+    original = run_folders.collect
+
+    def collect(folders):
+        found = original(folders)
+        for key, one in found.finished.items():
+            if (key.base, key.kind) == ("s135", kind):
+                assert name in one.config
+                one.config[name] = value
+                if value == "missing":
+                    del one.config[name]
+        return found
+
+    monkeypatch.setattr(run_folders, "collect", collect)
+    code, shown = measured.call(capsys)
+    assert code == 1 and shown["state"] == "stopped" and not measured.out.exists()
+    (problem,) = shown["problems"]
+    assert f"{what}의 sha256이 없는 shard: spk1_s135_" in problem
+
+
+def test_a_null_text_hash_of_a_real_shard_is_not_calibrated(measured, capsys):
+    for base in BASES:
+        measured.controls(base)
+        measured.general_text(base)
+    measured.write("s135", general_text_sha256=None)
+    code, shown = measured.call(capsys)
+    assert code == 1 and "일반 글의 sha256이 없는 shard" in shown["problems"][0]
+    assert not measured.out.exists()
+
+
+def test_a_calibration_without_a_shard_of_the_text_is_not_written(measured, capsys):
+    for base in BASES:
+        measured.controls(base)
+    code, shown = measured.call(capsys)
+    assert code == 1 and "general_text_sha256" in shown["problems"][0]
+    assert not measured.out.exists()
 
 
 def test_the_step_sizes_of_the_shard_names_are_decimal(calibrating, capsys):
