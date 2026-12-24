@@ -45,6 +45,12 @@ run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤�
 **`DONE`의 이유.** 찾은 것을 `; `로 이은 글이고, 어긋난 것의 전부가 아닐 수 있다: 까닭이 이미 있는 run은
 중단할 때의 source ledger와 저장본을 다시 읽지 않고(`session`), 글은 `_REASON_LIMIT`에서 잘린다.
 
+**봉인하지 못하는 폴더.** 봉인할 때 run 폴더에 `manifest.json`이나 `events.jsonl`이 이미 있으면(군이
+여는 중에 만들었다. 비어 있어도 같다) 봉인하지 않는다: BAD_REQUEST이고 run 폴더에 아무것도 남기지 않는다.
+이벤트는 덧붙이는 것이라, 그대로 가면 남의 파일에 줄이 붙고 그 시작이 실패해도 되돌리지 못한다.
+`metrics.jsonl`이나 `outputs`가 이미 있으면 봉인한 뒤에 만들지 못해 실패하고, 있던 것은 그대로다. 기록
+파일의 이름이 아닌 것은 시작을 막지 않는다.
+
 **봉인한 뒤에 실패한 시작.** session_start가 응답을 돌려주기 전에 실패하면 `seal`이 만든 것을 지운다
 (`withdraw`): 봉인한 manifest, 이벤트, 장부, `outputs/`, 그리고 없던 run 폴더. 봉인하기 앞부터 있던 항목은
 그대로 두고, 지우지 못한 것은 남는다. 이은 run은 이 프로세스가 봉인하지 않았으므로 지울 것이 없다.
@@ -367,12 +373,15 @@ class RunRecorder:
     def seal(self, manifest: Mapping, *, host: Mapping, **fields) -> None:
         """`manifest.json`을 쓰고 봉인한 다음 첫 이벤트와 빈 파일들을 만든다.
 
-        `host`는 모델을 올리기 전에 잰 상태이고 `fields`는 첫 이벤트에 더 적을 것이다.
+        `host`는 모델을 올리기 전에 잰 상태이고 `fields`는 첫 이벤트에 더 적을 것이다. 이미
+        `manifest.json`이나 `events.jsonl`이 있는 폴더면 BAD_REQUEST이고 아무것도 남기지 않는다.
         """
         existed = self.run_dir.exists()
         self.run_dir.mkdir(parents=True, exist_ok=True)
         try:
             there = set(os.listdir(self.run_dir))  # 봉인하기 앞부터 있던 항목
+            if records.EVENTS_NAME in there:  # 덧붙이면 남의 파일이 바뀐다
+                raise FormatError("the run folder already has an events file")
             self.manifest_sha256 = records.write_manifest(self.run_dir, manifest)
         except Exception as error:
             if not existed:

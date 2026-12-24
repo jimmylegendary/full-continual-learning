@@ -88,6 +88,7 @@ state의 것이다. 투입이나 과제를 열기 앞에 준비 구간에서 하
 **예산에 끊긴 state 변경.** 군의 feed_piece, end_feed, retract_source, replace_source가 BUDGET_EXCEEDED로
 끝나면 state가 source ledger와 맞는지 모른다. 응답은 BUDGET_EXCEEDED이고 세션은 끝내지 않지만 그 run은
 중단하지 않으며 `DONE`은 INVALID다. 군이 결과를 돌려준 뒤에 여기서 크기를 적다가 넘긴 것은 들지 않는다.
+군의 restore는 이 넷과 다르다: 아래의 「예외로 끝난 복원」이다.
 
 **실패한 질문.** 군의 ask가 예외로 끝났거나 그 답이 응답의 형식에 맞지 않으면 `asked` 뒤에
 `ask-failed` 이벤트가 문항과 오류 코드를 남기고 세션은 이어진다. 상한을 넘긴 질문과 세션을 끝낸 질문의
@@ -101,6 +102,13 @@ state의 것이다. 투입이나 과제를 열기 앞에 준비 구간에서 하
 이 프로세스가 투입이나 과제를 아직 열지 않았으면 준비 구간에서 복원하고 복원한 크기를 state 행으로
 적는다. 그 저장본의 칸이 투입을 끝낸 것이면 end_feed는 구간 없이 지나가고 바로 과제를 열 수 있다.
 투입이나 과제를 연 뒤의 복원은 같은 칸의 투입 구간에서 한다. 지난 칸의 저장본으로는 돌아가지 않는다.
+
+**예외로 끝난 복원.** 군의 restore가 예외로 끝나면 state가 저장본의 것인지, 그 앞의 것인지, 그 사이의
+것인지 모른다. 코드가 무엇이든, BUDGET_EXCEEDED여도 세션을 끝낸다: 응답은 군이 올린 코드 그대로이고, 그
+뒤로 status와 shutdown만 받으며, 중단하지 않고 `DONE`은 INVALID다(이유 `restore failed with <코드>`).
+source ledger에는 줄을 쓰지 않는다. 예산의 코드를 군이 스스로 올렸든 군이 그 안에서 부른 계량기가 올렸든
+같다. 군이 돌아온 뒤에 여기서 크기를 적다가 넘긴 복원은 들지 않는다: state는 저장본의 것이고, 세션을 끝내지
+않는다. 복원을 기다리는 이은 세션도 끝나지만 run은 중단된 그대로다.
 
 **복원할 저장본의 출처.** 군의 restore를 부르기 전에 저장본이 이 run의 것인지, 가리키는 줄이 source
 ledger에 있는지, 그 줄까지 재생한 유효한 root의 차례와 받은 수가 저장본의 것과 같은지, source ledger의
@@ -118,10 +126,10 @@ run 이름이 같은 다른 실행의 저장본이 이것으로 갈린다.
 **중단.** 설정의 `on_shutdown`이 `suspend`이면 shutdown은 열린 구간을 닫고, 마지막 저장본이 지금
 state의 것이 아니면 스스로 저장하고, 끝나지 않은 장부의 자기 점검을 지난 다음 `suspend` 이벤트로
 끝낸다. 다음 프로세스의 시계로는 이 프로세스의 구간을 닫을 수 없어 여기서 닫는다. `DONE`을 INVALID로
-만들 까닭이 이미 있는 run은 중단하지 않고 끝낸다: 바뀐 state, 예산에 끊긴 state 변경, 끝나지 않은 저장이
-그렇다. 스스로 한 저장이나 자기 점검에서 그것이 드러나도 같다. `DONE`의 이유는 찾을 수 있는 것의 전부가
-아닐 수 있다: 까닭이 이미 있는 run은 중단할 때의 source ledger와 저장본을 다시 읽지 않고, 이유의 글은 정한
-길이에서 잘린다(`recorder`).
+만들 까닭이 이미 있는 run은 중단하지 않고 끝낸다: 바뀐 state, 예산에 끊긴 state 변경, 예외로 끝난 복원,
+끝나지 않은 저장이 그렇다. 스스로 한 저장이나 자기 점검에서 그것이 드러나도 같다. `DONE`의 이유는 찾을 수
+있는 것의 전부가 아닐 수 있다: 까닭이 이미 있는 run은 중단할 때의 source ledger와 저장본을 다시 읽지 않고,
+이유의 글은 정한 길이에서 잘린다(`recorder`).
 
 **다시 읽는 파일.** shutdown은 무엇을 쓰기 앞에 봉인한 manifest와 기록 파일이 그대로인지 본다
 (`recorder.changed_files`). source ledger의 파일이 이 세션이 쓴 그대로인지는 네 자리에서 본다: 닫을 때(설정이
@@ -676,6 +684,8 @@ class Session:
             data = steps[request.op](request.payload)
             response = reply(request, data, self._usage(used, start))
         except Exception as error:
+            # 예산은 뺀다: 여기서 견주는 때는 군을 부르기 앞이거나 군이 돌아온 뒤라 state를 안다. 군의
+            # 호출이 그 코드로 끝난 것은 부른 자리가 본다(`_group_call`, `_restore`)
             if self._changing and _code(error) != BUDGET_EXCEEDED:
                 self._break(error, request.op)
             raise
@@ -1053,7 +1063,11 @@ class Session:
         elif waiting is None:
             self._open_prep()
         self._current = False
-        change = self._heard(lambda: self.adapter.restore(bundle.folder))
+        try:
+            change = self._heard(lambda: self.adapter.restore(bundle.folder))
+        except Exception as error:  # 어디까지 되돌렸는지 모른다. 예산의 코드여도 같다
+            self._break(error, "restore")
+            raise
         digest = self._check_state("after restore")
         if digest != saved["state_digest"]:
             raise ContractError(INTERNAL, "the restored state is not the saved one")

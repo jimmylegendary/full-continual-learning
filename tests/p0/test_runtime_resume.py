@@ -23,6 +23,7 @@ from fcl.contracts.errors import (
     REVISION_MISMATCH,
     STATE_LOCKED,
     STATE_MUTATED,
+    ContractError,
 )
 from fcl.contracts.ledger import asked_items, check_metrics, tier_values
 from fcl.contracts.vocab import HOLD_ANSWER
@@ -1122,6 +1123,42 @@ def test_a_process_that_ends_before_the_restore_leaves_the_run_suspended(tmp_pat
     with running(config=world_config(2, 3)) as client:
         client.ok("session_start", start_payload(tmp_path))
         assert client.ok("restore")["pieces"] == 1
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("applied", [True, False])  # 거짓이면 군의 state는 빈 것 그대로다
+@pytest.mark.parametrize("suspend", [suspend_mid_feed, suspend_after_task])
+def test_a_first_restore_that_the_group_fails_leaves_the_run_suspended(
+    tmp_path, monkeypatch, suspend, applied, on_shutdown
+):
+    """군이 예산의 코드를 올려도 세션은 끝나고 run은 중단된 그대로다. 다음 프로세스가 잇는다."""
+    suspend(tmp_path)
+    before = doubles.tree(tmp_path)
+    error = ContractError(BUDGET_EXCEEDED, "the group gave up")
+    adapter = doubles.failing_restore(monkeypatch, 1, error, applied=applied)
+    config = world_config(2, 3, on_shutdown=on_shutdown)
+    with running(config=config, adapter=adapter) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.refused("restore") == BUDGET_EXCEEDED
+        called = list(adapter.called)
+        assert client.refused("restore") == BUDGET_EXCEEDED
+        assert adapter.called == called and called.count("restore") == 1
+        client.ok("status")
+        client.ok("shutdown")
+    assert client.exit_code == 0 and doubles.tree(tmp_path) == before
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        if client.ok("restore")["pieces"] == 1:
+            client.feed(2)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+    line = append_run_line(tmp_path / "ledger.tsv", tmp_path / "runs/r1", phase="P0-1")
+    assert line["status"] == "OK"
 
 
 def _received_one_piece_less(root):

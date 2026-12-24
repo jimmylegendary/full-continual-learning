@@ -530,6 +530,36 @@ def drifting(monkeypatch) -> type[DriftingAdapterDouble]:
     return DriftingAdapterDouble
 
 
+class FailingRestoreAdapterDouble(DriftingAdapterDouble):
+    """정한 번째로 받은 복원만 예외로 끝난다. `failing`은 `failing_restore`가 시험마다 둔다.
+
+    그 값은 (몇 번째, 저장본의 state를 적용한 뒤인가, 올릴 예외)다. 적용하기 앞이면 군의 state는
+    그대로다. 어느 쪽이든 부른 쪽이 받는 것은 그 예외뿐이다.
+    """
+
+    failing: tuple[int, bool, Exception] | None = None
+
+    def restore(self, directory):
+        number, applied, error = self.failing
+        fails = self.called.count("restore") + 1 == number
+        if fails and not applied:
+            self._enter("restore")
+            raise error
+        change = super().restore(directory)
+        if fails:
+            raise error
+        return change
+
+
+def failing_restore(
+    monkeypatch, number, error, *, applied=True
+) -> type[FailingRestoreAdapterDouble]:
+    """`number`번째 복원에서 `error`를 올리는 군. `called`는 그 시험만의 것이다."""
+    drifting(monkeypatch)
+    monkeypatch.setattr(FailingRestoreAdapterDouble, "failing", (number, applied, error))
+    return FailingRestoreAdapterDouble
+
+
 def drift(client, act=note) -> str:
     """status가 digest를 준 바로 뒤에 `act`를 한다. 그 digest를 돌려준다."""
     DriftingAdapterDouble.after.append(("state_digest", act))

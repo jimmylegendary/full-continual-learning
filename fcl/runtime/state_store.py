@@ -18,10 +18,12 @@
 **옛 판의 폴더.** 같은 이름으로 다시 저장하면 fsync까지 끝난 뒤에 옛 판의 폴더를 지운다. 바꾼
 manifest가 그 이름의 것이고 이 run의 것이며 다른 manifest가 그 판을 가리키지 않을 때뿐이다. 다른 이름의
 manifest를 복사해 둔 것이면 그 폴더는 그 이름의 저장본이 쓴다. 읽을 수 없는 manifest가 하나라도 있으면
-무엇을 가리키는지 모르므로 지우지 않는다. 남은 폴더는 자리만 차지한다.
+무엇을 가리키는지 모르므로 지우지 않는다. 남은 폴더는 자리만 차지한다. 고른 폴더가 방금 게시한 판의
+것이어도 지우지 않는다: 바꾼 manifest를 번호를 셀 때는 읽지 못했다가 옛 판을 고를 때 읽었으면 그것이 새
+판과 같은 번호를 가리킬 수 있다.
 
 **판의 번호.** 이 `StateStore`가 아는 가장 큰 번호의 다음 수다. 아는 번호는 스스로 낸 것(실패한 저장의
-것도), 열 때와 저장할 때 상태 폴더에 있는 판 폴더(임시 폴더 포함)와 모든 bundle manifest의 것, 읽은
+것도), 열 때와 저장할 때 상태 폴더에 있는 판 폴더(임시 폴더 포함)와 그때 읽힌 bundle manifest의 것, 읽은
 저장본의 것이다. 폴더와 manifest가 함께 없어진 판의 번호도 다시 쓰지 않는다: 다시 쓰면 남은 manifest가
 남의 파일을 가리키거나, 새 저장본이 자신을 `parent_versions`에 적는다.
 
@@ -288,7 +290,8 @@ class StateStore:
 
         `record`는 bundle manifest에서 이 함수가 정하는 것(판, 이름, 파일의 hash)을 뺀 나머지다.
         `name`이 None이면 쓰지 않은 이름 `auto-<번호>`를 짓는다. 예외가 나면 앞의 저장본이 그대로다.
-        `UnfinishedSave`만 다르다: 새 저장본이 이미 제자리에 있다.
+        `UnfinishedSave`만 다르다: 새 저장본이 이미 제자리에 있다. 돌려준 저장본의 판 폴더는 늘 있다: 옛
+        판의 폴더로 고른 것이 그것이면 지우지 않는다.
         """
         self._highest = version = max([self._highest, *self._numbers()]) + 1
         if name is None:
@@ -344,14 +347,15 @@ class StateStore:
             _sync(self.folder)
         except Exception as error:
             raise UnfinishedSave(type(error).__name__) from error
-        if replaced is not None:
+        if replaced is not None and replaced != folder:
             shutil.rmtree(replaced, ignore_errors=True)
         return Bundle(full, sha256_hex(data), folder)
 
     def _replaced(self, path: Path, run_id: str) -> Path | None:
         """`path`를 바꾸면 아무도 쓰지 않게 되는 판의 폴더. 확실하지 않으면 None이다.
 
-        새 판의 번호는 어느 manifest의 것보다 크므로 그 폴더가 새 판의 것일 수는 없다.
+        새 판의 번호는 그때 읽은 manifest들의 것보다 클 뿐이다. `path`를 번호를 셀 때는 읽지 못했다가
+        여기서 읽었으면 이 폴더가 새 판의 것일 수 있다. 그것은 지우는 쪽(`commit`)이 본다.
         """
         record, version = self._peek(path), self._version_of(path)
         if record.get("snapshot") != path.stem or record.get("run_id") != run_id:
