@@ -9,19 +9,29 @@
 **저장의 차례.** 새 판의 파일을 임시 이름(`v000002.partial`)의 폴더에 쓰고 fsync한 뒤 제 이름으로
 바꾼다. bundle manifest도 임시 이름으로 쓰고 fsync한 뒤 마지막에 한 번의 `os.replace`로 제자리에
 놓는다. 저장본은 그 순간에만 바뀐다. 그 앞의 어디에서 프로세스가 죽어도 앞의 저장본은 그대로
-읽히고, 남은 임시 폴더는 가리키는 manifest가 없어 읽히지 않는다(지우지는 않는다). 같은 이름으로
-다시 저장하면 새 판으로 바뀐 뒤에 옛 판의 폴더를 지운다.
+읽히고, 남은 임시 폴더는 가리키는 manifest가 없어 읽히지 않는다(지우지는 않는다). 그 앞에서 예외가
+나면 쓰던 것을 치워 `versions`와 `snapshots`가 저장하기 앞과 같다.
 
-**판의 번호.** 남아 있는 판 폴더(임시 폴더 포함)와 모든 bundle manifest가 가리키는 번호 가운데 가장
-큰 수의 다음 수다. 폴더가 없어진 판의 번호도 다시 쓰지 않는다: 다시 쓰면 그 manifest가 남의 파일을
-가리키거나, 같은 이름의 옛 판을 지우면서 방금 쓴 판을 지운다.
+제자리에 놓은 뒤에는 `snapshots`와 상태 폴더를 fsync한다. 여기서 실패하면 새 판이 디스크에 남을지 알 수
+없으므로 `UnfinishedSave`로 앞의 실패와 구별해 알리고, 옛 판의 폴더는 지우지 않는다.
+
+**옛 판의 폴더.** 같은 이름으로 다시 저장하면 fsync까지 끝난 뒤에 옛 판의 폴더를 지운다. 바꾼
+manifest가 그 이름의 것이고 이 run의 것이며 다른 manifest가 그 판을 가리키지 않을 때뿐이다. 다른 이름의
+manifest를 복사해 둔 것이면 그 폴더는 그 이름의 저장본이 쓴다. 읽을 수 없는 manifest가 하나라도 있으면
+무엇을 가리키는지 모르므로 지우지 않는다. 남은 폴더는 자리만 차지한다.
+
+**판의 번호.** 이 `StateStore`가 아는 가장 큰 번호의 다음 수다. 아는 번호는 스스로 낸 것(실패한 저장의
+것도), 열 때와 저장할 때 상태 폴더에 있는 판 폴더(임시 폴더 포함)와 모든 bundle manifest의 것, 읽은
+저장본의 것이다. 폴더와 manifest가 함께 없어진 판의 번호도 다시 쓰지 않는다: 다시 쓰면 남은 manifest가
+남의 파일을 가리키거나, 새 저장본이 자신을 `parent_versions`에 적는다.
 
 **잠금.** `lock` 파일의 `flock`이다. 두 번째로 여는 쪽은 기다리지 않고 STATE_LOCKED를 받는다.
 프로세스가 어떻게 끝나든 커널이 풀므로 죽은 세션의 잠금이 남지 않는다. 같은 host의 프로세스
 사이에서만 뜻이 있다.
 
 **열지 못한 세션.** 새 세션이 쓸 폴더였으면 연 뒤에 생긴 항목만 지운다(`abandon`). 열기 전부터 있던
-것은 `lock`까지 그대로 남는다.
+것은 `lock`까지 그대로 남는다. 잠근 뒤에 이 class의 초기화가 끝나지 못한 때도 같다: 그때까지 만든 것은
+없던 폴더와 없던 `lock`뿐이라 그 둘을 치운다. 어떤 예외로 나가든 잠금은 푼다.
 
 **bundle manifest v0.** docs/07 §5의 필드 가운데 지금 뜻이 있는 것이다.
 
@@ -151,18 +161,38 @@ def _content_hashes(folder: Path) -> dict[str, str]:
     return found
 
 
+class UnfinishedSave(ContractError):
+    """manifest를 제자리에 놓은 뒤에 실패한 저장. 그 이름은 이미 새 판을 가리킨다."""
+
+    def __init__(self, cause: str):
+        super().__init__(
+            INTERNAL, f"a save was not finished after its snapshot was in place ({cause})"
+        )
+
+
+def _locked() -> ContractError:
+    return ContractError(STATE_LOCKED, "another session has this state folder open")
+
+
 def _lock(path: Path) -> int:
+    """잠근 descriptor. 잠그지 못하면 어떤 예외로 나가든 닫는다."""
     descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # 여는 사이에 앞 세션이 실패해 폴더를 지웠으면 이 잠금은 이미 없는 파일의 것이다
-        held = os.path.samestat(os.fstat(descriptor), os.stat(path))
-    except (BlockingIOError, FileNotFoundError):
-        held = False
-    if not held:
+    except BaseException as error:
         os.close(descriptor)
-        raise ContractError(STATE_LOCKED, "another session has this state folder open")
+        if isinstance(error, BlockingIOError):
+            raise _locked() from None
+        raise
     return descriptor
+
+
+def _is_there(descriptor: int, path: Path) -> bool:
+    """잠근 파일이 아직 그 이름의 것인가. 여는 사이에 앞 세션이 실패해 지웠으면 아니다."""
+    try:
+        return os.path.samestat(os.fstat(descriptor), os.stat(path))
+    except FileNotFoundError:
+        return False
 
 
 class StateStore:
@@ -186,10 +216,33 @@ class StateStore:
         lock = self.folder / LOCK_NAME
         had_lock = os.path.lexists(lock)
         self._descriptor: int | None = _lock(lock)
+        try:
+            held = _is_there(self._descriptor, lock)
+            if held:
+                self._look(had_lock)
+        except BaseException:
+            self._undo(had_lock)
+            raise
+        if not held:
+            self.release()
+            raise _locked()
+
+    def _look(self, had_lock: bool) -> None:
+        """잠근 폴더에 이미 있는 것을 본다."""
         names = {entry.name for entry in self.folder.iterdir()} - {LOCK_NAME}
         self._found = names | ({LOCK_NAME} if had_lock else set())  # 열기 전부터 있던 항목
         ledger = self.folder / SOURCE_LEDGER_NAME
         self.fresh = names <= {SOURCE_LEDGER_NAME} and not (names and ledger.stat().st_size)
+        self._highest = max(self._numbers(), default=0)  # 아는 판의 번호 가운데 가장 큰 것
+
+    def _undo(self, had_lock: bool) -> None:
+        """초기화가 끝나지 못했다. 이 시작이 만든 것(없던 `lock`과 없던 폴더)만 치우고 잠금을 푼다."""
+        with contextlib.suppress(OSError):
+            if not had_lock:
+                (self.folder / LOCK_NAME).unlink()
+            if not self._existed:
+                self.folder.rmdir()
+        self.release()
 
     def release(self) -> None:
         """잠금을 푼다. 다시 불러도 된다."""
@@ -220,7 +273,8 @@ class StateStore:
 
     def _numbers(self) -> list[int]:
         """이미 쓴 판의 번호: 있는 폴더(저장하다 죽은 임시 폴더도)와, manifest가 가리키는 것."""
-        found = (re.match(r"v(\d+)", entry.name) for entry in self._versions.iterdir())
+        folders = self._versions.iterdir() if self._versions.is_dir() else ()
+        found = (re.match(r"v(\d+)", entry.name) for entry in folders)
         pointed = map(self._version_of, self._manifests.glob("*.json"))
         return [
             *(int(match[1]) for match in found if match),
@@ -234,20 +288,30 @@ class StateStore:
 
         `record`는 bundle manifest에서 이 함수가 정하는 것(판, 이름, 파일의 hash)을 뺀 나머지다.
         `name`이 None이면 쓰지 않은 이름 `auto-<번호>`를 짓는다. 예외가 나면 앞의 저장본이 그대로다.
+        `UnfinishedSave`만 다르다: 새 저장본이 이미 제자리에 있다.
         """
-        self._versions.mkdir(exist_ok=True)
-        self._manifests.mkdir(exist_ok=True)
-        version = max(self._numbers(), default=0) + 1
+        self._highest = version = max([self._highest, *self._numbers()]) + 1
         if name is None:
             names = (f"auto-{number}" for number in count(version))
             name = next(n for n in names if not (self._manifests / f"{n}.json").exists())
         path = self._manifests / f"{name}.json"
-        replaced = self._version_of(path)
+        replaced = self._replaced(path, record["run_id"])
         folder = self._folder(version)
         partial = folder.with_name(f"{folder.name}.partial")
         staged = path.with_name(f".{path.name}.partial")
-        partial.mkdir()
+        missing = [parent for parent in (self._versions, self._manifests) if not parent.exists()]
+
+        def withdraw() -> None:
+            shutil.rmtree(partial, ignore_errors=True)
+            shutil.rmtree(folder, ignore_errors=True)
+            for remove in (staged.unlink, *(parent.rmdir for parent in missing)):
+                with contextlib.suppress(OSError):
+                    remove()
+
         try:
+            for parent in missing:
+                parent.mkdir()
+            partial.mkdir()
             write(partial)
             hashes = _content_hashes(partial)
             for entry in (*partial.rglob("*"), partial):
@@ -268,26 +332,49 @@ class StateStore:
             staged.write_bytes(data)
             _sync(staged)
         except BaseException:
-            shutil.rmtree(partial, ignore_errors=True)
-            shutil.rmtree(folder, ignore_errors=True)
+            withdraw()
             raise
-        os.replace(staged, path)
-        _sync(self._manifests)
-        _sync(self.folder)
-        # 번호가 옳으면 `replaced`는 늘 `version`보다 작다. 뒤의 조건은 닿지 않는 방어다.
-        if replaced is not None and replaced != version:
-            shutil.rmtree(self._folder(replaced), ignore_errors=True)
+        try:
+            os.replace(staged, path)
+        except OSError:
+            withdraw()
+            raise
+        try:
+            _sync(self._manifests)
+            _sync(self.folder)
+        except Exception as error:
+            raise UnfinishedSave(type(error).__name__) from error
+        if replaced is not None:
+            shutil.rmtree(replaced, ignore_errors=True)
         return Bundle(full, sha256_hex(data), folder)
+
+    def _replaced(self, path: Path, run_id: str) -> Path | None:
+        """`path`를 바꾸면 아무도 쓰지 않게 되는 판의 폴더. 확실하지 않으면 None이다.
+
+        새 판의 번호는 어느 manifest의 것보다 크므로 그 폴더가 새 판의 것일 수는 없다.
+        """
+        record, version = self._peek(path), self._version_of(path)
+        if record.get("snapshot") != path.stem or record.get("run_id") != run_id:
+            return None
+        others = [self._version_of(o) for o in self._manifests.glob("*.json") if o != path]
+        if version is None or version in others or None in others:
+            return None
+        return self._folder(version)
 
     def _folder(self, version: int) -> Path:
         return self._versions / f"v{version:06d}"
 
-    def _version_of(self, path: Path) -> int | None:
-        """그 manifest가 가리키는 판. 없거나 읽을 수 없으면 None(세지 않고 지우지도 않는다)."""
+    def _peek(self, path: Path) -> dict:
+        """검사하지 않은 manifest의 내용. 없거나 읽을 수 없으면 빈 것이다."""
         try:
-            version = parse_json(path.read_bytes())["version"]
-        except (OSError, ContractError, LookupError, TypeError):
-            return None
+            record = parse_json(path.read_bytes())
+        except (OSError, ContractError):
+            return {}
+        return record if isinstance(record, dict) else {}
+
+    def _version_of(self, path: Path) -> int | None:
+        """그 manifest가 가리키는 판. 없거나 읽을 수 없으면 None이다."""
+        version = self._peek(path).get("version")
         return version if type(version) is int else None
 
     # --- 읽기 -------------------------------------------------------------------------
@@ -310,6 +397,7 @@ class StateStore:
             check_record(record, _BUNDLE, "bundle")
         except FormatError as error:
             raise ContractError(LEDGER_MISMATCH, error.message) from None
+        self._highest = max(self._highest, record["version"])
         folder = self._folder(record["version"])
         if (
             record["snapshot"] != path.stem

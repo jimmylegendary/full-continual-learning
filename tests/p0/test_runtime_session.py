@@ -1480,6 +1480,425 @@ def test_a_diff_that_fails_ends_only_that_request(tmp_path, reach):
     assert done(tmp_path)["status"] == "OK"
 
 
+# --- 마지막으로 잰 뒤에 바뀐 state -----------------------------------------------------------------------
+
+P1, P2 = root_id("p1", "Piece 1."), root_id("p2", "Piece 2.")
+ASK = {**question("i1"), "mode": "gen"}
+LATER = [("ask", ASK), ("save", {}), ("diff", {}), ("end_feed", {"reopen": True})]
+
+
+@pytest.fixture
+def group(monkeypatch):
+    return doubles.drifting(monkeypatch)
+
+
+def check_it_stops(client, group, root, op, payload):
+    """그 요청은 STATE_MUTATED이고 군에 가지 않으며 상태 폴더는 그대로다. 세션은 거기서 끝난다."""
+    before, called = doubles.tree(root / "state"), len(group.called)
+    assert client.refused(op, payload) == STATE_MUTATED
+    assert set(group.called[called:]) == {"state_digest"}
+    assert doubles.tree(root / "state") == before
+    for later, data in LATER:
+        assert client.refused(later, data) == STATE_MUTATED, later
+    doubles.drift(client)  # 그 뒤로 또 바뀌어도 이벤트는 하나다
+    client.ok("shutdown")
+    assert len(events(root, "state-mutated")) == 1
+    assert doubles.tree(root / "state") == before
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("after", ["the digest of the feed", "status"])
+@pytest.mark.parametrize("op", ["ask", "task_batch"])
+def test_a_state_changed_between_the_feed_and_the_task_reaches_no_question(
+    tmp_path, group, op, after, on_shutdown
+):
+    opener = OpenBackendDouble()
+    config = world_config(2, on_shutdown=on_shutdown)
+    with running(config=config, adapter=group, open_backend=opener) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        if after == "the digest of the feed":  # 투입 구간을 닫으며 잰 바로 뒤에 바뀐다
+            group.after.append(("state_digest", doubles.note))
+        digest = client.ok("end_feed")["state_digest"]
+        if after == "status":
+            assert doubles.drift(client) == digest
+        changed = client.digest()  # status가 바뀐 값을 실어도 세션의 마지막 값이 되지 않는다
+        assert changed != digest
+        payload = ASK if op == "ask" else batch("i1", "i2", mode="gen")
+        check_it_stops(client, group, tmp_path, op, payload)
+    # digest를 재지 못한 때와 같다: 과제 구간은 열렸고(문항 0개) `segment-open`은 없다
+    assert [e["event"] for e in events(tmp_path)] == [
+        "start", "segment-open", "segment-close", "state-mutated", "segment-close", "end"
+    ]  # fmt: skip
+    (mutated,) = events(tmp_path, "state-mutated")
+    assert (mutated["tier"], mutated["item_id"], mutated["state_digest"]) == ("in", "i1", changed)
+    rows = metrics(tmp_path)
+    assert segments(rows)[-1] == ("task", "in", 0)
+    assert calls(rows) == [] and opener.backends[0].forwards == 0
+    assert lines(tmp_path / "runs/r1/outputs/predictions.jsonl") == []
+    assert doubles.invalid(tmp_path)[0] == "the check before the task failed with STATE_MUTATED"
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("asked", [False, True])  # 참이면 과제 구간을 닫으며 잰 바로 뒤에 바뀐다
+@pytest.mark.parametrize(
+    "op, payload, tier",
+    [
+        ("experience_add", {"pieces": [piece(3)]}, "near"),
+        ("end_feed", {}, "near"),
+        ("source_retract", {"root_id": P2}, "in"),
+        ("source_replace", {"root_id": P2, "text": "Another."}, "in"),
+        ("restore", {"snapshot": "s1"}, "in"),
+    ],
+)
+def test_a_state_changed_before_a_feed_opens_is_not_fed(
+    tmp_path, group, op, payload, tier, asked, on_shutdown
+):
+    config = world_config(2, 2 if op == "end_feed" else 3, on_shutdown=on_shutdown)
+    with running(config=config, adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "s1"})
+        if asked:
+            client.ask("i1")
+            group.after.append(("state_digest", doubles.note))
+        else:
+            doubles.drift(client)
+        check_it_stops(client, group, tmp_path, op, {**payload, "reopen": True})
+    opened = [(e["segment"], e["tier"]) for e in events(tmp_path, "segment-open")]
+    assert opened == [("feed", "in"), *([("task", "in")] if asked else [])]
+    assert segments(metrics(tmp_path))[-1] == ("feed", tier, 0)
+    assert doubles.invalid(tmp_path)[0] == "the check before the feed failed with STATE_MUTATED"
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_a_state_changed_right_before_an_end_feed_without_input_is_not_ended(
+    tmp_path, group, restored
+):
+    """넣은 것 없이 받은 end_feed다: 빈 다음 칸, 그리고 과제 뒤에 투입을 끝낸 저장본을 복원한 뒤."""
+    with running(config=world_config(2, 2), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "s1"})
+        client.ask("i1")
+        if restored:
+            client.ok("restore", {"snapshot": "s1", "reopen": True})
+            doubles.drift(client)
+            payload = {}
+        else:
+            # 요청의 첫 digest는 과제 구간을 닫으며, 둘째는 투입 구간을 열고 잰다
+            group.after += [
+                ("state_digest", lambda adapter: None), ("state_digest", doubles.note)
+            ]  # fmt: skip
+            payload = {"reopen": True}
+        check_it_stops(client, group, tmp_path, "end_feed", payload)
+    assert doubles.invalid(tmp_path)[0] == "the check before end_feed failed with STATE_MUTATED"
+
+
+def test_a_state_changed_before_a_diff_is_not_listed(tmp_path, group):
+    with running(config=world_config(2), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        doubles.drift(client)
+        check_it_stops(client, group, tmp_path, "diff", {})
+    assert doubles.invalid(tmp_path)[0] == "the check before diff failed with STATE_MUTATED"
+
+
+@pytest.mark.parametrize("asked", [False, True])  # 참이면 과제 구간을 닫으며 잰 바로 뒤에 바뀐다
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_state_changed_before_the_suspension_is_not_suspended(tmp_path, group, saved, asked):
+    with running(config=world_config(2, on_shutdown="suspend"), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        if saved:
+            client.ok("save", {"snapshot": "s1"})
+        if asked:
+            client.ask("i1")
+            group.after.append(("state_digest", doubles.note))
+        else:
+            doubles.drift(client)
+        before = doubles.tree(tmp_path / "state")
+        client.ok("shutdown")
+    assert doubles.tree(tmp_path / "state") == before
+    assert len(events(tmp_path, "state-mutated")) == 1
+    assert len(events(tmp_path, "save")) == saved
+    reason = "the check before the suspension failed with STATE_MUTATED"
+    assert doubles.invalid(tmp_path)[0] == reason
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_a_state_changed_after_a_save_in_an_open_feed_is_seen_at_the_end(
+    tmp_path, group, on_shutdown
+):
+    """닫으며 재는 값이 마지막 값을 덮기 앞에 견준다. 세계 없는 세션이라 다른 까닭이 없다."""
+    config = RunConfig(on_shutdown=on_shutdown)
+    with running(config=config, adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path, seeds={"world_seed": None}))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.feed(2, reopen=True)
+        client.ok("save", {"snapshot": "s1"})
+        doubles.drift(client)
+        client.ok("shutdown")
+    assert len(events(tmp_path, "state-mutated")) == len(events(tmp_path, "save")) == 1
+    assert doubles.invalid(tmp_path) == [
+        "the check at the end of the feed failed with STATE_MUTATED"
+    ]
+
+
+def test_an_empty_end_feed_that_was_cut_after_a_change_is_seen_at_the_end(tmp_path, reach):
+    """넣은 것 없이 받은 end_feed는 예산에 끊겼어도 state를 바꿀 수 있는 호출이 아니다."""
+
+    def change_and_think(self):
+        doubles.note(self)
+        self.backend.generate("Look back.", max_new_tokens=4)
+
+    with running(config=world_config(1, 1), adapter=Reaching) as client:
+        client.ok("session_start", start_payload(tmp_path, budget={"calls": 1}))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        reach("end_feed", change_and_think)
+        assert client.refused("end_feed", {"reopen": True}) == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    assert len(events(tmp_path, "state-mutated")) == 1
+    assert doubles.invalid(tmp_path)[:3] == [
+        "over the budget of calls",
+        "the group call end_feed in end_feed was cut by the budget",
+        "the check at the end of the feed failed with STATE_MUTATED",
+    ]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_diff_that_changes_the_state_comes_before_its_own_error(tmp_path, group, reach, fails):
+    if fails:
+        reach("diff", _break)
+    with running(config=world_config(1), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        group.after.append(("diff", doubles.note))
+        assert client.refused("diff") == STATE_MUTATED
+        assert client.refused("ask", ASK) == STATE_MUTATED
+        client.ok("shutdown")
+    assert len(events(tmp_path, "state-mutated")) == 1
+    assert doubles.invalid(tmp_path)[0] == "diff failed with STATE_MUTATED"
+
+
+def lose_after(name):
+    """`name`이 끝난 뒤의 state_digest 한 번을 잃는다."""
+    return lambda client, group: group.after.append((name, doubles.lose))
+
+
+def lose_now(client, group):
+    doubles.drift(client, doubles.lose)
+
+
+UNMEASURED = [
+    # 자리, 그때까지 과제를 했는가, 잃는 때, 요청
+    ("before the task", False, lose_now, "ask", ASK),
+    ("before the feed", False, lose_now, "source_retract", {"root_id": P2, "reopen": True}),
+    ("before the feed", True, lose_after("state_digest"), "experience_add", {
+        "pieces": [piece(3)], "reopen": True
+    }),
+    ("at the end of the task", True, lose_now, "experience_add", {
+        "pieces": [piece(3)], "reopen": True
+    }),
+    ("after source_retract", False, lose_after("state_digest"), "source_retract", {
+        "root_id": P2, "reopen": True
+    }),
+    ("after source_replace", False, lose_after("state_digest"), "source_replace", {
+        "root_id": P2, "text": "Another.", "reopen": True
+    }),
+    ("after restore", False, lose_after("state_digest"), "restore", {
+        "snapshot": "s1", "reopen": True
+    }),
+    ("before save", False, lose_now, "save", {"snapshot": "s2"}),
+    ("after save", False, lose_after("save"), "save", {"snapshot": "s2"}),
+    ("before diff", False, lose_now, "diff", {}),
+    ("after diff", False, lose_after("diff"), "diff", {}),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize(
+    "place, asked, losing, op, payload",
+    UNMEASURED,
+    ids=[f"{place}-{asked}" for place, asked, *_ in UNMEASURED],
+)
+def test_a_state_that_cannot_be_read_ends_the_session_everywhere(
+    tmp_path, group, place, asked, losing, op, payload, on_shutdown
+):
+    config = world_config(2, 3, on_shutdown=on_shutdown)
+    with running(config=config, adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "s1"})
+        if asked:
+            client.ask("i1")
+        saved = doubles.tree(tmp_path / "state/r1/snapshots")
+        losing(client, group)
+        error = client.send(op, payload).error
+        assert (error.code, error.message) == (INTERNAL, f"{UNCHECKED} {place} (RuntimeError)")
+        assert group.after == []
+        for later, data in LATER:
+            assert client.refused(later, data) == INTERNAL, later
+        client.digest()  # 다시 잴 수 있어도 끝난 세션이다
+        client.ok("shutdown")
+    assert doubles.tree(tmp_path / "state/r1/snapshots") == saved
+    assert events(tmp_path, "state-mutated") == [] and len(events(tmp_path, "save")) == 1
+    assert doubles.invalid(tmp_path)[0] == f"{UNCHECKED} {place} (RuntimeError)"
+
+
+@pytest.mark.parametrize(
+    "place, ended, on_shutdown, losing",
+    [
+        ("at the end of the feed", False, "close", lose_now),
+        ("at the end of the feed", False, "suspend", lose_now),
+        ("before the suspension", True, "suspend", lose_now),
+        ("before save", True, "suspend", lose_after("state_digest")),
+        ("after save", True, "suspend", lose_after("save")),
+    ],
+)
+def test_a_state_that_cannot_be_read_while_closing_is_not_suspended(
+    tmp_path, group, place, ended, on_shutdown, losing
+):
+    with running(config=world_config(2, on_shutdown=on_shutdown), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        if ended:
+            client.ok("end_feed")
+        before = doubles.tree(tmp_path / "state")
+        losing(client, group)
+        client.ok("shutdown")
+        assert group.after == []
+    assert doubles.tree(tmp_path / "state") == before
+    assert events(tmp_path, "save") == events(tmp_path, "state-mutated") == []
+    assert doubles.invalid(tmp_path)[0] == f"{UNCHECKED} {place} (RuntimeError)"
+
+
+@pytest.mark.parametrize("op", ["save", "diff"])
+def test_an_unreadable_state_comes_before_the_error_of_the_call(tmp_path, group, reach, op):
+    """그 호출의 예외만 있으면 그 요청의 실패일 뿐이고 세션은 이어진다."""
+
+    def refuse(self):
+        raise ContractError(UNSUPPORTED_OP, "not now")
+
+    reach(op, refuse)
+    with running(config=world_config(1), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        assert client.refused(op) == UNSUPPORTED_OP
+        client.ask("i1")
+        group.after.append((op, doubles.lose))
+        assert client.refused(op) == INTERNAL
+        assert client.refused("ask", ASK) == INTERNAL
+        client.ok("shutdown")
+    assert events(tmp_path, "state-mutated") == []
+    assert doubles.invalid(tmp_path) == [f"{UNCHECKED} after {op} (RuntimeError)"]
+
+
+def test_the_digest_is_taken_a_fixed_number_of_times(tmp_path, group):
+    """요청마다 정해진 수다. 조각의 수에 비례하지 않는다."""
+
+    def taken(op, payload):
+        before = group.called.count("state_digest")
+        client.ok(op, payload)
+        return group.called.count("state_digest") - before
+
+    def feed(*numbers):
+        return ("experience_add", {"pieces": [piece(n) for n in numbers], "reopen": True})
+
+    with running(config=world_config(1, 1, 7), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert taken(*feed(1)) == 1  # 투입 구간을 열 때
+        assert taken("end_feed", {}) == 1  # 닫을 때
+        assert taken("save", {}) == taken("diff", {}) == 2  # 앞과 뒤
+        assert taken("ask", ASK) == 3  # 과제 구간을 열 때와 질문의 앞뒤
+        assert taken("ask", ASK) == 2
+        # 과제를 닫을 때, 투입을 열 때, 넣은 것 없는 end_feed의 앞, 투입을 닫을 때
+        assert taken("end_feed", {"reopen": True}) == 4
+        assert taken(*feed(2)) == 1
+        assert taken(*feed(3, 4, 5, 6, 7)) == 0
+        assert taken("source_retract", {"root_id": P2}) == 1
+        client.ok("end_feed")
+        client.ok("shutdown")
+
+
+# --- 끝난 세션의 표시와 이벤트 ------------------------------------------------------------------------
+
+
+def test_a_session_ends_even_if_the_change_cannot_be_written(tmp_path, monkeypatch):
+    """질문이 state를 바꿨고 `state-mutated`의 줄 하나만 쓰지 못한다."""
+    doubles.unwritable(monkeypatch, "state-mutated")
+    with running(config=world_config(1, 1), adapter=doubles.MutatingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        assert client.refused("ask", {**question("i1", "mutate"), "mode": "gen"}) == INTERNAL
+        for op, payload in (("save", {}), ("ask", ASK), ("end_feed", {"reopen": True})):
+            assert client.refused(op, payload) == STATE_MUTATED, op
+        client.ok("status")
+        client.ok("shutdown")
+    assert not (tmp_path / "state/r1/snapshots").exists()
+    assert events(tmp_path, "state-mutated") == events(tmp_path, "save") == []
+    first, *more = doubles.invalid(tmp_path)
+    assert first == "a question failed with STATE_MUTATED"
+    assert "a line of events.jsonl could not be written" in more
+
+
+def test_no_question_is_answered_after_a_change_that_cannot_be_written(tmp_path, monkeypatch):
+    """첫 질문 앞의 diff가 state를 바꿨다."""
+    doubles.unwritable(monkeypatch, "state-mutated")
+    opener = OpenBackendDouble()
+    with running(
+        config=world_config(1), adapter=doubles.DiffAdapterDouble, open_backend=opener
+    ) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("experience_add", {"pieces": [piece(1, "mutate")]})
+        client.ok("end_feed")
+        assert client.refused("diff") == INTERNAL
+        assert client.refused("ask", ASK) == STATE_MUTATED
+        client.ok("shutdown")
+    assert opener.backends[0].forwards == 0
+    first, *more = doubles.invalid(tmp_path)
+    assert first == "diff failed with STATE_MUTATED"
+    assert "a line of events.jsonl could not be written" in more
+
+
+@pytest.mark.parametrize("op", ["ask", "save", "diff"])
+def test_only_a_measured_digest_ends_the_session(tmp_path, reach, op):
+    """군이 스스로 올린 STATE_MUTATED는 state가 그대로면 그 요청의 실패일 뿐이다."""
+
+    def claim(self):
+        raise ContractError(STATE_MUTATED, "the group says so")
+
+    with running(config=world_config(1, 1), adapter=Reaching) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        reach(op, claim)
+        payload = {**question("i2"), "mode": "gen"} if op == "ask" else {}
+        assert client.refused(op, payload) == STATE_MUTATED
+        reach(None, None)
+        client.ask("i3")
+        client.ok("end_feed", {"reopen": True})
+        client.ask("i1")
+        client.ok("shutdown")
+    failed = [(e["tier"], e["item_id"], e["error_code"]) for e in events(tmp_path, "ask-failed")]
+    assert failed == ([("in", "i2", STATE_MUTATED)] if op == "ask" else [])
+    assert events(tmp_path, "state-mutated") == []
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
 # --- 능력 목록 ---------------------------------------------------------------------------------------
 
 

@@ -18,7 +18,7 @@ import pytest
 
 from fcl.contracts.adapter import Answer, arm_manifest_sha256
 from fcl.contracts.budget import budget_values
-from fcl.contracts.canon import hash_obj, parse_json, sha256_hex
+from fcl.contracts.canon import hash_obj, parse_json, root_id, sha256_hex
 from fcl.contracts.errors import (
     ARM_NOT_AVAILABLE,
     BAD_REQUEST,
@@ -578,7 +578,64 @@ def test_a_run_cut_by_the_budget_says_so_first(tmp_path):
         client.ok("shutdown")
     end = done(tmp_path)
     assert end["status"] == "INVALID"
-    assert end["reason"].startswith("over the budget of calls; the feed was not ended; metrics: ")
+    # 군의 호출이 예산에 끊긴 run은 그 호출이 예산 바로 뒤에 있다
+    assert end["reason"].startswith(
+        "over the budget of calls; "
+        "the group call feed_piece in experience_add was cut by the budget; "
+        "the feed was not ended; metrics: "
+    )
+
+
+P1 = root_id("p1", "Piece 1.")
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("asked", [False, True])  # 참이면 과제 뒤에 투입을 다시 연다
+@pytest.mark.parametrize(
+    "method, op, payload",
+    [
+        ("feed_piece", "experience_add", {"pieces": [piece(3)]}),
+        ("end_feed", "end_feed", {}),
+        ("retract_source", "source_retract", {"root_id": P1}),
+        ("replace_source", "source_replace", {"root_id": P1, "text": "Another."}),
+    ],
+)
+def test_a_change_cut_by_the_budget_is_not_suspended(
+    tmp_path, monkeypatch, method, op, payload, asked, on_shutdown
+):
+    """군이 state를 바꾸기 앞에 모델을 세 번 부르고, 그 도중에 calls 상한 2를 넘는다."""
+
+    def think(self):
+        for _ in range(3):
+            self.backend.generate("Look back.", max_new_tokens=4)
+
+    adapter, opener = doubles.ReachingAdapterDouble, OpenBackendDouble()
+    # 과제 뒤의 end_feed는 빈 다음 칸이고, 과제 앞의 것은 그 칸의 조각을 다 넣은 뒤다
+    counts = (2, 2 if op == "end_feed" else 3) if asked else (2 if op == "end_feed" else 3,)
+    config = world_config(*counts, on_shutdown=on_shutdown)
+    with running(config=config, adapter=adapter, open_backend=opener) as client:
+        client.ok("session_start", start_payload(tmp_path, budget={"calls": 2}))
+        client.feed(1, 2)
+        if asked:
+            client.ok("end_feed")
+            client.ask("i1")
+        monkeypatch.setattr(adapter, "where", method)
+        monkeypatch.setattr(adapter, "reach", think)
+        assert client.refused(op, {**payload, "reopen": True}) == BUDGET_EXCEEDED
+        assert client.refused("save") == BUDGET_EXCEEDED
+        client.ok("status")
+        client.ok("shutdown")
+    assert opener.backends[0].forwards == 3  # 넘긴 연산에서 끊겼다
+    assert not (tmp_path / "state/r1/snapshots").exists()
+    assert events(tmp_path, "save") == events(tmp_path, "state-mutated") == []
+    assert reasons_of(tmp_path)[:3] == [
+        "over the budget of calls",
+        f"the group call {method} in {op} was cut by the budget",
+        "the feed was not ended",
+    ]
+    with running(config=config, adapter=adapter) as client:  # 이을 수 있는 run이 아니다
+        payload = start_payload(tmp_path, budget={"calls": 2})
+        assert client.refused("session_start", payload) == BAD_REQUEST
 
 
 def test_a_link_in_the_run_folder_makes_the_run_invalid(tmp_path):

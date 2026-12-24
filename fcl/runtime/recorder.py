@@ -246,6 +246,7 @@ class Suspension:
     asks: Counter  # (문항, 칸)마다 물은 횟수
     predictions: list[scoring.Prediction]
     written: Mapping[str, hashlib._Hash]  # 파일마다 읽은 내용 전부의 sha256. 이은 쪽이 이어 간다
+    saved: Mapping[str, str]  # 저장본의 이름마다 이 run이 마지막에 저장한 것의 bundle sha256
 
 
 def read_suspension(run_dir: Path) -> Suspension:
@@ -294,6 +295,9 @@ def read_suspension(run_dir: Path) -> Suspension:
         asks=Counter((e["item_id"], e["tier"]) for e in events if e["event"] == "asked"),
         predictions=scoring.read_predictions(run_dir / scoring.PREDICTIONS_FILE),
         written=written,
+        saved={
+            e["snapshot"]: e["bundle_sha256"] for e in events if e["event"] in ("save", "suspend")
+        },
     )
 
 

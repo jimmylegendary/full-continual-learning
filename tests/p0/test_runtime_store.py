@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import fcntl
 import hashlib
 import json
@@ -27,6 +29,7 @@ from fcl.contracts.errors import (
     LEDGER_MISMATCH,
     REVISION_MISMATCH,
     STATE_LOCKED,
+    STATE_MUTATED,
     ContractError,
 )
 from fcl.contracts.ledger import check_metrics
@@ -1213,3 +1216,424 @@ def test_a_feed_restored_in_its_middle_may_grow_at_its_end(tmp_path, monkeypatch
         client.ok("shutdown")
     assert state_sizes(tmp_path) == [(1, 8), (None, 12), (None, 8), (None, 13)]
     assert done(tmp_path)["status"] == "OK"
+
+
+# --- state를 바꾸는 save ------------------------------------------------------------------
+
+
+@pytest.fixture
+def group(monkeypatch):
+    return doubles.drifting(monkeypatch)
+
+
+def break_the_call(monkeypatch, name):
+    """군의 그 method가 들어가자마자 예외로 끝난다."""
+
+    def fail(self):
+        raise RuntimeError("the adapter broke")
+
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", name)
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", fail)
+
+
+def manifest_of(folder, name):
+    return json.loads((folder / f"snapshots/{name}.json").read_bytes())
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("fails", [False, True])  # 참이면 state를 바꾸고 예외로 끝난다
+@pytest.mark.parametrize("earlier", [False, True])  # 참이면 같은 이름의 저장본이 이미 있다
+@pytest.mark.parametrize("when", ["feed open", "feed closed", "asked"])
+def test_a_save_that_changes_the_state_is_not_published(
+    tmp_path, monkeypatch, group, when, earlier, fails, on_shutdown
+):
+    folder = tmp_path / "state/r1"
+    with running(config=world_config(2, on_shutdown=on_shutdown), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        if earlier:
+            client.ok("save", {"snapshot": "s1"})
+        if when != "feed open":
+            client.ok("end_feed")
+        if when == "asked":
+            client.ask("i1")
+        digest, before = client.digest(), doubles.tree(folder)
+        assert ("snapshots" in before) == ("versions" in before) == earlier
+        if fails:
+            break_the_call(monkeypatch, "save")
+        group.after.append(("save", doubles.note))
+        assert client.refused("save", {"snapshot": "s1"}) == STATE_MUTATED
+        assert group.after == [] and doubles.tree(folder) == before
+        for op, payload in [
+            ("save", {"snapshot": "s1"}), ("ask", {**question("i1"), "mode": "gen"}),
+            ("restore", {"snapshot": "s1", "reopen": True}),
+        ]:  # fmt: skip
+            assert client.refused(op, payload) == STATE_MUTATED, op
+        changed = client.digest()
+        client.ok("shutdown")
+    assert doubles.tree(folder) == before
+    (mutated,) = events(tmp_path, "state-mutated")
+    assert mutated["state_digest"] == changed != digest
+    assert len(events(tmp_path, "save")) == earlier
+    assert doubles.invalid(tmp_path)[0] == "save failed with STATE_MUTATED"
+
+
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_suspension_whose_own_save_changes_the_state_ends_the_run(tmp_path, group, ended):
+    with running(config=world_config(2, on_shutdown="suspend"), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        if ended:
+            client.ok("end_feed")
+            client.ask("i1")
+        before = doubles.tree(tmp_path / "state")
+        group.after.append(("save", doubles.note))
+        client.ok("shutdown")  # 응답은 전과 같다. 까닭은 이벤트와 DONE에 있다
+        assert group.after == []
+    assert doubles.tree(tmp_path / "state") == before
+    assert len(events(tmp_path, "state-mutated")) == 1 and events(tmp_path, "save") == []
+    assert doubles.invalid(tmp_path)[0] == "save failed with STATE_MUTATED"
+
+
+def test_a_state_changed_before_a_save_is_not_saved(tmp_path, group):
+    """앞의 저장과 이 저장 사이에 바뀌었다. 군의 save는 불리지 않는다."""
+    folder = tmp_path / "state/r1"
+    with running(config=world_config(2), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("save", {"snapshot": "s1"})
+        doubles.drift(client)
+        before = doubles.tree(folder)
+        assert client.refused("save", {"snapshot": "s2"}) == STATE_MUTATED
+        assert group.called.count("save") == 1 and doubles.tree(folder) == before
+        client.ok("shutdown")
+    assert len(events(tmp_path, "state-mutated")) == len(events(tmp_path, "save")) == 1
+    assert doubles.invalid(tmp_path)[0] == "the check before save failed with STATE_MUTATED"
+
+
+# --- 제자리에 놓은 뒤와 앞의 실패 ------------------------------------------------------------------
+
+
+def fail_one_sync(monkeypatch, path):
+    """그 경로의 fsync 한 번만 실패한다. 실패한 다음에는 돌려준 목록이 빈다."""
+    fsync, left = os.fsync, [os.path.realpath(path)]
+
+    def call(descriptor):
+        if left and os.readlink(f"/proc/self/fd/{descriptor}") == left[0]:
+            left.clear()
+            raise OSError(errno.EIO, "the disk broke")
+        fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", call)
+    return left
+
+
+UNFINISHED = "a save was not finished after its snapshot was in place (OSError)"
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("unsynced", ["snapshots", "."])
+def test_a_save_that_fails_after_its_manifest_is_in_place_is_not_a_save(
+    tmp_path, monkeypatch, unsynced, on_shutdown
+):
+    folder = tmp_path / "state/r1"
+    with running(config=world_config(3, on_shutdown=on_shutdown)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        first = client.ok("save", {"snapshot": "s1"})
+        client.feed(3)
+        left = fail_one_sync(monkeypatch, folder / unsynced)
+        assert client.refused("save", {"snapshot": "s1"}) == INTERNAL and left == []
+        # 그 이름은 이미 새 판을 가리킨다. 새 판이 디스크에 남을지 모르므로 앞 판의 폴더도 남긴다
+        assert version_of(folder, "s1") == 2 and versions(folder) == ["v000001", "v000002"]
+        before = contents(tmp_path)
+        assert client.refused("restore", {"snapshot": "s1"}) == LEDGER_MISMATCH
+        assert client.refused("restore") == LEDGER_MISMATCH  # 번호가 가장 큰 것도 그것이다
+        assert contents(tmp_path) == before
+        client.ok("end_feed")  # 세션은 이어진다
+        client.ask("i1")
+        second = client.ok("save", {"snapshot": "s2"})
+        assert manifest_of(folder, "s2")["parent_versions"] == ["r1/v1"]
+        assert client.ok("restore", {"snapshot": "s2", "reopen": True})["pieces"] == 3
+        client.ok("end_feed")
+        client.ask("i2")
+        client.ok("shutdown")
+    saved = [(e["snapshot"], e["bundle_sha256"]) for e in events(tmp_path, "save")]
+    assert saved == [("s1", first["bundle_sha256"]), ("s2", second["bundle_sha256"])]
+    assert doubles.invalid(tmp_path) == [UNFINISHED]
+
+
+@pytest.mark.parametrize("unsynced", ["snapshots", "."])
+def test_a_suspension_whose_own_save_is_not_finished_ends_the_run(
+    tmp_path, monkeypatch, unsynced
+):
+    with running(config=world_config(1, on_shutdown="suspend")) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        left = fail_one_sync(monkeypatch, tmp_path / "state/r1" / unsynced)
+        client.ok("shutdown")
+        assert left == []
+    assert events(tmp_path, "save") == []
+    assert doubles.invalid(tmp_path)[0] == UNFINISHED
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize(
+    "step",
+    [
+        "versions/v000002.partial/parts.jsonl",
+        "versions/v000002.partial",
+        "versions",
+        "snapshots/.s1.json.partial",
+        "replace",
+    ],
+)
+def test_a_save_that_fails_before_its_manifest_is_in_place_changes_nothing(
+    tmp_path, monkeypatch, step, on_shutdown
+):
+    folder = tmp_path / "state/r1"
+    with running(config=world_config(3, on_shutdown=on_shutdown)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("save", {"snapshot": "s1"})
+        client.feed(3)
+        before = doubles.tree(folder)
+        with monkeypatch.context() as patch:
+            if step == "replace":
+                patch.setattr(os, "replace", lambda *args: os.stat(tmp_path / "nowhere"))
+            else:
+                fail_one_sync(patch, folder / step)
+            assert client.refused("save", {"snapshot": "s1"}) == INTERNAL
+        assert doubles.tree(folder) == before
+        assert client.ok("restore", {"snapshot": "s1"})["pieces"] == 2
+        client.feed(3)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("save", {"snapshot": "s2"})
+        assert version_of(folder, "s2") == 3  # 실패한 저장의 번호도 다시 쓰지 않는다
+        client.ok("shutdown")
+    if on_shutdown == "suspend":
+        assert events(tmp_path)[-1]["event"] == "suspend"
+    else:
+        assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+# --- 옛 판의 폴더와 판의 번호 -----------------------------------------------------------------------
+
+
+def test_a_copied_manifest_does_not_take_the_files_of_its_snapshot(tmp_path):
+    """s1의 manifest를 s2의 이름으로 복사해 둔 폴더에서 s2로 저장한다."""
+    folder = tmp_path / "state/r1"
+    with running(config=world_config(3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        first = client.ok("save", {"snapshot": "s1"})
+        shutil.copyfile(folder / "snapshots/s1.json", folder / "snapshots/s2.json")
+        client.feed(3)
+        client.ok("save", {"snapshot": "s2"})
+        assert versions(folder) == ["v000001", "v000002"]
+        client.ok("save", {"snapshot": "s2"})  # 이제는 제 이름의 것이다. 옛 판은 지워진다
+        assert versions(folder) == ["v000001", "v000003"]
+        restored = client.ok("restore", {"snapshot": "s1"})
+        assert (restored["pieces"], restored["state_digest"]) == (2, first["state_digest"])
+        client.feed(3)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+def _under_another_name(folder):
+    """s2의 자리에 s1의 manifest가 있고 s1의 자리는 비었다."""
+    (folder / "snapshots/s1.json").replace(folder / "snapshots/s2.json")
+    return "v000001"
+
+
+def _by_another_run(folder):
+    edit(folder / "snapshots/s2.json", _of_another_run)
+    return "v000002"
+
+
+def _pointed_to_twice(folder):
+    shutil.copyfile(folder / "snapshots/s2.json", folder / "snapshots/s3.json")
+    return "v000002"
+
+
+def _beside_an_unreadable_one(folder):
+    (folder / "snapshots/s3.json").write_text("{")
+    return "v000002"
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [_under_another_name, _by_another_run, _pointed_to_twice, _beside_an_unreadable_one],
+)
+def test_a_version_that_may_be_of_another_snapshot_is_kept(session, tmp_path, prepare):
+    folder = tmp_path / "state/r1"
+    session.ok("save", {"snapshot": "s1"})
+    session.ok("save", {"snapshot": "s2"})
+    kept = prepare(folder)
+    files = contents(folder / "versions" / kept)
+    session.ok("save", {"snapshot": "s2"})  # 저장은 된다
+    assert version_of(folder, "s2") == 3
+    assert files and contents(folder / "versions" / kept) == files
+    assert session.ok("restore", {"snapshot": "s2"})["pieces"] == 2
+
+
+def lose_the_snapshot(folder, name):
+    """그 저장본의 판 폴더와 manifest를 함께 지운다. 상태 폴더에 그 번호가 남지 않는다."""
+    shutil.rmtree(folder / f"versions/v{version_of(folder, name):06d}")
+    (folder / f"snapshots/{name}.json").unlink()
+
+
+@pytest.mark.parametrize("earlier", [0, 1])
+def test_the_number_of_a_lost_snapshot_is_not_issued_again(session, tmp_path, earlier):
+    folder = tmp_path / "state/r1"
+    for _ in range(earlier):
+        session.ok("save", {"snapshot": "s0"})
+    session.ok("save", {"snapshot": "s1"})
+    lose_the_snapshot(folder, "s1")
+    session.ok("save", {"snapshot": "s2"})
+    record = manifest_of(folder, "s2")
+    assert (record["version"], record["artifact_id"]) == (earlier + 2, f"r1/v{earlier + 2}")
+    assert record["parent_versions"] == [f"r1/v{earlier + 1}"]
+
+
+def test_the_number_of_a_snapshot_that_was_only_read_is_not_issued_again(session, tmp_path):
+    """세션이 도는 동안 놓였다가 사라진 남의 저장본이다. 복원은 거부했지만 번호는 보았다."""
+    folder = tmp_path / "state/r1"
+    session.ok("save", {"snapshot": "s1"})
+    shutil.copytree(folder / "versions/v000001", folder / "versions/v000009")
+    shutil.copyfile(folder / "snapshots/s1.json", folder / "snapshots/theirs.json")
+    edit(folder / "snapshots/theirs.json", lambda record: record.update(
+        run_id="r2", artifact_id="r2/v9", snapshot="theirs", version=9
+    ))  # fmt: skip
+    assert session.refused("restore", {"snapshot": "theirs"}) == LEDGER_MISMATCH
+    lose_the_snapshot(folder, "theirs")
+    session.ok("save", {"snapshot": "s2"})
+    assert version_of(folder, "s2") == 10
+
+
+# --- 여는 중의 실패 ------------------------------------------------------------------------------
+
+
+def locks_open(folder):
+    """이 프로세스가 연 채로 있는 그 폴더의 잠금 파일의 수."""
+    path, found = os.path.realpath(folder / "lock"), 0
+    for entry in os.scandir("/proc/self/fd"):
+        with contextlib.suppress(OSError):
+            found += os.readlink(entry.path).removesuffix(" (deleted)") == path
+    return found
+
+
+def play_to_the_end(client, root):
+    client.ok("session_start", start_payload(root))
+    client.feed(1)
+    client.ok("end_feed")
+    client.ask("i1")
+    client.ok("shutdown")
+    assert (done(root)["status"], done(root)["reason"]) == ("OK", None)
+
+
+@pytest.mark.parametrize("found", [None, {}, {"lock": b"1234\n"}])
+@pytest.mark.parametrize("broken", ["the look at the lock", "a read of the folder"])
+def test_a_start_that_fails_after_the_lock_lets_it_go(tmp_path, monkeypatch, broken, found):
+    """잠금을 얻은 뒤의 확인 하나만 한 번 실패한다. 같은 프로세스가 같은 폴더로 다시 시작한다."""
+    folder = tmp_path / "state/r1"
+    if found is not None:
+        folder.mkdir(parents=True)
+        for name, data in found.items():
+            (folder / name).write_bytes(data)
+    waiting, armed = [1], []
+    flock, stat, iterdir = fcntl.flock, os.stat, Path.iterdir
+
+    def lock(descriptor, how):
+        flock(descriptor, how)
+        if waiting:
+            armed.append(waiting.pop())
+
+    def stat_once(path, *args, **kwargs):
+        if armed and str(path) == str(folder / "lock"):
+            armed.clear()
+            raise PermissionError(errno.EACCES, "not now")
+        return stat(path, *args, **kwargs)
+
+    def iterdir_once(path):
+        if armed and path == folder:
+            armed.clear()
+            raise OSError(errno.EIO, "the disk broke")
+        return iterdir(path)
+
+    monkeypatch.setattr(fcntl, "flock", lock)
+    if broken == "the look at the lock":
+        monkeypatch.setattr(os, "stat", stat_once)
+    else:
+        monkeypatch.setattr(Path, "iterdir", iterdir_once)
+    with running(config=world_config(1)) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert waiting == armed == [] and locks_open(folder) == 0
+        # 이 시작이 만든 것만 치웠다
+        assert folder.exists() == (found is not None)
+        assert found is None or doubles.tree(folder) == found
+        play_to_the_end(client, tmp_path)
+
+
+def test_a_dangling_source_ledger_does_not_keep_the_folder_locked(tmp_path):
+    folder = tmp_path / "state/r1"
+    folder.mkdir(parents=True)
+    (folder / "lock").write_bytes(b"")
+    (folder / "source_ledger.jsonl").symlink_to(tmp_path / "nowhere")
+    with running(config=world_config(1)) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert locks_open(folder) == 0
+        assert sorted(path.name for path in folder.iterdir()) == ["lock", "source_ledger.jsonl"]
+        (folder / "source_ledger.jsonl").unlink()
+        play_to_the_end(client, tmp_path)
+
+
+def test_a_lock_that_cannot_be_taken_leaves_no_descriptor(tmp_path, monkeypatch):
+    """다른 세션이 쥔 것이 아니라 잠그는 일 자체가 실패했다."""
+    flock, waiting = fcntl.flock, [1]
+
+    def lock(descriptor, how):
+        if waiting:
+            waiting.clear()
+            raise OSError(errno.ENOLCK, "no locks")
+        flock(descriptor, how)
+
+    monkeypatch.setattr(fcntl, "flock", lock)
+    with running(config=world_config(1)) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert waiting == [] and locks_open(tmp_path / "state/r1") == 0
+        play_to_the_end(client, tmp_path)
+
+
+# --- 이 run이 마지막에 저장한 저장본 ------------------------------------------------------------------
+
+
+def _at_another_time(record):
+    record["created_at"] = "2026-12-23T01:00:01Z"
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        (_of_another_run, "the snapshot is of another run"),
+        (_of_a_later_line, "the source ledger does not have that many lines"),
+        (_in_another_order, "the source ledger gives other pieces there"),
+        (_of_another_count, "the source ledger gives other pieces there"),
+        (_at_another_time, "the snapshot is not the one this run saved last under that name"),
+    ],
+)
+def test_the_last_save_is_compared_after_the_older_checks(session, tmp_path, change, message):
+    """앞의 대조들은 제 말로 먼저 답한다. 그것들이 보지 않는 값만 다르면 마지막 대조가 거부한다."""
+    session.ok("save", {"snapshot": "s1"})
+    path = tmp_path / "state/r1/snapshots/s1.json"
+    kept = path.read_bytes()
+    edit(path, change)
+    error = session.send("restore", {"snapshot": "s1"}).error
+    assert (error.code, error.message) == (LEDGER_MISMATCH, message)
+    path.write_bytes(kept)
+    assert session.ok("restore", {"snapshot": "s1"})["pieces"] == 2

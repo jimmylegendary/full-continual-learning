@@ -45,26 +45,51 @@ INVALID다. 열린 블록을 보고 닫는 자리(`watch_blocks`)는 runtime 안
 **읽기 방식.** 설정에 `readout_mode`가 있으면 manifest에 봉인되고, 다른 방식의 질문은 과제 구간을
 열기 전에 거부한다. 없으면 어느 방식이든 받는다.
 
-**state digest.** 과제 구간을 열 때 한 번 재고, 질문마다 군에 묻기 앞과 답한 뒤, 그리고 구간을 닫을 때
-다시 재어 같은지 본다. 앞의 것이 다르면 그 질문은 군에 가지 않고 물은 것으로 세지도 않는다. 다르면
-STATE_MUTATED이고 그 뒤로 status와 shutdown만 받으며 `DONE`은 INVALID다. 질문 앞뒤의 digest를 재지
-못하면 state가 그대로인지 모르므로 INTERNAL로 똑같이 끝낸다. state를 바꾸는 요청이 도중에 예외로
-끝나도 state를 믿을 수 없으므로 같다. 예산에 걸린 것은 여기에 들지 않는다. 블록을 연 채 끝난 질문은
-state digest를 재지 못한 질문과 같은 꼴로 끝난다: digest 없는 `asked`만 남기고 답은 버린다.
+**state digest.** 세션은 마지막으로 잰 digest와, 그 뒤로 state를 바꾸는 군의 호출(feed_piece,
+retract_source, replace_source, restore, 그리고 「투입이 끝났는가」가 거짓인 채 부른 end_feed)을 불렀는지를
+안다. 부르지 않았으면 state는 그대로여야 한다. 재는 자리마다 마지막 값과 견주고 새 값을 마지막 값으로
+둔다:
+
+- 과제 구간을 연 뒤(재는 시간은 과제의 것이다), 질문마다 군에 묻기 앞과 답한 뒤, 과제 구간을 닫을 때
+- 투입 구간을 연 뒤. 군을 부르기 앞이고 source ledger에 줄을 쓰기 앞이다. 투입 구간을 연 채 닫는 때도 본다
+- save와 diff의 앞과 뒤, 넣은 것 없이 받은 end_feed를 부르기 바로 앞, 중단할 저장본을 고르기 앞
+
+다르면 STATE_MUTATED다. `state-mutated` 이벤트 하나를 남기고 그 뒤로 status와 shutdown만 받으며, 중단하지
+않고 `DONE`은 INVALID다. 이벤트를 쓰기 앞에 끝낸 세션으로 표시하므로 쓰지 못해도 끝난 세션이다. 질문의 앞이나
+과제 구간을 열 때 다르면 그 질문은 군에 가지 않고 물은 것으로 세지도 않는다. save와 diff의 뒤의 값은 그
+호출이 예외로 끝났어도 재고, 그 결과가 호출의 예외보다 앞선다. 재지 못하면 state가 그대로인지 모르므로
+INTERNAL로 똑같이 끝낸다. state를 바꾸는 요청이 도중에 예외로 끝나도 state를 믿을 수 없으므로 같다.
+블록을 연 채 끝난 질문은 state digest를 재지 못한 질문과 같은 꼴로 끝난다: digest 없는 `asked`만 남기고
+답은 버린다.
+
+STATE_MUTATED로 세션을 끝내는 것은 여기서 잰 digest뿐이다. 군의 ask, save, diff가 스스로 올린
+STATE_MUTATED는 digest가 그대로면 그 요청의 실패일 뿐이다. status가 싣는 digest는 견주지 않고 마지막
+값으로 삼지도 않는다. 재는 횟수는 요청마다 정해져 있고 조각마다 재지 않는다: 조각을 넣은 뒤로 아직 재지
+않은 동안에 바뀐 것은 드러나지 않는다.
+
+**예산에 끊긴 state 변경.** 군의 feed_piece, end_feed, retract_source, replace_source가 BUDGET_EXCEEDED로
+끝나면 state가 source ledger와 맞는지 모른다. 응답은 BUDGET_EXCEEDED이고 세션은 끝내지 않지만 그 run은
+중단하지 않으며 `DONE`은 INVALID다. 군이 결과를 돌려준 뒤에 여기서 크기를 적다가 넘긴 것은 들지 않는다.
 
 **실패한 질문.** 군의 ask가 예외로 끝났거나 그 답이 응답의 형식에 맞지 않으면 `asked` 뒤에
 `ask-failed` 이벤트가 문항과 오류 코드를 남기고 세션은 이어진다. 상한을 넘긴 질문과 세션을 끝낸 질문의
 까닭은 `DONE`이 말한다.
 
-**저장과 복원.** `save`는 어느 때나 되고 state를 바꾸지 않는다. `restore` 뒤에는 투입 열림이다.
+**저장과 복원.** `save`는 어느 때나 되고 state를 바꾸지 않는다. 바꾼 save는 저장본을 제자리에 놓기 앞에
+멈추므로 상태 폴더의 저장본과 판이 그 요청 앞과 같다. 제자리에 놓은 뒤에 실패한 저장
+(`state_store.UnfinishedSave`)은 INTERNAL이고 저장한 것으로 치지 않는다: `save` 이벤트가 없고, 다음
+저장본의 부모도 복원할 수 있는 저장본도 아니다. 세션은 이어지지만 `DONE`이 INVALID다. `restore` 뒤에는
+투입 열림이다.
 이 프로세스가 투입이나 과제를 아직 열지 않았으면 준비 구간에서 복원하고 복원한 크기를 state 행으로
 적는다. 그 저장본의 칸이 투입을 끝낸 것이면 end_feed는 구간 없이 지나가고 바로 과제를 열 수 있다.
 투입이나 과제를 연 뒤의 복원은 같은 칸의 투입 구간에서 한다. 지난 칸의 저장본으로는 돌아가지 않는다.
 
 **복원할 저장본의 출처.** 군의 restore를 부르기 전에 저장본이 이 run의 것인지, 가리키는 줄이 source
 ledger에 있는지, 그 줄까지 재생한 유효한 root의 차례와 받은 수가 저장본의 것과 같은지, source ledger의
-파일이 이 세션이 쓴 그대로인지 본다. 다르면 LEDGER_MISMATCH이고 세션은 그 요청 바로 앞의 모습 그대로
-이어진다.
+파일이 이 세션이 쓴 그대로인지, 그 저장본이 이 run이 그 이름으로 마지막에 저장한 것인지 본다. 다르면
+LEDGER_MISMATCH이고 세션은 그 요청 바로 앞의 모습 그대로 이어진다. 마지막 것은 이름마다 bundle manifest의
+sha256으로 견준다: 저장할 때마다 기억하고, 이은 세션은 `events.jsonl`의 `save`와 `suspend`에서 다시 만든다.
+run 이름이 같은 다른 실행의 저장본이 이것으로 갈린다.
 
 **철회와 교체.** source ledger에 줄을 덧붙이고, 남은 조각을 차례대로 어댑터에 주어 state를 다시
 만든다. 같은 칸의 투입 구간에서 하며 과제 뒤에는 그 투입을 다시 연다. 새 입력이 아니므로 구간의
@@ -75,7 +100,8 @@ ledger에 있는지, 그 줄까지 재생한 유효한 root의 차례와 받은 
 **중단.** 설정의 `on_shutdown`이 `suspend`이면 shutdown은 열린 구간을 닫고, 마지막 저장본이 지금
 state의 것이 아니면 스스로 저장하고, 끝나지 않은 장부의 자기 점검을 지난 다음 `suspend` 이벤트로
 끝낸다. 다음 프로세스의 시계로는 이 프로세스의 구간을 닫을 수 없어 여기서 닫는다. `DONE`을 INVALID로
-만들 까닭이 이미 있는 run은 중단하지 않고 끝낸다.
+만들 까닭이 이미 있는 run은 중단하지 않고 끝낸다: 바뀐 state, 예산에 끊긴 state 변경, 끝나지 않은 저장이
+그렇다. 스스로 한 저장에서 그것이 드러나도 같다.
 
 **다시 읽는 파일.** shutdown은 무엇을 쓰기 앞에 봉인한 manifest와 기록 파일이 그대로인지 본다
 (`recorder.changed_files`). source ledger의 파일이 이 세션이 쓴 그대로인지는 네 자리에서 본다: 닫을 때(설정이
@@ -151,7 +177,7 @@ from fcl.runtime.recorder import (
     read_suspension,
 )
 from fcl.runtime.source_ledger import SOURCE_LEDGER_NAME, SourceLedger
-from fcl.runtime.state_store import Bundle, StateStore
+from fcl.runtime.state_store import Bundle, StateStore, UnfinishedSave
 
 # 구현이 아직 없는 op의 능력. 군이 표시해도 이 세션의 목록에서 뺀다.
 _NOT_HERE_YET = ("fork_probe", "sleep", "store")
@@ -282,7 +308,11 @@ class Session:
         self._asked_here: set[str] = set()  # 열린 과제 구간에서 물은 문항
         self._worked = False  # 이 시계로 투입이나 과제를 열었다. 그 뒤로는 준비 구간이 없다
         self._feed_ended = False  # 지금 칸의 투입이 끝났고 그 뒤로 넣거나 철회·교체한 것이 없다
+        # `_digest`(마지막으로 잰 state digest)가 지금의 것이다: 잰 뒤로 state를 바꾸는 군의 호출을
+        # 부르지 않았다
+        self._current = False
         self._bundle: Bundle | None = None  # 마지막에 저장했거나 복원한 저장본
+        self._saved: dict[str, str] = {}  # 저장본의 이름마다 이 run이 마지막에 저장한 것의 sha256
         self._waiting: Bundle | None = None  # 이은 run이 복원해야 하는 저장본
 
         run_dir, state_dir = Path(spec.run_dir), Path(spec.state_dir)
@@ -293,7 +323,7 @@ class Session:
             resumed = None if _is_free(run_dir) else read_suspension(run_dir)
             if resumed is not None:
                 self._waiting = self._suspended_bundle(resumed)
-                self._asks = resumed.asks
+                self._asks, self._saved = resumed.asks, dict(resumed.saved)
             elif not self.store.fresh:
                 raise FormatError("the state folder is not empty")
             self._open(
@@ -401,7 +431,7 @@ class Session:
                     UNSUPPORTED_OP, "more than one tier needs the capability reopen_feed"
                 )
             settings, self.arm_manifest_sha256 = arm_settings(self.adapter)
-            self._digest = self.adapter.state_digest()
+            self._digest, self._current = self.adapter.state_digest(), True
         except Exception as error:
             if not self.meter.refused:
                 raise
@@ -481,7 +511,7 @@ class Session:
                 if self._segment == "task":
                     self._close_task()
                 elif self._segment == "feed":
-                    self._close_feed()
+                    self._accept(self._close_feed(), "at the end of the feed")
                 elif self._segment == "prep":  # 준비 구간의 복원이 실패했다
                     self.meter.close_segment()
                 if self.config.on_shutdown == "suspend" and not self._reasons:
@@ -527,7 +557,7 @@ class Session:
         """
         if not self._sources_are_intact():
             return None
-        now = {"state_digest": self.adapter.state_digest(), **self._cursor()}
+        now = {"state_digest": self._check_state("before the suspension"), **self._cursor()}
         bundle = self._bundle
         if bundle is None or any(bundle.record[name] != value for name, value in now.items()):
             bundle = self._write_bundle(None)
@@ -552,10 +582,14 @@ class Session:
         복원을 기다리는 세션은 run을 아직 이어받지 않았으므로 남기지 않는다.
         """
         intact = self.ledger.is_intact()
-        reason = "the source ledger in the state folder is not the one this session wrote"
-        if not intact and self._waiting is None and reason not in self._reasons:
-            self._reasons.append(reason)
+        if not intact and self._waiting is None:
+            self._spoil("the source ledger in the state folder is not the one this session wrote")
         return intact
+
+    def _spoil(self, reason: str) -> None:
+        """run을 버릴 까닭 하나. 세션은 이어진다. 같은 까닭은 한 번만 적는다."""
+        if reason not in self._reasons:
+            self._reasons.append(reason)
 
     def _check_sources(self) -> None:
         if not self._sources_are_intact():
@@ -624,12 +658,57 @@ class Session:
             )
             self._reasons.append(reason or f"{op} failed with {_name(error)}")
 
+    def _measure(self, place: str, what: str | None = None) -> str:
+        """지금의 state digest. 여는 중의 첫 값과 status의 것 말고는 모두 여기서 잰다.
+
+        재지 못하면 바뀌었는지 모르는 state라 세션을 끝낸다. `place`는 재는 때이고, `what`은 그때
+        다르면 그것이 바꾼 것인 일이다.
+        """
+        try:
+            return self.adapter.state_digest()
+        except Exception as error:
+            reason = f"the state could not be checked {place} ({_name(error)})"
+            unchecked = ContractError(INTERNAL, reason)
+            self._break(unchecked, what or f"the check {place}", reason)
+            raise unchecked from error
+
+    def _accept(self, digest: str, place: str, what: str | None = None, **fields) -> None:
+        """잰 값을 마지막 값으로 둔다. 앞의 값이 지금의 것이어야 하는데 다르면 STATE_MUTATED다."""
+        if self._current and digest != self._digest:
+            raise self._mutated(digest, place, what, **fields)
+        self._digest, self._current = digest, True
+
+    def _check_state(self, place: str, what: str | None = None, **fields) -> str:
+        """재고, 마지막 값과 견주고, 마지막 값으로 둔다."""
+        self._accept(self._measure(place, what), place, what, **fields)
+        return self._digest
+
+    def _mutated(self, digest: str, place: str, what: str | None, **fields) -> ContractError:
+        """세션을 끝낸 다음에 이벤트를 쓴다: 쓰지 못해도 끝난 세션이다."""
+        self._digest, self._current = digest, False  # 같은 변화를 구간을 닫을 때 다시 알리지 않는다
+        message = f"{what} changed the state" if what else f"the state had changed {place}"
+        error = ContractError(STATE_MUTATED, message)
+        self._break(error, what or f"the check {place}")
+        self._event("state-mutated", state_digest=digest, **fields)
+        return error
+
+    def _unchanged(self, what: str, call: Callable[[], object]) -> object:
+        """state를 바꾸지 않아야 하는 군의 호출(save, diff). 예외로 끝났어도 뒤의 digest가 앞선다."""
+        try:
+            return call()
+        finally:
+            self._check_state(f"after {what}", what)
+
     @contextmanager
     def _group_call(self, method: str) -> Iterator[None]:
         """군의 다섯 호출을 감싼다: 모델 연산의 창을 열고, 끝난 자리에서 열린 autograd 블록을 본다.
 
-        블록이 열려 있으면 닫고 세션을 끝낸다. 호출이 낸 예외보다 이것이 앞선다.
+        블록이 열려 있으면 닫고 세션을 끝낸다. 호출이 낸 예외보다 이것이 앞선다. state를 바꾸는 호출이
+        예산에 끊겼으면 어디까지 바꿨는지 모르므로 run을 버릴 까닭으로 남긴다.
         """
+        feeds = method != "ask"
+        if feeds and not self._feed_ended:
+            self._current = False
         close_open_block = self.backend.watch_blocks()
         failure: Exception | None = None
         try:
@@ -643,6 +722,8 @@ class Session:
             self._break(left_open, self._op, reason)
             raise left_open from failure
         if failure is not None:
+            if feeds and _code(failure) == BUDGET_EXCEEDED:
+                self._spoil(f"the group call {method} in {self._op} was cut by the budget")
             raise failure
 
     # --- 투입 -------------------------------------------------------------------------
@@ -671,16 +752,20 @@ class Session:
         self.clock.open("feed", self.tier)
         self._segment = "feed"
         self._worked = True
-        self._event("segment-open", segment="feed", state_digest=self.adapter.state_digest())
+        self._event(
+            "segment-open", segment="feed", state_digest=self._check_state("before the feed")
+        )
 
-    def _close_feed(self) -> None:
+    def _close_feed(self) -> str:
+        """구간을 닫고 그때의 digest를 돌려준다. 마지막 값과 견주는 것은 부른 쪽이다."""
         row = self.meter.close_segment()
         self._segment = None
-        self._digest = self.adapter.state_digest()
+        digest = self._measure("at the end of the feed")
         self._event(
             "segment-close", segment="feed", count=row["n_inputs"],
-            state_bytes=self._size.state_bytes, state_digest=self._digest,
+            state_bytes=self._size.state_bytes, state_digest=digest,
         )  # fmt: skip
+        return digest
 
     def _experience_add(self, payload: Mapping) -> dict:
         roots, new = [], {}
@@ -736,26 +821,28 @@ class Session:
         self._changing = True
         # 앞선 end_feed 뒤에 넣은 것이 없으면(빈 다음 칸, 투입을 끝낸 저장본의 복원 뒤) state는
         # 그대로여야 한다
-        ended = self._digest if self._feed_ended else None
-        if self._feed_ended and self.state is State.FEED_OPEN and self._segment is None:
-            # 앞 프로세스의 투입이다. 구간이 없어 모델 연산은 거부된다
-            with self._group_call("end_feed"):
-                change = self.adapter.end_feed()
-            digest = self.adapter.state_digest()
-        else:
+        ended = self._feed_ended
+        # 앞 프로세스의 투입이다. 구간이 없어 모델 연산은 거부된다
+        alone = ended and self.state is State.FEED_OPEN and self._segment is None
+        if not alone:
             self._open_feed(place)
-            with self._group_call("end_feed"):
-                change = self.adapter.end_feed()
+        if ended:
+            self._check_state("before end_feed")
+        with self._group_call("end_feed"):
+            change = self.adapter.end_feed()
+        if alone:
+            digest = self._measure("after end_feed")
+        else:
             self._size = change.size
             self._note_size()
-            self._close_feed()
+            digest = self._close_feed()
             self._feed_ended = True
-            digest = self._digest
-        if ended is not None and digest != ended:
+        if ended and digest != self._digest:
             reason = "end_feed changed a state that was fed to the end"
             changed = ContractError(INTERNAL, reason)
             self._break(changed, "end_feed", reason)
             raise changed
+        self._accept(digest, "after end_feed")
         self.meter.raise_if_exceeded()
         return {
             "state_digest": self._digest,
@@ -787,7 +874,8 @@ class Session:
 
     def _rebuilt(self, op: str, change: StateChange, old: str) -> dict:
         """다시 만든 state를 이벤트와 state 행으로 남긴다. 상한을 넘겼으면 여기서 멈춘다."""
-        self._size, self._digest = change.size, self.adapter.state_digest()
+        self._size = change.size
+        self._check_state(f"after {op}")
         self._event(
             "rebuild", rebuild=True, reason=op, segment="feed", root_id=old,
             count=len(self.ledger), state_bytes=self._size.state_bytes, state_digest=self._digest,
@@ -848,22 +936,33 @@ class Session:
             raise ContractError(LEDGER_MISMATCH, "the source ledger gives other pieces there")
 
     def _write_bundle(self, name: str | None) -> Bundle:
+        """이 run의 저장본 하나를 저장하고 기억한다. state를 바꾼 save는 게시하지 않는다."""
         self._check_sources()
         self.ledger.sync()
+        digest = self._check_state("before save")
         record = {
             "run_id": self.clock.run_id,
             "created_at": self._utc_now(),
             "parent_versions": [self._bundle.record["artifact_id"]] if self._bundle else [],
             "source_root_ids": [piece.root_id for piece in self.ledger.pieces],
             **self._origin,
-            "state_digest": self.adapter.state_digest(),
+            "state_digest": digest,
             "state_size": self._size.to_record(),
             **self._cursor(),
         }
-        self._bundle = bundle = self.store.commit(name, self.adapter.save, record)
+
+        def write(folder: Path) -> None:
+            self._unchanged("save", lambda: self.adapter.save(folder))
+
+        try:
+            self._bundle = bundle = self.store.commit(name, write, record)
+        except UnfinishedSave as error:
+            self._spoil(error.message)
+            raise
+        self._saved[bundle.name] = bundle.sha256
         self._event(
             "save", snapshot=bundle.name, bundle_sha256=bundle.sha256,
-            state_digest=record["state_digest"], state_bytes=self._size.state_bytes,
+            state_digest=digest, state_bytes=self._size.state_bytes,
         )  # fmt: skip
         return bundle
 
@@ -886,6 +985,10 @@ class Session:
             raise FormatError(f"a run in the tier {self.tier} does not go back to {saved['tier']}")
         self._check_source(bundle)
         self._check_sources()
+        if self._saved.get(bundle.name) != bundle.sha256:
+            raise ContractError(
+                LEDGER_MISMATCH, "the snapshot is not the one this run saved last under that name"
+            )
         # 여기까지는 아무것도 바꾸지 않았다. 거부된 요청의 앞뒤가 같다
         in_prep = not self._worked
         self._changing = True
@@ -893,12 +996,13 @@ class Session:
             self._open_feed(self._place)
         elif waiting is None:
             self._open_prep()
+        self._current = False
         change = self.adapter.restore(bundle.folder)
-        digest = self.adapter.state_digest()
+        digest = self._check_state("after restore")
         if digest != saved["state_digest"]:
             raise ContractError(INTERNAL, "the restored state is not the saved one")
         self.ledger.rewind(saved["source_ledger_lines"])
-        self._bundle, self._size, self._digest = bundle, change.size, digest
+        self._bundle, self._size = bundle, change.size
         self._place = [tier.name for tier in self.config.tiers].index(saved["tier"])
         self._waiting, self._feed_ended = None, saved["feed_ended"]
         self.recorder.release()  # 이은 run이면 여기서부터 run 폴더에 쓴다
@@ -921,7 +1025,8 @@ class Session:
 
     # --- 과제 -------------------------------------------------------------------------
 
-    def _open_task(self) -> None:
+    def _open_task(self, item_id: str) -> None:
+        """`item_id`는 이 구간을 여는 질문(묶음이면 첫 문항)이다. state가 바뀌었으면 군에 가지 않는다."""
         if self._segment == "task":
             return
         self._changing = True  # 여기서 실패하면 열린 구간과 digest가 맞지 않는다
@@ -930,8 +1035,8 @@ class Session:
         self._worked = True
         self._asked_here.clear()
         self._last_work = self._time.now()
-        self._digest = self._digest_by_question()
-        self._event("segment-open", segment="task", state_digest=self._digest)
+        digest = self._check_state("before the task", item_id=item_id)
+        self._event("segment-open", segment="task", state_digest=digest)
         self._changing = False
 
     def _close_task(self) -> None:
@@ -939,13 +1044,12 @@ class Session:
         with self._time.at(self._last_work):
             row = self.meter.close_segment()
         self._segment = None
-        digest = self.adapter.state_digest()
+        digest = self._measure("at the end of the task")
         self._event(
             "segment-close", segment="task", count=row["n_inputs"], state_digest=digest
         )
         self.recorder.write_predictions()
-        if digest != self._digest:
-            raise self._mutated(digest)
+        self._accept(digest, "at the end of the task", "a question")
 
     def _ask(self, payload: Mapping) -> dict:
         question = {name: value for name, value in payload.items() if name != "mode"}
@@ -966,25 +1070,15 @@ class Session:
             raise FormatError(f"this run is sealed to the readout mode {self.config.readout_mode}")
         form = "gen" if mode == "gen" else "choice"
         questions = [Question.from_record(record, form) for record in records]
-        self._open_task()
+        self._open_task(questions[0].item_id)
         return [self._answer(question, mode) for question in questions]
-
-    def _digest_by_question(self) -> str:
-        """질문 앞이나 뒤의 state digest. 재지 못하면 바뀌었는지 모르는 state라 세션을 끝낸다."""
-        try:
-            return self.adapter.state_digest()
-        except Exception as error:
-            reason = f"the state could not be checked around a question ({_name(error)})"
-            unchecked = ContractError(INTERNAL, reason)
-            self._break(unchecked, "a question", reason)
-            raise unchecked from error
 
     def _answer(self, question: Question, mode: str) -> dict:
         """질문 하나. 군이 하는 모든 호출은 문맥에 문항 id가 있는 동안이다."""
         item_id = question.item_id
-        digest = self._digest_by_question()
-        if digest != self._digest:  # 앞 질문 뒤에 바뀌었다. 이 질문은 군에 가지 않고 세지도 않는다
-            raise self._mutated(digest, item_id=item_id)
+        around = ("around a question", "a question")
+        # 앞 질문 뒤에 바뀌었으면 이 질문은 군에 가지 않고 세지도 않는다
+        self._check_state(*around, item_id=item_id)
         self._asks[item_id, self.tier] += 1
         ask_index = self._asks[item_id, self.tier]
         if item_id not in self._asked_here:
@@ -1003,7 +1097,7 @@ class Session:
                 unchecked = failure
             else:
                 try:
-                    digest = self._digest_by_question()
+                    digest = self._measure(*around)
                 except ContractError as error:
                     unchecked = error
         self._last_work = self._time.now()
@@ -1011,8 +1105,7 @@ class Session:
             self._event("asked", item_id=item_id)
             raise unchecked
         self._event("asked", item_id=item_id, state_digest=digest)
-        if digest != self._digest:
-            raise self._mutated(digest, item_id=item_id) from failure
+        self._accept(digest, *around, item_id=item_id)
         if failure is None:
             self.meter.raise_if_exceeded()  # 군이 예산의 예외를 삼켰을 때
             asked = Request("answer", "ask", {**question.to_record(), "mode": mode})
@@ -1033,26 +1126,10 @@ class Session:
 
     def _diff(self, payload: Mapping) -> dict:
         """군이 준 목록. 모델 연산의 창 밖이고 장부에 남는 것이 없다."""
-        before, changes, failure = self.adapter.state_digest(), None, None
-        try:
-            changes = self.adapter.diff()
-        except Exception as error:  # 실패한 diff도 state를 바꾸지 않았는지 본다
-            failure = error
-        digest = self.adapter.state_digest()
-        if digest != before:
-            raise self._mutated(digest, "diff") from failure
-        if failure is not None:
-            raise failure
-        return {"changes": changes}
+        self._check_state("before diff")
+        return {"changes": self._unchanged("diff", self.adapter.diff)}
 
     # ------------------------------------------------------------------------------
 
     def _event(self, name: str, **fields) -> None:
         self.recorder.event(name, tier=self.tier, **fields)
-
-    def _mutated(self, digest: str, what: str = "a question", **fields) -> ContractError:
-        self._event("state-mutated", state_digest=digest, **fields)
-        self._digest = digest  # 같은 변화를 구간을 닫을 때 다시 알리지 않는다
-        error = ContractError(STATE_MUTATED, f"{what} changed the state")
-        self._break(error, what)
-        return error

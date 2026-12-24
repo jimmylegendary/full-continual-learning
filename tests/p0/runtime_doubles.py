@@ -44,6 +44,7 @@ from fcl.contracts.errors import ContractError
 from fcl.contracts.ledger import parse_metrics
 from fcl.contracts.protocol import SEEDS, Request, Response, decode_line, encode_line
 from fcl.contracts.vocab import BUDGET_KEYS, TIERS
+from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig, read_config
 from fcl.runtime.manifest import read_done
 from fcl.runtime.server import claim_stdout, serve
@@ -470,6 +471,73 @@ class ReachingAdapterDouble(DiffAdapterDouble):
         return super().diff()
 
 
+def note(adapter) -> None:
+    """군이 몰래 바꾸는 state: 만든 글 9 bytes가 더 든다."""
+    adapter.pieces.append(GeneratedText("nine more"))
+
+
+def lose(adapter) -> None:
+    """다음 state_digest 한 번이 예외로 끝난다."""
+    adapter.lost = True
+
+
+class DriftingAdapterDouble(ReachingAdapterDouble):
+    """계약에 없는 때에 state가 바뀌거나 digest를 잃는 군. 그때와 할 일은 시험이 정한다.
+
+    `after`의 맨 앞이 (method의 이름, 할 일)이다. 그 method가 끝난 바로 뒤에(예외로 끝났어도) 한 번
+    하고 뺀다: `state_digest`의 뒤면 지금의 값을 준 다음에 바뀐다. 불린 method의 이름은 `called`에
+    차례로 남는다. 둘 다 `drifting`이 시험마다 새로 둔다.
+    """
+
+    after: list = []
+    called: list = []
+    lost = False
+
+    def _enter(self, name):
+        self.called.append(name)
+        if name == "state_digest" and self.lost:
+            self.lost = False
+            raise RuntimeError("the adapter broke")
+        super()._enter(name)
+
+    def _leave(self, name):
+        if self.after and self.after[0][0] == name:
+            self.after.pop(0)[1](self)
+
+    def state_digest(self):
+        try:
+            return super().state_digest()
+        finally:
+            self._leave("state_digest")
+
+    def save(self, directory):
+        try:
+            super().save(directory)
+        finally:
+            self._leave("save")
+
+    def diff(self):
+        try:
+            return super().diff()
+        finally:
+            self._leave("diff")
+
+
+def drifting(monkeypatch) -> type[DriftingAdapterDouble]:
+    """그 시험만의 `after`와 `called`를 가진 DriftingAdapterDouble."""
+    for name in ("after", "called"):
+        monkeypatch.setattr(DriftingAdapterDouble, name, [])
+    return DriftingAdapterDouble
+
+
+def drift(client, act=note) -> str:
+    """status가 digest를 준 바로 뒤에 `act`를 한다. 그 digest를 돌려준다."""
+    DriftingAdapterDouble.after.append(("state_digest", act))
+    digest = client.digest()
+    assert DriftingAdapterDouble.after == []
+    return digest
+
+
 def die(*args, **kwargs):
     """이 프로세스를 그 자리에서 강제로 끝낸다. 정리하는 코드는 돌지 않는다."""
     os.kill(os.getpid(), signal.SIGKILL)
@@ -678,6 +746,34 @@ def events(root: Path, name=None) -> list[dict]:
 
 def done(root: Path, run_id="r1") -> dict:
     return read_done(root / "runs" / run_id)
+
+
+def invalid(root: Path) -> list[str]:
+    """중단하지 않고 INVALID로 끝난 run의 까닭들. 차례대로다."""
+    assert events(root, "suspend") == [] and events(root)[-1]["event"] == "end"
+    end = done(root)
+    assert end["status"] == "INVALID"
+    return end["reason"].split("; ")
+
+
+def tree(folder: Path) -> dict[str, bytes | None]:
+    """폴더 안의 모든 것. 파일은 내용, 그 밖의 것은 None이다."""
+    return {
+        str(path.relative_to(folder)): path.read_bytes() if path.is_file() else None
+        for path in folder.rglob("*")
+    }
+
+
+def unwritable(monkeypatch, name: str) -> None:
+    """그 이름의 이벤트의 줄만 쓰지 못하게 한다."""
+    append = records.append_event
+
+    def append_event(run_dir, event, at, **fields):
+        if event == name:
+            raise OSError("no space left")
+        append(run_dir, event, at, **fields)
+
+    monkeypatch.setattr(records, "append_event", append_event)
 
 
 def calls(rows: list[dict]) -> list[dict]:

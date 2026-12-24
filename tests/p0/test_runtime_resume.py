@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+from contextlib import contextmanager
 
 import pytest
 
@@ -1429,3 +1431,418 @@ class GrowingAdapterDouble(doubles.AdapterDouble):
     def end_feed(self):
         self.pieces.append(doubles.GeneratedText("a note"))
         return self._change()
+
+
+# --- 이 run이 그 이름으로 마지막에 저장한 저장본 ----------------------------------------------------------
+
+P2 = root_id("p2", "Piece 2.")
+Summing = doubles.SummingAdapterDouble
+
+
+@pytest.fixture
+def growth(monkeypatch):
+    """`SummingAdapterDouble`이 다음 end_feed에서 더할 글의 bytes. 비면 더하지 않는다."""
+    sizes: list[int] = []
+    monkeypatch.setattr(Summing, "sizes", sizes)
+    return sizes
+
+
+@pytest.fixture
+def restored(monkeypatch):
+    """군의 restore가 받은 판 폴더의 이름."""
+    names, restore = [], doubles.AdapterDouble.restore
+
+    def record(self, folder):
+        names.append(folder.name)
+        return restore(self, folder)
+
+    monkeypatch.setattr(Summing, "restore", record)
+    return names
+
+
+def put(source, target, name):
+    """저장본 하나를 판 폴더와 manifest째 다른 상태 폴더의 같은 자리에 둔다."""
+    manifest = source / f"snapshots/{name}.json"
+    version = f"versions/v{json.loads(manifest.read_bytes())['version']:06d}"
+    shutil.rmtree(target / version, ignore_errors=True)
+    shutil.copytree(source / version, target / version)
+    shutil.copyfile(manifest, target / f"snapshots/{name}.json")
+
+
+def lose_the_snapshot(folder, name):
+    """그 저장본의 판 폴더와 manifest를 함께 지운다. 잃은 번호를 돌려준다."""
+    path = folder / f"snapshots/{name}.json"
+    version = json.loads(path.read_bytes())["version"]
+    shutil.rmtree(folder / f"versions/v{version:06d}")
+    path.unlink()
+    return version
+
+
+def check_it_is_not_restored(client, root, restored, name, code):
+    """두 번 거부하고, 군도 세션도 두 폴더의 bytes도 그대로다."""
+    before = contents(root), client.ok("status"), list(restored)
+    for _ in range(2):
+        assert client.refused("restore", {"snapshot": name}) == code
+    assert (contents(root), client.ok("status"), restored) == before
+
+
+ONE_OR_TWO = pytest.mark.parametrize("resumed", [False, True], ids=["one process", "resumed"])
+
+
+@contextmanager
+def going_on(root, resumed, first, **arguments):
+    """`first`가 요청을 보낸 세션. `resumed`면 중단했다가 이어 중단 저장본을 복원한 것이다."""
+    on_shutdown = "suspend" if resumed else "close"
+    with running(config=world_config(2, on_shutdown=on_shutdown), **arguments) as client:
+        client.ok("session_start", start_payload(root))
+        first(client)
+        if resumed:
+            client.ok("shutdown")
+        else:
+            yield client
+    if resumed:
+        with running(config=world_config(2), **arguments) as client:
+            client.ok("session_start", start_payload(root))
+            client.ok("restore")
+            yield client
+
+
+def save_two(client, growth, size):
+    """만든 글이 `size` bytes인 state를 s1로, 조각 하나를 철회한 state를 s2로 저장한다."""
+    client.feed(1, 2)
+    growth.append(size)
+    client.ok("end_feed")
+    client.ok("save", {"snapshot": "s1"})
+    client.ok("source_retract", {"root_id": P2, "reopen": True})
+    client.ok("save", {"snapshot": "s2"})
+
+
+@ONE_OR_TWO
+@pytest.mark.parametrize("name", ["s1", "s3"])  # s3는 다른 실행만 저장한 이름이다
+def test_a_snapshot_of_another_execution_of_the_run_is_not_restored(
+    tmp_path, growth, restored, name, resumed
+):
+    """run 이름, 조각, 요청이 같은 다른 실행이다. 만든 글의 길이만 달라 앞의 대조는 모두 지난다."""
+    twin = tmp_path / "twin"
+    with running(config=world_config(2), adapter=Summing) as client:
+        client.ok("session_start", start_payload(twin))
+        save_two(client, growth, 5)
+        client.ok("save", {"snapshot": "s3"})
+        client.ok("shutdown")
+    mine, theirs, kept = tmp_path / "state/r1", twin / "state/r1", tmp_path / "kept"
+    with going_on(
+        tmp_path, resumed, lambda client: save_two(client, growth, 9), adapter=Summing
+    ) as client:
+        shutil.copytree(mine, kept)
+        old, new = (
+            json.loads((folder / "snapshots/s1.json").read_bytes()) for folder in (mine, theirs)
+        )
+        assert {field for field in old if old[field] != new[field]} == {
+            "content_hashes", "state_digest", "state_size"
+        }  # fmt: skip
+        put(theirs, mine, name)
+        check_it_is_not_restored(client, tmp_path, restored, name, LEDGER_MISMATCH)
+        if name == "s1":
+            put(kept, mine, name)
+        assert client.ok("restore", {"snapshot": "s1"})["pieces"] == 2  # 철회 앞으로 돌아간다
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+@ONE_OR_TWO
+def test_an_earlier_save_under_the_same_name_is_not_restored(
+    tmp_path, growth, restored, resumed
+):
+    """이 run의 것이어도 그 이름으로 다시 저장하기 앞의 것이면 아니다."""
+    mine, earlier, kept = (tmp_path / name for name in ("state/r1", "earlier", "kept"))
+
+    def save_again(client):
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        shutil.copytree(mine, earlier)
+        client.feed(2)
+        client.ok("save", {"snapshot": "s1"})
+
+    with going_on(tmp_path, resumed, save_again, adapter=Summing) as client:
+        shutil.copytree(mine, kept)
+        put(earlier, mine, "s1")
+        check_it_is_not_restored(client, tmp_path, restored, "s1", LEDGER_MISMATCH)
+        put(kept, mine, "s1")
+        assert client.ok("restore", {"snapshot": "s1"})["pieces"] == 2
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+def test_a_suspended_snapshot_swapped_after_the_start_is_not_restored(
+    tmp_path, growth, restored
+):
+    """session_start의 대조를 지난 다음에 같은 이름의 다른 저장본이 그 자리에 놓인다."""
+    twin, mine, kept = tmp_path / "twin", tmp_path / "state/r1", tmp_path / "kept"
+    for root, size in ((twin, 5), (tmp_path, 9)):
+        with running(config=suspending(2), adapter=Summing) as client:
+            client.ok("session_start", start_payload(root))
+            client.feed(1, 2)
+            growth.append(size)
+            client.ok("end_feed")
+            client.ok("shutdown")
+    suspended, other = (events(root, "suspend")[0] for root in (tmp_path, twin))
+    name = suspended["snapshot"]
+    assert other["snapshot"] == name and other["bundle_sha256"] != suspended["bundle_sha256"]
+    with running(config=world_config(2), adapter=Summing) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        shutil.copytree(mine, kept)
+        put(twin / "state/r1", mine, name)
+        check_it_is_not_restored(client, tmp_path, restored, name, BAD_REQUEST)
+        assert client.refused("restore") == BAD_REQUEST and restored == []
+        put(kept, mine, name)
+        assert client.ok("restore")["state_digest"] == suspended["state_digest"]
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+def test_the_suspension_alone_names_its_snapshot(tmp_path):
+    """`save`의 줄이 없는 기록이다. 중단 이벤트가 가리키는 저장본도 이 run이 저장한 것이다."""
+    suspend_mid_feed(tmp_path)
+    path = tmp_path / "runs/r1/events.jsonl"
+    *earlier, last = path.read_bytes().splitlines(keepends=True)
+    kept = b"".join(line for line in earlier if json.loads(line)["event"] != "save")
+    old, new = (hashlib.sha256(data).hexdigest() for data in (b"".join(earlier), kept))
+    assert old != new and last.count(old.encode()) == 1
+    path.write_bytes(kept + last.replace(old.encode(), new.encode()))
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.ok("restore")["pieces"] == 1
+
+
+# --- 이은 세션이 견주는 state ---------------------------------------------------------------------------
+
+
+class UndoingAdapterDouble(doubles.DriftingAdapterDouble):
+    """end_feed가 만든 글을 모두 지운다. 몰래 든 글도 지워져 저장할 때의 state로 돌아간다."""
+
+    def end_feed(self):
+        self.pieces = [part for part in self.pieces if part.origin == "observed"]
+        return super().end_feed()
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("adapter", [doubles.DriftingAdapterDouble, UndoingAdapterDouble])
+def test_a_state_changed_after_the_restore_of_an_ended_feed_is_not_ended(
+    tmp_path, monkeypatch, adapter, on_shutdown
+):
+    """이은 세션은 구간 없이 end_feed를 받는다. 군의 end_feed는 불리지 않는다."""
+    suspend_after_task(tmp_path)
+    group = doubles.drifting(monkeypatch)
+    config = world_config(2, 3, on_shutdown=on_shutdown)
+    with running(config=config, adapter=adapter) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        doubles.drift(client)
+        assert client.refused("end_feed") == STATE_MUTATED
+        assert "end_feed" not in group.called
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == STATE_MUTATED
+        client.ok("shutdown")
+    assert len(events(tmp_path, "state-mutated")) == len(events(tmp_path, "suspend")) == 1
+    end = done(tmp_path)
+    reason = "the check before end_feed failed with STATE_MUTATED"
+    assert end["status"] == "INVALID" and end["reason"].startswith(reason)
+
+
+@pytest.mark.parametrize("place, before", [("before end_feed", 0), ("after end_feed", 1)])
+def test_a_state_that_cannot_be_read_around_an_end_feed_ends_the_session(
+    tmp_path, monkeypatch, place, before
+):
+    suspend_after_task(tmp_path)
+    group = doubles.drifting(monkeypatch)
+    with running(config=world_config(2, 3), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        if before:  # end_feed 앞의 값은 재고 그 뒤에 잃는다
+            group.after.append(("state_digest", doubles.lose))
+        else:
+            doubles.drift(client, doubles.lose)
+        assert client.refused("end_feed") == INTERNAL
+        assert group.called.count("end_feed") == before
+        assert client.refused("save") == INTERNAL
+        client.ok("shutdown")
+    assert events(tmp_path, "state-mutated") == []
+    end = done(tmp_path)
+    reason = f"the state could not be checked {place} (RuntimeError)"
+    assert end["status"] == "INVALID" and end["reason"].startswith(reason)
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_a_save_of_a_resumed_session_that_changes_the_state_is_not_published(
+    tmp_path, monkeypatch, on_shutdown
+):
+    suspend_after_task(tmp_path)
+    group = doubles.drifting(monkeypatch)
+    config = world_config(2, 3, on_shutdown=on_shutdown)
+    with running(config=config, adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("end_feed")
+        before = doubles.tree(tmp_path / "state")
+        group.after.append(("save", doubles.note))
+        assert client.refused("save", {"snapshot": "s2"}) == STATE_MUTATED
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == STATE_MUTATED
+        client.ok("shutdown")
+    assert doubles.tree(tmp_path / "state") == before
+    # 저장과 중단은 앞 프로세스의 것 하나씩이다
+    for name in ("save", "suspend", "state-mutated"):
+        assert len(events(tmp_path, name)) == 1, name
+    end = done(tmp_path)
+    assert end["status"] == "INVALID"
+    assert end["reason"].startswith("save failed with STATE_MUTATED")
+
+
+def test_a_resumed_session_does_not_issue_the_number_of_its_lost_snapshot(tmp_path):
+    """복원한 바로 뒤에 그 저장본이 판 폴더와 manifest째 없어졌다. 새 저장본의 부모는 자신이 아니다."""
+    suspend_after_task(tmp_path)
+    folder = tmp_path / "state/r1"
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        name = client.ok("restore")["snapshot"]
+        assert lose_the_snapshot(folder, name) == 1
+        client.ok("save", {"snapshot": "s2"})
+        client.ok("end_feed")
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    record = json.loads((folder / "snapshots/s2.json").read_bytes())
+    assert (record["artifact_id"], record["parent_versions"]) == ("r1/v2", ["r1/v1"])
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
+def test_a_number_seen_only_at_the_opening_is_not_issued_again(tmp_path):
+    """중단 저장본(판 1)보다 큰 판 2를 여는 때에만 보았다."""
+    folder = tmp_path / "state/r1"
+    with running(config=suspending(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        client.ok("save", {"snapshot": "s2"})
+        client.ok("restore", {"snapshot": "s1"})
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["snapshot"] == "s1"
+    with running(config=world_config(2)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert lose_the_snapshot(folder, "s2") == 2
+        client.ok("restore")
+        client.ok("save", {"snapshot": "s3"})
+    assert json.loads((folder / "snapshots/s3.json").read_bytes())["version"] == 3
+
+
+# --- 손대지 않은 run --------------------------------------------------------------------------------
+
+
+def _asks(*item_ids):
+    return {"questions": [question(item_id) for item_id in item_ids], "mode": "gen"}
+
+
+def _pieces(*numbers):
+    return {"pieces": [piece(number) for number in numbers]}
+
+
+# 칸의 누적 조각 수가 3, 3, 5인 run의 요청 열. 투입을 다시 여는 요청에는 `reopen`이 있다
+AGAIN = {"reopen": True}
+HONEST = [
+    ("experience_add", _pieces(1, 2)),
+    ("save", {"snapshot": "a"}),
+    ("status", {}),
+    ("experience_add", _pieces(3)),
+    ("diff", {}),
+    ("restore", {"snapshot": "a"}),  # 열린 투입에서 조각 둘로 돌아간다
+    ("experience_add", _pieces(3)),
+    ("end_feed", {}),
+    ("diff", {}),
+    ("save", {"snapshot": "b"}),
+    ("ask", {**question("i1"), "mode": "gen"}),
+    ("status", {}),
+    ("save", {}),
+    ("task_batch", _asks("i2", "i3")),
+    ("save", {"snapshot": "b"}),  # 같은 이름으로 다시 저장한다
+    ("ask", {**question("i1"), "mode": "gen"}),
+    ("source_retract", {"root_id": P2, **AGAIN}),
+    ("save", {"snapshot": "c"}),
+    ("end_feed", {}),  # 새 조각 없이 끝낸다
+    ("ask", {**question("i4"), "mode": "gen"}),
+    ("source_replace", {"root_id": root_id("p3", "Piece 3."), "text": "Another.", **AGAIN}),
+    ("diff", {}),
+    ("end_feed", {}),
+    ("task_batch", _asks("i4", "i5")),
+    ("restore", {"snapshot": "b", **AGAIN}),  # 과제 뒤에 철회와 교체 앞으로 돌아간다
+    ("status", {}),
+    ("end_feed", {}),  # 투입을 끝낸 저장본이다
+    ("ask", {**question("i5"), "mode": "gen"}),
+    ("end_feed", AGAIN),  # 빈 다음 칸
+    ("save", {"snapshot": "d"}),
+    ("ask", {**question("i1"), "mode": "gen"}),
+    ("experience_add", {**_pieces(4, 5), **AGAIN}),
+    ("save", {"snapshot": "d"}),
+    ("restore", {"snapshot": "d"}),
+    ("end_feed", {}),
+    ("task_batch", _asks("i1", "i2")),
+    ("diff", {}),
+    ("save", {"snapshot": "e"}),
+    ("ask", {**question("i3"), "mode": "gen"}),
+]
+ANSWERED = [
+    ("i1", "in"), ("i2", "in"), ("i3", "in"), ("i4", "in"), ("i5", "in"), ("i1", "near"),
+    ("i1", "over2"), ("i2", "over2"), ("i3", "over2"),
+]  # fmt: skip
+
+
+def test_the_honest_run_has_every_kind_of_request():
+    """아래의 시험이 섞는 요청 열을 센다."""
+    ops = [op for op, _ in HONEST]
+    assert {op: ops.count(op) for op in ops} == {
+        "experience_add": 4, "end_feed": 6, "save": 8, "restore": 3, "source_retract": 1,
+        "source_replace": 1, "diff": 4, "status": 3, "ask": 6, "task_batch": 3,
+    }  # fmt: skip
+    empty_tier = HONEST.index(("end_feed", AGAIN))
+    assert ops[empty_tier - 1] == "ask"  # 과제 바로 뒤의 end_feed다
+    first, second = (HONEST.index((op, {**payload})) for op, payload in [
+        ("save", {"snapshot": "b"}), ("restore", {"snapshot": "b", **AGAIN})
+    ])  # fmt: skip
+    assert {"source_retract", "source_replace"} <= set(ops[first:second])
+
+
+@pytest.mark.parametrize(
+    "cuts",
+    [(), *((place,) for place in range(1, len(HONEST))), tuple(range(1, len(HONEST)))],
+    ids=lambda cuts: "at every step" if len(cuts) > 1 else f"at {cuts[0]}" if cuts else "never",
+)
+def test_a_group_that_keeps_the_rules_is_never_accused(tmp_path, cuts):
+    """state를 몰래 바꾸지 않는 군의 run을 한 번에 돌리거나 `cuts`의 자리마다 중단했다가 잇는다."""
+    parts = [HONEST[start:end] for start, end in zip((0, *cuts), (*cuts, None), strict=True)]
+    ended = False  # 마지막 요청까지 투입이 닫혀 있다
+    for number, part in enumerate(parts):
+        last = number == len(parts) - 1
+        config = world_config(3, 3, 5, on_shutdown="close" if last else "suspend")
+        with running(config=config, adapter=doubles.DiffAdapterDouble) as client:
+            client.ok("session_start", start_payload(tmp_path))
+            if number:
+                client.ok("restore")
+                if ended:
+                    client.ok("end_feed")
+            for op, payload in part:
+                client.ok(op, payload)  # 거부가 하나라도 있으면 여기서 실패한다
+                if op == "end_feed":
+                    ended = True
+                elif op in ("experience_add", "restore", "source_retract", "source_replace"):
+                    ended = False
+            client.ok("shutdown")
+    assert events(tmp_path, "state-mutated") == events(tmp_path, "ask-failed") == []
+    assert len(events(tmp_path, "suspend")) == len(cuts)
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+    answered = lines(tmp_path / "runs/r1/outputs/predictions.jsonl")
+    assert [(line["item_id"], line["tier"]) for line in answered] == ANSWERED
+    check_metrics(metrics(tmp_path), complete=True)
