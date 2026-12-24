@@ -240,7 +240,9 @@ def test_a_piece_with_an_earlier_event_is_refused():
         render.render_piece([today, yesterday], family="F1", day=4, bank=bank, variants=[0, 0])
 
 
-@pytest.mark.parametrize("change", [{"place": "Ormic"}, {"context": "c2"}], ids=["place", "context"])
+@pytest.mark.parametrize(
+    "change", [{"place": "Ormic"}, {"context": "c2"}], ids=["place", "context"]
+)
 def test_a_piece_with_two_places_or_contexts_is_refused(change):
     """장소만 다른 것과 context만 다른 것."""
     bank = banks.bank("train")
