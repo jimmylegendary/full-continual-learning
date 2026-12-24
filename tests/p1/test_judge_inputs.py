@@ -18,7 +18,7 @@ import pytest
 from experiments.p1.spk1.common import ids, shard
 from experiments.p1.spk1.common import rows as formats
 from experiments.p1.spk1.judge import __main__ as command
-from experiments.p1.spk1.judge import runs, score
+from experiments.p1.spk1.judge import runs, score, tables
 from experiments.p1.spk1.judge.cell import Cell, WorldInput, observe_world
 from experiments.p1.spk1.toy_world import files
 from tests.p1.test_judge_common import text_rows, total_for
@@ -33,6 +33,7 @@ from tests.p1.test_judge_files import (
     make_settings,
     save,
 )
+from tests.p1.test_judge_cli import table
 from tests.p1.test_world_common import world as real_world
 
 TEXT = "spk1_s135_empty_general-text"
@@ -860,3 +861,162 @@ def test_the_calibration_refuses_another_list_of_pieces(change, tmp_path, capsys
     code, shown = found.eta(tmp_path / "judged", capsys)
     assert code == 1 and shown["state"] == "stopped"
     assert "plan.json의 일반 글을 잴 조각이 등록한 것과 다르다" in shown["problems"][0]
+
+
+# --- 발산한 질문의 표지와 판독 ------------------------------------------------------------------
+
+
+def appended(*found: dict) -> Callable[[Path], None]:
+    """답 행 파일의 끝에 행을 더한다."""
+    return edit(ANSWERS, lambda rows: [*rows, *found])
+
+
+def plain_row(main: Files, question: str, reading: str, condition: str, piece: str | None,
+              output: str, finite: bool = True) -> dict:  # fmt: skip
+    """생성한 답 행. `piece`는 답한 가지의 조각(조각 직후)이나 context(누적)이고 대조는 None이다."""
+    branch = None if piece is None else main.branch(piece, None if reading == "solo" else reading)
+    return formats.answer_row(
+        question_id=question, reading=reading, condition=condition, branch_id=branch,
+        output=output, output_token_ids=[1], stop_reason="eos", first_logits_finite=finite,
+        value_logprobs=FLAT,
+    )  # fmt: skip
+
+
+def neighbour_of(piece: str) -> str:
+    context, number = ids.parse_piece_id(piece)
+    return ids.piece_id(real_world(W)["plan.json"]["wrong_context"][context], number)
+
+
+def diverged_at(*branches: str) -> Callable[[Path], None]:
+    return metas(lambda meta: meta.update(diverged=True) if meta["branch_id"] in branches else None)
+
+
+def test_a_format_failure_is_not_a_hit_of_the_other_rule(main, tmp_path):
+    """조각 직후 2-hop에서 최종 표지가 format_fail이면 `hit_piece_rule`은 거짓이다(6.4절).
+
+    조각 A는 그대로, B는 값이 없는 답, C는 발산한 가지로 낸 답, D는 발산해 생성하지 않은 행, E는 첫
+    답 자리 logit이 유한하지 않은 답이다. 답의 글은 모두 그 질문의 다른 규칙 문장의 결과다(B만 아니다).
+    """
+    a, b, c, d, e = (f"{W}/c{n}/p{p}" for n, p in ((0, 1), (0, 2), (1, 1), (1, 2), (2, 1)))
+    other = neighbour_of(c)  # 그 `wrong` 질문은 발산한 가지 C로 답한다
+    world = real_world(W)
+    oracle = {row["question_id"]: row for row in world["oracle.jsonl"]}
+    asked = {
+        piece: sorted(
+            row["question_id"] for row in world["questions.jsonl"]
+            if row["question_id"].endswith("/hop2") and row["pieces"].get("solo") == [piece]
+        )
+        for piece in (a, b, c, d, e, other)
+    }  # fmt: skip
+    assert [len(found) for found in asked.values()] == [2] * 6
+    control, write = [], []
+    for piece, questions in asked.items():
+        for question in questions:
+            value = oracle[question]["piece-rule"]
+            control.append(plain_row(main, question, "solo", "base", None, value))
+            control.append(plain_row(main, question, "solo", "ctx", None, value, piece != e))
+            text = "nothing to say" if piece == b else value
+            write.append(
+                formats.skipped_answer_row(
+                    question_id=question, reading="solo", condition="write",
+                    branch_id=main.branch(piece),
+                )
+                if piece == d
+                else plain_row(main, question, "solo", "write", piece, text, piece != e)
+            )  # fmt: skip
+            write.append(plain_row(main, question, "solo", "wrong", neighbour_of(piece), value))
+    changes = {
+        "control": appended(*control),
+        "write": both(appended(*write), diverged_at(main.branch(c), main.branch(d))),
+    }
+
+    out = tmp_path / "scores.jsonl"
+    names = {"control": CONTROL, "write": WRITE}
+    found = main.edited(tmp_path / "scored", {names[k]: v for k, v in changes.items()})
+    argv = ["score", "--worlds-dir", main.worlds, "--out", out, *found]
+    assert command.main(list(map(str, argv))) == 0
+    lines = [json.loads(line) for line in out.read_bytes().splitlines()]
+    hits = {
+        (row["question_id"], row["condition"]): row["hit_piece_rule"]
+        for row in lines
+        if row["reading"] == "solo" and row["question_id"].endswith("/hop2")
+    }
+    others = {
+        row["hit_piece_rule"] for row in lines
+        if row["reading"] != "solo" or not row["question_id"].endswith("/hop2")
+    }  # fmt: skip
+    assert others == {None}
+    false = {
+        (b, "write"), (c, "write"), (d, "write"), (e, "write"), (e, "ctx"), (other, "wrong"),
+    }  # fmt: skip
+    expected = {
+        (question, condition): (piece, condition) not in false
+        for piece, questions in asked.items()
+        for question in questions
+        for condition in ("base", "ctx", "write", "wrong")
+    }
+    assert hits == expected
+
+    # 보조 비율(toy_world_spec.md 6.1절)의 P는 최종 format_fail을 세지 않는다.
+    # `write`에서 결과를 맞힌 질문은 없고 P는 A와 `other`의 넷이다.
+    ratio = main.judge(tmp_path / "judged", **changes)["readings"]["hop2_solo"]["piece_rule_ratio"]
+    assert ratio["write"]["correct"] == 0 and ratio["write"]["piece_rule"] == 4
+    assert ratio["wrong"]["piece_rule"] == 10  # `other`의 둘은 format_fail이다
+    assert ratio["base"]["piece_rule"] == 12 and ratio["ctx"]["piece_rule"] == 10
+
+
+@pytest.mark.parametrize("wrong_rows", [True, False])
+def test_snapshots_that_all_diverged_give_zero_of_800_and_not_not_run(wrong_rows, tmp_path):
+    """한 세계의 context 여덟이 모두 v3에서 발산했다. v5 질문은 생성하지 않은 행이다.
+
+    write의 값은 NOT RUN이 아니라 800문항 가운데 0이다(criteria.md 3절 「발산한 누적 가지」). `wrong`의
+    행이 하나도 없으면 `wrong`만 NOT RUN이다.
+    """
+    found = Files(tmp_path / "files", (W,))
+    records = found.records[W]
+    contexts = sorted(records["plan.json"]["context_pieces"])
+    wrong_of = records["plan.json"]["wrong_context"]
+    questions = sorted(
+        (row["question_id"], ids.parse_piece_id(row["pieces"]["v5"][0])[0])
+        for row in records["questions.jsonl"]
+        if row["question_id"].endswith("/diff") and "v5" in row["pieces"]
+    )
+    assert len(questions) == 800
+
+    def skipped(question: str, condition: str, context: str) -> dict:
+        return formats.skipped_answer_row(
+            question_id=question, reading="v5", condition=condition,
+            branch_id=found.branch(context, "v5"),
+        )  # fmt: skip
+
+    write = [skipped(q, "write", context) for q, context in questions]
+    if wrong_rows:
+        write += [skipped(q, "wrong", wrong_of[context]) for q, context in questions]
+    control = [plain_row(found, q, "v5", "ctx", None, "nothing") for q, _ in questions]
+
+    def snapshots(results: Path) -> None:
+        for context in contexts:
+            for n in (1, 2, 3):  # v4와 v5는 만들지 않았다
+                branch = found.branch(context, f"v{n}")
+                folder = results / "branches" / branch
+                folder.mkdir(parents=True)
+                meta = found.maker.meta("s135", branch, "0.1", diverged=n == 3)
+                save(folder / "meta.json", meta)
+
+    cell = found.judge(
+        tmp_path / "judged", control=appended(*control), write=both(appended(*write), snapshots)
+    )
+    chain = cell["readings"]["cumulative"]
+    assert (chain["planned"], chain["questions"]) == (800, 800)
+    assert chain["labels"]["write"] == {"format_fail": 800}
+    assert chain["accuracy"]["write"] == {"numerator": 0, "denominator": 1, "value": 0.0}
+    if wrong_rows:
+        assert chain["labels"]["wrong"] == {"format_fail": 800}
+        assert chain["accuracy"]["wrong"]["numerator"] == 0
+    else:
+        assert chain["labels"]["wrong"] is None and chain["accuracy"]["wrong"] is None
+    assert cell["readings"]["diverged_snapshots"]["diverged"] == 8
+    text = (tmp_path / "judged/out/tables.md").read_text(encoding="utf-8")
+    (row,) = table(text, "C")
+    column = list(tables.HEADERS["C"]).index("누적 다른 표면 acc(ρ_판정)")
+    assert row[column].startswith("0.000 (")

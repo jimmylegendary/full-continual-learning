@@ -6,7 +6,8 @@ NOT RUN이 된다.
 문서가 비워 둔 것과 여기서 정한 것:
 
 - 보조 판독의 모집단은 세계마다의 그 질문 가운데, 이 칸에서 돈 조건 모두에 답이 있는 질문이다.
-  생성이 하나도 없는 조건은 돌지 않은 것이다(발산한 가지의 형식 실패만 있어도 그렇다).
+  조건은 그 조건의 행이 하나라도 있으면 돈 것이다. 발산해 생성하지 않은 행(형식 실패)만 있어도
+  그렇다.
 - 조각의 재현은 쓰기 전과 후의 행이 둘 다 있고 손실이 둘 다 유한한 조각의 평균이다. 유한하지
   않은 조각의 수를 따로 적는다.
 - 첫 token 후보 순위에서 발산한 가지와 유한하지 않은 자리의 질문은 틀린 것으로 센다.
@@ -30,15 +31,17 @@ Asked = tuple[ObservedWorld, str, dict[str, str]]  # (세계, 질문, 조건 -> 
 
 
 def conditions_run(observed: Observed, reading: str, kind: str) -> tuple[str, ...]:
-    """생성이 하나라도 있는 조건."""
+    """행이 하나라도 있는 조건. 발산만 있고 행이 없는 조건은 들지 않는다.
+
+    표의 「NOT RUN」은 행이 하나도 없는 조건이고, 「0/800」은 행은 있는데 모두 형식 실패인 조건이다.
+    """
     return tuple(
         condition
         for condition in ASKED[reading, kind]
         if any(
-            grade is not None and grade.generated
+            (question, reading, condition) in world.grades
             for world in observed.worlds
             for question in world.world.asked[reading, kind]
-            for grade in [world.grades.get((question, reading, condition))]
         )
     )
 
@@ -105,7 +108,8 @@ def _piece_rule_ratio(asked: list[Asked], condition: str) -> dict:
     correct = other = 0
     for world, question, labels in asked:
         correct += labels[condition] == CORRECT
-        if labels[condition] != FORMAT_FAIL:  # 형식 실패에는 답이 없다
+        # 형식 실패(발산, 유한하지 않은 생성 포함)에는 답이 없다. grade의 값은 발산을 보기 전의 것이다.
+        if labels[condition] != FORMAT_FAIL:
             other += world.grades[question, "solo", condition].hit_piece_rule
     return {"correct": correct, "piece_rule": other, "ratio": score.share(correct, correct + other)}
 

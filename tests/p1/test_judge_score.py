@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import copy
+import re
 from fractions import Fraction as F
 
 import pytest
 
-from experiments.p1.spk1.common import ids
+from experiments.p1.spk1.common import codehash, ids
 from experiments.p1.spk1.common import rows as formats
 from experiments.p1.spk1.judge import readings, score
 from experiments.p1.spk1.judge.cell import observe
@@ -55,10 +56,38 @@ def oracle(vocab="JOB", correct="baker", **values) -> dict:
         ("the baker in the red cloak", "COLOR", "red"),
         ("the baker in the red cloak", "OUTCOME", None),
         ("코발트 baker。", "JOB", "baker"),
+        # special token은 지운다. 공백을 넣지 않으므로 양옆의 글자가 붙는다(6.4절 1번 (가)).
+        ("bak<|im_end|>er", "JOB", "baker"),
+        ("baker<|im_end|>the", "JOB", None),
+        # 범주 S(기호)도 낱말을 나눈다((다)).
+        ("baker+the", "JOB", "baker"),
+        ("baker$", "JOB", "baker"),
     ],
 )
 def test_the_value_of_an_answer(output, vocab, value):
     assert score.answer_value(output, vocab) == value
+
+
+def test_the_words_of_an_output_are_split_in_three_steps():
+    assert score.words("A<|im_end|>b +C<|endoftext|> d=E.") == ["ab", "c", "d", "e"]
+
+
+# 6.4절 1번. 옛 문장은 special token을 떼는 법과 문장 부호의 범주를 정하지 않았다.
+OLD_SPLIT = "출력에서 special token을 떼고 소문자로 바꾸고 문장 부호를 공백으로 바꿔 낱말로 나눈다."
+NEW_SPLIT = (
+    "1. 출력을 세 단계로 낱말로 나눈다. (가) 등록한 special token의 문자열을 지운다. 공백으로 바꾸지 "
+    "않으므로 양옆의 글자가 붙는다. (나) 소문자로 바꾼다. (다) Unicode 범주 P(문장 부호)와 S(기호)의 "
+    "글자를 공백으로 바꾸고 공백으로 나눈다."
+)
+
+
+def test_the_document_says_how_an_output_is_split_and_lists_the_special_tokens():
+    spec = codehash.REPO_ROOT / "experiments/p1/spk1/toy_world_spec.md"
+    text = spec.read_text(encoding="utf-8")
+    assert OLD_SPLIT not in text and text.count(NEW_SPLIT) == 1
+    listed = text.split(f"{NEW_SPLIT}\n")[1].splitlines()[0]
+    assert tuple(re.findall(r"`([^`]+)`", listed)) == score.SPECIAL_TOKENS
+    assert len(score.SPECIAL_TOKENS) == 17
 
 
 @pytest.mark.parametrize(

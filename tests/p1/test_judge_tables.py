@@ -234,6 +234,35 @@ def test_a_split_reading_shows_both_readings():
     assert record["cells"][0]["readings"]["same_surface"] is not None
 
 
+@pytest.mark.parametrize(
+    "other, shown",
+    [
+        ("중간", "예비 중간"),
+        ("반증", "예비 반증"),
+        ("판정 불가(정밀도)", "판정 불가(정밀도)"),
+        ("INVALID", "INVALID"),
+    ],
+)
+def test_the_two_readings_of_a_first_part_cell_are_preliminary(other, shown):
+    """읽기 갈림의 두 대안 판정에도 「예비」가 붙는다(criteria.md 5.1절). 판정 불가와 INVALID는 그대로다.
+
+    되풀이의 표 D에는 붙지 않고, result.json의 split_readings는 원래 판정 그대로다.
+    """
+    one = outcome(Sheet(GOOD))
+    first = rules.Reading("상한을 넣어 읽기", "성공")
+    second = rules.Reading("상한을 빼고 읽기", other)
+    one.result = rules.split_reading(one.result, first, second)
+    record, found = rows([one], repeats=[one])
+    text = found["A"][0]["예비 판정과 표시"]
+    assert "「상한을 넣어 읽기」로 읽으면 예비 성공; " in text
+    assert text.endswith(f"「상한을 빼고 읽기」로 읽으면 {shown}")
+    repeated = found["D"][0]["되풀이의 판정과 표시"]
+    assert "「상한을 넣어 읽기」로 읽으면 성공; " in repeated
+    assert repeated.endswith(f"「상한을 빼고 읽기」로 읽으면 {other}") and "예비" not in repeated
+    for key in ("cells", "repeats"):
+        assert record[key][0]["split_readings"] == [vars(first), vars(second)]
+
+
 # --- 표 D와 표 E ---------------------------------------------------------------------------
 
 

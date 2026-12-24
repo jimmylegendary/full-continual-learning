@@ -67,6 +67,14 @@ from experiments.p1.spk1.judge.settings import Settings
 from experiments.p1.spk1.toy_world import files
 from fcl.runtime import manifest as runtime
 
+REHEARSAL = "리허설(근거 아님)"
+
+
+def evidence_mark(rehearsal: bool) -> dict:
+    """산출물(result.json, score의 줄, eta의 표준 출력)에 적는 리허설 표시."""
+    return {"counts_as_evidence": not rehearsal, "mark": REHEARSAL if rehearsal else None}
+
+
 # fcl/model/fast/store.py의 SKIPPED_DIVERGED와 같은 글자다(그 모듈은 torch를 올린다).
 SKIPPED_DIVERGED = "건너뜀(발산)"
 FUNCTION_CHECK = "function_check.json"
@@ -530,14 +538,20 @@ def judge(
 
 
 def score_rows(worlds: Mapping[str, World], runs: Runs) -> Iterator[dict]:
-    """shard의 답마다의 표지. `label`은 발산까지 반영한 것이고 `answer_label`은 출력만 본 것이다.
+    """shard의 답마다의 표지. `label`과 `hit_piece_rule`은 발산까지 반영한 것이고 `answer_label`은
+    출력만 본 것이다.
 
-    답 행이 그 shard의 것이 아니면 `RunError`다.
+    설정 인자가 없어 리허설인지는 shard의 config로 정한다: 모델 id가 무작위 초기화 소형 모델의 것이거나
+    `counts_as_evidence`가 거짓이다. 답 행이 그 shard의 것이 아니면 `RunError`다.
     """
     for key in sorted(runs.finished, key=lambda key: runs.finished[key].shard_id):
         if key.kind == "general-text":
             continue
         record, world = runs.finished[key], worlds[key.world]
+        rehearsal = (
+            record.config["model"]["id"] == ids.TINY_MODEL_ID
+            or record.config.get("counts_as_evidence") is False
+        )
         results, writing = record.path / shard.RESULTS_NAME, key.kind == "write"
         write_hash = ids.write_settings_hash(record.config["write_settings"]) if writing else ""
         answers, wrong = _own_answers(
@@ -570,8 +584,9 @@ def score_rows(worlds: Mapping[str, World], runs: Runs) -> Iterator[dict]:
                 "value": grade.value,
                 "answer_label": grade.label,
                 "label": seen.label(question, reading, condition),
-                "hit_piece_rule": grade.hit_piece_rule,
+                "hit_piece_rule": seen.hit_piece_rule(question, reading, condition),
                 "overlap": list(score.overlap(world.oracle[question], reading)),
+                **evidence_mark(rehearsal),
             }
 
 

@@ -20,13 +20,12 @@ from pathlib import Path
 from experiments.p1.spk1.common import ids
 from experiments.p1.spk1.judge import rules
 from experiments.p1.spk1.judge import settings as formats
-from experiments.p1.spk1.judge.runs import CellOutcome, Runs
+from experiments.p1.spk1.judge.runs import REHEARSAL, CellOutcome, Runs, evidence_mark
 from experiments.p1.spk1.judge.settings import Settings
 
 RESULT_FORMAT = "spk1-result-1"
 NOT_RUN = rules.NOT_RUN
 UNDEFINED = "정의되지 않음"
-REHEARSAL = "리허설(근거 아님)"
 NO_CALIBRATION = "보정 대조 없음"
 WHOLE_WHY = "첫 부분만으로 채우지 않는다"
 BASE_NAMES = {"s135": "135M", "s360": "360M"}
@@ -174,8 +173,7 @@ def result(
     rehearsal = record["rehearsal"]
     return {
         "format": RESULT_FORMAT,
-        "counts_as_evidence": not rehearsal,
-        "mark": REHEARSAL if rehearsal else None,
+        **evidence_mark(rehearsal),
         "settings_sha256": settings.sha256,
         "documents": dict(record["documents"]),
         "code_sha256": record["code_sha256"],
@@ -295,7 +293,8 @@ def _verdict(cell: Mapping, mark: str | None, *, first_part: bool) -> str:
         other = _judgement(by_rho, first_part=first_part)
         parts.append(f"ρ로 낸 판정은 {other}")
     parts += [
-        f"「{one['text']}」로 읽으면 {one['judgement']}" for one in cell.get("split_readings", ())
+        f"「{one['text']}」로 읽으면 {_judgement(one, first_part=first_part)}"
+        for one in cell.get("split_readings", ())
     ]
     if mark:
         parts.append(mark)

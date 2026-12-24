@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -210,9 +211,9 @@ class Maker:
         }
 
     def shard(self, root: Path, base: str, world: str | None, *, k=None, eta=None, **options):
-        """shard 하나. `options`: counts, ratio, function, config, metas, nonfinite, invalid.
+        """shard 하나. `options`: counts, ratio, function, config, metas, nonfinite, invalid, rewrite.
 
-        `ratio`는 수이거나, 조각마다의 수를 주는 함수다.
+        `ratio`는 수이거나, 조각마다의 수를 주는 함수다. `rewrite`는 답 행의 목록을 받아 고친 목록을 준다.
         """
         kind = "general-text" if world is None else "control" if k is None else "write"
         split = world is not None and ids.parse_world_id(world).split
@@ -229,6 +230,7 @@ class Maker:
     def _body(
         self, results: Path, base, world, k, eta, counts=GOOD, ratio=1.0, function=True,
         metas=None, nonfinite=(), invalid=None, miss=("other", "rival", "other", "other"),
+        rewrite=None,
     ) -> None:  # fmt: skip
         if invalid is not None:
             raise ShardInvalid(invalid)
@@ -272,7 +274,9 @@ class Maker:
                         )
                     )  # fmt: skip
         (results / "answers").mkdir()
-        formats.write_rows(results / "answers" / "all.jsonl", "answer", rows)
+        formats.write_rows(
+            results / "answers" / "all.jsonl", "answer", rewrite(rows) if rewrite else rows
+        )
         if k is None:
             return
         texts = []
@@ -409,6 +413,43 @@ def test_a_shard_that_recorded_something_else_is_invalid(what, sources, tmp_path
     changed = done[["control", "write", "text"].index(part)].shard_id
     assert result["order"] == 1
     assert result["problems"] == [f"{changed}: {what.strip()}이(가) 설정에 등록한 것과 다르다"]
+
+
+def test_a_special_token_inside_a_word_does_not_change_the_judgement(tmp_path):
+    """toy_world_spec.md 6.4절 1번: special token은 지운다. 공백을 넣지 않으므로 `bak<|im_end|>er`는 baker다.
+
+    (4, 16, 12, 4)/40이면 ρ = 2/3, ρ_내용 = 2/3, ρ_이름 = (12 − 8)/(16 − 8) = 1/2로 ρ_판정 1/2이고
+    순서 10이다. 공백으로 바꾸면 그 답이 값 없음이 되어 write의 맞힌 수가 줄고 순서 11이 된다.
+    """
+    worlds = write_worlds(tmp_path / "worlds", MAIN)
+    text = tmp_path / "general_text.jsonl"
+    text.write_text("a general text\n")
+    record = make_settings(worlds, text, rehearsal=True, bases=["s135"], k=[1])
+    path = save(tmp_path / "settings.json", record)
+    changed = []
+
+    def split_baker(rows: list[dict]) -> list[dict]:
+        found = []
+        for row in rows:
+            if row["condition"] == "write" and row["output"] == "baker":
+                changed.append(row["question_id"])
+                row = {**row, "output": "bak<|im_end|>er"}
+            found.append(row)
+        return found
+
+    results = {}
+    for name, rewrite in (("plain", None), ("split", split_baker)):
+        maker, run = Maker(path), tmp_path / name
+        for world in MAIN:
+            maker.shard(run, "s135", world, counts=(4, 16, 12, 4))
+            maker.shard(run, "s135", world, k=1, counts=(4, 16, 12, 4), rewrite=rewrite)
+        maker.shard(run, "s135", None)
+        results[name] = outcome((worlds, text), path, run)
+    assert len(changed) > 0
+    for found in results.values():
+        assert (found["order"], found["judgement"]) == (10, "성공")
+        assert found["accuracy"]["write"]["correct"] == 12 * 60
+        assert found["estimates"]["rho_judged"] == Fraction(1, 2)
 
 
 def test_a_shard_without_the_recorded_hashes_is_invalid(sources, tmp_path):

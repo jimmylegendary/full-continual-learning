@@ -110,6 +110,16 @@ class ObservedWorld:
             return None
         return grade.label if grade.finite else FORMAT_FAIL
 
+    def hit_piece_rule(self, question: str, reading: str, condition: str) -> bool | None:
+        """발산까지 반영한 `hit_piece_rule`. 조각 직후 2-hop이 아니면 None이다.
+
+        최종 표지가 format_fail이면 답이 없으므로 거짓이다(toy_world_spec.md 6.4절).
+        """
+        grade = self.grades[question, reading, condition]
+        if grade.hit_piece_rule is None:
+            return None
+        return grade.hit_piece_rule and self.label(question, reading, condition) != FORMAT_FAIL
+
 
 @dataclass
 class Observed:

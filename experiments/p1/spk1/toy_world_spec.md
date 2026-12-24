@@ -231,7 +231,8 @@ context마다 하나다. 앞의 다섯 조각에서 두 개씩, 모두 10개의 
 
 ### 6.4 채점 (모델 없이, 결정론)
 
-1. 출력에서 special token을 떼고 소문자로 바꾸고 문장 부호를 공백으로 바꿔 낱말로 나눈다.
+1. 출력을 세 단계로 낱말로 나눈다. (가) 등록한 special token의 문자열을 지운다. 공백으로 바꾸지 않으므로 양옆의 글자가 붙는다. (나) 소문자로 바꾼다. (다) Unicode 범주 P(문장 부호)와 S(기호)의 글자를 공백으로 바꾸고 공백으로 나눈다.
+   - 등록한 special token: `<|endoftext|>`, `<|im_start|>`, `<|im_end|>`, `<repo_name>`, `<reponame>`, `<file_sep>`, `<filename>`, `<gh_stars>`, `<issue_start>`, `<issue_comment>`, `<issue_closed>`, `<jupyter_start>`, `<jupyter_text>`, `<jupyter_code>`, `<jupyter_output>`, `<jupyter_script>`, `<empty_output>`
 2. 그 질문의 값 어휘 8개 가운데 출력에 나온 서로 다른 값을 모은다.
 3. 하나면 그 값이 답이다. 질문의 종류에 따라 아래 표의 표지 하나를 붙인다.
 4. 없거나 둘 이상이면 `format_fail`이다. 정답률에서 오답으로 세고 비율을 따로 보고한다. 재질문은 하지 않는다. 발산한 가지(criteria.md 3절)를 쓴 질문은 출력과 관계없이 모두 `format_fail`이다. 그 조각의 `write` 질문과, 그 가지를 틀린 조각의 가지로 쓰는 이웃 조각의 `wrong` 질문이 모두 해당한다.

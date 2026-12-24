@@ -37,10 +37,10 @@ from tests.p1.test_judge_settings import (
     ANOTHER,
     ONE_STOPPED,
     REFUSED,
-    STOPPED,
     _calibrated,
     calibration_file,
     one_stopped,
+    stopped,
     written,
 )
 from tests.p1.test_world_common import world as real_world
@@ -239,9 +239,11 @@ def test_an_invalid_or_undecided_cell_has_no_preliminary(stage, tmp_path):
     assert "함수 보존 점검이 실패했다" in text and record["whole"]["result"] == "NOT RUN"
 
 
-def test_a_stopped_base_is_undecided_and_the_other_base_goes_on(stage, tmp_path, monkeypatch):
+def test_a_stopped_base_is_undecided_and_the_other_base_goes_on(
+    stage, stopped, tmp_path, monkeypatch
+):
     found = json.loads(stage.calibration.read_bytes())
-    found["bases"]["s360"] = STOPPED
+    found["bases"]["s360"] = stopped
     path = save(tmp_path / "calibration.json", found)
     monkeypatch.setattr(stage, "calibration", path)
     eta = {"s135": dict.fromkeys(map(str, STEPS), "0.1"), "s360": "보정 단계에서 걸림"}
@@ -555,7 +557,32 @@ def test_score_writes_a_label_for_every_answer(stage, tmp_path):
         ("write", "correct"): 1440, ("write", "format_fail"): 960,
         ("wrong", "correct"): 240, ("wrong", "format_fail"): 2160,
     }  # fmt: skip
+    # 리허설이 아닌 shard의 줄은 근거다.
+    assert {(row["mark"], row["counts_as_evidence"]) for row in rows} == {(None, True)}
     assert command.main(argv) == 2  # 이미 있다
+
+
+@pytest.mark.parametrize("rehearsal, config", [(True, {}), (False, {"counts_as_evidence": False})])
+def test_score_marks_every_line_of_a_shard_that_is_no_evidence(rehearsal, config, tmp_path):
+    """score에는 설정 인자가 없어 shard의 config를 본다: 무작위 초기화 소형 모델의 id거나 근거가 아니라고
+    적은 shard다."""
+    worlds = write_worlds(tmp_path / "worlds", MAIN[:1])
+    text = tmp_path / "general_text.jsonl"
+    text.write_text("a general text\n")
+    given = {"rehearsal": True, "bases": ["s135"]} if rehearsal else {}
+    path = save(tmp_path / "settings.json", make_settings(worlds, text, k=[1], **given))
+    maker, runs = Maker(path), tmp_path / "runs"
+    assert (maker.record["bases"]["s135"]["model_id"] == ids.TINY_MODEL_ID) is rehearsal
+    maker.shard(runs, "s135", MAIN[0], config=config)
+    maker.shard(runs, "s135", MAIN[0], k=1, config=config)
+    out = tmp_path / "scores.jsonl"
+    argv = ["score", "--worlds-dir", str(worlds), "--out", str(out), str(runs)]
+    assert command.main(argv) == 0
+    rows = [json.loads(line) for line in out.read_bytes().splitlines()]
+    assert len(rows) > 100
+    assert {(row["mark"], row["counts_as_evidence"]) for row in rows} == {
+        ("리허설(근거 아님)", False)
+    }
 
 
 # --- eta ---------------------------------------------------------------------------------
@@ -629,6 +656,39 @@ def test_the_steps_are_chosen_from_the_shards_of_the_calibration(calibrating, tm
         "eta": {"s135": {"1": "0.1", "3": "1", "10": "100"}, "s360": "보정 단계에서 걸림"},
     }  # fmt: skip
     assert settings.calibration_problems(chosen, payload) == []
+
+
+def test_the_eta_of_a_rehearsal_is_marked_in_every_state(tmp_path, capsys):
+    """더 돌릴 것이 있는 것, 멈춘 것, 끝난 것이 모두 「리허설(근거 아님)」이고 근거가 아니다."""
+    worlds = write_worlds(tmp_path / "worlds", [CAL])
+    text = tmp_path / "general_text.jsonl"
+    text.write_text("a general text\n")
+    record = make_settings(worlds, text, phase="calibration", rehearsal=True, bases=["s135"], k=[1])
+    path = save(tmp_path / "settings.json", record)
+    maker, runs = Maker(path), tmp_path / "runs"
+    maker.shard(runs, "s135", None)
+    maker.shard(runs, "s135", CAL)
+    marked = {"mark": "리허설(근거 아님)", "counts_as_evidence": False}
+
+    def call(*extra) -> tuple[int, dict]:
+        code = command.main(
+            ["eta", "--settings", str(path), "--worlds-dir", str(worlds),
+             "--general-text", str(text), *map(str, extra), str(runs)]
+        )  # fmt: skip
+        shown = json.loads(capsys.readouterr().out)
+        assert {key: shown[key] for key in marked} == marked
+        return code, shown
+
+    code, shown = call()
+    assert (code, shown["state"]) == (3, "more")
+    for eta in ("0.01", "0.1", "1", "10", "100", "0.03", "0.3"):
+        counts = (4, 32, 30 if eta == "0.1" else 20, 0)
+        maker.shard(runs, "s135", CAL, k=1, eta=eta, counts=counts)
+    code, shown = call("--out", tmp_path / "calibration.json")
+    assert (code, shown["state"]) == (0, "chosen")
+    text.write_text("another text\n")
+    code, shown = call()
+    assert (code, shown["state"]) == (1, "stopped")
 
 
 def test_a_missing_control_shard_is_asked_for(calibrating, capsys):

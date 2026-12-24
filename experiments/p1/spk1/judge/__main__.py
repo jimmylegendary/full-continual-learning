@@ -7,7 +7,8 @@
     python -m experiments.p1.spk1.judge eta --settings <파일> --worlds-dir <폴더>
         --general-text <파일> [--out <파일>] <run 폴더>...
 
-- `score`: 답마다의 표지를 한 줄씩 적는다. 답 행이 그 shard의 것이 아니면 적지 않고 끝낸다.
+- `score`: 답마다의 표지를 한 줄씩 적는다. 답 행이 그 shard의 것이 아니면 적지 않고 끝낸다. 줄마다
+  `mark`(리허설 shard면 「리허설(근거 아님)」, 아니면 null)와 `counts_as_evidence`가 있다.
 - `judge`: 판정 단계의 shard를 모아 result.json과 tables.md를 만든다. 인스턴스가 바뀌었으면 run
   폴더를 모두 준다. `--calibration`의 보정 결과가 설정과 맞는지 보고, 관문에 걸린 조건과 그 파일의
   sha256을 결과에 적는다. 없으면 판정하지 않는다. 리허설에서는 주지 않아도 되고, 그때는 결과에
@@ -16,7 +17,8 @@
   않는다. 리허설에서는 주지 않아도 된다. 그때는 shard가 적재할 때 기록한 sha256만 견주고, 기반마다
   어느 쪽이었는지를 result.json에 적는다.
 - `eta`: 보정 단계의 shard에서 다음에 돌릴 η나 고른 값을 표준 출력에 JSON으로 쓴다. 다 돌았으면
-  커밋할 보정 결과를 `--out`에 쓴다.
+  커밋할 보정 결과를 `--out`에 쓴다. 표준 출력의 JSON에는 설정이 리허설인지에 따른 `mark`와
+  `counts_as_evidence`가 언제나 있다.
 
 종료 코드: `score`와 `judge`는 산출물을 냈으면 0이다(판정이 무엇인지와 상관없다). `eta`는 고르기가
 끝났으면 0, 더 돌릴 것이 있으면 3, 재는 쪽의 오류나 설정과의 어긋남으로 멈췄으면 1이다. 어느 것이나
@@ -130,6 +132,7 @@ def choose_eta(options) -> int:
     problems = settings.source_problems(chosen.record, options.worlds_dir, options.general_text)
     found = runs.collect(options.run)
     (world,) = runs.load_worlds(chosen.record["worlds"], options.worlds_dir).values()
+    marks = runs.evidence_mark(chosen.record["rehearsal"])
     if not problems:
         try:
             bases = runs.calibrate(chosen, world, found)
@@ -139,11 +142,11 @@ def choose_eta(options) -> int:
         except eta.MeasurementError as error:
             problems = [str(error)]
     if problems:
-        print(json.dumps({"state": "stopped", "problems": problems}, ensure_ascii=False))
+        print(json.dumps({"state": "stopped", "problems": problems, **marks}, ensure_ascii=False))
         return 1
     if complete and options.out is not None:
         rows.create_once(_output(options.out), json_bytes(record, indent=1))
-    state = {"state": "chosen" if complete else "more", "bases": shown}
+    state = {"state": "chosen" if complete else "more", "bases": shown, **marks}
     print(json.dumps(state, ensure_ascii=False, sort_keys=True))
     return 0 if complete else 3
 

@@ -6,8 +6,9 @@
 
 문서가 비워 둔 것과 여기서 정한 것:
 
-- special token은 두 기반의 tokenizer가 가진 이름(`SPECIAL_TOKENS`)을 글자 그대로 지운다.
-  저장한 출력은 이미 special token을 뗀 글이라 남은 것이 있을 때만 듣는다.
+- special token은 두 기반의 tokenizer가 가진 이름(`SPECIAL_TOKENS`)을 글자 그대로 지운다. 공백을
+  넣지 않으므로 양옆의 글자가 붙는다(6.4절 1번). 저장한 출력은 이미 special token을 뗀 글이라 남은
+  것이 있을 때만 듣는다.
 - 문장 부호는 Unicode 분류가 P나 S인 글자다. 낱말은 글자까지 같아야 값이다(`bakers`는 아니다).
 - `base`의 답은 같은 (질문, 판독)의 것이 있으면 그것을, 없으면 본문이 같은 질문의 것을 쓴다.
   본문이 같은 답이 여럿이면 (질문 id, 판독) 순으로 앞의 것이다.
@@ -58,7 +59,8 @@ _VALUE_WORD = re.compile(r"\b(?:%s)\b" % "|".join(VALUES))
 
 
 def words(output: str) -> list[str]:
-    text = _SPECIAL.sub(" ", output).lower()
+    """6.4절 1번: special token의 문자열을 지우고, 소문자로 바꾸고, 범주 P와 S의 글자에서 나눈다."""
+    text = _SPECIAL.sub("", output).lower()
     return "".join(" " if unicodedata.category(c)[0] in "PS" else c for c in text).split()
 
 
@@ -92,7 +94,9 @@ class Grade(NamedTuple):
     finite: bool | None  # 첫 답 자리 logit이 모두 유한한가. 생성하지 않았으면 None
     label: str | None  # 생성하지 않았으면 None
     value: str | None
-    hit_piece_rule: bool | None  # 조각 직후 2-hop에서만 참·거짓
+    # 조각 직후 2-hop에서만 참·거짓이다. 발산을 보기 전의 값이고 반영한 것은
+    # `cell.ObservedWorld.hit_piece_rule`이다.
+    hit_piece_rule: bool | None
 
 
 class World:
@@ -150,12 +154,13 @@ class World:
 
 
 def _grade(world: World, question: str, reading: str, row: Mapping) -> Grade:
+    after_piece = reading == "solo" and question.endswith("/hop2")
     if row["not_generated"] is not None:
-        return Grade(row, False, None, None, None, None)
+        return Grade(row, False, None, None, None, False if after_piece else None)
     oracle = world.oracle[question]
     value = answer_value(row["output"], oracle["vocab"])
     piece_rule = None
-    if reading == "solo" and question.endswith("/hop2"):
+    if after_piece:
         piece_rule = value is not None and value == oracle[PIECE_RULE]
     return Grade(
         row, True, row["first_logits_finite"], label(oracle, value, reading), value, piece_rule
