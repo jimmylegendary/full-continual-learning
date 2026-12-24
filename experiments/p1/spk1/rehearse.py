@@ -1,6 +1,9 @@
 """SPK-1 첫 부분의 host 리허설. 근거가 아니다(`리허설(근거 아님)`).
 
     python -m experiments.p1.spk1.rehearse --out <폴더>
+    python -m experiments.p1.spk1.rehearse --wiring <run 폴더>... --worlds-dir <폴더>
+
+첫 줄은 리허설이고, 둘째 줄은 실제 run에도 부르는 배선 검사다(아래).
 
 GPU 인스턴스에서 돌 명령(`toy_world generate`, `runner settings·calibrate·plan·judge`,
 `judge score·judge`)을 무작위 초기화 소형 모델로 차례로 하위 프로세스로 부른다. 리허설만의 다른 길은
@@ -15,14 +18,26 @@ GPU 인스턴스에서 돌 명령(`toy_world generate`, `runner settings·calibr
 - 호출 수가 `runner plan`의 수와 같고 모든 shard가 OK다. 텐서를 저장한 가지의 수가 계획과 같다.
 - 본 판정 생성은 하나씩이다(generate 호출 수 = 질문 수). 보조 생성의 묶음 크기와 표시.
 - 쓰기가 들어갔다(쓴 뒤 조각 손실이 낮아진 가지, `base`와 다른 출력의 본 질문).
-- 답 행의 가지가 그 조건의 가지다(쓰기는 자기 것, 틀린 조각은 이웃의 것). 판정 코드는 이것을 보지
-  않으므로 여기서 본다.
+- 답 행의 가지가 그 조건의 가지이고(쓰기는 자기 것, 틀린 조각은 이웃의 것), 그 가지에 쓴 조각이
+  meta.json에 그렇게 적혀 있다. 채점과 판정은 앞의 것(가지의 id)만 본다.
 - 저장한 조각 직후 가지 하나를 새 프로세스에서 다시 올려 본 질문을 하나씩 다시 물으면 처음 답과
   token까지 같다.
 - 채점과 판정을 다시 하면 `result.json`이 같다. 판정마다 리허설 표시가 있고 SPK-1 전체와 표 D는
   NOT RUN이다.
 
 `--world-seeds`, `--k`, `--skip-optional`은 시험이 규모를 줄이는 데만 쓴다. 줄였으면 결과에 적는다.
+
+**배선 검사(`--wiring`).** 거둔 run 폴더(shard 폴더가 바로 아래에 있는 폴더)의 답 행을 위의 「답 행의
+가지」 항목과 같은 함수로 본다. 모델을 올리지 않고 파일을 쓰지 않는다. shard는 채점 도구와 같은
+`shard.collect`로 모은다. 표준 출력은 JSON 한 줄이다.
+
+- `checked_rows`: 조건마다 본 행의 수. `misrouted`: 어긋난 행의 수. `first_misrouted`: 그 앞 열 개
+- `rows_without_branch_record`: 가지의 meta.json이 없어 쓴 조각을 견주지 못한 행의 수. 가지의 id는
+  보았다. 발산한 뒤의 만들지 않은 누적 가지에 「생성하지 않음」이라고 적은 행도 여기에 든다
+- `shards_not_checked`: 끝나지 않아(DONE이 없거나 출력이 DONE과 다르다) 보지 않은 shard의 이름
+
+종료 코드: 0은 어긋난 것이 없다. 1은 있다. 2는 인자가 틀렸거나, 폴더나 파일을 읽지 못했거나, 같은
+shard가 두 폴더에서 끝나 있다.
 """
 
 from __future__ import annotations
@@ -30,6 +45,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import ctypes
+import functools
 import hashlib
 import json
 import os
@@ -277,8 +293,12 @@ def count_report(stage: Mapping, expected: Mapping[str, int], shards: list[Path]
     }, problems
 
 
+def answers_path(folder: Path) -> Path:
+    return results_of(folder) / "answers" / f"{folder.name}.jsonl"
+
+
 def answers(folder: Path) -> list[dict]:
-    path = results_of(folder) / "answers" / f"{folder.name}.jsonl"
+    path = answers_path(folder)
     return rows.read_rows(path, "answer") if path.is_file() else []
 
 
@@ -323,6 +343,7 @@ def misrouted(
 
 
 def written_pieces(folder: Path) -> Callable[[str], list[str] | None]:
+    @functools.cache
     def look(branch_id: str) -> list[str] | None:
         meta = results_of(folder) / "branches" / branch_id / "meta.json"
         return json.loads(meta.read_bytes())["source_root_ids"] if meta.is_file() else None
@@ -330,18 +351,66 @@ def written_pieces(folder: Path) -> Callable[[str], list[str] | None]:
     return look
 
 
-def wiring_report(out: Path, shards: Sequence[Path]) -> tuple[dict, list[str]]:
+def routed_rows(world: World, folder: Path) -> tuple[list[dict], list[str], int]:
+    """shard 하나의 (답 행, 어긋난 것, 가지의 기록이 없어 쓴 조각을 견주지 못한 행의 수).
+
+    행의 형식 검사도 가지의 context나 판독이 조건과 맞지 않는 행을 거부하는데, 어느 질문인지는 말하지
+    않는다. 그런 행은 여기서 질문과 함께 말한다. 형식만 틀리고 배선은 맞는 행은 형식의 오류다.
+    """
+    sources = written_pieces(folder)
+    try:
+        found = answers(folder)
+    except rows.RowError:
+        lines = answers_path(folder).read_bytes().split(b"\n")
+        found = [json.loads(line) for line in lines if line]
+        if not (wrong := misrouted(world, found, sources)):
+            raise
+    else:
+        if not found:
+            raise ValueError(f"{folder.name}: there is no answer row")
+        wrong = misrouted(world, found, sources)
+    unrecorded = sum(
+        row["condition"] not in ("base", "ctx") and sources(row["branch_id"]) is None
+        for row in found
+    )
+    return found, wrong, unrecorded
+
+
+def wiring_report(worlds_dir: Path, shards: Iterable[Path]) -> dict:
+    """shard들의 답 행의 배선. 리허설의 끝과 `--wiring`이 함께 쓴다."""
     worlds: dict[str, World] = {}
-    checked, problems = Counter(), []
+    checked, problems, unrecorded = Counter(), [], 0
     for folder in shards:
         one = ids.parse_shard_id(folder.name)
         if one.kind == "general-text":
             continue
-        world = worlds.setdefault(one.world, World(out / "worlds" / one.world))
-        found = answers(folder)
+        if one.world not in worlds:
+            worlds[one.world] = World(worlds_dir / one.world)
+        found, wrong, missing = routed_rows(worlds[one.world], folder)
         checked.update(row["condition"] for row in found)
-        problems += misrouted(world, found, written_pieces(folder))
-    return {"checked_rows": _nonzero(checked), "misrouted": len(problems)}, problems[:10]
+        problems += wrong
+        unrecorded += missing
+    return {
+        "checked_rows": _nonzero(checked),
+        "misrouted": len(problems),
+        "first_misrouted": problems[:10],
+        "rows_without_branch_record": unrecorded,
+    }
+
+
+def check_wiring(run_folders: Sequence[str], worlds_dir: str) -> int:
+    """거둔 run 폴더의 배선 검사. 끝난 shard는 채점 도구와 같은 `shard.collect`로 고른다."""
+    for folder in run_folders:  # 위치를 잘못 준 것을 「어긋난 것이 없다」로 읽지 않는다
+        if not shard_folders(Path(folder)):
+            raise ValueError(f"no shard folder is directly inside {folder}")
+    collection = shard.collect(run_folders)
+    finished = {record.shard_id: record.path for record in collection.finished.values()}
+    report = wiring_report(Path(worlds_dir), finished.values())
+    report["shards_not_checked"] = sorted(
+        {one.shard_id for one in collection.unfinished} - set(finished)
+    )
+    print(json.dumps(report, ensure_ascii=False), flush=True)
+    return 1 if report["misrouted"] else 0
 
 
 def is_main(row: Mapping) -> bool:
@@ -721,8 +790,8 @@ def report(out, model, shape, reduced, calibration, run, planned) -> int:
     if main.get("questions") != main.get("generate_calls"):
         problems.append("본 판정 생성이 하나씩이 아니다")
 
-    wiring, found = wiring_report(out, shards)
-    problems += found
+    wiring = wiring_report(out / "worlds", shards)
+    problems += wiring["first_misrouted"]
     written, found = write_report(shards)
     problems += found
     asked_again, found = reask_report(out, model, shards, shape["threads"])
@@ -741,7 +810,7 @@ def report(out, model, shape, reduced, calibration, run, planned) -> int:
         "aborted": sorted(path.name for path in out.rglob("*.aborted-*") if path.is_dir()),
         "calibration": calibration_report,
         "judgement": judgement,
-        "wiring": wiring,
+        "wiring": {name: wiring[name] for name in ("checked_rows", "misrouted")},
         "write_check": written,
         "asked_again": asked_again,
         "verdicts": verdicts,
@@ -779,6 +848,11 @@ def parser() -> argparse.ArgumentParser:
     whole.add_argument("--procs", type=int, default=2, help="runner의 동시 프로세스 수")
     whole.add_argument("--threads", type=int, default=1, help="프로세스마다의 CPU 스레드 수")
     whole.add_argument("--aux-batch", type=int, default=8, help="보조 생성의 묶음 크기")
+    whole.add_argument(
+        "--wiring", nargs="+", action="extend", metavar="RUN",
+        help="리허설 대신 이 run 폴더들의 답 행의 가지를 본다. --worlds-dir만 함께 준다",
+    )  # fmt: skip
+    whole.add_argument("--worlds-dir", help="--wiring이 읽을 세계 폴더들이 있는 폴더")
     whole.add_argument("--reask", help=argparse.SUPPRESS)  # 다시 묻는 하위 프로세스
     return whole
 
@@ -795,6 +869,16 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     whole = parser()
     options = whole.parse_args(argv)
+    if options.wiring is not None or options.worlds_dir is not None:
+        given = {word.partition("=")[0] for word in argv if word.startswith("--")}
+        if given != {"--wiring", "--worlds-dir"}:
+            whole.error("--wiring and --worlds-dir are given together, without any other argument")
+        try:
+            return check_wiring(options.wiring, options.worlds_dir)
+        except (shard.ShardError, ValueError, OSError, KeyError, TypeError,
+                AttributeError) as error:  # fmt: skip
+            print(f"error: {type(error).__name__}: {error}", file=sys.stderr)
+            return 2
     if options.reask is not None:
         return reask(options.reask)
     if options.out is None:

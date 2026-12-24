@@ -14,17 +14,19 @@ import signal
 import subprocess
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from experiments.p1.spk1 import rehearse
-from experiments.p1.spk1.common import codehash, ids
+from experiments.p1.spk1.common import codehash, ids, rows, shard
 from experiments.p1.spk1.judge import eta as eta_rules
 from experiments.p1.spk1.judge import settings as formats
 from experiments.p1.spk1.runner import __main__ as command
 from experiments.p1.spk1.runner import pool
 from experiments.p1.spk1.runner.world import World
+from fcl.runtime import manifest as runtime
 from tests.p1.test_runner_stages import FakePool, Real, code, commit, here, never, scores
 
 SHAPE = ["--world-seeds", "2000", "--k", "1", "--skip-optional", "3"]
@@ -187,19 +189,27 @@ def stripped(result: Path) -> dict:
     return record
 
 
-def test_an_interrupted_and_resumed_run_gives_the_same_result(first, tmp_path):
-    out = tmp_path / "run"
+@pytest.fixture(scope="module")
+def resumed(first, tmp_path_factory) -> tuple[Path, str]:
+    """판정 단계에서 끊고(`judge-1`) 같은 명령으로 이은(`judge-2`) 리허설과 이은 명령의 표준 출력."""
+    folder = tmp_path_factory.mktemp("interrupted")
+    out = folder / "run"
     out.mkdir()
     for name in ("tiny", "worlds", "settings-calibration", "calibrate-1", "settings-judgement"):
         shutil.copytree(first / name, out / name)
     for name in ("general_text.jsonl", "shape.json"):
         shutil.copyfile(first / name, out / name)
-    interrupt_at_the_first_judged_shard(out, tmp_path / "interrupted.log")
+    interrupt_at_the_first_judged_shard(out, folder / "interrupted.log")
     assert not (out / "judge-1/judge").exists() and not (out / "rehearsal.json").exists()
 
     done = process("experiments.p1.spk1.rehearse", "--out", out, *SHAPE)
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
-    assert '"copied": ["spk1_' in done.stdout
+    return out, done.stdout
+
+
+def test_an_interrupted_and_resumed_run_gives_the_same_result(first, resumed):
+    out, printed = resumed
+    assert '"copied": ["spk1_' in printed
     record = load(out / "rehearsal.json")
     assert record["judgement"]["run"] == "judge-2" and record["problems"] == []
     assert len(record["sessions"]) == 2
@@ -214,6 +224,47 @@ def test_an_interrupted_and_resumed_run_gives_the_same_result(first, tmp_path):
         name = f"{shard_id}/results/answers/{shard_id}.jsonl"
         if (first / "judge-1" / name).is_file():
             assert (out / "judge-2" / name).read_bytes() == (first / "judge-1" / name).read_bytes()
+
+
+def score(worlds: Path, out: Path, *runs: Path) -> subprocess.CompletedProcess:
+    module = "experiments.p1.spk1.judge"
+    return process(module, "score", "--worlds-dir", worlds, "--out", out, *runs)
+
+
+def remaining(rehearsal: Path, *runs: Path) -> subprocess.CompletedProcess:
+    return process(
+        "experiments.p1.spk1.runner", "plan",
+        "--settings", rehearsal / "settings-judgement/settings-judgement.json",
+        "--skip-optional", "3", "--remaining-from", *runs,
+    )  # fmt: skip
+
+
+def test_the_interrupted_run_and_its_continuation_are_not_given_together(first, resumed, tmp_path):
+    """RUNBOOK (g): `--resume-run`으로 이은 run은 마지막 하나만 준다."""
+    out, printed = resumed
+    both = out / "judge-1", out / "judge-2"
+    refused = score(out / "worlds", tmp_path / "both.jsonl", *both)
+    assert refused.returncode == 2 and "finished twice" in refused.stderr
+    assert not (tmp_path / "both.jsonl").exists()
+    refused = remaining(out, *both)
+    assert refused.returncode == 2 and "finished twice" in refused.stderr
+    assert refused.stdout == ""
+
+    scored = score(out / "worlds", tmp_path / "last.jsonl", both[1])
+    assert scored.returncode == 0, scored.stderr
+    lines = (tmp_path / "last.jsonl").read_text().splitlines()
+    assert lines and lines == (first / "scores.jsonl").read_text().splitlines()
+    left = remaining(out, both[1])
+    assert left.returncode == 0 and left.stdout.split() == [], left.stderr
+    # 끊긴 run 하나만 주면 남은 것이 있다(위의 빈 목록이 언제나 비는 것이 아니다).
+    left = remaining(out, both[0])
+    ended = [one.name for one in rehearse.shard_folders(both[0]) if not shard.shard_problems(one)]
+    assert left.returncode == 0 and ended
+    everything = {one.name for one in rehearse.shard_folders(both[1])}
+    assert set(left.stdout.split()) == everything - set(ended) != set()
+
+    (copied,) = [json.loads(line)["copied"] for line in printed.splitlines() if '"copied"' in line]
+    assert copied == ended
 
 
 # --- 설정과 출력이 바뀐 것 ------------------------------------------------------------------
@@ -248,6 +299,16 @@ CHANGES = {
 }
 
 
+# 바꾼 것 -> 거부의 까닭이 그것을 부르는 말
+NAMED = {
+    "world": (f"세계 {WORLD}",),
+    "code": ("코드 경로의 내용 hash",),
+    "general text": ("일반 글",),
+    "weights": ("s135의 가중치와 tokenizer 파일", "s135의 파일"),
+    "calibration": ("the calibration file",),
+}
+
+
 @pytest.mark.parametrize("name", CHANGES)
 def test_one_changed_hash_of_the_settings_is_refused_before_the_model(name, first, tmp_path):
     folder = tmp_path / "settings"
@@ -259,6 +320,11 @@ def test_one_changed_hash_of_the_settings_is_refused_before_the_model(name, firs
     done = judge_command(first, path, tmp_path / "out")
     assert done.returncode == 2, done.stdout + done.stderr
     assert not list((tmp_path / "out").glob("spk1_*"))
+    # 까닭마다 바꾼 항목을 말하고, 바꾸지 않은 넷은 어디에도 없다.
+    reasons = done.stderr.strip().removeprefix("error: Refused: ").split("; ")
+    assert all(any(word in reason for word in NAMED[name]) for reason in reasons), reasons
+    others = [word for other in NAMED if other != name for word in NAMED[other]]
+    assert not [word for word in others if word in done.stderr], reasons
 
 
 def test_a_shard_whose_output_changed_is_not_judged(first, tmp_path):
@@ -316,6 +382,256 @@ def test_the_snapshot_rows_are_checked_against_their_context(first):
     assert rehearse.misrouted(world, rows_of(other, "wrong"), sources) == []
     assert rehearse.misrouted(world, rows_of(other, "write"), sources)
     assert rehearse.misrouted(world, rows_of(context, "wrong"), sources)
+
+
+# --- 거둔 run의 배선 검사(`--wiring`) --------------------------------------------------------
+
+
+def wiring(worlds: Path, *runs: Path) -> subprocess.CompletedProcess:
+    return process("experiments.p1.spk1.rehearse", "--wiring", *runs, "--worlds-dir", worlds)
+
+
+def report_of(done: subprocess.CompletedProcess, code: int) -> dict:
+    assert done.returncode == code, done.stdout + done.stderr
+    (line,) = done.stdout.splitlines()
+    return json.loads(line)
+
+
+@pytest.fixture(scope="module")
+def cumulative(first, tmp_path_factory) -> Path:
+    """줄인 리허설이 빼는 누적 판독까지 물은 write shard 하나의 run 폴더(같은 설정, 같은 세계)."""
+    out = tmp_path_factory.mktemp("cumulative") / "judge-1"
+    done = process(
+        "experiments.p1.spk1.runner", "judge",
+        "--settings", first / "settings-judgement/settings-judgement.json", "--rehearsal",
+        "--base-dir", f"tiny={first / 'tiny'}", "--worlds-dir", first / "worlds",
+        "--general-text", first / "general_text.jsonl", "--shards", WRITE_SHARD, "--out", out,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stdout + done.stderr
+    return out
+
+
+def answer_file(run: Path) -> Path:
+    return run / WRITE_SHARD / "results/answers" / f"{WRITE_SHARD}.jsonl"
+
+
+def branch_record(run: Path, branch_id: str) -> Path:
+    return run / WRITE_SHARD / "results/branches" / branch_id / "meta.json"
+
+
+def counted(run: Path) -> Counter:
+    """답 파일에서 따로 센 조건마다의 행 수."""
+    return Counter(
+        json.loads(line)["condition"]
+        for path in run.glob("spk1_*/results/answers/*.jsonl")
+        for line in path.read_text("utf-8").split("\n") if line
+    )  # fmt: skip
+
+
+def reseal(folder: Path) -> None:
+    """고친 출력에 맞춰 사본의 DONE을 다시 쓴다. 시험에만 있는 길이다."""
+    done = runtime.read_done(folder)
+    outputs, irregular = runtime.hash_outputs(folder / "results")
+    (folder / "DONE").unlink()
+    kept = {name: done[name] for name in ("run_id", "exit_code", "status", "finished_at", "reason")}
+    runtime.write_done(folder, **kept, outputs=outputs, irregular=irregular)
+
+
+def copied_run(source: Path, target: Path) -> Path:
+    return shutil.copytree(source, target, ignore=shutil.ignore_patterns("judge", "stage.json"))
+
+
+def picked(run: Path, reading: str, condition: str) -> dict:
+    """그 판독과 조건의 첫 본 질문의 행."""
+    for row in rehearse.answers(run / WRITE_SHARD):
+        kind = row["question_id"].rpartition("/")[2]
+        if (row["reading"], row["condition"], kind) == (reading, condition, "diff"):
+            return row
+    raise AssertionError((reading, condition))
+
+
+def rename_branch(run: Path, row: dict, branch_id: str) -> None:
+    """행 하나의 가지 id만 바꾼다. 다른 자리와 다른 행의 bytes는 그대로다."""
+    path = answer_file(run)
+    old, name = (json.dumps(one).encode() for one in (row["branch_id"], branch_id))
+    lines, changed = path.read_bytes().split(b"\n"), 0
+    for number, line in enumerate(lines):
+        if line and json.loads(line) == row:
+            new = line.replace(old, name)
+            assert json.loads(new) == {**row, "branch_id": branch_id} != row
+            lines[number], changed = new, changed + 1
+    assert changed == 1
+    path.write_bytes(b"\n".join(lines))
+
+
+def test_the_wiring_of_a_collected_run_is_checked_without_a_model(first, tmp_path):
+    run = first / "judge-1"
+    before = {path: path.stat().st_mtime_ns for path in first.rglob("*")}
+    found = report_of(wiring(first / "worlds", run), 0)
+    assert found == {
+        "checked_rows": counted(run), "misrouted": 0, "first_misrouted": [],
+        "rows_without_branch_record": 0, "shards_not_checked": [],
+    }  # fmt: skip
+    assert found["checked_rows"] == dict.fromkeys(ids.CONDITIONS, 880)
+    # 리허설의 끝이 적은 것과 같고, 거기의 모양은 둘뿐이다.
+    recorded = load(first / "rehearsal.json")["wiring"]
+    assert recorded == {name: found[name] for name in ("checked_rows", "misrouted")}
+    assert before == {path: path.stat().st_mtime_ns for path in first.rglob("*")}
+    script = (
+        "import sys; from experiments.p1.spk1 import rehearse; code = rehearse.main(sys.argv[1:]); "
+        "sys.exit(code or 'torch' in sys.modules)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script, "--wiring", run, "--worlds-dir", first / "worlds"],
+        cwd=codehash.REPO_ROOT, capture_output=True, text=True, timeout=900,
+    )  # fmt: skip
+    assert report_of(done, 0) == found
+
+
+def test_the_wiring_of_the_cumulative_readings_is_checked(first, cumulative):
+    found = report_of(wiring(first / "worlds", cumulative), 0)
+    assert found["checked_rows"] == counted(cumulative) and found["misrouted"] == 0
+    assert found["checked_rows"]["write"] > 880 and found["rows_without_branch_record"] == 0
+
+
+def other_context(row: dict) -> str:
+    """쓰기 조건의 행: 다른 context의 같은 번호 가지."""
+    context = ids.parse_branch_id(row["branch_id"]).context
+    number = (ids.parse_context_id(context)[1] + 1) % ids.CONTEXTS
+    return row["branch_id"].replace(context, ids.context_id(WORLD, number), 1)
+
+
+def own_piece(row: dict) -> str:
+    """틀린 조각 조건의 행: 그 질문 자기 조각의 가지."""
+    context = ids.parse_branch_id(row["branch_id"]).context
+    return row["branch_id"].replace(context, ids.parse_question_id(row["question_id"]).context, 1)
+
+
+def other_snapshot(row: dict) -> str:
+    """누적 판독의 행: 다른 판독의 snapshot."""
+    return row["branch_id"].removesuffix("/v5") + "/v6"
+
+
+def other_piece(row: dict) -> str:
+    """같은 context의 다른 조각의 가지."""
+    head, _, number = row["branch_id"].rpartition("/solo-p")
+    return f"{head}/solo-p{int(number) % ids.ORIGINAL_PIECES + 1}"
+
+
+def third_context(row: dict) -> str:
+    """자기 context도 이웃 context도 아닌 곳의 가지."""
+    context = ids.parse_branch_id(row["branch_id"]).context
+    used = {context, ids.parse_question_id(row["question_id"]).context}
+    third = min({ids.context_id(WORLD, number) for number in range(ids.CONTEXTS)} - used)
+    return row["branch_id"].replace(context, third, 1)
+
+
+# 이름 -> (판독, 조건, 바꾼 가지, 행의 형식 검사도 통과하는가). 가지의 context나 판독이 조건과 맞지 않는
+# 앞의 셋은 형식 검사도 거부한다. 그래도 배선 검사가 질문을 말한다. 뒤의 셋은 형식에 맞는다.
+REROUTED = {
+    "write from another context": ("solo", "write", other_context, False),
+    "wrong from its own piece": ("solo", "wrong", own_piece, False),
+    "v5 from the v6 snapshot": ("v5", "write", other_snapshot, False),
+    "write from another piece": ("solo", "write", other_piece, True),
+    "wrong from a third context": ("solo", "wrong", third_context, True),
+    "v5 wrong from a third context": ("v5", "wrong", third_context, True),
+}
+
+
+@pytest.mark.parametrize("name", REROUTED)
+def test_one_rerouted_answer_is_named(name, first, cumulative, tmp_path):
+    reading, condition, change, well_formed = REROUTED[name]
+    run = copied_run(first / "judge-1" if reading == "solo" else cumulative, tmp_path / "run")
+    row = picked(run, reading, condition)
+    branch_id = change(row)
+    assert branch_record(run, branch_id).is_file()  # 실제로 있는 가지다
+    rename_branch(run, row, branch_id)
+
+    # DONE을 맞추지 않으면 끝난 shard가 아니다. 보지 않고 그 이름을 적는다.
+    assert shard.shard_problems(run / WRITE_SHARD)
+    found = report_of(wiring(first / "worlds", run), 0)
+    assert found["shards_not_checked"] == [WRITE_SHARD] and found["misrouted"] == 0
+    shutil.move(run / WRITE_SHARD, tmp_path / WRITE_SHARD)
+    assert found["checked_rows"] == counted(run)  # 나머지 shard의 행만 셌다
+    shutil.move(tmp_path / WRITE_SHARD, run / WRITE_SHARD)
+
+    reseal(run / WRITE_SHARD)
+    assert shard.shard_problems(run / WRITE_SHARD) == []
+    if well_formed:
+        rows.read_rows(answer_file(run), "answer")
+    else:
+        with pytest.raises(rows.RowError):
+            rows.read_rows(answer_file(run), "answer")
+    found = report_of(wiring(first / "worlds", run), 1)
+    assert found["misrouted"] == 1 and found["checked_rows"] == counted(run)
+    (named,) = found["first_misrouted"]
+    assert named.startswith(f"{row['question_id']} {reading} {condition}: ")
+    assert found["shards_not_checked"] == []
+
+
+def test_a_branch_recorded_with_another_piece_is_named_and_a_missing_record_is_counted(
+    first, tmp_path
+):
+    """채점이 보지 않는 것: 가지의 id는 맞고 meta.json이 적은 쓴 조각이 다르다."""
+    run = copied_run(first / "judge-1", tmp_path / "run")
+    branch_id = picked(run, "solo", "write")["branch_id"]
+    path = branch_record(run, branch_id)
+    asked = sum(one["branch_id"] == branch_id for one in rehearse.answers(run / WRITE_SHARD))
+    assert asked > 10
+    meta = load(path)
+    (piece,) = meta["source_root_ids"]
+    context, number = ids.parse_piece_id(piece)
+    meta["source_root_ids"] = [ids.piece_id(context, number % ids.ORIGINAL_PIECES + 1)]
+    path.write_text(json.dumps(meta))
+    reseal(run / WRITE_SHARD)
+    scored = score(first / "worlds", tmp_path / "scores.jsonl", run)
+    assert scored.returncode == 0, scored.stderr
+    found = report_of(wiring(first / "worlds", run), 1)
+    assert found["misrouted"] == asked and len(found["first_misrouted"]) == 10
+    assert all(branch_id in one for one in found["first_misrouted"])
+
+    path.unlink()
+    reseal(run / WRITE_SHARD)
+    found = report_of(wiring(first / "worlds", run), 0)
+    assert found["rows_without_branch_record"] == asked and found["misrouted"] == 0
+    assert found["checked_rows"] == counted(run)
+
+
+def test_what_cannot_be_read_is_not_a_passed_check(first, resumed, tmp_path):
+    out, _ = resumed
+    worlds, run = first / "worlds", first / "judge-1"
+    # 끝난 shard가 겹치는 두 run은 고르지 않는다. 채점과 같은 말로 멈춘다.
+    done = wiring(out / "worlds", out / "judge-1", out / "judge-2")
+    assert (done.returncode, done.stdout) == (2, "") and "finished twice" in done.stderr
+    assert report_of(wiring(out / "worlds", out / "judge-2"), 0)["checked_rows"] == counted(run)
+    for given in ([worlds, tmp_path / "absent"], [worlds, first], [tmp_path, run]):
+        done = wiring(*given)
+        assert (done.returncode, done.stdout) == (2, ""), given
+        assert done.stderr.startswith("error: ")
+
+    # 배선은 맞고 형식만 틀린 행은 1이 아니라 2다.
+    changed = copied_run(run, tmp_path / "run")
+    path = answer_file(changed)
+    payload = path.read_bytes()
+    path.write_bytes(payload.replace(b'"stop_reason":"length"', b'"stop_reason":"other"', 1))
+    assert path.read_bytes() != payload
+    reseal(changed / WRITE_SHARD)
+    done = wiring(worlds, changed)
+    assert (done.returncode, done.stdout) == (2, "") and "RowError" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "more",
+    [["--out", "x"], ["--out=x"], ["--procs", "2"], ["--world-seeds", "2000"], ["--k", "1"],
+     ["--skip-optional", "0"], ["--reask", "x"]],
+    ids=" ".join,
+)  # fmt: skip
+def test_the_wiring_check_takes_no_argument_of_the_rehearsal(more, capsys):
+    pair = ["--wiring", "run", "--worlds-dir", "worlds"]
+    for argv in ([*pair, *more], [*pair[:2], *more], [*pair[2:], *more], pair[:2], pair[2:]):
+        with pytest.raises(SystemExit) as stopped:
+            rehearse.main(argv)
+        assert stopped.value.code == 2 and "--wiring and --worlds-dir" in capsys.readouterr().err
 
 
 def test_answers_from_another_branch_are_seen_when_asked_again(first, tmp_path):
