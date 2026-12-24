@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import random
 from itertools import combinations
 from pathlib import Path
 
@@ -62,17 +61,12 @@ def _syllables(inventory: N.Syllables) -> list[str]:
 
 
 def build_test_counter(folder: Path) -> TokenCounter:
-    """시험용 소형 tokenizer. 말뭉치에 세 분할의 음절을 더해, 두 음절 이름이 2~4 token이 되게
-    한다. 실제 tokenizer에서의 통과를 말하지 않는다.
+    """시험용 소형 tokenizer: `python -m tests.p0.tiny_model --world-names`의 것과 같다. 실제
+    tokenizer에서의 통과를 말하지 않는다.
     """
-    generator = random.Random(1)
-    every = [syllable for inventory in N.INVENTORY.values() for syllable in _syllables(inventory)]
-    lines = [
-        f"{syllable.capitalize()} met {generator.choice(every)} near the {syllable} mill."
-        for _ in range(4)
-        for syllable in every
-    ]
-    tiny_model.build_tiny_tokenizer(tiny_model.default_corpus() + lines, folder, 4096)
+    tiny_model.build_tiny_tokenizer(
+        tiny_model.world_corpus(), folder, tiny_model.WORLD_VOCAB_SIZE
+    )
     return TokenCounter(folder)
 
 
