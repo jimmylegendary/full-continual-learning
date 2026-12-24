@@ -232,8 +232,9 @@ def test_what_the_guard_does_not_block(around):
             with open(f"{around}/{name}") as stream:
                 assert stream.read() == "plain", name
         for name in ("none/file.txt", "none/../plain/file.txt"):
-            with pytest.raises(FileNotFoundError):
+            with pytest.raises(FileNotFoundError) as caught:
                 open(f"{around}/{name}")
+            assert caught.value.filename == f"{around}/{name}"  # 커널의 오류다
     assert seen == []
 
 
