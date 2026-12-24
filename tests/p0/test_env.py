@@ -61,7 +61,7 @@ def test_isolation_is_applied_before_test_modules_import_libraries():
 
 
 @pytest.mark.parametrize("command", ["fcl"])
-@pytest.mark.parametrize("args", [[], ["--help"]])
+@pytest.mark.parametrize("args", [["eval"], ["eval", "--help"]])
 def test_console_script_places_exit_2_with_notice(command, args):
     result = subprocess.run(
         [str(VENV_BIN / command), *args], capture_output=True, text=True, timeout=60
