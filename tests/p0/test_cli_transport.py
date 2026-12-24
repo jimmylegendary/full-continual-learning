@@ -361,9 +361,11 @@ def test_the_request_of_a_killed_command_is_finished_before_the_idle_end(fake):
     pids = fake.launch(idle=1, slow=3)
     client = fake.client("slow")
     wait_until(lambda: fake.seen("save"))
+    began = time.monotonic()
     client.kill()  # 잠금은 풀렸고 요청은 아직 처리하는 중이다
     client.communicate(timeout=30)
     wait_until(lambda: gone(fake, pids))
+    assert time.monotonic() - began > 3.9  # 처리하는 3초는 유휴가 아니다. 그 뒤로 1초를 센다
     assert [request["op"] for request in fake.seen()] == ["status", "save", "shutdown"]
     assert "exit code 0" in (fake.comm / "runtime.log").read_text()
 
