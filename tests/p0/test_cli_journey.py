@@ -15,12 +15,14 @@ import dataclasses
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import time
 import uuid
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -129,12 +131,8 @@ class Cli:
     def state(self, name="s") -> Path:
         return self.root / "state" / name
 
-    def start(self, *extra, name="s", arm="ctx-full", run_id="r1", code=0) -> dict:
-        return self.run(
-            "session", "start", "--group", "transformer", "--base", DOUBLE, "--arm", arm,
-            "--state", self.state(name), "--model-dir", self.root / "model", *PLACE,
-            "--runs-dir", self.root / "runs", "--run-id", run_id, *extra, code=code,
-        )  # fmt: skip
+    def start(self, *extra, code=0, **names) -> dict:
+        return self.run(*starting(self, *PLACE, *extra, **names), code=code)
 
     def on(self, *argv, name="s", code=0) -> dict:
         """떠 있는 세션의 명령."""
@@ -202,10 +200,12 @@ def refused(found: Cli, *argv, code=errors.BAD_REQUEST, says="") -> str:
     return error["message"]
 
 
-def starting(found: Cli, *extra, group="transformer", base=DOUBLE, arm="ctx-full") -> tuple:
+def starting(
+    found: Cli, *extra, group="transformer", base=DOUBLE, arm="ctx-full", name="s", run_id="r1"
+) -> tuple:
     return ("session", "start", "--group", group, "--base", base, "--arm", arm, "--state",
-            found.state(), "--model-dir", found.root / "model", "--runs-dir", found.root / "runs",
-            "--run-id", "r1", *extra)  # fmt: skip
+            found.state(name), "--model-dir", found.root / "model", "--runs-dir", found.root / "runs",
+            "--run-id", run_id, *extra)  # fmt: skip
 
 
 # --- (1) 명령과 인자 --------------------------------------------------------------------------------
@@ -388,6 +388,16 @@ def test_the_default_idle_timeout_is_half_an_hour():
     assert (found.idle_timeout, found.on_stop, found.mode) == (1800, "suspend", "gen")
 
 
+@pytest.mark.parametrize("command", ["start", "resume"])
+def test_the_help_tells_the_two_ways_a_session_ends(capsys, command):
+    with pytest.raises(SystemExit) as caught:
+        main.main(["session", command, "--help"])
+    shown = " ".join(capsys.readouterr().out.split())
+    assert caught.value.code == 0 and "--on-stop {close,suspend}" in shown
+    assert "suspend는 저장하고 중단한다: DONE이 없고 session resume으로 잇는다" in shown
+    assert "close는 run을 닫고 DONE을 쓴다: 판정용 채점은 이렇게 닫은 run에 한다" in shown
+
+
 def test_a_budget_file_has_the_six_items_only(closed):
     path = closed.root / "budget.json"
     for body, says in (('{"calls": 1, "steps": 2}', "steps"), ("[1]", "one JSON object"),
@@ -413,16 +423,21 @@ def test_a_world_that_breaks_the_contract_is_refused(closed, f1):
     refused(closed, *found, says="world_manifest.json")
 
 
+def rewrite_manifest(folder: Path, **changes) -> None:
+    """고친 세계 폴더의 manifest를 다시 쓴다. 그 세계는 계약의 검사를 지난다."""
+    names = ("world_id", "generator_version", "seed", "split", "parameters", "tokenizer", "seal")
+    kept = files.read_world_manifest(folder)
+    files.write_world_manifest(folder, **{**{name: kept[name] for name in names}, **changes})
+    assert files.validate_world_dir(folder) == []
+
+
 def sealed_world(source: Path, target: Path) -> Path:
     """시험용 봉인으로 봉인한 세계. 실제 sealed 분할이 아니다."""
     shutil.copytree(source, target)
-    manifest = files.read_world_manifest(source)
-    files.write_world_manifest(
-        target, world_id=manifest["world_id"], generator_version=manifest["generator_version"],
-        seed=derive_sealed_seed(BODY_SHA256, 3), split="sealed", parameters=manifest["parameters"],
-        tokenizer=None, seal={"manifest_sha256": BODY_SHA256, "index": 3},
+    rewrite_manifest(
+        target, seed=derive_sealed_seed(BODY_SHA256, 3), split="sealed",
+        seal={"manifest_sha256": BODY_SHA256, "index": 3},
     )  # fmt: skip
-    assert files.validate_world_dir(target) == []
     return target
 
 
@@ -505,6 +520,19 @@ def test_a_cell_without_questions_is_left_out_and_its_pieces_count_on(closed, f1
     assert config.world["world_sha256"] == files.world_hash(f1)
     found = starting(closed, "--world-dir", f1, "--rendering", "obs", "--volume", "in")
     refused(closed, *found, says="no question")
+
+
+def test_the_observation_rendering_runs_the_cells_with_questions_only(cli, f1):
+    found = cli()
+    opened = found.start("--world-dir", f1, "--rendering", "obs", "--on-stop", "close")
+    assert [row["cell"] for row in opened["cells"]] == found.manifest()["data"]["tiers"] == [
+        "near", "over2",
+    ]  # fmt: skip
+    for cell, added in (("near", 10), ("over2", 5)):  # 뺀 in의 다섯 조각은 near에 든다
+        fed = found.feed(f1, rendering="obs")
+        assert (fed["cell"], fed["added"]) == (cell, added)
+        assert found.on("task", "--set", questions(f1))["cell"] == cell
+    assert found.on("session", "stop")["run_state"] == "OK"
 
 
 def test_the_cells_of_the_cuts_file_and_the_items_must_agree(f1, monkeypatch):
@@ -673,3 +701,755 @@ def test_a_prediction_file_that_went_away_is_not_made_again(tmp_path):
         client.ok("shutdown")
     found = doubles.done(tmp_path)
     assert found["status"] == "INVALID" and "outputs/predictions.jsonl" in found["reason"]
+
+
+# --- (7) 요청의 차례 ---------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def lines(monkeypatch):
+    """이 프로세스의 CLI가 runtime과 주고받은 줄 전부. 차례 그대로다."""
+    kept: list[bytes] = []
+
+    class Recording(transport.Channel):
+        def _write(self, data, until):
+            kept.append(bytes(data))
+            super()._write(data, until)
+
+        def _line(self, until):
+            kept.append(super()._line(until))
+            return kept[-1]
+
+    monkeypatch.setattr(transport, "Channel", Recording)
+    return kept
+
+
+def sent(lines) -> list[tuple[str, dict]]:
+    """보낸 요청. status는 CLI가 자리를 알려고 묻는 것이라 뺀다."""
+    found = [json.loads(line) for line in lines]
+    return [(r["op"], r["payload"]) for r in found if r.get("op", "status") != "status"]
+
+
+def test_every_arm_gets_the_same_requests_in_the_same_order(cli, f1, lines):
+    found, seen = cli(), {}
+    for arm in ("base", "ctx-full"):
+        lines.clear()
+        found.start("--world-dir", f1, "--rendering", "doc", name=arm, arm=arm, run_id=arm)
+        for _ in ASKED:
+            found.feed(f1, name=arm)
+            found.on("task", "--set", questions(f1), name=arm)
+        found.on("session", "stop", name=arm)
+        seen[arm] = sent(lines)
+    pieces = [{"kind": "doc", **record} for record in doubles.lines(stream(f1))]
+    texts = {record["item_id"]: record for record in doubles.lines(questions(f1))}
+    expected = []
+    for number, items in enumerate(ASKED.values()):  # ex-f1의 문서는 칸마다 하나씩 는다
+        again = {"reopen": True} if number else {}
+        expected += [("experience_add", {"pieces": [pieces[number]], **again}), ("end_feed", {})]
+        expected += [("ask", {**texts[item], "mode": "gen"}) for item in items]
+    for arm, (opened, *rest) in seen.items():
+        assert (opened[0], opened[1]["arm"]) == ("session_start", arm)
+        assert rest == [*expected, ("shutdown", {})]
+
+
+def test_the_function_that_makes_the_requests_of_a_cell(f1):
+    """낱 명령이 보낸 것과 같은 차례를 한 번에 만든다. 묶음 실행이 쓴다."""
+    opened, made, before = world.World(f1), [], 0
+    for cell in opened.cells("obs"):
+        pieces = [world.piece_record(piece, "obs") for piece in opened.stream("obs")]
+        made += world.cell_requests(
+            pieces[before : cell.pieces], opened.questions(cell, "choice-pmi"), "choice-pmi",
+            reopen=before > 0,
+        )  # fmt: skip
+        before = cell.pieces
+    # 관측 렌더링에서 near는 열 조각과 세 문항, over2는 다섯 조각과 일곱 문항이다(data-examples)
+    assert [op for op, _ in made] == [
+        "experience_add", "end_feed", *["ask"] * 3, "experience_add", "end_feed", *["ask"] * 7,
+    ]  # fmt: skip
+    assert [len(payload["pieces"]) for op, payload in made if op == "experience_add"] == [10, 5]
+    assert [payload.get("reopen") for _, payload in made if "item_id" not in payload] == [
+        None, None, True, None,
+    ]  # fmt: skip
+    assert {len(payload["options"]) for op, payload in made if op == "ask"} == {5}
+    assert world.cell_requests([], [], "gen", reopen=True) == [("end_feed", {"reopen": True})]
+
+
+def test_a_cell_without_new_pieces_is_opened_and_closed_by_one_request(cli, f1, lines):
+    found = cli()
+    thin = found.root / "thin"
+    shutil.copytree(f1, thin)
+    cuts = files.read_cuts(thin / files.CUTS_FILE)
+    cuts["doc"]["in"]["pieces"] = 2  # near의 조각이 모두 첫 칸에 든다
+    files.write_cuts(thin / files.CUTS_FILE, cuts)
+    rewrite_manifest(thin)
+    found.start("--world-dir", thin, "--rendering", "doc", "--volume", "in,near", "--on-stop", "close")
+    assert found.feed(thin)["added"] == 2
+    found.on("task", "--set", questions(thin))
+    lines.clear()
+    added = found.on("experience", "add", "--session-file", stream(thin))
+    assert (added["cell"], added["added"]) == ("near", 0) and sent(lines) == []
+    assert found.on("experience", "close")["cell"] == "near"
+    assert sent(lines) == [("end_feed", {"reopen": True})]
+    answers = found.on("task", "--set", questions(thin), "--cell", "near")["answers"]
+    assert [answer["item_id"] for answer in answers] == ASKED["near"]
+    refusal = found.on("experience", "close", code=2)["error"]["message"]
+    assert found.on("session", "stop")["run_state"] == "OK", refusal
+
+
+# --- (12) 세계와 정답의 경로 ----------------------------------------------------------------------------
+
+
+def test_the_world_and_gold_paths_reach_no_part_of_the_runtime(cli, f1, lines, monkeypatch):
+    found = cli(link=transport.FifoLink)
+    monkeypatch.chdir(f1)  # shell이 세계 폴더에서 불렀어도
+    found.environ |= {"PWD": str(f1), "OLDPWD": str(f1 / "oracle"), "FCL_CLI_GOLD": f"{f1}/oracle"}
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in,near")
+    pids = transport.read_pids(transport.comm_dir(found.state()))
+    seen = {}
+    for name, process in pids.items():
+        for part in ("cmdline", "environ"):
+            seen[f"{name} {part}"] = Path(f"/proc/{process['pid']}/{part}").read_bytes()
+        seen[f"{name} cwd"] = os.readlink(f"/proc/{process['pid']}/cwd").encode()
+    argv = seen["runtime cmdline"].split(b"\0")
+    number = os.path.basename(argv[argv.index(b"--config") + 1]).decode()
+    config = Path(f"/proc/{pids['runtime']['pid']}/fd/{number}").read_bytes()
+    assert json.loads(config)["world"]["world_sha256"] == files.world_hash(f1)
+    seen["config"] = config
+    for cell in ("in", "near"):
+        found.feed(f1)
+        found.on("task", "--set", questions(f1))
+        # 대역의 arm manifest는 지금 코드의 arm이 내는 것이 아니라 INVALID다. 채점은 끝까지 돈다
+        report = found.on("report", "--oracle-dir", f1 / "oracle", code=3)
+        assert report["interim"] and {row["cell"] for row in report["scores"]} >= {cell}
+    found.on("source", "retract", "--root", root_id("d1", doubles.lines(stream(f1))[0]["text"]))
+    found.on("session", "stop")
+    found.run("session", "resume", "--state", found.state(), "--run", found.run_dir(),
+              "--model-dir", found.root / "model")  # fmt: skip
+    found.on("session", "stop")
+    assert len(lines) > 40 and any(b'"session_start"' in line for line in lines)
+    seen |= {f"line {number}": line for number, line in enumerate(lines)}
+    seen |= {f"file {name}": body or b"" for name, body in doubles.tree(found.root).items()}
+    assert any(name.endswith("s.cli/runtime.log") for name in seen)
+    for name, body in seen.items():
+        assert os.fsencode(f1) not in body and b"oracle" not in body, name
+
+
+# --- 끝난 모양과 이어받기 ----------------------------------------------------------------------------------
+
+
+def resume(found: Cli, *extra, name="s", run_id="r1", code=0) -> dict:
+    return found.run("session", "resume", "--state", found.state(name), "--run", found.run_dir(run_id),
+                     "--model-dir", found.root / "model", *extra, code=code)  # fmt: skip
+
+
+def wait_until(is_true, limit=30.0) -> None:
+    until = time.monotonic() + limit
+    while not is_true():
+        assert time.monotonic() < until, "it did not happen in time"
+        time.sleep(0.05)
+
+
+def nothing_left(found: Cli, name="s") -> bool:
+    """띄운 프로세스가 없고 FIFO와 pid 파일도 없다."""
+    left = set(os.listdir(transport.comm_dir(found.state(name))))
+    return not marked(found.mark) and not left & {"requests", "replies", "pids.json"}
+
+
+def kill_runtime(found: Cli, name="s") -> None:
+    """runtime만 강제로 끝내고 지킴이가 치우기를 기다린다."""
+    pids = transport.read_pids(transport.comm_dir(found.state(name)))
+    os.kill(pids["runtime"]["pid"], signal.SIGKILL)
+    wait_until(lambda: nothing_left(found, name))
+
+
+def answers_of(run_dir: Path, name: str) -> list[dict]:
+    """`predictions`나 `reasks`의 답. 두 파일에 함께 있는 값만 남겨 견줄 수 있게 한다."""
+    kept = ("raw_text", "retry_texts", "response_kind", "logprobs_by_option")
+    return [
+        {"item_id": row["item_id"], "tier": row["tier"],
+         **{field: row.get("answer", row).get(field) for field in kept}}
+        for row in doubles.lines(run_dir / f"outputs/{name}.jsonl")
+    ]  # fmt: skip
+
+
+def test_a_stop_suspends_or_closes_as_it_was_opened(cli, f1):
+    found = cli()
+    for name, way, state in (("a", (), "SUSPENDED"), ("b", ("--on-stop", "close"), "OK")):
+        opened = found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in", *way,
+                             name=name, run_id=name)  # fmt: skip
+        assert "--on-stop close" in opened["notes"][-1] or state == "OK"
+        found.feed(f1, name=name)
+        found.on("task", "--set", questions(f1), name=name)
+        stopped = found.on("session", "stop", name=name)
+        assert stopped["run_state"] == state
+        done = commands.Run(found.run_dir(name)).done()
+        assert (done and done["status"]) == (None if state == "SUSPENDED" else "OK")
+        assert stopped.get("done") == (done and {"status": "OK", "reason": None})
+        assert ("중단" in stopped["notes"][0]) == (state == "SUSPENDED")
+        error = found.on("task", "--set", questions(f1), name=name, code=2)["error"]["message"]
+        assert ("suspended" if state == "SUSPENDED" else "is OK") in error
+
+
+@pytest.mark.parametrize("on_stop", ["suspend", "close"])
+def test_a_stop_that_ends_invalid_says_so(cli, f1, on_stop):
+    found = cli()
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in", "--on-stop", on_stop)
+    found.feed(f1)
+    found.on("task", "--set", questions(f1))
+    with open(found.run_dir() / "outputs/reasks.jsonl", "ab") as stream_:
+        stream_.write(b'{"item_id": "F1-q2"}\n')
+    stopped = found.on("session", "stop", code=3)
+    end = records.read_done(found.run_dir())
+    assert end["status"] == stopped["run_state"] == "INVALID"
+    assert stopped["done"] == {"status": "INVALID", "reason": end["reason"]}
+    assert stopped["error"]["code"] == errors.LEDGER_MISMATCH
+    assert "INVALID" in stopped["error"]["message"] and end["reason"] in stopped["error"]["message"]
+    assert "중단" not in json.dumps(stopped, ensure_ascii=False)
+    assert "closed (INVALID)" in resume(found, code=2)["error"]["message"]
+
+
+def test_a_run_whose_runtime_died_is_neither_ok_nor_suspended(cli, f1):
+    for link in (transport.FifoLink, transport.PipeLink):
+        found = cli(link.__name__, link=link)
+        found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in")
+        found.feed(f1)
+        if link is transport.FifoLink:
+            kill_runtime(found)
+            error = found.on("session", "stop", code=2)["error"]["message"]
+        else:
+            os.kill(found.link.pid(found.state()), signal.SIGKILL)
+            stopped = found.on("session", "stop", code=1)
+            assert stopped["run_state"] == "UNFINISHED" and stopped["done"] is None
+            error = stopped["error"]["message"]
+        assert "unfinished" in error and "suspended" not in error
+        status = found.on("session", "status")
+        assert (status["run_state"], status["live"], status["pid"]) == ("UNFINISHED", False, None)
+        assert commands.Run(found.run_dir()).done() is None and nothing_left(found)
+        assert "unfinished" in resume(found, code=2)["error"]["message"]
+
+
+def test_a_session_starts_on_a_new_state_folder(cli):
+    found = cli(link=transport.FifoLink)
+    found.start()
+    status = found.on("session", "status")
+    assert (status["live"], status["pieces"], status["session_state"]) == (True, 0, "feed_open")
+    assert sorted(marked(found.mark)) == sorted([status["pid"], status["keeper_pid"]])
+    inside = {path.name for path in entries(found.state())}  # runtime이 만든 것뿐이다
+    assert not {"requests", "replies", "pids.json", "session.json", "runtime.log"} & inside
+    found.on("session", "stop")
+    assert nothing_left(found)
+
+
+def test_the_state_folder_of_a_session_that_died_before_any_piece_is_used_again(cli):
+    found = cli(link=transport.FifoLink)
+    found.start()
+    kill_runtime(found)
+    found.start(run_id="r2")
+    text = found.root / "one.txt"
+    text.write_text("The mill opened in spring.")
+    assert found.on("experience", "add", "--file", text, "--kind", "obs")["added"] == 1
+    kill_runtime(found)
+    # 조각을 받은 뒤 죽은 세션의 state는 새 run에 줄 수 없다
+    error = found.start(run_id="r3", code=2)["error"]
+    assert error["code"] == errors.BAD_REQUEST
+    assert nothing_left(found) and not commands.records.may_exist(found.run_dir("r3"))
+
+
+def test_an_idle_session_is_suspended_and_goes_on_later(cli, f1):
+    found = cli(link=transport.FifoLink)
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in,near", "--idle-timeout", "3")
+    found.feed(f1)
+    found.on("task", "--set", questions(f1))
+    first = found.on("session", "status")["pid"]
+    wait_until(lambda: nothing_left(found))
+    status = found.on("session", "status")
+    assert (status["live"], status["run_state"]) == (False, "SUSPENDED")
+    opened = resume(found, "--idle-timeout", "600")
+    assert opened["restored"]["pieces"] == 1 and opened["cell"] == "in"
+    assert found.on("session", "status")["pid"] not in (None, first)
+    found.on("experience", "close")
+    found.on("task", "--set", questions(f1))
+    assert answers_of(found.run_dir(), "reasks") == answers_of(found.run_dir(), "predictions") != []
+    assert found.feed(f1)["cell"] == "near"
+    found.on("task", "--set", questions(f1))
+    assert found.on("session", "stop")["run_state"] == "SUSPENDED"
+    resume(found, "--on-stop", "close")  # 판정용 채점에 쓸 run으로 닫는다
+    found.on("experience", "close")
+    assert found.on("session", "stop")["done"] == {"status": "OK", "reason": None}
+
+
+@pytest.mark.parametrize("on_stop", ["suspend", "close"])
+def test_a_run_over_its_budget_is_told_when_it_goes_on_and_can_be_stopped(cli, f1, on_stop):
+    found = cli()
+    budget = found.root / "budget.json"
+    budget.write_text('{"calls": 2}')
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "near", "--budget-file", budget)
+    found.feed(f1)
+    asked = found.on("task", "--set", questions(f1), code=1)
+    assert asked["error"]["code"] == errors.BUDGET_EXCEEDED
+    assert [answer["item_id"] for answer in asked["answers"]] == ASKED["near"][:2]
+    assert [row["item_id"] for row in asked["failed"]] == ASKED["near"][2:3]  # 뒤 문항은 묻지 않았다
+    assert found.on("session", "stop")["run_state"] == "SUSPENDED"
+    opened = resume(found, "--on-stop", on_stop, code=1)
+    assert opened["error"]["code"] == errors.BUDGET_EXCEEDED and opened["run_id"] == "r1"
+    assert "session stop" in opened["error"]["message"]
+    assert found.on("session", "status")["live"] is True
+    refusal = found.on("experience", "close", code=1)["error"]["code"]
+    assert refusal == errors.BUDGET_EXCEEDED
+    stopped = found.on("session", "stop")
+    assert stopped["run_state"] == ("OK" if on_stop == "close" else "SUSPENDED")
+
+
+def test_a_run_goes_on_from_another_place(cli, f1):
+    found = cli("old")
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in")
+    found.feed(f1)
+    found.on("session", "stop")
+    moved = cli("new")
+    for name in ("state", "runs"):
+        shutil.move(found.root / name, moved.root / name)
+    opened = resume(moved, "--base", DOUBLE, "--on-stop", "close")
+    assert opened["run_dir"] == str(moved.run_dir()) and opened["restored"]["pieces"] == 1
+    assert moved.on("session", "status")["run_dir"] == str(moved.run_dir())
+    moved.on("experience", "close")
+    moved.on("task", "--set", questions(f1))
+    assert moved.on("session", "stop")["run_state"] == "OK"
+
+
+def test_what_cannot_go_on_is_refused_before_a_runtime(cli, f1):
+    found = cli()
+    for run_id, way in (("open", "suspend"), ("other", "suspend"), ("closed", "close")):
+        found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in", "--on-stop", way,
+                    name=run_id, run_id=run_id)  # fmt: skip
+        found.feed(f1, name=run_id)
+        found.on("task", "--set", questions(f1), name=run_id)
+        found.on("session", "stop", name=run_id)
+    found.link, before = NoRuntime(), doubles.tree(found.root)
+    for name, run_id, extra, code, says in (
+        ("open", "open", ("--base", "local:fcl-tests/other"), errors.REVISION_MISMATCH, "--base"),
+        ("open", "open", ("--base", f"{DOUBLE}@{'e' * 40}"), errors.REVISION_MISMATCH, "--base"),
+        ("open", "open", ("--base", "product:codex"), errors.UNSUPPORTED_OP, "P0-3부터"),
+        ("closed", "closed", (), errors.BAD_REQUEST, "closed (OK)"),
+        ("open", "other", (), errors.BAD_REQUEST, "is another run (open)"),
+        ("none", "open", (), errors.BAD_REQUEST, "no session was started"),
+        ("open", "none", (), errors.BAD_REQUEST, "no readable run manifest"),
+    ):
+        error = resume(found, *extra, name=name, run_id=run_id, code=2)["error"]
+        assert error["code"] == code and says in error["message"], (name, run_id, extra)
+    assert doubles.tree(found.root) == before
+    error = found.run("session", "resume", "--state", found.state("open"), "--run",
+                      found.run_dir("open"), "--model-dir", found.root / "none", code=2)["error"]  # fmt: skip
+    assert "--model-dir" in error["message"]
+
+
+# --- 나머지 명령 -----------------------------------------------------------------------------------------
+
+
+def test_a_session_without_a_world(cli, f1):
+    found = cli(adapter="DiffAdapterDouble")
+    found.start("--on-stop", "close")
+    text, other = found.root / "one.txt", found.root / "two.txt"
+    text.write_text("The mill opened in spring.")
+    other.write_text("The mill opened in autumn.")
+    row = found.on("experience", "add", "--file", text, "--kind", "obs")["pieces"][0]
+    assert row["root_id"] == root_id(None, text.read_text())
+    # 세계의 stream은 세계 없는 세션에도 넣을 수 있다. 같은 조각은 두 번 넣지 않는다
+    assert found.on("experience", "add", "--session-file", stream(f1), "--cell", "near")["added"] == 2
+    assert found.on("experience", "add", "--session-file", stream(f1), "--cell", "over2")["added"] == 1
+    question = ("ask", "--question", "When did the mill open?")
+    assert found.on(*question, code=2)["error"]["code"] == errors.FEED_NOT_CLOSED
+    found.on("experience", "close")
+    item_id = found.on(*question)["answers"][0]["item_id"]
+    assert found.on(*question)["answers"][0]["item_id"] == item_id
+    assert [row["item_id"] for row in answers_of(found.run_dir(), "reasks")] == [item_id]
+    assert "breaks" not in found.on("save", "--snapshot", "before")
+    digest = found.on("session", "status")["state_digest"]
+    changed = found.on("source", "replace", "--root", row["root_id"], "--file", other)
+    assert changed["notes"] == [commands._REBUILT]
+    shown = found.on("diff")
+    assert text.read_text() not in json.dumps(shown) and other.read_text() in json.dumps(shown)
+    assert found.on(*question, code=2)["error"]["code"] == errors.FEED_NOT_CLOSED
+    restored = found.on("restore", "--snapshot", "before")
+    assert any("철회와 교체도 되돌아갔다" in note for note in restored["notes"])
+    assert found.on("session", "status")["state_digest"] == digest
+    found.on("source", "retract", "--root", row["root_id"])
+    found.on("experience", "close")
+    assert found.on("report", "--oracle-dir", f1 / "oracle", code=2)["error"]["message"].strip() == (
+        "a run without a world has no gold answers to score with"
+    )
+    assert found.on("session", "stop")["run_state"] == "OK"
+
+
+def test_a_session_with_a_world_takes_its_own_files_only(cli, worlds, f1):
+    found = cli()
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in,near")
+    text = found.root / "one.txt"
+    text.write_text("The mill opened in spring.")
+    add = ("experience", "add", "--session-file")
+    for argv, says in (
+        (("experience", "add", "--file", text, "--kind", "obs"), "its stream only"),
+        (("experience", "add", "--file", text), "come together"),
+        (("experience", "add"), "give one of"),
+        ((*add, text), "a stream file"),
+        ((*add, stream(worlds / "f2")), "another world"),
+        ((*add, stream(f1, "obs")), "the doc stream"),
+        ((*add, stream(f1), "--cell", "near"), "at the cell in, not near"),
+        ((*add, questions(f1)), "a stream file"),
+    ):
+        assert says in found.on(*argv, code=2)["error"]["message"], argv
+    found.feed(f1)
+    outside_file = found.root / "questions.gen.jsonl"
+    shutil.copyfile(questions(f1), outside_file)
+    for argv, says in (
+        (("task", "--set", outside_file), "its world only"),
+        (("task", "--set", questions(worlds / "f2")), "another world"),
+        (("task", "--set", questions(f1, "choice")), "gen question file"),
+        (("task", "--set", questions(f1), "--cell", "near"), "at the cell in, not near"),
+        (("ask", "--set", questions(f1), "--item", "F1-q1"), "of the cell in"),
+        (("ask", "--set", questions(f1)), "come together"),
+        (("ask", "--question", "What?"), "its world only"),
+        (("ask",), "give one of"),
+    ):
+        assert says in found.on(*argv, code=2)["error"]["message"], argv
+    assert answers_of(found.run_dir(), "predictions") == []  # 거부된 것은 묻지 않았다
+    asked = found.on("ask", "--set", questions(f1), "--item", "F1-q2")
+    assert [answer["item_id"] for answer in asked["answers"]] == ["F1-q2"]
+    found.on("session", "stop")
+
+
+def test_the_choice_modes_need_four_options(cli):
+    found = cli()
+    found.start("--mode", "choice-gen")
+    text = found.root / "one.txt"
+    text.write_text("The mill opened in spring.")
+    found.on("experience", "add", "--file", text, "--kind", "obs")
+    found.on("experience", "close")
+    ask = ("ask", "--question", "When?")
+    four = [word for name in ("May", "June", "July", "August") for word in ("--option", name)]
+    assert "needs 4 options" in found.on(*ask, code=2)["error"]["message"]
+    assert "needs 4 options" in found.on(*ask, *four[:-1], "not stated", code=2)["error"]["message"]
+    assert len(found.on(*ask, *four)["answers"]) == 1
+    found.on("session", "stop")
+
+
+def test_the_ledger_is_shown_by_cell_and_segment(cli, f1):
+    found = cli()
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in,near", "--on-stop", "close")
+    found.feed(f1)
+    found.on("task", "--set", questions(f1))
+    # near의 네 문항은 열린 과제 구간에 있다
+    found.feed(f1)
+    found.on("task", "--set", questions(f1))
+    rows = found.on("ledger", "show")["rows"]
+    assert {(row["cell"], row["segment"]): row["model_ops"] for row in rows
+            if row["segment"] == "task"} == {("in", "task"): 1, ("(run)", "task"): 1,
+                                             ("(open)", "task"): 4}  # fmt: skip
+    found.on("session", "stop")
+    shown = found.run("ledger", "show", "--run", found.run_dir(), "--segment", "task")
+    assert shown["run_state"] == "OK" and {row["segment"] for row in shown["rows"]} == {"task"}
+    assert {row["cell"]: row["model_ops"] for row in shown["rows"]} == {"in": 1, "near": 4, "(run)": 5}
+    assert found.on("ledger", "show", code=0)["run_state"] == "OK"
+
+
+def test_a_busy_session_is_told_in_time(cli, monkeypatch):
+    found = cli(link=transport.FifoLink)
+    found.start()
+    monkeypatch.setattr(commands, "_STATUS_LIMIT", 0.2)
+    with transport.locked(transport.comm_dir(found.state())):
+        status = found.on("session", "status")
+    assert (status["live"], status["busy"]) == (True, True) and status["pid"] is not None
+    assert found.on("session", "status")["busy"] is False
+    found.on("session", "stop")
+
+
+# --- (4) 원격의 길 ------------------------------------------------------------------------------------
+
+
+def test_a_remote_job_does_not_open_a_session_on_a_fifo(cli, f1):
+    found = cli(link=transport.FifoLink)
+    results = found.root / "results"
+    results.mkdir()
+    found.environ["FCL_RESULTS_DIR"] = str(results)
+    argv = ("session", "start", "--group", "transformer", "--base", DOUBLE, "--arm", "base",
+            "--state", results / "state", "--model-dir", found.root / "model")  # fmt: skip
+    refused(found, *argv, says="use fcl script")
+    refused(found, "session", "resume", "--state", results / "state", "--run", results / "runs/r1",
+            "--model-dir", found.root / "model", says="use fcl script")  # fmt: skip
+    assert marked(found.mark) == []
+
+
+# --- (7) 출력 -------------------------------------------------------------------------------------------
+
+
+def test_the_default_output_is_a_table_and_errors_go_to_stderr(cli, f1, capsys):
+    found = cli()
+
+    def say(*argv, code=0):
+        given = [*map(str, argv), "--state", str(found.state())]
+        assert main.main(given, environ=found.environ, link=found.link) == code
+        return capsys.readouterr()
+
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in")
+    out, err = say("task", "--set", questions(f1), code=2)
+    assert out == "" and err.startswith("fcl: FEED_NOT_CLOSED: ") and err.count("\n") == 1
+    out, err = say("experience", "add", "--session-file", stream(f1), "--trace")
+    first = doubles.lines(stream(f1))[0]
+    assert err == "" and f"  d1        {root_id('d1', first['text'])}\n" in out
+    say("experience", "close")
+    out, err = say("task", "--set", questions(f1))
+    assert err == "" and "answers:\n" in out and "F1-q2" in out
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(out)
+    say("session", "stop")
+
+
+def test_the_exit_code_tells_the_kind_of_failure():
+    """모든 오류 코드가 거부(2), 어긋난 기록(3), 오류(1) 가운데 하나다."""
+    told = {code: output.exit_code(ContractError(code, "x")) for code in errors.ERROR_CODES}
+    assert output.exit_code(None) == 0 and set(told.values()) == {1, 2, 3}
+    assert {code for code, value in told.items() if value == 3} == {errors.LEDGER_MISMATCH}
+    assert {code for code, value in told.items() if value == 1} >= {
+        errors.INTERNAL, errors.BUDGET_EXCEEDED, errors.STATE_MUTATED,
+    }  # fmt: skip
+
+
+# --- (8) 사용자 여정: 실제 명령과 무작위 초기화 소형 모델 -----------------------------------------------------
+
+
+class Bench:
+    """코드가 깨끗한 사본과 **무작위 초기화 소형 모델**. 답의 품질과 phase 종료의 근거가 아니다."""
+
+    def __init__(self, folder: Path):
+        self.code, self.model = clean_tree.make(folder / "code"), folder / "model"
+        self.mark = f"fcl-test-{uuid.uuid4().hex}"
+        made = clean_tree.run(self.code, "python", "-m", "tests.p0.tiny_model", "--out", self.model,
+                              "--seed", 0)  # fmt: skip
+        assert made.returncode == 0, made.stderr
+
+    def fcl(self, *argv, **environ) -> subprocess.CompletedProcess:
+        """사본의 코드로 도는 실제 `.venv/bin/fcl` 프로세스 하나."""
+        given = {**clean_tree.environ(self.code), "FCL_CLI_TEST_MARK": self.mark, **environ}
+        return clean_tree.run(self.code, "fcl", *argv, env=given)
+
+    def ok(self, *argv, **environ) -> dict:
+        done = self.fcl(*argv, "--json", **environ)
+        assert (done.returncode, done.stderr) == (0, ""), done
+        return json.loads(done.stdout)
+
+    def close(self) -> None:
+        for pid in marked(self.mark):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+
+@pytest.fixture(scope="session")
+def bench(tmp_path_factory):
+    found = Bench(tmp_path_factory.mktemp("bench"))
+    yield found
+    found.close()
+
+
+@dataclasses.dataclass(frozen=True)
+class Step:
+    name: str
+    argv: tuple[str, ...]
+    refused: str | None = None  # 이 코드로 거부되어야 하는 명령
+
+
+def opening(bench: Bench, place: Path, name: str, *extra) -> tuple[str, ...]:
+    """`session start`의 인자. 상태 폴더와 run 폴더의 이름이 `name`이다."""
+    given = ("session", "start", "--group", "transformer", "--base", TINY, "--state",
+             place / "state" / name, "--model-dir", bench.model, *PLACE, "--runs-dir",
+             place / "runs", "--run-id", name, *extra)  # fmt: skip
+    return tuple(map(str, given))
+
+
+def journey(bench: Bench, place: Path, folder: Path) -> list[Step]:
+    """UJ0 ①~⑦의 명령. FIFO의 길과 `fcl script`의 길이 같은 목록을 돈다.
+
+    root ID는 `experience add`가 보인 것과 같은 계약의 함수로 미리 만든다.
+    """
+    steps = []
+
+    def step(name, *argv, refused=None):
+        steps.append(Step(name, tuple(map(str, argv)), refused))
+
+    def on(run_id, name, *argv, refused=None):
+        step(f"{run_id} {name}", *argv, "--state", place / "state" / run_id, refused=refused)
+
+    ask, add = ("task", "--set", questions(folder)), ("experience", "add", "--session-file", stream(folder))
+    close, status = ("experience", "close"), ("session", "status")
+    report = ("report", "--oracle-dir", folder / "oracle")
+    first = doubles.lines(stream(folder))[0]
+    data = ("--world-dir", folder, "--rendering", "doc")
+
+    step("check", "models", "check", "--base", TINY, "--model-dir", bench.model, *PLACE)  # ①
+    step("r1 start", *opening(bench, place, "r1", "--arm", "ctx-full", *data, "--volume", "in,near"))
+    on("r1", "early task", *ask, refused=errors.FEED_NOT_CLOSED)  # ③
+    on("r1", "add in", *add)  # ②
+    on("r1", "close in", *close)
+    on("r1", "task in", *ask)
+    on("r1", "interim report", *report)  # ④
+    on("r1", "status", *status)
+    on("r1", "add near", *add)
+    on("r1", "close near", *close)
+    on("r1", "task near", *ask)
+    on("r1", "status near", *status)
+    on("r1", "save", "save")  # ⑥
+    on("r1", "suspend", "session", "stop")
+    step("r1 resume", "session", "resume", "--state", place / "state/r1", "--run", place / "runs/r1",
+         "--model-dir", bench.model, "--base", TINY, "--on-stop", "close")  # fmt: skip
+    on("r1", "status again", *status)
+    on("r1", "close again", *close)
+    on("r1", "task again", *ask)
+    on("r1", "retract", "source", "retract", "--root", root_id(first["piece_id"], first["text"]))  # ⑦
+    on("r1", "close retracted", *close)
+    on("r1", "task retracted", *ask)
+    on("r1", "diff", "diff")
+    on("r1", "ledger", "ledger", "show")
+    on("r1", "stop", "session", "stop")
+    on("r1", "report", *report)
+    step("r2 start", *opening(bench, place, "r2", "--arm", "base", *data, "--volume", "near",
+                              "--on-stop", "close"))  # ⑤ # fmt: skip
+    on("r2", "add near", *add)
+    on("r2", "close near", *close)
+    on("r2", "task near", *ask)
+    on("r2", "stop", "session", "stop")
+    on("r2", "report", *report)
+    return steps
+
+
+def check_journey(found: dict[str, dict], bench: Bench, place: Path, folder: Path) -> None:
+    """`found`는 명령의 이름 → 결과 레코드(거부된 명령은 오류 코드)."""
+    r1, r2 = place / "runs/r1", place / "runs/r2"
+    sealed = {run: records.read_manifest(run) for run in (r1, r2)}
+    # ① 모델과 세션의 정체
+    weights = sha256((bench.model / "model.safetensors").read_bytes()).hexdigest()
+    checked = found["check"]
+    assert checked["model"]["files"]["model.safetensors"] == weights
+    assert checked["model"]["revision"] == "0" * 40 and set(checked["abilities"]) >= {"generate", "loglik"}
+    assert (checked["served_w"], checked["model_max_context"]) == (2048, 8192)
+    assert commands.RANDOM_INIT_NOTE in checked["notes"]
+    for run, name in ((r1, "r1 start"), (r2, "r2 start")):
+        assert found[name]["arm_manifest_sha256"] == sealed[run]["execution"]["arm_manifest_sha256"]
+        assert re.fullmatch("[0-9a-f]{64}", found[name]["state_digest"])
+        assert sealed[run]["model"]["files"]["model.safetensors"] == weights
+    # ② 조각마다의 root ID
+    pieces = doubles.lines(stream(folder))
+    for name, given in (("r1 add in", pieces[:1]), ("r1 add near", pieces[1:2]), ("r2 add near", pieces[:2])):
+        assert [(row["piece_id"], row["root_id"]) for row in found[name]["pieces"]] == [
+            (piece["piece_id"], root_id(piece["piece_id"], piece["text"])) for piece in given
+        ]  # fmt: skip
+    # ③ 투입을 닫기 전의 거부와 닫은 뒤의 답
+    assert found["r1 early task"] == errors.FEED_NOT_CLOSED
+    for name, cell in (("r1 task in", "in"), ("r1 task near", "near"), ("r2 task near", "near")):
+        assert found[name]["cell"] == cell
+        assert [answer["item_id"] for answer in found[name]["answers"]] == ASKED[cell]
+    # ④ 별도 프로세스의 채점: 닫지 않은 run은 중간 보고, 닫은 run은 보고서
+    interim = found["r1 interim report"]
+    assert (interim["interim"], interim["ledger_match"], interim["run_state"]) == (
+        True, None, "UNFINISHED",
+    )  # fmt: skip
+    assert {row["cell"] for row in interim["scores"]} == {"in"}
+    for run, name, cells in ((r1, "r1 report", {"in", "near"}), (r2, "r2 report", {"near"})):
+        assert (found[name]["interim"], found[name]["ledger_match"]) == (False, True)
+        assert (found[name]["status"], found[name]["grade"]) == ("NOT RUN", 0)
+        assert found[name]["invalid_reasons"] == [] and found[name]["run_state"] == "OK"
+        assert {row["cell"] for row in found[name]["scores"]} == cells
+        text = (place / f"runs/{run.name}.report/report.md").read_text()
+        assert "무작위 초기화 모델, 근거 아님" in text
+        assert records.read_done(run)["status"] == "OK"
+    # ⑤ arm과 칸을 바꾼 run
+    for run, arm, cells in ((r1, "ctx-full", ["in", "near"]), (r2, "base", ["near"])):
+        assert (sealed[run]["execution"]["arm"], sealed[run]["data"]["tiers"]) == (arm, cells)
+    # ⑥ 저장하고 끝낸 뒤 다른 프로세스에서 다시 물은 답
+    assert found["r1 status"]["pid"] == found["r1 status near"]["pid"]
+    assert found["r1 status again"]["pid"] not in (None, found["r1 status"]["pid"])
+    assert found["r1 suspend"]["run_state"] == "SUSPENDED" and "done" not in found["r1 suspend"]
+    assert found["r1 status again"]["state_digest"] == found["r1 save"]["state_digest"]
+    near = [row for row in answers_of(r1, "predictions") if row["tier"] == "near"]
+    again = answers_of(r1, "reasks")
+    assert again[: len(near)] == near and [row["item_id"] for row in near] == ASKED["near"]
+    assert all(row["raw_text"] for row in near)
+    # ⑦ 철회한 뒤의 같은 문항. state가 다르고, 철회한 조각만큼 입력이 짧다
+    assert [row["item_id"] for row in again[len(near) :]] == ASKED["near"]
+    asked = [row["state_digest"] for row in doubles.lines(r1 / "outputs/reasks.jsonl")]
+    assert set(asked[:4]) == {found["r1 save"]["state_digest"]}
+    assert len(set(asked[4:])) == 1 and asked[4] != asked[0]
+    before, after = [max(call["tokens_in_logical"] for call in calls) for calls in (
+        task_calls(place, "r1")[-2], task_calls(place, "r1")[-1])]  # fmt: skip
+    assert after < before
+    assert found["r1 stop"]["done"] == found["r2 stop"]["done"] == {"status": "OK", "reason": None}
+
+
+def task_calls(place: Path, run_id: str) -> list[list[dict]]:
+    """과제 구간마다의 call 행."""
+    found: dict[tuple, list] = {}
+    for row in doubles.calls(doubles.metrics(place, run_id)):
+        if row["segment"] == "task":
+            found.setdefault((row["clock_id"], row["segment_seq"]), []).append(row)
+    return list(found.values())
+
+
+def test_the_user_journey_with_a_random_init_tiny_model(bench, f1, tmp_path):
+    """UJ0 ①~⑦을 명령마다 다른 `.venv/bin/fcl` 프로세스로 돈다. 모델은 무작위 초기화 소형 모델이다."""
+    found = {}
+    for step in journey(bench, tmp_path, f1):
+        done = bench.fcl(*step.argv, "--json")
+        if step.refused is not None:
+            assert (done.returncode, done.stdout) == (2, ""), (step, done.stderr)
+            found[step.name] = done.stderr.split(": ")[1]
+            continue
+        assert (done.returncode, done.stderr) == (0, ""), (step, done.stderr)
+        found[step.name] = json.loads(done.stdout)
+        if step.name == "r1 status":
+            assert len(marked(bench.mark)) == 2  # 지킴이와 runtime
+    check_journey(found, bench, tmp_path, f1)
+    assert marked(bench.mark) == []
+    for run_id in ("r1", "r2"):
+        assert sorted(os.listdir(tmp_path / f"state/{run_id}.cli")) == [
+            "lock", "runtime.log", "session.json",
+        ]  # fmt: skip
+
+
+@pytest.mark.parametrize("mode", ["gen", "choice-gen", "choice-pmi"])
+def test_the_readout_modes_with_a_random_init_tiny_model(bench, f1, tmp_path, mode):
+    """방식은 세션을 열 때 정해진다. 모델은 무작위 초기화 소형 모델이다."""
+    data = ("--world-dir", f1, "--rendering", "doc", "--volume", "in", "--on-stop", "close")
+    bench.ok(*opening(bench, tmp_path, "r1", "--arm", "ctx-full", "--mode", mode, *data))
+    assert records.read_manifest(tmp_path / "runs/r1")["execution"]["readout_mode"] == mode
+    state = ("--state", tmp_path / "state/r1")
+    bench.ok("experience", "add", "--session-file", stream(f1), *state)
+    bench.ok("experience", "close", *state)
+    other = "gen" if mode != "gen" else "choice-gen"
+    with transport.FifoLink().attach(tmp_path / "state/r1") as channel:
+        options = {} if other == "gen" else {"options": ["a", "b", "c", "d", "not stated"]}
+        asked = {"item_id": "F1-q2", "question": "What?", "mode": other, **options}
+        assert channel.ask("ask", asked).error.code == errors.BAD_REQUEST
+    kind = "gen" if mode == "gen" else "choice"
+    answers = bench.ok("task", "--set", questions(f1, kind), *state)["answers"]
+    assert [answer["item_id"] for answer in answers] == ["F1-q2"]
+    bench.ok("session", "stop", *state)
+    (calls,) = task_calls(tmp_path, "r1")
+    (answer,) = answers_of(tmp_path / "runs/r1", "predictions")
+    if mode == "choice-pmi":  # 선택지 다섯마다 조건부와 사전 확률 한 번씩이고 다시 묻지 않는다
+        assert [call["call_kind"] for call in calls] == ["loglik"] * 10
+        assert answer["retry_texts"] == [] and len(answer["logprobs_by_option"]) == 5
+    else:
+        assert {call["call_kind"] for call in calls} == {"generate"} and len(calls) <= 2
+        assert answer["logprobs_by_option"] is None
+    report = bench.ok("report", "--oracle-dir", f1 / "oracle", *state)
+    assert (report["ledger_match"], report["run_state"]) == (True, "OK")
+    assert scoring.read_result(tmp_path / "runs/r1/result.json")["mode"] == mode
+    assert marked(bench.mark) == []
+
+
+def test_what_is_left_out_of_a_start_is_the_default_of_the_runtime(bench, tmp_path):
+    """장치, dtype, W를 생략하면 runtime이 알린 값을 쓴다. 모델은 무작위 초기화 소형 모델이다."""
+    argv = [word for word in opening(bench, tmp_path, "r1", "--arm", "base") if word not in PLACE]
+    opened = bench.ok(*argv)
+    assert opened["notes"][0] == commands.RANDOM_INIT_NOTE
+    execution = records.read_manifest(tmp_path / "runs/r1")["execution"]
+    assert (execution["device"], execution["harness"]["served_context_w"]) == ("cpu", 8192)
+    bench.ok("session", "stop", "--state", tmp_path / "state/r1")
+    assert marked(bench.mark) == []
