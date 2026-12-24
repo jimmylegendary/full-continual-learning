@@ -21,7 +21,7 @@ from fcl.contracts.errors import INTERNAL, UNSUPPORTED_OP, ContractError
 
 PROGRAM = parser.PROGRAM
 _LATER = {
-    "eval": "묶음 실행",
+    "eval": "묶음 실행. 아직 없다",
     "limit": "구독 한도의 보호. P0-3부터",
 }
 
