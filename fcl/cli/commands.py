@@ -30,6 +30,7 @@ from fcl.cli.transport import (
     RuntimeGone,
     comm_dir,
     is_alive,
+    is_held,
     one_shot,
     read_pids,
     runtime_environ,
@@ -38,6 +39,7 @@ from fcl.contracts import files, ledger, registry, scoring, vocab
 from fcl.contracts.budget import Budget
 from fcl.contracts.canon import parse_json, root_id, sha256_hex
 from fcl.contracts.errors import (
+    BAD_REQUEST,
     BUDGET_EXCEEDED,
     ERROR_CODES,
     FEED_NOT_CLOSED,
@@ -89,17 +91,51 @@ def _state(options: argparse.Namespace, context: Context) -> Path:
 
 
 @contextlib.contextmanager
-def _attached(
-    options: argparse.Namespace, context: Context
-) -> Iterator[tuple[Channel, Settings, Path]]:
-    """떠 있는 세션. 없으면 그 run이 어떻게 끝났는지를 붙인 오류다."""
-    state = _state(options, context)
+def _live(state: Path, context: Context) -> Iterator[Channel]:
+    """떠 있는 runtime. 없으면 그 run이 어떻게 끝났는지를 붙인 오류다."""
     with contextlib.ExitStack() as opened:
         try:
             channel = opened.enter_context(context.link.attach(state))
         except (NoSession, RuntimeGone) as error:
+            if isinstance(error, NoSession) and is_held(comm_dir(state)):
+                raise ContractError(BAD_REQUEST, _HELD) from None
             raise ContractError(error.code, error.message + _how_it_ended(state)) from None
-        yield channel, read_settings(state), state
+        yield channel
+
+
+@contextlib.contextmanager
+def _attached(
+    options: argparse.Namespace, context: Context
+) -> Iterator[tuple[Channel, Settings, Path]]:
+    """떠 있는 세션과 그것을 연 설정."""
+    state = _state(options, context)
+    with _live(state, context) as channel:
+        settings = _settings_of(channel.call("status")["session"], state)
+        if settings is None:
+            raise ContractError(BAD_REQUEST, _CUT_OFF)
+        yield channel, settings, state
+
+
+_HELD = (
+    "another process holds this state folder: a fcl script that runs its session, or a command that "
+    "is opening one"
+)
+_CUT_OFF = (
+    "the command that was opening this session was cut off before it finished; end the session with "
+    "session stop and open it again"
+)
+
+
+def _settings_of(session: Mapping | None, state: Path) -> Settings | None:
+    """status가 준 세션을 연 설정. 적힌 것이 없거나 다른 run의 것이면 None이다.
+
+    설정은 세션이 열린 뒤에 적으므로, 그 앞에 강제로 끝난 `session start`는 runtime만 남긴다.
+    """
+    try:
+        kept = read_settings(state)
+    except FormatError:
+        return None
+    return kept if session is not None and session["run_id"] == kept.run_dir.name else None
 
 
 def _how_it_ended(state: Path) -> str:
@@ -246,6 +282,8 @@ def session_start(options: argparse.Namespace, context: Context) -> dict:
     if records.may_exist(run_dir):
         raise FormatError(f"a run folder named {run_id} is already there")
     world, cells = _world_plan(options)
+    if world and any(path.is_relative_to(world.path.resolve()) for path in (state, run_dir)):
+        raise FormatError("--state and the run folder are outside the world folder")
     config = {
         "model_dir": _model_dir(options),
         "on_shutdown": options.on_stop,
@@ -428,13 +466,22 @@ def _payload_of(manifest: Mapping, state: Path, run_dir: Path) -> dict:
 
 
 def session_stop(options: argparse.Namespace, context: Context) -> dict:
-    failure = None
-    with _attached(options, context) as (channel, settings, state):
+    state, settings, failure = _state(options, context), None, None
+    with _live(state, context) as channel:
+        try:
+            settings = _settings_of(channel.call("status")["session"], state)
+        except RuntimeGone:
+            settings = read_settings(state)
         try:
             channel.call("shutdown")
         except ContractError as error:  # 답은 오류여도 runtime은 끝난다
             failure = error
         context.link.end(state)
+    if settings is None:
+        raise ContractError(
+            INTERNAL, "the session is ended. The command that opened it was cut off before it wrote "
+            "where the run folder is, so how the run ended is not known here"
+        )  # fmt: skip
     run = settings.run
     found, reason = run.state()
     data = {"run_id": run.path.name, "run_dir": os.fspath(run.path), "run_state": found}
@@ -455,6 +502,18 @@ def session_stop(options: argparse.Namespace, context: Context) -> dict:
 def session_status(options: argparse.Namespace, context: Context) -> dict:
     """바쁜 runtime을 오래 기다리지 않는다. 살아 있는 세션이 없어도 run의 상태를 알린다."""
     state = _state(options, context)
+    answer, busy = None, False
+    try:
+        with context.link.attach(state, limit=_STATUS_LIMIT) as channel:
+            answer = channel.call("status", limit=_STATUS_LIMIT)
+    except NoAnswerYet:
+        busy = True
+    except NoSession:
+        busy = is_held(comm_dir(state))
+    except RuntimeGone:
+        pass
+    if answer is not None and _settings_of(answer["session"], state) is None:
+        raise ContractError(BAD_REQUEST, _CUT_OFF)
     settings = read_settings(state)
     run = settings.run
     found, reason = run.state()
@@ -464,26 +523,20 @@ def session_status(options: argparse.Namespace, context: Context) -> dict:
         "run_dir": os.fspath(run.path),
         "run_state": found,
         "reason": reason,
-        "live": True,
+        "live": busy or answer is not None,
         "keeper_pid": pids["keeper"]["pid"] if is_alive(pids.get("keeper")) else None,
         "pid": pids["runtime"]["pid"] if is_alive(pids.get("runtime")) else None,
-        "busy": False,
+        "busy": busy,
         "cell": run.tier() if records.may_exist(run.path / records.MANIFEST_NAME) else None,
         **_plan_record(settings),
     }
-    try:
-        with context.link.attach(state, limit=_STATUS_LIMIT) as channel:
-            answer = channel.call("status", limit=_STATUS_LIMIT)
-    except NoAnswerYet:
-        return {**data, "busy": True}
-    except (NoSession, RuntimeGone):
-        return {**data, "live": False}
-    session = answer["session"] or {}
+    if answer is None:
+        return data
     return {
         **data,
         "pid": answer["pid"],
         "session_state": answer["state"],
-        **{name: session.get(name) for name in ("group", "arm", "pieces", "state_digest")},
+        **{name: answer["session"][name] for name in ("group", "arm", "pieces", "state_digest")},
     }
 
 

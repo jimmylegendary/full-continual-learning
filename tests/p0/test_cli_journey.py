@@ -423,6 +423,17 @@ def test_nothing_of_a_run_is_under_a_folder_named_oracle(closed):
         refused(closed, *changed, says="named oracle")
 
 
+def test_a_run_is_not_kept_in_the_world_folder(closed, f1):
+    """그러면 세계 폴더의 경로가 runtime에 가고 그 세계는 계약의 검사를 지나지 못한다."""
+    inside = closed.root / "f1"
+    shutil.copytree(f1, inside)
+    argv = [*starting(closed), "--world-dir", inside, "--rendering", "doc"]
+    for option in ("--state", "--runs-dir"):
+        changed = list(argv)
+        changed[changed.index(option) + 1] = inside / "learner/new"
+        refused(closed, *changed, says="outside the world folder")
+
+
 def test_a_world_that_breaks_the_contract_is_refused(closed, f1):
     broken = closed.root / "broken"
     shutil.copytree(f1, broken)
@@ -968,6 +979,34 @@ def test_the_state_folder_of_a_session_that_died_before_any_piece_is_used_again(
     assert nothing_left(found) and not commands.records.may_exist(found.run_dir("r3"))
 
 
+CUT_OFF = """
+import os, sys
+from fcl.cli import commands, main, transport
+commands.Settings.write = lambda settings, state: os._exit(9)
+main.main(sys.argv[1:], link=transport.FifoLink(command=[COMMAND]))
+"""
+
+
+def test_a_start_that_was_killed_leaves_a_session_that_can_be_stopped(cli):
+    """열린 세션의 설정을 적기 앞에 죽은 `session start`. 다른 명령은 앞선 run의 설정을 쓰지 않는다."""
+    found = cli(link=transport.FifoLink)
+    program = CUT_OFF.replace("[COMMAND]", repr(doubles.DOUBLE_RUNTIME))
+    for number in (1, 2):  # 둘째는 앞선 run의 설정이 남아 있다
+        argv = map(str, starting(found, *PLACE, run_id=f"cut{number}"))
+        done = subprocess.run([sys.executable, "-c", program, *argv], env=found.environ, timeout=60,
+                              cwd=clean_tree.SOURCE)  # fmt: skip
+        assert done.returncode == 9 and len(marked(found.mark)) == 2
+        for argv in (("session", "status"), ("experience", "close"), ("save",)):
+            assert "was cut off" in found.on(*argv, code=2)["error"]["message"]
+        error = found.on("session", "stop", code=1)["error"]["message"]
+        assert "the session is ended" in error and nothing_left(found)
+        if number == 1:
+            shutil.rmtree(found.state())  # 중단한 세션이 저장본을 남겼다
+            found.start("--on-stop", "close")
+            kill_runtime(found)
+    assert found.on("session", "status")["run_id"] == "r1"
+
+
 def test_an_idle_session_is_suspended_and_goes_on_later(cli, f1):
     found = cli(link=transport.FifoLink)
     found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in,near", "--idle-timeout", "3")
@@ -1173,6 +1212,22 @@ def test_a_busy_session_is_told_in_time(cli, monkeypatch):
     assert (status["live"], status["busy"]) == (True, True) and status["pid"] is not None
     assert found.on("session", "status")["busy"] is False
     found.on("session", "stop")
+
+
+def test_the_session_of_a_script_is_not_taken_for_a_dead_one(cli, f1):
+    """`fcl script`가 도는 동안 낱 명령은 그 세션에 닿지 못하지만 끝났다고 하지도 않는다."""
+    found = cli()
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in")
+    script_link, found.link = found.link, transport.FifoLink()
+    status = found.on("session", "status")
+    assert (status["live"], status["busy"], status["pid"]) == (True, True, None)
+    for argv in (("experience", "close"), ("session", "stop")):
+        assert "a fcl script that runs its session" in found.on(*argv, code=2)["error"]["message"]
+    found.link = script_link
+    found.on("session", "stop")
+    found.link = transport.FifoLink()
+    status = found.on("session", "status")
+    assert (status["live"], status["busy"], status["run_state"]) == (False, False, "SUSPENDED")
 
 
 # --- (4) 원격의 길 ------------------------------------------------------------------------------------

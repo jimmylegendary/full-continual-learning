@@ -291,6 +291,18 @@ def locked(comm: Path, *, limit: float | None = None) -> Iterator[None]:
         os.close(fd)
 
 
+def is_held(comm: Path) -> bool:
+    """다른 쪽이 잠금을 쥐고 있는가: 도는 명령이거나, 세션을 쥔 `fcl script`다."""
+    try:
+        fd = os.open(comm / LOCK, os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    try:
+        return not take(fd, wait=False)
+    finally:
+        os.close(fd)
+
+
 def take(fd: int, *, wait: bool) -> bool:
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
