@@ -9,7 +9,7 @@ import numpy
 import pytest
 import torch
 
-from experiments.p1.n2 import common, parent
+from experiments.p1.n2 import common, parent, tables
 from experiments.p1.spk1.common import ids
 from experiments.p1.spk1.runner import plan
 from tests.p1.test_fast_common import tokenizer
@@ -48,12 +48,14 @@ def test_the_pieces_and_questions_have_the_documented_lengths():
 
 @pytest.mark.parametrize("repeats", [common.FULL.call, common.FULL.bundle])
 def test_one_warmup_is_dropped_and_the_clock_is_read_between_syncs(repeats):
-    events, ticks = [], iter(range(10**6))
+    # 준비 실행은 100초, 잰 실행은 30, 1, 2초의 되풀이라 중앙값과 평균이 다르다
+    durations = [100.0] + [(30.0, 1.0, 2.0)[i % 3] for i in range(repeats)]
+    ticks = iter([t for i, d in enumerate(durations) for t in (1000.0 * i, 1000.0 * i + d)])
+    events = []
 
     def clock():
         events.append("clock")
-        # 다음 시계는 1, 2, 3 … 씩 늘어나 마지막 실행이 가장 길다
-        return float(next(ticks) ** 2)
+        return next(ticks)
 
     found = common.measure(
         lambda argument: events.append(f"run {argument}"),
@@ -68,11 +70,10 @@ def test_one_warmup_is_dropped_and_the_clock_is_read_between_syncs(repeats):
         assert [one.split()[0] for one in cycle] == [
             "setup", "sync", "clock", "run", "sync", "clock",
         ]  # fmt: skip
-    # i번째 실행의 시계는 2i, 2i+1이라 시간은 4i+1이고 0번(준비)은 빠진다
-    seconds = [(2 * i + 1) ** 2 - (2 * i) ** 2 for i in range(1, repeats + 1)]
     assert found["repeats"] == repeats and found["warmup"] == 1
-    assert found["min_seconds"] == seconds[0] and found["max_seconds"] == seconds[-1]
-    assert found["seconds"] == numpy.median(seconds)
+    # 50번이면 30초와 1초가 17번, 2초가 16번이라 작은 것부터 25·26번째가 2초다. 3번이면 1, 2, 30의
+    # 가운데가 2초다. 준비 실행의 100초가 섞이면 최대가 100이 된다
+    assert (found["seconds"], found["min_seconds"], found["max_seconds"]) == (2.0, 1.0, 30.0)
 
 
 def test_the_gpu_is_synchronised_and_the_cpu_is_not(monkeypatch):
@@ -138,6 +139,12 @@ def test_only_the_interval_in_which_every_process_ran_counts():
     assert found["unit_seconds"] == pytest.approx(1.0)
     apart = common.window_throughput([[(0.0, 1.0)], [(2.0, 3.0)]])
     assert apart["units_per_minute"] is None
+
+
+def test_the_unit_time_of_the_parallel_item_is_the_median():
+    # 단위 시간 1, 2, 30초. 셋 다 구간 안에 들어 중앙값은 2초다(평균은 11초)
+    spans = [[(0.0, 1.0), (1.0, 3.0), (3.0, 33.0)]]
+    assert common.window_throughput(spans)["unit_seconds"] == 2.0
 
 
 # --- 유효성(8절) ---------------------------------------------------------------------------
@@ -267,6 +274,47 @@ def test_a_failed_item_leaves_a_row_with_the_error():
     (row,) = _document([record])["rows"]
     assert (row["measure"], row["status"], row["error"]) == ("m4", "oom", "OOM!")
     assert row["seconds"] is None and not row["counts_as_evidence"]
+
+
+# --- 준비 시간의 합(4절) -----------------------------------------------------------------
+
+
+def _preparation_record(base: str, load: float, hashed: float) -> dict:
+    once = {"repeats": 1, "reduced": False}
+    rows = [
+        {"measure": "m2.load", "seconds": load, **once},
+        {
+            "measure": "m2.hash",
+            "seconds": hashed,
+            "bytes": 10,
+            "files": {},
+            "chat_template_sha256": "0" * 64,
+            **once,
+        },
+    ]
+    return {**_record("m2", rows), **parent.item("m2", base)}
+
+
+def test_the_total_from_the_request_to_the_first_forward_adds_the_hash_time():
+    timings = {
+        "request_to_reachable": 1000.0,
+        "environment": 200.0,
+        "download_s135": 30.0,
+        "download_s360": 4.0,
+    }
+
+    def total(hash_135: float, hash_360: float) -> str:
+        records = [
+            _preparation_record("s135", 3.0, hash_135),
+            _preparation_record("s360", 5.0, hash_360),
+        ]
+        text = tables.render(_document(records), {"timings_s": timings})
+        (line,) = [x for x in text.split("\n") if x.startswith("| 합: 요청 → 첫 forward |")]
+        return line.split(" | ")[1]
+
+    # 1000 + 200 + 30 + 4에 sha256 대조(두 기반)와 첫 기반의 적재 → 첫 forward 3초를 더한다
+    assert total(100.0, 200.0) == "1537 s"
+    assert total(0.0004, 0.0004) == "1237 s"
 
 
 # --- 버리는 측정 ---------------------------------------------------------------------------

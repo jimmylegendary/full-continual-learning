@@ -457,6 +457,60 @@ def test_a_48gb_run_without_an_oom_row_runs_nothing(rehearsal, document, tiny, t
     assert not list((out / "items").iterdir()) and read(out)["rows"] == []
 
 
+CALLS = r"""
+import os, sys
+from experiments.p1.n2 import child, outer
+
+real = outer.outer_gradients
+running = {}
+
+
+def wrap(name, handler):
+    def noted(job, report, channel):
+        running["key"] = job["key"]
+        handler(job, report, channel)
+
+    child.HANDLERS[name] = noted
+
+
+def recorded(model, attachment, a0, log_eta, one, *, first_order):
+    with open(os.environ["N2_TEST_CALLS"], "a") as stream:
+        order = "first" if first_order else "second"
+        stream.write(f"{running['key']} {model.config._attn_implementation} {order}\n")
+    return real(model, attachment, a0, log_eta, one, first_order=first_order)
+
+
+for name, handler in list(child.HANDLERS.items()):
+    wrap(name, handler)
+outer.outer_gradients = recorded
+sys.exit(child.main())
+"""
+
+
+def test_the_second_derivative_is_first_tried_with_the_default_attention_then_eager_is_used(
+    tiny, tmp_path, monkeypatch
+):
+    """8절: 먼저 라이브러리의 기본 구현으로 2차 미분을 돌리고, 안 되면 eager로 잰다. CPU의 기본
+    구현(sdpa)은 두 번 미분하지 못한다. 호출마다의 구현과 차수를 순서대로 견준다."""
+    for key, value in {**ENVIRONMENT, "N2_TEST_CALLS": str(tmp_path / "calls")}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(parent, "CHILD", [sys.executable, "-c", CALLS])
+    out = tmp_path / "out"
+    assert command.main(argv(tiny, out, "--items", "m6")) == 0
+    calls = [line.split() for line in (tmp_path / "calls").read_text().splitlines()]
+    assert calls[0] == ["m6probe_tiny", "sdpa", "second"]  # 기본 구현을 실제로 불렀다
+    expected = [["m6probe_tiny", "sdpa", "second"]]
+    for pieces in (3, 1):  # gradient 견주기는 2차 미분의 구현 하나로 두 방식
+        key = f"m6cmp_tiny_e{pieces}"
+        expected += [[key, "eager", "first"], [key, "eager", "second"]]
+    for method, attention in (("second", "eager"), ("first", "sdpa")):
+        for pieces in (3, 1):  # 준비 1번과 리허설의 바깥 step 2번
+            expected += [[f"m6_tiny_e{pieces}_{method}", attention, method]] * 3
+    assert calls == expected
+    (probe,) = rows_of(read(out), "m6.probe")
+    assert (probe["default"], probe["chosen"]) == ("sdpa", "eager")
+
+
 DEATHS = r"""
 import os, sys, torch
 from experiments.p1.n2 import child
