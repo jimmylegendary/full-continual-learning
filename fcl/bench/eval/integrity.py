@@ -243,7 +243,7 @@ def read_records(run: Run, *, ended: bool) -> Records:
     if ended:
         try:
             done = records.read_done(run.path)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             faults.append(f"DONE을 읽지 못함 ({told(error)})")
     try:
         events, bad = read_objects(run.path / records.EVENTS_NAME)
@@ -475,7 +475,9 @@ def tier_difference(
 def compare_stream(run: Run, found: Records, world: World) -> dict | None:
     """넣은 조각이 세계의 stream과 같은가. 처음 다른 자리를 돌려주고 같으면 None이다."""
     if rebuilt := found.events_of("rebuild"):
-        return {"kind": "rebuild", "tier": rebuilt[0].get("tier"), "position": None}
+        tier = rebuilt[0].get("tier")  # 기록에서 읽은 값이라 칸의 이름이 아닐 수 있다
+        tier = tier if tier in tuple(vocab.TIERS) else None
+        return {"kind": "rebuild", "tier": tier, "position": None}
     tier_of = {(r["clock_id"], r["segment_seq"]): r["tier"]
                for r in found.rows if r["row_type"] == "segment"}  # fmt: skip
     fed: dict[str, list[tuple]] = {}

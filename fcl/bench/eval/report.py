@@ -49,7 +49,7 @@ def _rows(run: integrity.Run) -> list | None:
         if sha256_file(run.path / METRICS_NAME) != listed:
             return None
         return ledger.check_metrics(ledger.parse_metrics(data), complete=True)
-    except (ContractError, OSError, ValueError):
+    except (ContractError, OSError, ValueError, RecursionError):
         return None
 
 
@@ -147,6 +147,7 @@ def describe_run(run_dir: Path) -> dict:
     rows = _rows(run)
     costs, by_tier = (None, {}) if rows is None else _costs(rows, result["tiers"])
     model, execution = run.manifest["model"], run.execution
+    moved = meta["carried_items"]  # None이면 옮긴 기록을 읽지 못해 수를 모른다
     return {
         "run_id": run.run_id,
         "world_sha256": result["world_hash"],
@@ -169,7 +170,7 @@ def describe_run(run_dir: Path) -> dict:
             tier: {
                 "costs": by_tier.get(tier),
                 "scores": _scores(summary) if valid else None,
-                "carried_items": meta["carried_items"].get(tier, 0),
+                "carried_items": None if moved is None else moved.get(tier, 0),
             }
             for tier, summary in result["tiers"].items()
         },

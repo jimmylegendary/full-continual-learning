@@ -104,7 +104,8 @@ _SCORE_META = compile_schema(
                 )
             ),
             "invalid_reasons": {"type": "array", "items": {"type": "string", "minLength": 1}},
-            "carried_items": closed_object({}, {tier: _COUNT for tier in vocab.TIERS}),
+            # null은 옮긴 기록을 읽지 못해 수를 모른다는 뜻이다
+            "carried_items": nullable(closed_object({}, {tier: _COUNT for tier in vocab.TIERS})),
             "reasked_tiers": {"type": "array", "items": _TIER},  # 모두 옮길 수 있어 다시 물은 칸
             "retried_items": _COUNT,
             # 다시 물은 문항 가운데 첫 답이 정식 판정으로는 형식 실패가 아닌 것
@@ -244,9 +245,12 @@ def _asked_tiers(world: World, tiers: Sequence[str], found: Records, moved: Sequ
     asked = Counter()
     closed: dict[str, bool] = {}
     for event in found.events:
-        tier = event.get("tier")
+        tier, item_id = event.get("tier"), event.get("item_id")
+        if not isinstance(tier, str):  # 손으로 고친 줄의 값은 key가 되지 못할 수 있다
+            continue
         if event.get("event") == "asked":
-            asked[event.get("item_id"), tier] += 1
+            if isinstance(item_id, str):
+                asked[item_id, tier] += 1
         elif event.get("segment") == "task":
             closed[tier] = event.get("event") == "segment-close"
     taken = {(line.item_id, line.tier) for line in moved}
@@ -284,12 +288,11 @@ def evaluate(
 
     moved, carried_sha256, carried_read = [], None, True
     try:
-        carried_sha256 = records.sha256_file(run.path / CARRIED_FILE)
-        moved = read_carried(run.path / CARRIED_FILE)
-        if not moved:
-            raise FormatError("옮긴 문항이 없음")
-    except FileNotFoundError:
-        pass
+        if records.may_exist(run.path / CARRIED_FILE):  # 대상이 없는 link도 있는 기록이다
+            carried_sha256 = records.sha256_file(run.path / CARRIED_FILE)
+            moved = read_carried(run.path / CARRIED_FILE)
+            if not moved:
+                raise FormatError("옮긴 문항이 없음")
     except (ContractError, OSError) as error:
         carried_read = False
         reasons.append(f"{CARRIED_FILE}을 쓸 수 없음: {told(error)}")
@@ -358,7 +361,7 @@ def evaluate(
             )
             try:
                 reasked = _reasked(run, world, moved, chat_template)
-            except (ContractError, OSError) as error:
+            except Exception as error:  # 어떤 예외를 내도 채점은 끝낸다
                 reasons.append(f"옮길 수 있는 문항을 다시 계산하지 못함: {told(error)}")
 
     made, wrong = merge_carried(
@@ -414,7 +417,9 @@ def evaluate(
         "question_match": question[0],
         "question_difference": question[1],
         "invalid_reasons": result["invalid_reasons"],
-        "carried_items": {tier: len(moved_items) for tier, moved_items in _by_tier(moved).items()},
+        "carried_items": (
+            {tier: len(found) for tier, found in _by_tier(moved).items()} if carried_read else None
+        ),
         "reasked_tiers": reasked,
         "retried_items": len(retried),
         "retry_judgement_differs": differs,
@@ -431,10 +436,10 @@ def _by_tier(moved: Sequence[Carried]) -> dict[str, list[str]]:
 
 
 def _compared(look: Callable[[], dict | None]) -> tuple[bool | None, dict | None]:
-    """(같은가, 처음 다른 자리). 견줄 파일이 읽히지 않으면 보지 못한 것이다."""
+    """(같은가, 처음 다른 자리). 견줄 파일이 읽히지 않거나 견주다가 끊기면 보지 못한 것이다."""
     try:
         difference = look()
-    except (ContractError, OSError):
+    except Exception:  # 읽은 값의 모양은 확인하지 않았다. 어떤 예외를 내도 채점은 끝낸다
         return None, None
     return difference is None, difference
 

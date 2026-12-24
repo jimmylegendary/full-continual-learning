@@ -13,6 +13,7 @@ from fcl.bench.eval import main, report, wording
 from fcl.contracts import canon, scoring
 from fcl.contracts.errors import FormatError
 from tests.p0 import runtime_doubles as doubles
+from tests.p0.test_eval_carried import CARRIED
 from tests.p0.test_eval_score import (
     GIT,
     copy_run,
@@ -127,6 +128,34 @@ def test_an_absent_value_is_not_a_zero(tmp_path, f1, good):
     sleep = next(row for row in table(text, "구간별 비용(run 전체)") if row[2] == "투입 가운데 Sleep")
     assert set(sleep[3:]) == {"NOT RUN"}
     assert runs["r1"]["tiers"]["in"]["scores"]["secondary"] == {"macro_accuracy": "NOT RUN"}
+
+
+UNREAD_CARRIED = {
+    "torn": b"{",
+    "empty": b"",
+    # 다섯 줄 가운데 하나만 어긋났다: 가져온 칸이 그 칸이다
+    "one bad line": b"".join(
+        canon.json_bytes(dict(zip(("item_id", "tier", "source_tier"), line))) + b"\n"
+        for line in [("F1-q2", "near", "near"), *CARRIED[1:]]
+    ),
+    "link to nothing": None,
+}
+
+
+@pytest.mark.parametrize("data", UNREAD_CARRIED.values(), ids=UNREAD_CARRIED)
+def test_the_carried_items_of_an_unread_record_are_not_counted(tmp_path, f1, good_base, data):
+    run = copy_run(good_base, tmp_path)
+    if data is None:
+        (run / "carried.jsonl").unlink()
+        (run / "carried.jsonl").symlink_to(tmp_path / "nothing")
+    else:
+        (run / "carried.jsonl").write_bytes(data)
+    _, meta = scored(run, f1, code=3)
+    assert meta["carried_items"] is None
+    runs, text = reported(tmp_path, run)
+    assert [tier["carried_items"] for tier in runs["r1"]["tiers"].values()] == ["NOT RUN"] * 3
+    shown = [row[-1] for row in table(text, "칸마다의 호출, 저장, 문항")[1:]]
+    assert shown == ["NOT RUN"] * 3
 
 
 def test_an_invalid_run_shows_its_costs_and_reasons_but_no_score(tmp_path, f1):

@@ -704,6 +704,25 @@ def test_an_unfinished_run_is_scored_in_the_tiers_that_were_asked(tmp_path, f1):
     refused(tmp_path / "two/r1", f1)  # --interim 없이는 DONE이 있어야 한다
 
 
+def test_an_interim_score_reads_past_odd_event_lines(tmp_path, f1):
+    harness = Harness(tmp_path / "live", f1)
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, "in")
+        harness.ask(client, "F1-q2")
+        harness.feed(client, "near")
+        shutil.copytree(harness.run, tmp_path / "one/r1")
+    odd = [
+        {"event": "asked", "item_id": [1], "tier": "in"},
+        {"event": "asked", "item_id": "F1-q2", "tier": [1]},
+        {"event": "segment-close", "segment": "task", "tier": {}},
+    ]
+    with open(tmp_path / "one/r1/events.jsonl", "ab") as stream:
+        stream.write(b"".join(canon.json_bytes(line) + b"\n" for line in odd))
+    result, _ = interim(tmp_path / "one/r1", f1, tmp_path / "one.json")
+    assert counted(result) == {"in": {"combine": (1, 1)}}
+
+
 def test_an_interim_score_stays_out_of_the_run_and_the_world(tmp_path, f1, good):
     run = copy_run(good, tmp_path)
     interim(run, f1, tmp_path / "out.json", code=2)  # DONE이 있는 run이다
@@ -793,6 +812,37 @@ def test_a_prediction_changed_after_the_end_has_no_line(tmp_path, f1, good, book
     append(run, f1, book, code=3)
     assert "LEDGER_MISMATCH" in capsys.readouterr().err
     assert book.read_bytes() == before
+
+
+END_MARKS = {
+    "torn": b"{",
+    "list": b"[]",
+    "no fields": b"{}",
+    "too deep": b"[" * 100_000,
+    "folder": None,
+}
+
+
+@pytest.mark.parametrize("data", END_MARKS.values(), ids=END_MARKS)
+def test_a_run_whose_end_mark_is_not_read_has_no_line(tmp_path, f1, good, book, data, capsys):
+    before = book.read_bytes()
+    run = copy_run(good, tmp_path)
+    (run / "DONE").unlink()
+    if data is None:
+        (run / "DONE").mkdir()
+    else:
+        (run / "DONE").write_bytes(data)
+    result, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["done_files"] is False
+    assert any(reason.startswith("DONE을 읽지 못함") for reason in result["invalid_reasons"])
+    capsys.readouterr()
+    append(run, f1, book, code=3)
+    assert "LEDGER_MISMATCH: DONE cannot be read (" in capsys.readouterr().err
+    assert book.read_bytes() == before
+    # 보고서는 비용과 점수 없이 그 run을 싣는다
+    assert main.main(["report", "--run-dir", str(run), "--out-dir", str(tmp_path / "report")]) == 0
+    (shown,) = json.loads((tmp_path / "report/report.json").read_bytes())["runs"]
+    assert shown["costs"] == "NOT RUN" and shown["invalid_reasons"] == result["invalid_reasons"]
 
 
 @pytest.mark.parametrize(

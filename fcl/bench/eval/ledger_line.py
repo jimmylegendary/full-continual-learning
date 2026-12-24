@@ -2,7 +2,8 @@
 
 **append.** 붙이기 전에 다시 채점해 run 폴더의 `result.json`, `score_meta.json`과 bytes가 같은지 본다.
 줄은 `recorder.append_run_line`이 만들고, 봉인한 manifest와 폴더의 이름과 `DONE`의 목록이 맞아야 붙는다.
-걸리면 LEDGER_MISMATCH이고(종료 코드 3) 장부는 그대로다. INVALID인 run도 줄은 남고 점수 칸은 빈다.
+걸리거나 `DONE`이 읽히지 않으면 LEDGER_MISMATCH이고(종료 코드 3) 장부는 그대로다. INVALID인 run도 줄은 남고
+점수 칸은 빈다.
 
 `--failed <이유>`는 `DONE`을 남기지 못하고 죽은 run의 FAILED 줄이다. 채점하지 않는다. 장부에는 이유를 적는
 열이 없어서 이유는 출력에만 나온다. 중단된 run은 붙이지 않는다.
@@ -81,11 +82,21 @@ def _append(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
             raise FormatError("--oracle-dir is needed to score the run again")
         given["carried"] = _score_again(options)
         given["result_file"] = run_dir / scoring.RESULT_FILE
+        _check_end_mark(run_dir)
     row = append_run_line(path, run_dir, phase=PHASE, **given)
     why = "" if options.failed is None else f" ({options.failed})"
     print(f"{row['run_id']}: {row['status']} 줄을 붙였다{why}")
     _print_head(path.read_bytes())
     return scoring.EXIT_SCORED
+
+
+def _check_end_mark(run_dir: Path) -> None:
+    """`append_run_line`은 읽지 못한 `DONE`의 예외를 그대로 올리므로 앞에서 본다."""
+    try:
+        records.read_done(run_dir)
+    except (OSError, ValueError, RecursionError) as error:
+        why = integrity.told(error)
+        raise ContractError(LEDGER_MISMATCH, f"DONE cannot be read ({why})") from None
 
 
 def _score_again(options: argparse.Namespace) -> Mapping[str, list[str]]:

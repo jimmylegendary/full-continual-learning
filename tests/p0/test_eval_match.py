@@ -16,7 +16,7 @@ import pytest
 
 from fcl.bench.arms.adapter import TransformerAdapter
 from fcl.bench.arms.manifest import arm_settings
-from fcl.bench.eval import integrity
+from fcl.bench.eval import integrity, score
 from fcl.contracts import canon
 from fcl.contracts.adapter import StateChange, StateSize, arm_manifest_sha256
 from fcl.runtime import manifest as records
@@ -492,6 +492,59 @@ def test_the_tier_of_each_piece_counts_when_the_whole_order_is_right(f1, good):
     }  # fmt: skip
 
 
+# --- 손으로 고친 줄이 있는 기록 ------------------------------------------------------------------------
+
+# 읽은 값이 dict의 key, set의 원소, 결과 레코드의 값이 될 수 없는 줄 하나를 덧붙인다:
+# (파일, 줄) → (stream_match, question_match). null은 견주지 못한 것이다
+ODD_LINES = {
+    "calls index": ("outputs/calls.jsonl", {"call_index": [1]}, (True, None)),
+    "failed item": ("events.jsonl", {"event": "ask-failed", "item_id": [1], "tier": "in"},
+                    (True, None)),
+    "failed tier": ("events.jsonl", {"event": "ask-failed", "item_id": "F1-q1", "tier": {}},
+                    (True, None)),
+    "rebuild tier list": ("events.jsonl", {"event": "rebuild", "tier": [1]}, (False, True)),
+    "rebuild tier name": ("events.jsonl", {"event": "rebuild", "tier": "far"}, (False, True)),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(("name", "line", "matches"), ODD_LINES.values(), ids=ODD_LINES)
+@pytest.mark.parametrize("listed", [False, True], ids=["changed after DONE", "in DONE"])
+def test_an_odd_line_does_not_stop_the_score(tmp_path, f1, good, name, line, matches, listed):
+    run = copy_run(good, tmp_path)
+    with open(run / name, "ab") as stream:
+        stream.write(canon.json_bytes(line) + b"\n")
+    if listed:
+        relist(run)
+    result, meta = scored(run, f1, code=0 if listed else 3)
+    check_table(meta, set() if listed else {"done_files"}, set())
+    assert result["ledger_match"] is listed
+    assert (meta["stream_match"], meta["question_match"]) == matches
+    assert meta["evidence_eligible"] is False
+    if matches[0] is False:  # 칸이 아닌 값은 싣지 않는다
+        assert meta["stream_difference"] == {"kind": "rebuild", "tier": None, "position": None}
+
+
+@pytest.mark.parametrize("name", ["compare_stream", "compare_questions"])
+def test_a_comparison_that_breaks_is_not_seen(tmp_path, f1, good, monkeypatch, name):
+    def broken(*given):
+        raise RuntimeError("the comparison broke")
+
+    monkeypatch.setattr(integrity, name, broken)
+    result, meta = scored(copy_run(good, tmp_path), f1)
+    unseen = "stream_match" if name == "compare_stream" else "question_match"
+    assert meta[unseen] is None and meta["evidence_blockers"] == [unseen]
+    assert result["invalid_reasons"] == []
+
+
+def test_a_broken_count_of_what_could_be_carried_is_a_reason(tmp_path, f1, good, monkeypatch):
+    def broken(*given, **named):
+        raise RuntimeError("the plan broke")
+
+    monkeypatch.setattr(score, "plan_carry", broken)
+    result, _ = scored(copy_run(good, tmp_path), f1, code=3)
+    assert result["invalid_reasons"] == ["옮길 수 있는 문항을 다시 계산하지 못함: RuntimeError"]
+
+
 # --- (6) 근거 자격 -------------------------------------------------------------------------------------
 
 
@@ -548,7 +601,5 @@ def test_a_busy_host_is_marked(tmp_path, f1, good):
 def test_the_meta_record_is_closed(tmp_path, f1, good):
     _, meta = scored(copy_run(good, tmp_path), f1)
     assert json.loads(canon.json_bytes(meta)) == meta
-    from fcl.bench.eval import score
-
     with pytest.raises(score.FormatError):
         score.write_meta(tmp_path / "meta.json", {**meta, "note": 1})
