@@ -356,7 +356,13 @@ def calibration_file(record: dict, bases: dict) -> dict:
 def one_stopped(record: dict) -> dict:
     """η가 `ONE_STOPPED`가 되는 보정 결과 파일."""
     passed = _calibrated({1: "0.1", 3: "1", 10: "0.1"})
-    return calibration_file(record, {"s135": passed, "s360": STOPPED})
+    return calibration_file(record, {"s135": passed, "s360": copy.deepcopy(STOPPED)})
+
+
+@pytest.fixture
+def stopped() -> dict:
+    """관문에 걸린 기반의 기록. 시험이 고쳐도 모듈의 `STOPPED`는 그대로다."""
+    return copy.deepcopy(STOPPED)
 
 
 @pytest.fixture

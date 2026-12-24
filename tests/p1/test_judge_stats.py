@@ -33,10 +33,10 @@ def uneven(ctx=(26, 14), write=(17, 16)) -> tuple[Sheet, dict]:
     return sheet, counts
 
 
-def values_of(total: dict, questions: int) -> dict:
-    """한 표본의 일곱 값. 정의되지 않으면 없다."""
+def values_of(total: dict, questions: int, fixed_floor: F | None = None) -> dict:
+    """한 표본의 일곱 값. 정의되지 않으면 없다. `fixed_floor`는 틀린 셈(바닥을 고정)을 만들 때만 준다."""
     acc = {name: F(count, questions) for name, count in total.items()}
-    floor = max(acc["base"], F(20, 100))
+    floor = max(acc["base"], F(20, 100)) if fixed_floor is None else fixed_floor
     d, d_name = acc["ctx"] - acc["base"], acc["ctx"] - floor
     found = {"d": d, "d_name": d_name}
     if d > 0 and d_name > 0:
@@ -49,26 +49,33 @@ def values_of(total: dict, questions: int) -> dict:
     return found
 
 
-def by_hand(counts: dict) -> dict:
-    """이름 -> (하한, 상한, 남은 수, 뺀 수). 다시 뽑기마다 유리수로 셈한다."""
+def totals_of(counts: dict) -> list[dict]:
+    """다시 뽑기 10,000번의 조건별 맞힌 수 합."""
     drawn = {
         seed: numpy.random.Generator(numpy.random.PCG64(seed + 50000)).integers(
             0, len(pairs), size=(10000, len(pairs))
         )
         for seed, pairs in counts.items()
     }
-    size = 40 * sum(len(pairs) for pairs in counts.values())
     columns = {
         seed: {name: numpy.array([p[name] for p in pairs]) for name in pairs[0]}
         for seed, pairs in counts.items()
     }
-    found = {name: [] for name in NAMES}
-    for n in range(10000):
-        total = {
+    return [
+        {
             name: sum(int(columns[seed][name][drawn[seed][n]].sum()) for seed in counts)
             for name in ("base", "ctx", "write", "wrong", "rival")
         }
-        for name, value in values_of(total, size).items():
+        for n in range(10000)
+    ]
+
+
+def by_hand(counts: dict, fixed_floor: F | None = None) -> dict:
+    """이름 -> (하한, 상한, 남은 수, 뺀 수). 다시 뽑기마다 유리수로 셈한다."""
+    size = 40 * sum(len(pairs) for pairs in counts.values())
+    found = {name: [] for name in NAMES}
+    for total in totals_of(counts):
+        for name, value in values_of(total, size, fixed_floor).items():
             found[name].append(value)
     result = {}
     for name, values in found.items():
@@ -114,6 +121,36 @@ def test_resamples_without_a_denominator_are_left_out_and_counted():
     assert 100 < expected["rho"][3] < 9000 and expected["d"][3] == 0
     assert result["intervals"]["rho"]["reason"] == stats.NO_DENOMINATOR
     assert "분모 불안정" in flags(result)
+
+
+def test_the_nameless_floor_is_computed_again_in_every_resample():
+    """acc_바닥 = max(acc_base, 0.20)은 다시 뽑기마다 다시 낸다(criteria.md 1절).
+
+    쌍마다 base의 맞힌 수가 1과 17로 갈려 전체는 9/40 = 0.225다. 어떤 다시 뽑기는 0.20을 넘고 어떤 것은
+    넘지 않는다. 다른 조건의 맞힌 수는 모든 쌍에서 같아서 다시 뽑기의 차이는 바닥에서만 나온다. 전체
+    표본의 바닥(0.225)을 고정해 쓰는 셈은 D_이름, ρ_이름, ρ_판정의 구간이 다르다. 바닥을 0.20으로 고정한
+    셈은 D_이름과 ρ_이름의 구간이 다르다.
+    """
+    sheet, counts = Sheet((0, 0, 0, 0)), {seed: [] for seed in SEEDS}
+    for n, pair in enumerate(sheet.pairs):
+        found = {"base": (1, 17)[n % 2], "ctx": 32, "write": 24, "wrong": 2, "rival": 0}
+        for condition in ("base", "ctx", "write", "wrong"):
+            sheet.set(pair, condition, found[condition])
+        counts[pair[0]].append(found)
+    totals = totals_of(counts)
+    above = sum(F(one["base"], 2400) > F(20, 100) for one in totals)
+    assert 1000 < above < 9000  # 두 갈래의 바닥이 다 나온다
+    whole = F(sum(p["base"] for pairs in counts.values() for p in pairs), 2400)
+    assert whole == F(9, 40)
+    expected = by_hand(counts)
+    for floor, names in (
+        (whole, ("d_name", "rho_name", "rho_judged")),
+        (F(20, 100), ("d_name", "rho_name")),
+    ):
+        wrong = by_hand(counts, fixed_floor=floor)
+        for name in names:
+            assert wrong[name] != expected[name], (floor, name)
+    assert compact(judge(sheet)) == expected
 
 
 def test_the_order_of_the_pairs_reaches_the_interval():
