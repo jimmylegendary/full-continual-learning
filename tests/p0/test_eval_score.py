@@ -420,11 +420,15 @@ def test_the_results_folder_bounds_the_run_folder(tmp_path, f1, good, monkeypatc
 # --- (2) 세계와 봉인 ---------------------------------------------------------------------------
 
 
+def nothing_scored(result):
+    return all(value["scored"] == 0 and value["accuracy"] is None
+               for tier in result["tiers"].values() for value in tier["by_type"].values())  # fmt: skip
+
+
 def test_the_folder_of_another_world_is_invalid(tmp_path, worlds, good):
     result, meta = scored(copy_run(good, tmp_path), worlds / "ex_f2", code=3)
     assert "run manifest의 세계 hash이(가) 세계 폴더의 것과 다름" in result["invalid_reasons"]
-    assert all(value["accuracy"] is None
-               for tier in result["tiers"].values() for value in tier["by_type"].values())  # fmt: skip
+    assert nothing_scored(result)
     # 다른 세계의 문항과 견주는 두 대조는 보지 못한 것이다
     checks = meta["ledger_checks"]
     assert {name for name in checks if checks[name] is None} == {"tiers", "asked_items"}
@@ -442,6 +446,7 @@ def test_a_world_with_one_edited_item_line_is_invalid(tmp_path, f1, good):
     edit_lines(world / "oracle/items.jsonl", change)
     result, _ = scored(copy_run(good, tmp_path), world, code=3)
     assert "run manifest의 세계 hash이(가) 세계 폴더의 것과 다름" in result["invalid_reasons"]
+    assert nothing_scored(result)  # 문항 id가 모두 같아도 점수가 없다
 
 
 def test_an_unreadable_world_writes_nothing(tmp_path, f1, good):
