@@ -795,6 +795,25 @@ def test_a_prediction_changed_after_the_end_has_no_line(tmp_path, f1, good, book
     assert book.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("name", "places"),
+    [
+        ("result.json", {"tiers__in__by_type__combine__correct": 0,
+                         "tiers__in__by_type__combine__accuracy": 0.0}),
+        ("score_meta.json", {"rehearsal": True}),
+    ],
+)  # fmt: skip
+def test_scoring_files_edited_by_hand_have_no_line(tmp_path, f1, good, book, name, places, capsys):
+    """두 파일은 `DONE` 뒤에 생겨 목록에 없다. 다시 채점한 것과의 대조만이 잡는다."""
+    before = book.read_bytes()
+    run = copy_run(good, tmp_path)
+    scored(run, f1)
+    edit_json(run / name, **places)
+    append(run, f1, book, code=3)
+    assert f"gives another {name}" in capsys.readouterr().err
+    assert book.read_bytes() == before
+
+
 def test_the_chain_and_the_head_are_checked(tmp_path, f1, book):
     for name in ("second", "third"):
         run = play(tmp_path / name, f1, run_id=name)
