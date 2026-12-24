@@ -342,6 +342,13 @@ def test_an_idle_session_ends_by_itself(fake):
     assert [request["op"] for request in fake.seen()] == ["status", "save", "shutdown"]
 
 
+def test_a_very_long_idle_timeout_is_kept(fake):
+    pids = fake.launch(idle=10**12)
+    time.sleep(0.3)
+    assert fake.save("later") == "later" and fake.pids() == pids
+    fake.stop()
+
+
 def test_a_request_in_work_is_not_idle(fake):
     pids = fake.launch(idle=1, slow=3)
     assert fake.save("slow") == "slow"

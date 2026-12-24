@@ -412,6 +412,17 @@ def test_a_run_folder_that_is_there_is_not_used_again(closed):
     refused(closed, *starting(closed), says="already there")
 
 
+def test_nothing_of_a_run_is_under_a_folder_named_oracle(closed):
+    """runtime의 막이는 그 이름의 폴더에 있는 run 파일도 열지 않는다."""
+    place = closed.root / "oracle/model"
+    place.mkdir(parents=True)
+    argv = list(starting(closed))
+    for option in ("--state", "--runs-dir", "--model-dir"):
+        changed = list(argv)
+        changed[changed.index(option) + 1] = place
+        refused(closed, *changed, says="named oracle")
+
+
 def test_a_world_that_breaks_the_contract_is_refused(closed, f1):
     broken = closed.root / "broken"
     shutil.copytree(f1, broken)
@@ -887,7 +898,7 @@ def test_a_stop_suspends_or_closes_as_it_was_opened(cli, f1):
         assert stopped.get("done") == (done and {"status": "OK", "reason": None})
         assert ("중단" in stopped["notes"][0]) == (state == "SUSPENDED")
         error = found.on("task", "--set", questions(f1), name=name, code=2)["error"]["message"]
-        assert ("suspended" if state == "SUSPENDED" else "is OK") in error
+        assert ("suspended" if state == "SUSPENDED" else "closed as OK") in error
 
 
 @pytest.mark.parametrize("on_stop", ["suspend", "close"])
@@ -905,6 +916,8 @@ def test_a_stop_that_ends_invalid_says_so(cli, f1, on_stop):
     assert stopped["error"]["code"] == errors.LEDGER_MISMATCH
     assert "INVALID" in stopped["error"]["message"] and end["reason"] in stopped["error"]["message"]
     assert "중단" not in json.dumps(stopped, ensure_ascii=False)
+    again = found.on("session", "stop", code=2)["error"]["message"]  # 유휴 상한으로 이미 닫힌 때도 이 길이다
+    assert f"closed as INVALID: {end['reason']}" in again and "suspended" not in again
     assert "closed (INVALID)" in resume(found, code=2)["error"]["message"]
 
 

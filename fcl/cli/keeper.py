@@ -27,6 +27,7 @@ from fcl.cli import transport
 from fcl.contracts.protocol import Request, encode_line
 
 _BUSY_LOOK = 1.0  # 잠금을 쥔 명령이 끝났는지 다시 보는 간격(초)
+_LONGEST_SLEEP = 3600.0  # poll이 받는 시간에는 끝이 있다. 그보다 긴 유휴 상한은 나누어 기다린다
 _FLUSH_LIMIT = 5.0  # runtime이 끝난 뒤 남은 응답을 넘기는 시간
 
 
@@ -96,7 +97,7 @@ class Relay:
             return None
         else:
             left = _BUSY_LOOK if self._busy else self._last + self._idle_timeout - now
-        return max(0.0, left) * 1000 + 1
+        return min(max(0.0, left), _LONGEST_SLEEP) * 1000 + 1
 
     def _take_requests(self) -> None:
         self._partial += os.read(self._requests, 1 << 16)

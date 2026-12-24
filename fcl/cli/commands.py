@@ -52,6 +52,7 @@ from fcl.contracts.errors import (
 from fcl.contracts.files import Question
 from fcl.contracts.protocol import State
 from fcl.runtime import manifest as records
+from fcl.runtime.guard import ORACLE_DIR
 from fcl.runtime.manifest import ManifestError
 from fcl.runtime.paths import check_under_results, runs_dir
 from fcl.runtime.recorder import METRICS_NAME
@@ -104,14 +105,15 @@ def _attached(
 def _how_it_ended(state: Path) -> str:
     try:
         run = read_settings(state).run
-        found, _ = run.state()
+        found, reason = run.state()
     except ContractError:
         return ""
     more = {
         SUSPENDED: "suspended; session resume goes on with it",
         UNFINISHED: "unfinished: its runtime ended without closing it, and it cannot go on",
     }
-    return f" (the run {run.path.name} is {more.get(found, found)})"
+    closed = f"closed as {found}" + (f": {reason}" if reason else "")
+    return f" (the run {run.path.name} is {more.get(found, closed)})"
 
 
 def _abandon(link: Link, state: Path, channel: Channel, *, wait: bool = True) -> None:
@@ -159,6 +161,15 @@ def _model_dir(options: argparse.Namespace) -> str:
     except OSError as error:
         raise FormatError(f"--model-dir cannot be opened ({type(error).__name__})") from None
     return found
+
+
+def _check_places(*paths: str | os.PathLike) -> None:
+    """runtime은 정답 폴더의 이름을 가진 폴더 아래의 파일을 열지 않는다. 띄우기 전에 알린다."""
+    if any(ORACLE_DIR in (*Path(path).parts, *Path(path).resolve().parts) for path in paths):
+        raise FormatError(
+            f"--state, the run folder and --model-dir cannot be under a folder named {ORACLE_DIR}: "
+            "the runtime opens no file there"
+        )
 
 
 def _placement(options: argparse.Namespace) -> dict:
@@ -242,6 +253,7 @@ def session_start(options: argparse.Namespace, context: Context) -> dict:
         "flags": _flags(context.argv),
         **(world.config(options.rendering, cells) if world else {}),
     }
+    _check_places(state, run_dir, config["model_dir"])
     payload = {
         "group": options.group,
         "base": options.base,
@@ -346,6 +358,7 @@ def session_resume(options: argparse.Namespace, context: Context) -> dict:
     if kept.run_dir.name != run_dir.name:
         raise FormatError(f"the session of this state folder is another run ({kept.run_dir.name})")
     config = {**kept.config, "model_dir": _model_dir(options)}
+    _check_places(state, run_dir, config["model_dir"])
     if options.on_stop is not None:
         config["on_shutdown"] = options.on_stop
     timeout = kept.idle_timeout if options.idle_timeout is None else options.idle_timeout
