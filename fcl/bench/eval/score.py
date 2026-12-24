@@ -10,8 +10,9 @@
 `score_meta.json`은 `result.json`에 자리가 없는 사실이다. 시각을 넣지 않으므로 다시 채점하면 두 파일이
 같은 bytes다.
 
-**중간 채점**(`--interim --out <파일>`)은 `DONE`이 없는 run에서 문항을 모두 물은 칸만 본다. 결과를 그
-파일에, 사실을 같은 폴더의 `<이름>.score_meta.json`에 쓰고 run 폴더에는 쓰지 않는다.
+**중간 채점**(`--interim --out <파일>`)은 `DONE`이 없는 run에서 문항을 모두 물은 칸만 본다. 답을 기다리는
+질문이 없는 때에 부른다. 결과를 그 파일에, 사실을 같은 폴더의 `<이름>.score_meta.json`에 쓰고 run
+폴더에는 쓰지 않는다.
 """
 
 from __future__ import annotations
@@ -241,9 +242,9 @@ def _reasked(run: Run, world: World, moved: Sequence[Carried], chat_template: bo
 
 
 def _asked_tiers(world: World, tiers: Sequence[str], found: Records, moved: Sequence[Carried]):
-    """문항을 모두 물었고 과제 구간을 닫은 칸. 예측 파일은 구간을 닫을 때 쓰인다."""
+    """문항을 모두 물은 칸. 과제 구간은 열려 있어도 된다: 예측은 답마다 응답하기 전에 쓰인다."""
     asked = Counter()
-    closed: dict[str, bool] = {}
+    worked: set[str] = set()
     for event in found.events:
         tier, item_id = event.get("tier"), event.get("item_id")
         if not isinstance(tier, str):  # 손으로 고친 줄의 값은 key가 되지 못할 수 있다
@@ -252,11 +253,11 @@ def _asked_tiers(world: World, tiers: Sequence[str], found: Records, moved: Sequ
             if isinstance(item_id, str):
                 asked[item_id, tier] += 1
         elif event.get("segment") == "task":
-            closed[tier] = event.get("event") == "segment-close"
+            worked.add(tier)
     taken = {(line.item_id, line.tier) for line in moved}
     return [
         tier for tier in tiers
-        if closed.get(tier)
+        if tier in worked
         and all(asked[item, tier] or (item, tier) in taken for item in world.item_ids(tier))
     ]  # fmt: skip
 

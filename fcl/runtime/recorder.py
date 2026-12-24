@@ -6,7 +6,7 @@
 | `events.jsonl` | 덧붙인다. 첫 줄 `start`가 manifest의 sha256을 싣고 끝 줄은 `end`(중단이면 `suspend`)다 |
 | `metrics.jsonl` | 장부의 행을 낼 때마다 덧붙인다 |
 | `outputs/calls.jsonl` | 모델 연산과 도구 호출마다 원시 출력 한 줄. call 행과 `call_index`로 짝이 맞는다 |
-| `outputs/predictions.jsonl` | (문항, 칸)마다 처음 받은 답. 과제 구간을 닫을 때와 run을 닫을 때 통째로 쓴다 |
+| `outputs/predictions.jsonl` | (문항, 칸)마다 처음 받은 답. 과제 요청에 응답하기 전에 답마다 한 줄을 덧붙이고, 과제 구간을 닫을 때와 run을 닫을 때 통째로 다시 쓴다 |
 | `outputs/reasks.jsonl` | 다시 물은 요청의 답. 채점에 쓰지 않는다 |
 | `totals.json` | 닫을 때. 메모리에 쌓은 행의 합계(`ledger.report_totals`) |
 | `DONE` | 맨 끝. 위 파일의 sha256 목록과 끝 상태 |
@@ -37,7 +37,8 @@ STATE_MUTATED는 세션을 끝내지 않으므로 다른 실패처럼 실린다)
 보지 않는 것(값이 같고 글이 다른 줄, 번호와 종류와 id만 같은 남의 줄, 빠진 줄바꿈)과, 도중에 없어졌다가
 다음 쓰기가 다시 만든 파일이 여기서 드러난다. 쓰지 못한 줄은 들지 않는다. 이은 run은 이을 때 읽은
 내용(`events.jsonl`은 중단 줄까지)에서 이어 간다. `outputs/predictions.jsonl`은 닫을 때 통째로 다시
-쓰므로 내용을 보지 않는다.
+쓰므로 내용을 보지 않는다. 답을 덧붙일 때 이 파일이 없으면 새로 만들지 않고 쓰지 못한 줄로 친다: 없어진
+것이 닫을 때까지 남는다.
 
 **쓰지 못한 줄.** 이벤트, 장부, `outputs/`의 줄을 쓰지 못하면 `faults`에 남고 예외가 올라간다. 그런
 run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤트 자체를 쓰지 못하면 `DONE`도 없다.
@@ -85,7 +86,7 @@ import os
 import stat
 import sys
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -100,7 +101,7 @@ from fcl.contracts.errors import (
     FormatError,
 )
 from fcl.runtime import manifest as records
-from fcl.runtime.config import RunConfig
+from fcl.runtime.config import RunConfig, flag_arguments
 from fcl.runtime.facts import collect_facts, host_state
 
 METRICS_NAME = "metrics.jsonl"
@@ -175,6 +176,7 @@ def build_run_manifest(
     - 종료 token은 backend가 생성을 멈추는 것 그대로다(모델의 파일이 정한다).
     - 장치는 session_start 요청의 것이고, 읽기 방식은 실행 설정에 있을 때만 적는다.
     - 조각과 질문은 하나씩 넘긴다. 세계의 파일은 runtime이 읽지 않으므로 `inputs`는 비어 있다.
+    - `environment.flags`는 실행 설정이 받은 것이고, 허용 목록의 검사를 여기서 한 번 더 거친다.
     """
     model, world, seeds = dict(backend.model_record), config.world, spec.seeds
     random_init = backend.weights_origin == "random-init"
@@ -198,7 +200,7 @@ def build_run_manifest(
                 facts=collect_facts(),
                 lock_sha256=lock_sha256,
                 environ=os.environ,
-                argv=(),
+                argv=flag_arguments(config.flags),
                 threads=_threads(),
                 pinned_cores=_pinned_cores(),
             ),
@@ -475,7 +477,7 @@ class RunRecorder:
             }
             self._append(REASKS_NAME, line)
             return
-        self._predictions[item_id, tier] = scoring.Prediction.from_record(
+        prediction = scoring.Prediction.from_record(
             {
                 "item_id": item_id,
                 "tier": tier,
@@ -486,11 +488,19 @@ class RunRecorder:
                 "ask_back_struct": answer.get("ask_back_struct"),
             }
         )
+        self._predictions[item_id, tier] = prediction
+        with self._writing_predictions() as path, open(path, "r+b") as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.write(json_bytes(prediction.to_record()) + b"\n")
 
     def write_predictions(self) -> None:
-        path = self.run_dir / scoring.PREDICTIONS_FILE
-        try:
+        with self._writing_predictions() as path:
             scoring.write_predictions(path, self._predictions.values())
+
+    @contextlib.contextmanager
+    def _writing_predictions(self) -> Iterator[Path]:
+        try:
+            yield self.run_dir / scoring.PREDICTIONS_FILE
         except OSError:
             self.faults.append(f"{scoring.PREDICTIONS_FILE} could not be written")
             raise

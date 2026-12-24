@@ -685,6 +685,7 @@ def test_an_unfinished_run_is_scored_in_the_tiers_that_were_asked(tmp_path, f1):
             harness.ask(client, item_id)
         snapshot("part")
         harness.ask(client, DOC_ITEMS["near"][-1])
+        snapshot("open")  # 마지막 답을 받은 뒤이고 과제 구간은 아직 열려 있다
         harness.feed(client, "over2")
         snapshot("two")
 
@@ -692,11 +693,12 @@ def test_an_unfinished_run_is_scored_in_the_tiers_that_were_asked(tmp_path, f1):
     for name in ("one", "part"):
         result, _ = interim(tmp_path / name / "r1", f1, tmp_path / f"{name}.json")
         assert counted(result) == {"in": {"combine": (1, 1)}}
-    result, meta = interim(tmp_path / "two/r1", f1, tmp_path / "two.json")
-    assert counted(result) == {
-        "in": {"combine": (1, 1)},
-        "near": {"recall": (0, 1), "combine": (1, 1), "transfer": (1, 1), "unknown": (1, 1)},
-    }
+    for name in ("open", "two"):
+        result, meta = interim(tmp_path / name / "r1", f1, tmp_path / f"{name}.json")
+        assert counted(result) == {
+            "in": {"combine": (1, 1)},
+            "near": {"recall": (0, 1), "combine": (1, 1), "transfer": (1, 1), "unknown": (1, 1)},
+        }
     assert (result["status"], result["grade"], result["ledger_match"]) == ("NOT RUN", 0, None)
     assert result["invalid_reasons"] == []
     assert meta["interim"] is True and meta["evidence_eligible"] is False
