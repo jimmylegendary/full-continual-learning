@@ -47,6 +47,7 @@ from typing import Any, Protocol
 from fcl.contracts.canon import json_bytes, parse_json
 from fcl.contracts.errors import BAD_REQUEST, INTERNAL, ContractError, FormatError
 from fcl.contracts.protocol import Request, Response, decode_line, encode_line
+from fcl.runtime.manifest import ENV_ALLOWLIST
 from fcl.runtime.paths import RESULTS_DIR_ENV
 
 COMM_SUFFIX = ".cli"
@@ -66,6 +67,18 @@ READY_LIMIT = 60.0  # 지킴이가 준비를 알릴 때까지(초)
 GONE_LIMIT = 60.0  # shutdown에 답한 runtime이 없어질 때까지
 CLOSING_LIMIT = 300.0  # 유휴 상한에서 보낸 shutdown의 답을 기다리는 시간. 저장이 든다
 KILL_LIMIT = 10.0
+
+# runtime(과 지킴이)이 받는 환경 변수의 이름. 이 밖의 것은 넘기지 않는다: shell이 둔 아무 변수에나 세계·정답
+# 폴더의 경로가 들 수 있고, `session resume`은 세계 폴더를 몰라 값으로 가릴 수 없다
+PASSED_ENV = frozenset((
+    *ENV_ALLOWLIST,  # 결정성에 닿는 것. run manifest에 남는다(KS-05)
+    RESULTS_DIR_ENV,
+    "PATH", "HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "HF_HOME", "TMPDIR", "USER", "LOGNAME",
+    "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+    "PYTHONPATH", "PYTHONPYCACHEPREFIX", "PYTHONNOUSERSITE", "PYTHONUTF8",
+    "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER", "PYTORCH_CUDA_ALLOC_CONF",
+    "NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES",
+))  # fmt: skip
 
 
 class NoSession(ContractError):
@@ -187,12 +200,15 @@ def is_alive(process: Mapping | None) -> bool:
 
 
 def runtime_environ(environ: Mapping[str, str], hidden: Sequence[Path] = ()) -> dict[str, str]:
-    """runtime에 넘길 환경. shell의 작업 폴더와, `hidden`(세계 폴더)의 경로가 든 변수를 뺀다."""
+    """runtime에 넘길 환경: `PASSED_ENV`의 이름 가운데 값에 `hidden`(세계 폴더)의 경로가 없는 것.
+
+    목록의 이름에 사람이 세계 폴더의 경로를 넣은 것은 `hidden`이 없는 `session resume`에서 거르지 못한다(한계).
+    """
     inside = [re.compile(re.escape(os.fspath(path)) + r"(?![A-Za-z0-9._-])") for path in hidden]
     return {
         name: value
         for name, value in environ.items()
-        if name not in ("PWD", "OLDPWD") and not any(path.search(value) for path in inside)
+        if name in PASSED_ENV and not any(path.search(value) for path in inside)
     }
 
 

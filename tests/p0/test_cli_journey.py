@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import contextlib
 import dataclasses
 import io
@@ -93,6 +94,29 @@ def marked(mark: str) -> list[int]:
     return found
 
 
+def with_mark(environ: dict, mark: str) -> dict:
+    """runtime에 넘어가는 이름(`PATH`)에 표지를 둔다. 목록 밖의 이름은 runtime에 닿지 않아 찾지 못한다."""
+    return {**environ, "PATH": os.pathsep.join((environ["PATH"], f"/nonexistent/{mark}"))}
+
+
+def watch_opens(monkeypatch) -> list[str]:
+    """이 프로세스가 이 뒤로 여는 파일의 경로(link를 푼 것). `Path.read_bytes`도 `io.open`을 지난다."""
+    seen, real = [], io.open
+
+    def opened(file, *args, **kwargs):
+        if isinstance(file, str | os.PathLike):
+            seen.append(os.path.realpath(file))
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", opened)
+    monkeypatch.setattr(builtins, "open", opened)
+    return seen
+
+
+def opened_under(seen: list[str], folder: Path) -> set[str]:
+    return {path for path in seen if path.startswith(os.path.realpath(folder) + os.sep)}
+
+
 def entries(folder: Path) -> list[Path]:
     """폴더 아래의 모든 것. 읽지 못하면 오류다."""
 
@@ -108,10 +132,10 @@ class Cli:
 
     def __init__(self, root: Path, *, adapter="AdapterDouble", link=transport.PipeLink, **options):
         self.root, self.mark = root, f"fcl-test-{uuid.uuid4().hex}"
-        self.environ = {
-            **os.environ, "PYTHONPATH": str(clean_tree.SOURCE), "PYTHONDONTWRITEBYTECODE": "1",
-            "FCL_CLI_TEST_MARK": self.mark,
-        }  # fmt: skip
+        self.environ = with_mark(
+            {**os.environ, "PYTHONPATH": str(clean_tree.SOURCE), "PYTHONDONTWRITEBYTECODE": "1"},
+            self.mark,
+        )
         self.link = link(command=(*doubles.DOUBLE_RUNTIME, "--adapter", adapter), **options)
         (root / "model").mkdir(exist_ok=True)
 
@@ -479,17 +503,58 @@ def _options(entry) -> list[str]:
     return list(found._option_string_actions)
 
 
-def test_a_sealed_stream_or_question_file_is_not_opened_either(cli, f1):
+def test_a_sealed_stream_or_question_file_is_not_opened_either(cli, f1, monkeypatch):
     found = cli()
     hidden = sealed_world(f1, found.root / "sealed")
     found.start("--world-dir", f1, "--rendering", "doc")
+    seen = watch_opens(monkeypatch)
     for argv in (
         ("experience", "add", "--session-file", stream(hidden)),
         ("task", "--set", questions(hidden)),
+        ("ask", "--set", questions(hidden), "--item", "F1-q2"),
     ):
         found.on("experience", "close", code=2)
-        assert found.on(*argv, code=2)["error"]["code"] == errors.SEAL_INVALID
+        assert found.on(*argv, code=2)["error"]["code"] == errors.SEAL_INVALID, argv
+    assert opened_under(seen, hidden) == {os.path.realpath(hidden / files.WORLD_MANIFEST_NAME)}
     found.on("session", "stop")
+
+
+def test_a_session_without_a_world_opens_no_file_of_a_sealed_one(cli, f1, monkeypatch):
+    found = cli()
+    hidden = sealed_world(f1, found.root / "sealed")
+    pointed = found.root / "questions.gen.jsonl"  # sealed 세계의 문항 파일을 가리키는 link
+    pointed.symlink_to(questions(hidden))
+    text = found.root / "one.txt"
+    text.write_text("The mill opened in spring.")
+    found.start("--on-stop", "close")
+    row = found.on("experience", "add", "--file", text, "--kind", "obs")["pieces"][0]
+    found.on("experience", "close")
+    seen = watch_opens(monkeypatch)
+    for argv in (
+        ("task", "--set", questions(hidden)),
+        ("ask", "--set", questions(hidden), "--item", "F1-q1"),
+        ("task", "--set", pointed),
+        ("ask", "--set", pointed, "--item", "F1-q1"),
+        ("experience", "add", "--session-file", stream(hidden)),
+        ("experience", "add", "--file", stream(hidden), "--kind", "doc"),
+        ("experience", "add", "--file", hidden / "oracle/items.jsonl", "--kind", "doc"),
+        ("source", "replace", "--root", row["root_id"], "--file", stream(hidden)),
+    ):
+        assert found.on(*argv, code=2)["error"]["code"] == errors.SEAL_INVALID, argv
+    assert opened_under(seen, hidden) == {os.path.realpath(hidden / files.WORLD_MANIFEST_NAME)}
+    assert answers_of(found.run_dir(), "predictions") == []
+    # sealed가 아닌 세계의 문항 파일은 세계 없는 세션이 그대로 읽어 묻는다
+    assert len(found.on("task", "--set", questions(f1))["answers"]) == len(ASKED["over2"])
+    assert opened_under(seen, f1) >= {os.path.realpath(questions(f1))}
+    assert found.on("session", "stop")["run_state"] == "OK"
+
+
+def test_a_budget_file_of_a_sealed_world_is_not_opened(closed, f1, monkeypatch):
+    hidden = sealed_world(f1, closed.root / "sealed")
+    seen = watch_opens(monkeypatch)
+    error = closed.run(*starting(closed, "--budget-file", stream(hidden)), code=2)["error"]
+    assert error["code"] == errors.SEAL_INVALID
+    assert opened_under(seen, hidden) == {os.path.realpath(hidden / files.WORLD_MANIFEST_NAME)}
 
 
 # --- (5) run 폴더의 자리 -----------------------------------------------------------------------------
@@ -821,18 +886,26 @@ def test_a_cell_without_new_pieces_is_opened_and_closed_by_one_request(cli, f1, 
 # --- (12) 세계와 정답의 경로 ----------------------------------------------------------------------------
 
 
-def test_the_world_and_gold_paths_reach_no_part_of_the_runtime(cli, f1, lines, monkeypatch):
-    found = cli(link=transport.FifoLink)
-    monkeypatch.chdir(f1)  # shell이 세계 폴더에서 불렀어도
-    found.environ |= {"PWD": str(f1), "OLDPWD": str(f1 / "oracle"), "FCL_CLI_GOLD": f"{f1}/oracle"}
-    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in,near")
+def processes_of(found: Cli, when: str) -> tuple[dict, dict]:
+    """떠 있는 지킴이와 runtime의 명령 인자, 환경, 작업 폴더. 그리고 그 pid."""
     pids = transport.read_pids(transport.comm_dir(found.state()))
     seen = {}
     for name, process in pids.items():
         for part in ("cmdline", "environ"):
-            seen[f"{name} {part}"] = Path(f"/proc/{process['pid']}/{part}").read_bytes()
-        seen[f"{name} cwd"] = os.readlink(f"/proc/{process['pid']}/cwd").encode()
-    argv = seen["runtime cmdline"].split(b"\0")
+            seen[f"{when} {name} {part}"] = Path(f"/proc/{process['pid']}/{part}").read_bytes()
+        seen[f"{when} {name} cwd"] = os.readlink(f"/proc/{process['pid']}/cwd").encode()
+    return seen, pids
+
+
+def test_the_world_and_gold_paths_reach_no_part_of_the_runtime(cli, f1, lines, monkeypatch):
+    found = cli(link=transport.FifoLink)
+    monkeypatch.chdir(f1)  # shell이 세계 폴더에서 불렀어도
+    found.environ |= {
+        "PWD": str(f1), "OLDPWD": str(f1 / "oracle"), "FCL_CLI_GOLD": f"{f1}/oracle", "W": str(f1),
+    }  # fmt: skip
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in,near")
+    seen, pids = processes_of(found, "start")
+    argv = seen["start runtime cmdline"].split(b"\0")
     number = os.path.basename(argv[argv.index(b"--config") + 1]).decode()
     config = Path(f"/proc/{pids['runtime']['pid']}/fd/{number}").read_bytes()
     assert json.loads(config)["world"]["world_sha256"] == files.world_hash(f1)
@@ -847,7 +920,10 @@ def test_the_world_and_gold_paths_reach_no_part_of_the_runtime(cli, f1, lines, m
     found.on("session", "stop")
     found.run("session", "resume", "--state", found.state(), "--run", found.run_dir(),
               "--model-dir", found.root / "model")  # fmt: skip
+    seen |= processes_of(found, "resume")[0]  # resume은 세계 폴더를 모른다
     found.on("session", "stop")
+    for when in ("start", "resume"):
+        assert os.fsencode(found.mark) in seen[f"{when} runtime environ"]  # 볼 것이 있는 환경이다
     assert len(lines) > 40 and any(b'"session_start"' in line for line in lines)
     seen |= {f"line {number}": line for number, line in enumerate(lines)}
     seen |= {f"file {name}": body or b"" for name, body in doubles.tree(found.root).items()}
@@ -1296,7 +1372,7 @@ class Bench:
 
     def fcl(self, *argv, **environ) -> subprocess.CompletedProcess:
         """사본의 코드로 도는 실제 `.venv/bin/fcl` 프로세스 하나."""
-        given = {**clean_tree.environ(self.code), "FCL_CLI_TEST_MARK": self.mark, **environ}
+        given = with_mark({**clean_tree.environ(self.code), **environ}, self.mark)
         return clean_tree.run(self.code, "fcl", *argv, env=given)
 
     def ok(self, *argv, **environ) -> dict:

@@ -21,6 +21,7 @@ import pytest
 from fcl.cli import transport
 from fcl.cli.transport import FifoLink, Launch, NoAnswerYet, NoSession, PipeLink, RuntimeGone
 from fcl.contracts.errors import BAD_REQUEST, INTERNAL, ContractError, FormatError
+from fcl.runtime import manifest as records
 
 HASH = "a" * 64
 FAKE = '''
@@ -438,11 +439,27 @@ def test_the_pipe_link_tells_a_dead_child(fake):
 
 def test_the_world_folder_is_left_out_of_the_environment():
     given = {
-        "PWD": "/x", "OLDPWD": "/y", "A": "/w/world", "B": "k=/w/world/learner:/z",
-        "C": "/w/world2", "D": "/w", "PATH": "/bin",
+        "PWD": "/x", "OLDPWD": "/y", "PYTHONPATH": "/w/world", "TMPDIR": "k=/w/world/learner:/z",
+        "LD_LIBRARY_PATH": "/w/world2", "HOME": "/w", "PATH": "/bin",
     }  # fmt: skip
     kept = transport.runtime_environ(given, [Path("/w/world")])
-    assert kept == {"C": "/w/world2", "D": "/w", "PATH": "/bin"}
+    assert kept == {"LD_LIBRARY_PATH": "/w/world2", "HOME": "/w", "PATH": "/bin"}
+
+
+def test_only_the_listed_variables_reach_the_runtime():
+    listed = {
+        "PATH": "/bin", "HOME": "/h", "PYTHONPATH": "/c", "PYTHONDONTWRITEBYTECODE": "1",
+        "OMP_NUM_THREADS": "2", "CUBLAS_WORKSPACE_CONFIG": ":4096:8", "CUDA_VISIBLE_DEVICES": "0",
+        "HF_HUB_OFFLINE": "1", "FCL_RESULTS_DIR": "/r",
+    }  # fmt: skip
+    others = {
+        "PWD": "/p", "OLDPWD": "/o", "W": "/w/world", "FCL_CLI_GOLD": "/w/world/oracle",
+        "FCL_RUN_DIR": "/r/1", "SSH_AUTH_SOCK": "/s", "SHELL": "/bin/sh",
+    }  # fmt: skip
+    # `session resume`처럼 가릴 폴더를 모를 때도 목록 밖의 이름은 넘어가지 않는다
+    assert transport.runtime_environ({**listed, **others}) == listed
+    # run manifest가 이름과 값을 남기는 것(KS-05)은 runtime에 닿아야 남는다
+    assert set(records.ENV_ALLOWLIST) <= transport.PASSED_ENV
 
 
 def test_the_config_reaches_the_runtime_through_memory_only(fake):

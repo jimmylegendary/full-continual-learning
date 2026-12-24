@@ -6,7 +6,8 @@
 **여는 조건.** 계약의 검사(`files.validate_world_dir`)에 위반이 하나도 없어야 한다. 세계 hash는 manifest에
 적힌 것이 아니라 계약의 함수로 다시 계산한 값이다. 분할이 sealed인 세계는 확인된 봉인(`verify_seal`이
 돌려준 것)을 줄 때만 열고, 낱 명령에는 봉인을 받는 인자가 없다(그것을 받는 명령은 `fcl eval`과
-`fcl-eval`뿐이다).
+`fcl-eval`뿐이다). 그래서 낱 명령은 사람이 준 파일을 읽기 앞에 그것이 sealed 세계 폴더의 것인지
+본다(`refuse_sealed`). 세계 폴더 밖에 옮겨 적은 사본은 알아보지 못한다(한계).
 
 **칸.** 물을 문항은 `files.cell_item_ids`가 정하고, `learner/cuts.json`이 적은 것과 다르면 세계를 열지
 않는다. 문항이 없는 칸은 목록에서 빠진다. 뺀 칸의 조각은 다음 칸의 누적 조각 수에 든다.
@@ -56,17 +57,7 @@ class World:
 
     def __init__(self, path: str | os.PathLike, *, seal: Seal | None = None):
         self.path = Path(os.path.abspath(path))
-        try:
-            manifest = files.read_world_manifest(self.path)
-        except OSError as error:
-            raise FormatError(
-                f"the world folder has no readable {files.WORLD_MANIFEST_NAME} "
-                f"({type(error).__name__})"
-            ) from None
-        if seal is not None:
-            check_world_seal(manifest, seal)
-        elif manifest["split"] == "sealed":
-            raise SealError("a sealed world is opened with its seal, by fcl eval and fcl-eval only")
+        manifest = _openable_manifest(self.path, seal)
         if found := files.validate_world_dir(self.path):
             shown = "; ".join(f"{v.code} {v.path}: {v.detail}" for v in found[:_SHOWN_VIOLATIONS])
             more = f" and {len(found) - _SHOWN_VIOLATIONS} more" * (len(found) > _SHOWN_VIOLATIONS)
@@ -121,6 +112,44 @@ class World:
         kind = question_kind(mode)
         found = files.read_questions(self.path / files.QUESTION_FILES[kind], kind)
         return [question for question in found if question.item_id in cell.item_ids]
+
+
+def _openable_manifest(folder: Path, seal: Seal | None) -> dict:
+    """세계 폴더의 manifest. 여는 조건 가운데 봉인을 본다."""
+    try:
+        manifest = files.read_world_manifest(folder)
+    except OSError as error:
+        raise FormatError(
+            f"the world folder has no readable {files.WORLD_MANIFEST_NAME} "
+            f"({type(error).__name__})"
+        ) from None
+    if seal is not None:
+        check_world_seal(manifest, seal)
+    elif manifest["split"] == "sealed":
+        raise SealError("a sealed world is opened with its seal, by fcl eval and fcl-eval only")
+    return manifest
+
+
+def refuse_sealed(path: str | os.PathLike) -> None:
+    """`path`가 sealed 세계 폴더 안이면 SealError. 파일을 읽기 앞에 부른다.
+
+    적힌 자리와 link를 푼 자리를 모두 보고, 위쪽 폴더의 `world_manifest.json`으로 세계 폴더를 안다.
+    """
+    given = Path(os.path.abspath(path))
+    try:
+        places = (given, given.resolve(strict=True))
+    except FileNotFoundError:
+        places = (given,)  # 없는 파일은 읽는 쪽이 알린다
+    except (OSError, RuntimeError) as error:  # 도는 link는 RuntimeError다
+        raise FormatError(f"{given.name} cannot be read ({type(error).__name__})") from None
+    for folder in dict.fromkeys(parent for place in places for parent in place.parents):
+        try:
+            os.lstat(folder / files.WORLD_MANIFEST_NAME)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            raise FormatError(f"{given.name} cannot be read ({type(error).__name__})") from None
+        _openable_manifest(folder, None)
 
 
 def parse_volume(volume: str | None) -> tuple[str, ...]:

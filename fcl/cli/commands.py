@@ -219,6 +219,7 @@ def _model_notes(model: Mapping) -> list[str]:
 
 
 def _read_text(path: Path) -> str:
+    worlds.refuse_sealed(path)
     try:
         text = path.read_bytes().decode("utf-8")
     except OSError as error:
@@ -683,6 +684,7 @@ def _mode(manifest: Mapping) -> str:
 
 
 def _read_questions(path: Path, mode: str) -> list[Question]:
+    worlds.refuse_sealed(path)
     kind = worlds.question_kind(mode)
     try:
         return files.read_questions(path, kind)
