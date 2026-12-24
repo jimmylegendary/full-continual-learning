@@ -14,8 +14,9 @@
 `events.jsonl`에 남기는 이벤트: `start`와 `end`(host 상태와 오염 표시, 그때 잰 기반 가중치의
 sha256. `resume`과 `suspend`도 같다), `segment-open`과 `segment-close`(state digest),
 `asked`(군에 물은 질문 하나. 그 뒤의 state digest를 싣고, 재지 못했으면 싣지 않는다),
-`ask-failed`(답이 예측이 되지 못한 질문과 오류 코드. `asked` 바로 뒤다. 상한 초과, STATE_MUTATED,
-state를 확인하지 못한 질문에는 없다), `state-mutated`,
+`ask-failed`(답이 예측이 되지 못한 질문과 오류 코드. `asked` 바로 뒤다. 상한을 넘긴 질문, runtime이 잰
+digest로 세션이 끝난 질문(STATE_MUTATED), state를 확인하지 못한 질문에는 없다. 군의 `ask`가 스스로 올린
+STATE_MUTATED는 세션을 끝내지 않으므로 다른 실패처럼 실린다), `state-mutated`,
 `budget-exceeded`, `oracle-blocked`, `save`와 `restore`(저장본의 이름과 bundle의 sha256),
 `rebuild`(철회와 교체 뒤의 재구성: 다시 넣은 조각 수와 state 크기), `suspend`와 `resume`.
 
@@ -41,14 +42,27 @@ state를 확인하지 못한 질문에는 없다), `state-mutated`,
 **쓰지 못한 줄.** 이벤트, 장부, `outputs/`의 줄을 쓰지 못하면 `faults`에 남고 예외가 올라간다. 그런
 run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤트 자체를 쓰지 못하면 `DONE`도 없다.
 
+**`DONE`의 이유.** 찾은 것을 `; `로 이은 글이고, 어긋난 것의 전부가 아닐 수 있다: 까닭이 이미 있는 run은
+중단할 때의 source ledger와 저장본을 다시 읽지 않고(`session`), 글은 `_REASON_LIMIT`에서 잘린다.
+
+**봉인한 뒤에 실패한 시작.** session_start가 응답을 돌려주기 전에 실패하면 `seal`이 만든 것을 지운다
+(`withdraw`): 봉인한 manifest, 이벤트, 장부, `outputs/`, 그리고 없던 run 폴더. 봉인하기 앞부터 있던 항목은
+그대로 두고, 지우지 못한 것은 남는다. 이은 run은 이 프로세스가 봉인하지 않았으므로 지울 것이 없다.
+
 **중단과 이어하기.** 중단은 `DONE`을 쓰지 않는다. 끝나지 않은 장부에 맞춘 자기 점검을 지나면
 `suspend` 이벤트가 마지막 줄이 되고, 거기에 봉인한 manifest, `metrics.jsonl`, `outputs/`의 세 파일,
-그 줄 앞까지의 `events.jsonl`, source ledger, 이어받을 저장본의 sha256이 실린다. `read_suspension`이
-그 값과 지금의 파일을 견준 run만 잇는다. **한계:** 마지막 줄 자신을 고친 것은 견줄 값이 없어 잡지
-못한다. 이은 프로세스의 기록은 `release`까지 메모리에 머문다: 저장본을 복원하지 못하고 끝난
-프로세스는 run 폴더에 아무것도 남기지 않고, 그 run은 다시 이을 수 있다.
+그 줄 앞까지의 `events.jsonl`, source ledger, 이어받을 저장본의 sha256이 실린다. 그 점검이 어긋난 것을
+찾으면 중단하지 않고, 닫는 쪽의 점검이 그것을 다시 찾지 못해도 `DONE`의 이유에 남는다. `read_suspension`이
+그 값과 지금의 파일을 견준 run만 잇는다. 이을 때 쓰는 값이 하나라도 없는 이벤트로는 잇지 않는다.
+**한계:** 마지막 줄에 있는 값을 고친 것은 견줄 값이 없어 잡지 못한다. 이은 프로세스의 기록은 `release`까지
+메모리에 머문다: 저장본을 복원하지 못하고 끝난 프로세스는 run 폴더에 아무것도 남기지 않고, 그 run은 다시
+이을 수 있다.
 
-`ledger.tsv`의 줄은 runtime이 붙이지 않는다. 채점한 쪽이 `append_run_line`을 부른다.
+**`ledger.tsv`의 줄.** runtime이 붙이지 않는다. 채점한 쪽이 `append_run_line`을 부른다. 줄은 그 run 자신의
+것이어야 하므로 폴더의 이름, `DONE`, manifest의 run_id가 같은지와, manifest가 첫 이벤트 `start`에 적힌 봉인한
+것인지를 먼저 본다. INVALID인 run도 줄을 남기지만, 봉인한 manifest를 잃은 run(다른 run의 것으로 바뀌었거나
+없어졌다)과 봉인을 확인할 수 없는 run은 줄을 만들 수 없다. 그 실패를 말하는 것은 부른 쪽이 받는
+오류와 그 run의 `DONE`이다.
 """
 
 from __future__ import annotations
@@ -89,14 +103,24 @@ _SUSPENDED_FILES = {
     "calls_sha256": CALLS_NAME,
     "reasks_sha256": REASKS_NAME,
 }
+# 이은 쪽이 중단 이벤트에서 읽는 값. 하나라도 없으면 무엇을 이을지 모른다
+_SUSPENDED_VALUES = (
+    "tier", "snapshot", "bundle_sha256", "state_digest", "source_ledger_sha256", "manifest_sha256",
+    "weights_sha256", "events_sha256", *_SUSPENDED_FILES,
+)  # fmt: skip
 # 줄을 덧붙이기만 하는 파일
 _APPENDED_FILES = (records.EVENTS_NAME, METRICS_NAME, CALLS_NAME, REASKS_NAME)
+# 봉인하면서 만드는 빈 파일과, 시작이 run 폴더에 만드는 것 전부(지우는 차례다)
+_EMPTY_FILES = (METRICS_NAME, CALLS_NAME, scoring.PREDICTIONS_FILE, REASKS_NAME)
+_OUTPUTS_DIR = "outputs"
+_STARTED_ENTRIES = (*_EMPTY_FILES, _OUTPUTS_DIR, records.EVENTS_NAME, records.MANIFEST_NAME)
 # 오염의 기준(KS-10의 제안값): 10초 평균 CPU·메모리 압박 0.1, 가용 메모리 8GB. 압박은 기계가
 # 보고한 `some avg10`의 수(백분율) 그대로 견준다. 잰 값이 이벤트에 남으므로 기준이 바뀌면 다시
 # 판정할 수 있다.
 PRESSURE_LIMIT = 0.1
 MEMORY_FLOOR_BYTES = 8 * 10**9
 _REASON_LIMIT = 512  # DONE.reason의 길이
+_IRREGULAR = "the run folder has entries that are not plain files"
 
 
 def contaminated(host: Mapping) -> bool:
@@ -252,9 +276,10 @@ class Suspension:
 def read_suspension(run_dir: Path) -> Suspension:
     """중단된 run을 읽는다. 아무것도 쓰지 않는다.
 
-    `DONE`이 있거나 마지막 이벤트가 `suspend`가 아니면 이미 쓴 폴더다(BAD_REQUEST). 마지막 이벤트가
-    hash를 실은 파일이 중단할 때의 것과 다르거나 없으면 LEDGER_MISMATCH다. `events.jsonl`은 그
-    이벤트 앞까지의 bytes를 견준다: 마지막 줄 자신의 변경은 잡지 못한다.
+    `DONE`이 있거나 마지막 이벤트가 `suspend`가 아니면 이미 쓴 폴더다(BAD_REQUEST). 그 이벤트에 이을 때
+    쓰는 값(`_SUSPENDED_VALUES`)이 하나라도 없거나 null이면 LEDGER_MISMATCH다. 부른 쪽은 돌려준 이벤트의 그
+    값이 있는 것으로 본다. 이벤트가 hash를 실은 파일이 중단할 때의 것과 다르거나 없어도 LEDGER_MISMATCH다.
+    `events.jsonl`은 그 이벤트 앞까지의 bytes를 견준다: 마지막 줄 자신의 변경은 잡지 못한다.
     """
     used = FormatError("the run folder is already used, and not by a run suspended last")
     if os.path.lexists(run_dir / records.DONE_NAME):
@@ -266,6 +291,8 @@ def read_suspension(run_dir: Path) -> Suspension:
     last = parse_json(lines[-1]) if lines else None
     if not isinstance(last, Mapping) or last.get("event") != "suspend":
         raise used
+    if absent := [name for name in _SUSPENDED_VALUES if last.get(name) is None]:
+        raise ContractError(LEDGER_MISMATCH, f"the suspend event has no {', '.join(absent)}")
 
     def changed(name: str) -> ContractError:
         return ContractError(LEDGER_MISMATCH, f"{name} is not the one that was suspended")
@@ -275,7 +302,7 @@ def read_suspension(run_dir: Path) -> Suspension:
     except (OSError, records.ManifestError):
         raise changed(records.MANIFEST_NAME) from None
     read = hashlib.sha256(b"".join(lines[:-1]))
-    if read.hexdigest() != last.get("events_sha256"):
+    if read.hexdigest() != last["events_sha256"]:
         raise changed(records.EVENTS_NAME)
     read.update(lines[-1])
     bodies, written = {}, {records.EVENTS_NAME: read}
@@ -285,7 +312,7 @@ def read_suspension(run_dir: Path) -> Suspension:
         except OSError:
             raise changed(name) from None
         written[name] = hashlib.sha256(bodies[name])
-        if written[name].hexdigest() != last.get(field):
+        if written[name].hexdigest() != last[field]:
             raise changed(name)
     events = [parse_json(line) for line in lines]
     return Suspension(
@@ -315,6 +342,9 @@ class RunRecorder:
     ):
         self.run_dir = run_dir
         self.faults: list[str] = []  # 쓰지 못한 기록. 있으면 DONE이 INVALID다
+        self._unsuspended: list[str] = []  # 중단 앞의 점검이 찾은 까닭. `finish`가 이유에 더한다
+        self._started: list[str] = []  # 이 시작이 run 폴더에 만드는 것. 봉인한 다음에만 있다
+        self._new_folder = False  # run 폴더 자체도 이 시작이 만들었다
         self.manifest_sha256 = resumed and resumed.event["manifest_sha256"]
         self._utc_now = utc_now
         self._predictions: dict[tuple[str, str], scoring.Prediction] = {
@@ -335,6 +365,7 @@ class RunRecorder:
         existed = self.run_dir.exists()
         self.run_dir.mkdir(parents=True, exist_ok=True)
         try:
+            there = set(os.listdir(self.run_dir))  # 봉인하기 앞부터 있던 항목
             self.manifest_sha256 = records.write_manifest(self.run_dir, manifest)
         except Exception as error:
             if not existed:
@@ -343,11 +374,29 @@ class RunRecorder:
             if isinstance(error, FileExistsError):
                 raise FormatError("the run folder already has a manifest") from None
             raise
+        self._new_folder = not existed
+        self._started = [n for n in _STARTED_ENTRIES if Path(n).parts[0] not in there]
         self.event("start", manifest_sha256=self.manifest_sha256, host=host,
                    contaminated=contaminated(host), **fields)  # fmt: skip
-        (self.run_dir / CALLS_NAME).parent.mkdir()
-        for name in (METRICS_NAME, CALLS_NAME, scoring.PREDICTIONS_FILE, REASKS_NAME):
+        (self.run_dir / _OUTPUTS_DIR).mkdir()
+        for name in _EMPTY_FILES:
             (self.run_dir / name).touch(exist_ok=False)
+
+    def withdraw(self) -> None:
+        """시작이 실패했다. `seal`부터 run 폴더에 만든 것을 지우고, 없던 폴더였으면 폴더도 지운다.
+
+        봉인하지 않았으면(그 앞에서 실패했거나 이은 run이다) 아무것도 하지 않는다. 지우지 못한 것은 남는다.
+        """
+        for name in self._started:
+            path = self.run_dir / name
+            with contextlib.suppress(OSError):
+                if name == _OUTPUTS_DIR:
+                    path.rmdir()
+                else:
+                    path.unlink()
+        if self._new_folder:
+            with contextlib.suppress(OSError):
+                self.run_dir.rmdir()
 
     def release(self) -> None:
         """이은 run에 모아 둔 것을 차례로 쓴다. 이 뒤로는 바로 쓴다."""
@@ -472,8 +521,8 @@ class RunRecorder:
         """자기 점검을 하고, 끝 이벤트를 적고, 목록을 세어 `DONE`을 쓴다. 끝 상태를 돌려준다.
 
         `exceeded`는 넘긴 예산의 항목이다. 그것만으로는 INVALID가 아니지만, 다른 까닭이 있으면
-        맨 앞에 적는다: 예산에 끊긴 run의 장부가 어긋난 것은 대개 그 결과다. `fields`는 끝 이벤트에
-        더 적을 것이다.
+        맨 앞에 적는다: 예산에 끊긴 run의 장부가 어긋난 것은 대개 그 결과다. 중단하려다 찾은 까닭은
+        여기서 다시 찾지 못한 것만 맨 뒤에 더한다. `fields`는 끝 이벤트에 더 적을 것이다.
         """
         # 예측은 과제 구간을 닫을 때마다 이미 썼다. 닫는 일이 도중에 실패한 run에서도 받은 답이
         # 남도록 여기서 다시 쓴다.
@@ -482,7 +531,8 @@ class RunRecorder:
         found = [*reasons, *self.faults]
         found += self_check(self.run_dir, rows=rows, used=used, tiers=tiers)
         if records.hash_outputs(self.run_dir)[1]:
-            found.append("the run folder has entries that are not plain files")
+            found.append(_IRREGULAR)
+        found += [reason for reason in self._unsuspended if reason not in found]
         if found and exceeded:
             found.insert(0, f"over the budget of {', '.join(exceeded)}")
         status = "INVALID" if found else "OK"
@@ -508,13 +558,16 @@ class RunRecorder:
         """끝나지 않은 장부의 자기 점검을 지나면 마지막 이벤트로 `suspend`를 적는다.
 
         `taken`은 이어받을 저장본, source ledger, 가중치의 값이다. 어긋난 것이 있으면 아무것도 적지
-        않고 False다. 그때는 `finish`를 부른다: 그 점검이 여기의 것을 모두 담으므로 `DONE`은
-        INVALID다.
+        않고 False다. 그때는 `finish`를 부른다: 여기서 찾은 까닭은 `finish`의 점검이 다시 찾지 못해도(한때의
+        읽기 실패) 이유에 들어가 `DONE`이 INVALID다.
         """
         with contextlib.suppress(OSError):  # faults에 남는다
             self.write_predictions()
         found = self_check(self.run_dir, rows=rows, used=used, tiers=tiers, complete=False)
-        if found or self.faults or records.hash_outputs(self.run_dir)[1]:
+        if records.hash_outputs(self.run_dir)[1]:
+            found.append(_IRREGULAR)
+        if found or self.faults:
+            self._unsuspended = found
             return False
         host = host_state()
         hashes = {
@@ -597,6 +650,20 @@ def self_check(
 # --- ledger.tsv ------------------------------------------------------------------------
 
 
+def _sealed_manifest(run_dir: Path) -> str | None:
+    """봉인할 때의 manifest의 sha256. `events.jsonl`의 첫 줄 `start`에 있고, 읽을 수 없으면 None이다.
+
+    이은 run도 첫 줄은 처음의 `start`다.
+    """
+    try:
+        with open(run_dir / records.EVENTS_NAME, "rb") as stream:
+            first = parse_json(stream.readline())
+    except (OSError, FormatError):
+        return None
+    is_start = isinstance(first, Mapping) and first.get("event") == "start"
+    return first.get("manifest_sha256") if is_start else None
+
+
 def append_run_line(
     ledger_path: str | os.PathLike,
     run_dir: str | os.PathLike,
@@ -611,12 +678,21 @@ def append_run_line(
     `result_file`은 채점 결과이고 없으면 점수는 「채점 전」이다. `carried`는 계약의
     `build_ledger_row`와 같다. 상태는 `DONE`의 것이고, 결과에 INVALID 사유가 있으면 INVALID다.
     `DONE`의 목록과 파일이 다르거나 세계 없는 세션이면 붙이지 않는다.
+
+    다른 run의 신원으로 줄을 만들지 않는다. manifest가 봉인할 때의 것이 아니거나, 봉인한 값을 읽을 수
+    없거나, 폴더의 이름과 `DONE`과 manifest의 run_id가 다르면 LEDGER_MISMATCH이고 `ledger.tsv`는 그대로다.
     """
     run_dir = Path(run_dir)
-    done, manifest = records.read_done(run_dir), records.read_manifest(run_dir)
+    done = records.read_done(run_dir)
+    manifest_sha256 = records.sha256_file(run_dir / records.MANIFEST_NAME)  # 없으면 여기서 멈춘다
     compared = records.verify_outputs(run_dir, done)
     if compared["missing"] or compared["mismatched"]:
         raise ContractError(LEDGER_MISMATCH, "the run folder differs from the list of its DONE")
+    if manifest_sha256 != _sealed_manifest(run_dir):
+        raise ContractError(LEDGER_MISMATCH, "manifest.json is not known to be the sealed one")
+    manifest = records.read_manifest(run_dir, manifest_sha256)
+    if not run_dir.resolve().name == done["run_id"] == manifest["run_id"]:
+        raise ContractError(LEDGER_MISMATCH, "the folder, DONE and manifest.json name other runs")
     data, model, execution = manifest["data"], manifest["model"], manifest["execution"]
     if data["world_sha256"] is None:
         raise FormatError("a session without a world has no line in the ledger")
@@ -641,7 +717,7 @@ def append_run_line(
         world_hash=data["world_sha256"],
         rendering=data["rendering"],
         status="INVALID" if result and result["invalid_reasons"] else done["status"],
-        manifest_sha256=records.sha256_file(run_dir / records.MANIFEST_NAME),
+        manifest_sha256=manifest_sha256,
         metrics_sha256=sha256_hex(metrics),
         result_sha256=result_sha256,
         metrics=rows,

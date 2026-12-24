@@ -24,10 +24,11 @@ from fcl.contracts.errors import (
     STATE_LOCKED,
     STATE_MUTATED,
 )
-from fcl.contracts.ledger import check_metrics
+from fcl.contracts.ledger import asked_items, check_metrics, tier_values
 from fcl.contracts.vocab import HOLD_ANSWER
 from fcl.runtime import manifest as records
 from fcl.runtime.recorder import append_run_line
+from fcl.runtime.session import Session
 from tests.p0 import runtime_doubles as doubles
 from tests.p0 import tiny_model
 from tests.p0.runtime_doubles import (
@@ -149,8 +150,9 @@ def test_a_new_process_goes_on_from_the_saved_state(tmp_path):
     assert segments([r for r in rows if r["clock_id"] == old]) == [
         ("prep", None, 0), ("feed", "in", 2), ("task", "in", 1)
     ]  # fmt: skip
+    # i1은 앞 프로세스가 이 칸에서 이미 물었다. 이 구간에서 처음 물은 것은 i2뿐이다
     assert segments([r for r in rows if r["clock_id"] == new]) == [
-        ("prep", None, 0), ("task", "in", 2), ("feed", "near", 1), ("task", "near", 1)
+        ("prep", None, 0), ("task", "in", 1), ("feed", "near", 1), ("task", "near", 1)
     ]  # fmt: skip
     prep = [r["state_bytes"] for r in rows if r["row_type"] == "state" and r["segment"] == "prep"]
     assert prep == [0, 16]
@@ -752,6 +754,67 @@ def test_a_changed_record_is_not_continued(tmp_path, damage, code):
     assert contents(tmp_path) == before
 
 
+# 이은 쪽이 중단 이벤트에서 읽는 값: 저장본과 그 state, 다시 견줄 파일들, 가중치, 이어갈 칸
+SUSPENDED = [
+    "snapshot", "bundle_sha256", "state_digest", "source_ledger_sha256", "manifest_sha256",
+    "events_sha256", "metrics_sha256", "predictions_sha256", "calls_sha256", "reasks_sha256",
+    "weights_sha256", "tier",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["absent", "null"])
+@pytest.mark.parametrize("name", SUSPENDED)
+def test_a_suspension_without_one_of_its_values_is_not_continued(tmp_path, name, how):
+    """마지막 줄에서 그 값 하나만 뺀다. 나머지는 중단할 때의 것 그대로다."""
+    suspend_after_task(tmp_path)
+    path = tmp_path / "runs/r1/events.jsonl"
+    data = path.read_bytes()
+    *earlier, last = data.splitlines(keepends=True)
+    event = json.loads(last)
+    assert event["event"] == "suspend" and json_bytes(event) + b"\n" == last
+    assert event[name] is not None
+    if how == "absent":
+        del event[name]
+    else:
+        event[name] = None
+    path.write_bytes(b"".join(earlier) + json_bytes(event) + b"\n")
+    before = doubles.tree(tmp_path)
+    with running(config=suspending(2, 3)) as client:
+        error = client.send("session_start", start_payload(tmp_path)).error
+        assert client.ok("status")["state"] == "before_session"
+    assert (error.code, error.message) == (LEDGER_MISMATCH, f"the suspend event has no {name}")
+    assert doubles.tree(tmp_path) == before
+    path.write_bytes(data)  # 값이 다 있으면 이어진다
+    with running(config=suspending(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("restore")
+
+
+@pytest.mark.parametrize(
+    "suspend", [suspend_before_feed, suspend_mid_feed, suspend_after_task]
+)
+def test_a_resumed_start_that_fails_at_its_end_deletes_nothing(tmp_path, monkeypatch, suspend):
+    """대조를 모두 지나 `resume`까지 모아 둔 다음, 응답을 만들다가 실패한다."""
+    suspend(tmp_path)
+    before, reached = doubles.tree(tmp_path), []
+
+    def fail(session):
+        reached.append(session.recorder.manifest_sha256)
+        raise RuntimeError("the runtime broke")
+
+    with running(config=suspending(2, 3)) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(Session, "start_data", fail)
+            assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert reached == [sha256(tmp_path / "runs/r1/manifest.json")]
+        assert client.ok("status")["state"] == "before_session"
+        assert doubles.tree(tmp_path) == before
+        client.ok("session_start", start_payload(tmp_path))  # 잠금은 풀렸고 다시 이을 수 있다
+        client.ok("restore")
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["event"] == "suspend"
+
+
 WORLD = dict(world_config(2, 3).world)
 
 
@@ -1035,7 +1098,7 @@ def test_a_snapshot_of_another_run_is_not_restored_after_the_first_restore(tmp_p
     assert len(events(tmp_path, "resume")) == len(events(tmp_path, "restore")) == 1
     rows = check_metrics(metrics(tmp_path), complete=True)
     assert segments([r for r in rows if r["clock_id"] == clock_ids(rows)[1]]) == [
-        ("prep", None, 0), ("task", "in", 1), ("feed", "near", 1), ("task", "near", 1)
+        ("prep", None, 0), ("task", "in", 0), ("feed", "near", 1), ("task", "near", 1)
     ]  # fmt: skip
     assert done(tmp_path)["status"] == "OK"
 
@@ -1365,7 +1428,7 @@ def test_a_source_is_retracted_after_a_resumption(tmp_path):
         client.ok("shutdown")
     rows = check_metrics(metrics(tmp_path), complete=True)
     assert segments([row for row in rows if row["clock_id"] == clock_ids(rows)[1]]) == [
-        ("prep", None, 0), ("feed", "in", 0), ("task", "in", 1), ("feed", "near", 1),
+        ("prep", None, 0), ("feed", "in", 0), ("task", "in", 0), ("feed", "near", 1),
         ("task", "near", 1),
     ]  # fmt: skip
     assert done(tmp_path)["status"] == "OK"
@@ -1798,6 +1861,7 @@ ANSWERED = [
     ("i1", "in"), ("i2", "in"), ("i3", "in"), ("i4", "in"), ("i5", "in"), ("i1", "near"),
     ("i1", "over2"), ("i2", "over2"), ("i3", "over2"),
 ]  # fmt: skip
+DISTINCT = {"in": 5, "near": 1, "over2": 3}  # 칸마다 물은 서로 다른 문항의 수(ANSWERED를 센 것)
 
 
 def test_the_honest_run_has_every_kind_of_request():
@@ -1845,4 +1909,18 @@ def test_a_group_that_keeps_the_rules_is_never_accused(tmp_path, cuts):
     assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
     answered = lines(tmp_path / "runs/r1/outputs/predictions.jsonl")
     assert [(line["item_id"], line["tier"]) for line in answered] == ANSWERED
-    check_metrics(metrics(tmp_path), complete=True)
+    # 다시 물은 문항이 어느 구간에 들어도 칸의 `n_inputs`는 물은 서로 다른 문항의 수다
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    counted = {
+        tier: values["increment"]["task"]["n_inputs"] for tier, values in tier_values(rows).items()
+    }
+    assert counted == DISTINCT
+    asked = {(event["item_id"], event["tier"]) for event in events(tmp_path, "asked")}
+    assert asked == set(ANSWERED)
+    # 이 군은 질문마다 모델을 부른다. 장부에서 세어도 같다
+    assert {tier: len(items) for tier, items in asked_items(rows).items()} == DISTINCT
+    closed = dict.fromkeys(DISTINCT, 0)
+    for event in events(tmp_path, "segment-close"):
+        if event["segment"] == "task":
+            closed[event["tier"]] += event["count"]
+    assert closed == DISTINCT

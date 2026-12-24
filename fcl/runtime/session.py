@@ -7,7 +7,9 @@ runtime은 군이 무엇인지 모른다. 군의 어댑터에는 조각과 질�
 준비 구간의 행 → 응답. 봉인 앞에는 run 폴더에 아무것도 쓰지 않고, 그 사이에 군이 모델이나 계량기를
 부르면(거부된 것을 군이 삼켜도) 세션을 열지 않는다. 모델 적재는 준비 구간의 시간이다. 봉인한
 뒤에는 준비 구간이 wall 상한을 이미 넘겼어도 세션을 열고 다음 요청에서 막는다: 그래야 그 run도
-닫혀서 `DONE`이 남는다.
+닫혀서 `DONE`이 남는다. 봉인한 뒤라도 응답을 돌려주기 전에 실패하면 그 시작이 run 폴더와 상태 폴더에 만든
+것을 지우고 잠금을 푼다(`abandon`). 응답을 만드는 쪽(`server`)의 실패도 같다. 이은 run의 시작은 복원하기 앞에
+아무것도 쓰지 않으므로 잠금만 푼다.
 
 **칸.** 차례는 설정의 칸 목록이다. 지금까지 받은 서로 다른 조각의 수(철회해도 줄지 않는다)를 칸의
 누적 조각 수와 견주어 경계를 지킨다. 다음 칸은 과제 뒤의 `reopen: true`인 요청이 연다: 새 조각이 있으면
@@ -27,7 +29,12 @@ experience_add, 없으면 end_feed 하나다. 앞 칸에서 과제를 받았는�
 
 **구간.** 투입은 첫 조각을 받은 때부터 end_feed의 처리가 끝난 때까지, 과제는 첫 질문을 받은 때부터
 마지막 답까지다. 과제 구간은 다음 투입이나 shutdown이 와야 끝난 줄 알므로 마지막 답의 때를 적어
-두었다가 그때로 닫는다. 요청을 받은 직후의 시간 대조도 열린 과제 구간을 그때까지만 센다.
+두었다가 그때로 닫는다. 요청을 받은 직후의 시간 대조도 열린 과제 구간을 그때까지만 센다. 묶음은 둘째
+문항부터 군에 묻기 앞마다 같은 대조를 한다: 같은 문항을 낱 질문으로 보낸 것과 같은 자리에서 멈춘다.
+
+과제 구간의 `n_inputs`(와 `segment-close`의 `count`)는 그 칸에서 처음 물은 문항의 수다. 뒤의 구간에서 다시
+물은 문항은 들지 않으므로 칸의 합은 그 칸에서 물은 서로 다른 문항의 수이고, 어디서 끊어 이어도 같다.
+답하지 못한 질문과 모델을 부르지 않은 질문도 군에 물은 것이면 든다.
 
 **모델 연산의 창.** 군이 모델과 계량기를 쓸 수 있는 때는 feed_piece, end_feed, retract_source,
 replace_source, ask 안이고 구간이 열려 있을 때뿐이다(`meter.window`). save, restore, diff,
@@ -101,7 +108,9 @@ run 이름이 같은 다른 실행의 저장본이 이것으로 갈린다.
 state의 것이 아니면 스스로 저장하고, 끝나지 않은 장부의 자기 점검을 지난 다음 `suspend` 이벤트로
 끝낸다. 다음 프로세스의 시계로는 이 프로세스의 구간을 닫을 수 없어 여기서 닫는다. `DONE`을 INVALID로
 만들 까닭이 이미 있는 run은 중단하지 않고 끝낸다: 바뀐 state, 예산에 끊긴 state 변경, 끝나지 않은 저장이
-그렇다. 스스로 한 저장에서 그것이 드러나도 같다.
+그렇다. 스스로 한 저장이나 자기 점검에서 그것이 드러나도 같다. `DONE`의 이유는 찾을 수 있는 것의 전부가
+아닐 수 있다: 까닭이 이미 있는 run은 중단할 때의 source ledger와 저장본을 다시 읽지 않고, 이유의 글은 정한
+길이에서 잘린다(`recorder`).
 
 **다시 읽는 파일.** shutdown은 무엇을 쓰기 앞에 봉인한 manifest와 기록 파일이 그대로인지 본다
 (`recorder.changed_files`). source ledger의 파일이 이 세션이 쓴 그대로인지는 네 자리에서 본다: 닫을 때(설정이
@@ -109,11 +118,12 @@ state의 것이 아니면 스스로 저장하고, 끝나지 않은 장부의 자
 거부한다. 중단 이벤트에 실을 저장본은 상태 폴더에서 다시 읽어 견준다. 어긋난 것을 본 run은 중단하지 않고
 `DONE`이 INVALID다. 복원을 기다리는 이은 세션은 다르다: 거부만 하고, 닫으면 run은 중단된 그대로다.
 
-**이어하기.** 중단된 run 폴더로 온 session_start는 `recorder.read_suspension`의 대조, 저장본과 source
-ledger의 대조, manifest의 대조(`recorder.check_same_run`), 가중치의 대조를 모두 지나야 그 run을
-잇는다. 칸의 누적 조각 수는 run manifest에 자리가 없어 저장본의 `replay_recipe`와 견준다. 이은
-세션은 그 저장본을 복원하기 전에는 restore, status, models_check, shutdown만 받고, 그 앞에 끝나면
-run 폴더를 바꾸지 않는다. 준비 구간은 세션을 연 때부터 복원이 끝난 때까지다.
+**이어하기.** 중단된 run 폴더로 온 session_start는 `recorder.read_suspension`의 대조(중단 이벤트에 이을 때
+쓰는 값이 다 있는지도 여기서 본다), 저장본과 source ledger의 대조, manifest의 대조
+(`recorder.check_same_run`), 가중치의 대조를 모두 지나야 그 run을 잇는다. 칸의 누적 조각 수는 run
+manifest에 자리가 없어 저장본의 `replay_recipe`와 견준다. 이은 세션은 그 저장본을 복원하기 전에는
+restore, status, models_check, shutdown만 받고, 그 앞에 끝나면 run 폴더를 바꾸지 않는다. 준비 구간은
+세션을 연 때부터 복원이 끝난 때까지다.
 
 **diff.** 능력을 켠 군의 목록을 그대로 싣는다. 투입이 열려 있든 닫혀 있든 되고 장부와 세션의 상태를
 바꾸지 않는다. 앞뒤의 state digest가 다르면 질문과 같은 길로 세션을 끝낸다.
@@ -275,7 +285,8 @@ def _checked_spec(payload: Mapping, config: RunConfig) -> SessionSpec:
 
 
 class Session:
-    """만들면 열린 세션이다. 어디서 실패하든 run 폴더는 만들어지지 않고, 있던 것은 그대로다."""
+    """만들면 열린 세션이다. 어디서 실패하든 그 시작이 만든 run 폴더와 상태 폴더는 남지 않고, 있던 것은
+    그대로다. 만든 다음에 session_start의 응답을 돌려주지 못한 쪽은 `abandon`을 부른다."""
 
     def __init__(
         self,
@@ -305,7 +316,6 @@ class Session:
         self._segment: str | None = None  # 열린 구간
         self._size = StateSize()  # 계약의 open_session은 빈 state로 시작한다
         self._asks: Counter = Counter()  # (문항, 칸)마다 물은 횟수
-        self._asked_here: set[str] = set()  # 열린 과제 구간에서 물은 문항
         self._worked = False  # 이 시계로 투입이나 과제를 열었다. 그 뒤로는 준비 구간이 없다
         self._feed_ended = False  # 지금 칸의 투입이 끝났고 그 뒤로 넣거나 철회·교체한 것이 없다
         # `_digest`(마지막으로 잰 state digest)가 지금의 것이다: 잰 뒤로 state를 바꾸는 군의 호출을
@@ -318,6 +328,7 @@ class Session:
         run_dir, state_dir = Path(spec.run_dir), Path(spec.state_dir)
         self._utc_now = utc_now
         self._time = _WorkTime(monotonic_ns, utc_now)
+        self.recorder: RunRecorder | None = None
         self.store = StateStore(state_dir)  # 여기서 잠근다
         try:
             resumed = None if _is_free(run_dir) else read_suspension(run_dir)
@@ -330,8 +341,17 @@ class Session:
                 resumed, adapter_class, open_backend=open_backend, code=code, lock=lock, host=host
             )
         except BaseException:
-            self.store.abandon()
+            self.abandon()
             raise
+
+    def abandon(self) -> None:
+        """시작이 응답을 돌려주기 전에 실패했다. 그 시작이 만든 것만 지우고 잠금을 푼다.
+
+        같은 폴더를 다른 시작이 쓰지 못하도록 잠금은 맨 나중에 푼다. 이은 run이면 잠금만 푼다.
+        """
+        if self.recorder is not None:
+            self.recorder.withdraw()
+        self.store.abandon()
 
     def _suspended_bundle(self, resumed: Suspension) -> Bundle:
         """중단 이벤트가 가리키는 저장본. source ledger도 중단할 때의 것인지 본다."""
@@ -402,7 +422,7 @@ class Session:
             self._close_prep()
             return
         check_same_run(resumed.manifest, manifest)
-        if self._weights != resumed.event.get("weights_sha256"):
+        if self._weights != resumed.event["weights_sha256"]:
             raise ContractError(
                 REVISION_MISMATCH, "the base weights are not those of the suspended run"
             )
@@ -1033,7 +1053,6 @@ class Session:
         self.clock.open("task", self.tier)
         self._segment = "task"
         self._worked = True
-        self._asked_here.clear()
         self._last_work = self._time.now()
         digest = self._check_state("before the task", item_id=item_id)
         self._event("segment-open", segment="task", state_digest=digest)
@@ -1071,7 +1090,12 @@ class Session:
         form = "gen" if mode == "gen" else "choice"
         questions = [Question.from_record(record, form) for record in records]
         self._open_task(questions[0].item_id)
-        return [self._answer(question, mode) for question in questions]
+        answers = []
+        for question in questions:
+            if answers:  # 첫 문항은 요청을 받을 때 봤다
+                self.check_running()
+            answers.append(self._answer(question, mode))
+        return answers
 
     def _answer(self, question: Question, mode: str) -> dict:
         """질문 하나. 군이 하는 모든 호출은 문맥에 문항 id가 있는 동안이다."""
@@ -1081,8 +1105,7 @@ class Session:
         self._check_state(*around, item_id=item_id)
         self._asks[item_id, self.tier] += 1
         ask_index = self._asks[item_id, self.tier]
-        if item_id not in self._asked_here:
-            self._asked_here.add(item_id)
+        if ask_index == 1:  # 앞의 구간이나 앞 프로세스에서 물은 문항은 이미 셌다
             self.clock.current.add_inputs()
         answer: Answer | None = None
         failure: Exception | None = None

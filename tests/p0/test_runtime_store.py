@@ -33,6 +33,9 @@ from fcl.contracts.errors import (
     ContractError,
 )
 from fcl.contracts.ledger import check_metrics
+from fcl.runtime import manifest as records
+from fcl.runtime import recorder
+from fcl.runtime.session import Session
 from fcl.runtime.source_ledger import SourceLedger
 from fcl.runtime.state_store import StateStore
 from tests.p0 import runtime_doubles as doubles
@@ -629,8 +632,10 @@ def test_a_snapshot_that_does_not_fit_the_source_ledger_is_not_restored(
         client.ask("i1")
         client.ok("shutdown")
     rows = check_metrics(metrics(tmp_path), complete=True)
+    # 끝의 과제 구간은 i1만 묻는다. 그 칸에서 이미 물었으면 새 문항이 아니다
     tasks = [("task", "in", 2), ("feed", "in", 0)] if after_task else []
-    assert segments(rows) == [("prep", None, 0), ("feed", "in", 2), *tasks, ("task", "in", 1)]
+    last = ("task", "in", 0 if after_task else 1)
+    assert segments(rows) == [("prep", None, 0), ("feed", "in", 2), *tasks, last]
     assert done(tmp_path)["status"] == "OK"
 
 
@@ -747,7 +752,7 @@ def test_a_restore_after_a_task_opens_the_feed_of_that_tier_again(session, tmp_p
     rows = check_metrics(metrics(tmp_path), complete=True)
     assert segments(rows) == [
         ("prep", None, 0), ("feed", "in", 2), ("task", "in", 1), ("feed", "in", 0),
-        ("task", "in", 1), ("feed", "near", 1), ("task", "near", 1),
+        ("task", "in", 0), ("feed", "near", 1), ("task", "near", 1),
     ]  # fmt: skip
     (event,) = events(tmp_path, "restore")
     assert (event["snapshot"], event["count"], event["state_bytes"]) == ("s1", 2, 16)
@@ -848,7 +853,7 @@ def test_a_retracted_piece_leaves_the_state_it_was_never_in(tmp_path):
     rows = check_metrics(metrics(tmp_path), complete=True)
     assert segments(rows) == [
         ("prep", None, 0), ("feed", "in", 3), ("task", "in", 1), ("feed", "in", 0),
-        ("task", "in", 1), ("feed", "near", 1), ("task", "near", 1),
+        ("task", "in", 0), ("feed", "near", 1), ("task", "near", 1),
     ]  # fmt: skip
     (event,) = events(tmp_path, "rebuild")
     seen = {name: event[name] for name in (
@@ -1607,6 +1612,171 @@ def test_a_lock_that_cannot_be_taken_leaves_no_descriptor(tmp_path, monkeypatch)
     with running(config=world_config(1)) as client:
         assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
         assert waiting == [] and locks_open(tmp_path / "state/r1") == 0
+        play_to_the_end(client, tmp_path)
+
+
+# --- 봉인한 뒤에 실패한 시작 ----------------------------------------------------------------------------
+
+
+def _no_space(hits):
+    hits.append(1)
+    raise OSError(errno.ENOSPC, "no space left")
+
+
+def the_first_event(patch, run, hits):
+    append = records.append_event
+
+    def append_event(folder, event, at, **fields):
+        if event == "start":
+            _no_space(hits)
+        append(folder, event, at, **fields)
+
+    patch.setattr(records, "append_event", append_event)
+
+
+def the_outputs_folder(patch, run, hits):
+    mkdir = Path.mkdir
+
+    def make(path, *args, **kwargs):
+        if path == run / "outputs":
+            _no_space(hits)
+        mkdir(path, *args, **kwargs)
+
+    patch.setattr(Path, "mkdir", make)
+
+
+def an_empty_file(name):
+    def broken(patch, run, hits):
+        touch = Path.touch
+
+        def make(path, *args, **kwargs):
+            if path == run / name:
+                _no_space(hits)
+            touch(path, *args, **kwargs)
+
+        patch.setattr(Path, "touch", make)
+
+    return broken
+
+
+def a_row_of_the_prep(number):
+    """준비 구간의 행은 둘이다: 빈 state의 크기와 구간의 합."""
+
+    def broken(patch, run, hits):
+        written = []
+
+        def open_file(path, *args):
+            if path == run / "metrics.jsonl":
+                written.append(path)
+                if len(written) == number:
+                    _no_space(hits)
+            return open(path, *args)
+
+        patch.setattr(recorder, "open", open_file, raising=False)
+
+    return broken
+
+
+def the_response(patch, run, hits):
+    patch.setattr(Session, "start_data", lambda session: _no_space(hits))
+
+
+AFTER_THE_SEAL = [
+    the_first_event, the_outputs_folder, an_empty_file("metrics.jsonl"),
+    an_empty_file("outputs/calls.jsonl"), an_empty_file("outputs/predictions.jsonl"),
+    an_empty_file("outputs/reasks.jsonl"), a_row_of_the_prep(1), a_row_of_the_prep(2),
+    the_response,
+]  # fmt: skip
+SEALED_IDS = [
+    "first event", "outputs folder", "metrics", "calls", "predictions", "reasks", "state row",
+    "segment row", "response",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("found", [None, {}, {"lock": b"1234\n"}])
+@pytest.mark.parametrize("broken", AFTER_THE_SEAL, ids=SEALED_IDS)
+def test_a_start_that_fails_after_the_seal_leaves_nothing(tmp_path, monkeypatch, broken, found):
+    """manifest.json을 쓴 다음의 한 번만 실패한다. 같은 프로세스가 같은 두 폴더로 다시 시작한다.
+
+    `found`는 상태 폴더에 미리 있던 것이고, None이면 두 폴더가 다 없었다.
+    """
+    run, state = tmp_path / "runs/r1", tmp_path / "state/r1"
+    if found is not None:
+        run.mkdir(parents=True)
+        state.mkdir(parents=True)
+        for name, data in found.items():
+            (state / name).write_bytes(data)
+    before, hits, sealed = doubles.tree(tmp_path), [], []
+    write_manifest = records.write_manifest
+
+    def seal(folder, manifest):
+        sealed.append(write_manifest(folder, manifest))
+        return sealed[-1]
+
+    with running(config=world_config(1)) as client:
+        with monkeypatch.context() as patch:
+            patch.setattr(records, "write_manifest", seal)
+            broken(patch, run, hits)
+            assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert len(sealed) == len(hits) == 1  # 봉인한 다음에 실패했다
+        assert client.ok("status")["state"] == "before_session"
+        # run 폴더와 상태 폴더의 부모는 남는다
+        assert doubles.tree(tmp_path) == {**before, "runs": None, "state": None}
+        assert locks_open(state) == 0
+        play_to_the_end(client, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "mine",
+    [
+        {"note.txt": b"mine"},
+        {"outputs": None, "outputs/note.txt": b"mine"},  # 그래서 outputs 폴더를 만들지 못한다
+        {"metrics.jsonl": b"mine"},
+        {"manifest.json": b"mine"},  # 봉인하지 못한다
+    ],
+    ids=lambda mine: next(reversed(mine)),
+)
+def test_a_start_that_fails_deletes_only_what_it_made(tmp_path, monkeypatch, mine):
+    """군이 여는 중에 run 폴더에 둔 것은 봉인하기 앞부터 있던 것이다."""
+    run = tmp_path / "runs/r1"
+
+    def leave(adapter):
+        run.mkdir(parents=True)
+        for name, data in mine.items():
+            if data is None:
+                (run / name).mkdir()
+            else:
+                (run / name).write_bytes(data)
+
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", "open_session")
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", leave)
+    # 다른 까닭으로 실패하지 않는 자리에서는 마지막 빈 파일이 실패한다
+    an_empty_file("outputs/reasks.jsonl")(monkeypatch, run, [])
+    with running(config=world_config(1), adapter=doubles.ReachingAdapterDouble) as client:
+        code = client.refused("session_start", start_payload(tmp_path))
+        assert code == (BAD_REQUEST if "manifest.json" in mine else INTERNAL)
+    assert doubles.tree(run) == mine
+    assert not (tmp_path / "state/r1").exists()
+
+
+def test_what_cannot_be_deleted_after_a_failed_start_stays(tmp_path, monkeypatch):
+    """빈 파일 하나를 만들지 못했고 events.jsonl은 지우지 못한다. 나머지는 지우고 잠금을 푼다."""
+    run, unlink = tmp_path / "runs/r1", Path.unlink
+
+    def remove(path, *args, **kwargs):
+        if path == run / "events.jsonl":
+            raise PermissionError(errno.EPERM, "not this one")
+        unlink(path, *args, **kwargs)
+
+    with running(config=world_config(1)) as client:
+        with monkeypatch.context() as patch:
+            an_empty_file("outputs/reasks.jsonl")(patch, run, [])
+            patch.setattr(Path, "unlink", remove)
+            error = client.send("session_start", start_payload(tmp_path)).error
+        assert (error.code, error.message) == (INTERNAL, "OSError")  # 처음의 실패다
+        assert list(doubles.tree(run)) == ["events.jsonl"]
+        assert locks_open(tmp_path / "state/r1") == 0 and not (tmp_path / "state/r1").exists()
+        (run / "events.jsonl").unlink()
         play_to_the_end(client, tmp_path)
 
 

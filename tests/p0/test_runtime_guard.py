@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 from pathlib import Path
@@ -57,6 +58,32 @@ def test_a_group_cannot_open_a_file_under_oracle(tmp_path, answers, capfd):
     assert done(tmp_path)["status"] == "OK"  # 정답은 읽히지 않았다
     # 세션이 끝나면 다시 열린다: 채점은 다른 프로세스가 한다
     assert (answers / "oracle/w1/items.jsonl").read_text() == "a line"
+
+
+def test_a_start_whose_blocked_open_cannot_be_written_leaves_nothing(
+    tmp_path, monkeypatch, answers
+):
+    """군이 여는 중에 정답 파일을 열려 했다. 그 이벤트는 봉인한 다음에야 적는다."""
+
+    def peek(adapter):
+        with contextlib.suppress(PermissionError):
+            open(answers / "oracle/w1/items.jsonl")
+
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", "open_session")
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", peek)
+    with running(config=world_config(1), adapter=doubles.ReachingAdapterDouble) as client:
+        with monkeypatch.context() as patch:
+            doubles.unwritable(patch, "oracle-blocked")
+            assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert client.ok("status")["state"] == "before_session"
+        assert doubles.tree(tmp_path / "runs") == doubles.tree(tmp_path / "state") == {}
+        client.ok("session_start", start_payload(tmp_path))  # 같은 자리에서 다시 시작한다
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert len(events(tmp_path, "oracle-blocked")) == 1
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
 
 
 def test_a_config_file_under_oracle_is_not_opened(tmp_path):

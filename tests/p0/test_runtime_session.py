@@ -24,7 +24,7 @@ from fcl.contracts.errors import (
     UNSUPPORTED_OP,
     ContractError,
 )
-from fcl.contracts.ledger import build_ledger_row, check_metrics, five_values
+from fcl.contracts.ledger import build_ledger_row, check_metrics, five_values, tier_values
 from fcl.contracts.vocab import HOLD_ANSWER
 from fcl.runtime.config import RunConfig, Tier, read_config
 from tests.p0 import runtime_doubles as doubles
@@ -694,6 +694,52 @@ def test_a_question_asked_again_is_not_another_input(tmp_path):
     assert len(calls(rows)) == 3 and segments(rows)[-1] == ("task", "in", 2)
 
 
+class ModellessAdapterDouble(doubles.FailingAdapterDouble):
+    """글에 `break`가 있으면 모델을 부르기 앞에서 실패하고, `unknown`이면 모델 없이 답한다."""
+
+    def ask(self, asked, mode):
+        if "unknown" in asked.question:
+            return Answer("", None, "unavailable")
+        return super().ask(asked, mode)
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["one process", "resumed"])
+def test_a_question_without_a_model_call_is_an_input_too(tmp_path, resumed):
+    """i1은 모델 앞에서 실패하고 i2는 모델 없이 답한다. 둘 다 call 행이 없지만 물은 문항이다."""
+
+    def first_two(client):
+        assert client.refused("ask", {**question("i1", "break"), "mode": "gen"}) == INTERNAL
+        assert client.ask("i2", "unknown")["response_kind"] == "unavailable"
+
+    given = {"adapter": ModellessAdapterDouble}
+    with running(
+        config=world_config(1, on_shutdown="suspend" if resumed else "close"), **given
+    ) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        first_two(client)
+        if not resumed:
+            first_two(client)
+            client.ask("i3")
+        client.ok("shutdown")
+    if resumed:
+        with running(config=world_config(1), **given) as client:
+            client.ok("session_start", start_payload(tmp_path))
+            client.ok("restore")
+            client.ok("end_feed")
+            first_two(client)  # 다시 물었다
+            client.ask("i3")
+            client.ok("shutdown")
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    assert [row["item_or_piece_id"] for row in calls(rows)] == ["i3"]
+    tasks = [found for found in segments(rows) if found[0] == "task"]
+    assert tasks == ([("task", "in", 2), ("task", "in", 1)] if resumed else [("task", "in", 3)])
+    assert tier_values(rows)["in"]["increment"]["task"]["n_inputs"] == 3
+    assert [e["item_id"] for e in events(tmp_path, "asked")] == ["i1", "i2", "i1", "i2", "i3"]
+    assert done(tmp_path)["status"] == "OK"
+
+
 # --- 구간의 시간 ---------------------------------------------------------------------------------
 
 
@@ -831,6 +877,92 @@ def test_a_request_that_comes_after_the_wall_limit_is_refused(tmp_path):
     # 준비 0, 투입 15, 과제는 넘긴 답까지 106: 장부만 보는 판정도 상한 100을 넘었다고 한다
     assert budget_values(rows)["wall_ms"] == 121
     assert [e["reason"] for e in events(tmp_path, "budget-exceeded")] == ["wall_ms"]
+
+
+class SlowDigestAdapterDouble(doubles.AdapterDouble):
+    """질문마다 모델 연산이 끝난 때가 90 ms 뒤이고, 그 답 뒤에 재는 digest가 20 ms 걸린다."""
+
+    clock: ClockDouble
+    received: list
+    late = False
+
+    def ask(self, asked, mode):
+        self.received.append(asked.item_id)
+        self.clock.advance(90)
+        self.late = True
+        return super().ask(asked, mode)
+
+    def state_digest(self):
+        if self.late:
+            self.late = False
+            self.clock.advance(20)
+        return super().state_digest()
+
+
+FOUR = ("i1", "i2", "i3", "i4")
+
+
+def ask_four(root, monkeypatch, limit, in_one_batch):
+    """문항 넷을 낱 질문으로(거부될 때까지) 또는 묶음 하나로 보낸다. 남은 것을 모두 돌려준다."""
+    clock, opener = ClockDouble(), OpenBackendDouble()
+    monkeypatch.setattr(SlowDigestAdapterDouble, "clock", clock, raising=False)
+    monkeypatch.setattr(SlowDigestAdapterDouble, "received", [], raising=False)
+    with running(
+        config=world_config(1), adapter=SlowDigestAdapterDouble, monotonic_ns=clock,
+        open_backend=opener,
+    ) as client:  # fmt: skip
+        ready(client, root, {"wall_ms": limit})  # 준비와 투입은 0 ms다
+        if in_one_batch:
+            asked = {"questions": [question(name) for name in FOUR], "mode": "gen"}
+            error = client.send("task_batch", asked).error
+        else:
+            for name in FOUR:
+                error = client.send("ask", {**question(name), "mode": "gen"}).error
+                if error is not None:
+                    break
+        client.ok("shutdown")
+    rows = [{**row, "clock_id": None} for row in metrics(root)]
+    return {
+        "error": error and (error.code, error.message),
+        "received": SlowDigestAdapterDouble.received,
+        "forwards": opener.backends[0].forwards,
+        "predictions": lines(root / "runs/r1/outputs/predictions.jsonl"),
+        "events": [
+            (e["event"], e.get("item_id"), e.get("reason"), e.get("count")) for e in events(root)
+        ],
+        "rows": rows,
+        "status": done(root)["status"],
+    }
+
+
+@pytest.mark.parametrize(
+    "limit, reached, answered, wall_ms",
+    [
+        (100, 1, 1, 110),  # 연산은 90에서 끝났고 digest까지 110이다. 둘째 문항은 군에 닿지 않는다
+        (110, 2, 1, 220),  # 상한과 같은 것은 넘은 것이 아니다. 둘째 연산이 200에서 넘긴다
+        (200, 2, 2, 220),
+        (220, 3, 2, 330),
+        (419, 4, 3, 440),
+        (420, 4, 4, 440),
+    ],
+)
+def test_a_batch_stops_where_single_questions_stop(
+    tmp_path, monkeypatch, limit, reached, answered, wall_ms
+):
+    """문항 하나가 110 ms다. 묶음으로 보내도 낱 질문과 같은 문항에서 멈추고 같은 장부가 남는다."""
+    singles, batch = (
+        ask_four(tmp_path / name, monkeypatch, limit, name == "batch")
+        for name in ("singles", "batch")
+    )
+    for found in (singles, batch):
+        assert found["forwards"] == len(found["received"]) == reached
+        assert [line["item_id"] for line in found["predictions"]] == list(FOUR[:answered])
+        assert (found["error"] is None) == (answered == 4)
+        assert answered == 4 or found["error"][0] == BUDGET_EXCEEDED
+        assert segments(found["rows"])[-1] == ("task", "in", reached)
+        task = [row for row in found["rows"] if row["row_type"] == "segment"][-1]
+        assert task["wall_ms"] == wall_ms
+    assert singles == batch
 
 
 LIMIT_200 = {"wall_ms": 200}

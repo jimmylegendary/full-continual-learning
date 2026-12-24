@@ -142,10 +142,15 @@ class _Runtime:
             next_state(self.state, op, (), payload)  # 세션 전에는 session_start만 지나간다
             self._blocked_early = 0
             session = Session(payload, open_backend=self._backend_opener(), **self._given)
-            for _ in range(self._blocked_early):
-                session.oracle_blocked()
+            try:
+                started = reply(request, session.start_data())
+                for _ in range(self._blocked_early):
+                    session.oracle_blocked()
+            except BaseException:  # 열린 세션으로 답하지 못했다. 시작한 것이 남지 않게 한다
+                session.abandon()
+                raise
             self.session = session
-            return reply(request, session.start_data())
+            return started
         return session.handle(request)
 
     def _backend_opener(self) -> Callable[..., Backend]:

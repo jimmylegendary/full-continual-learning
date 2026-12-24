@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import shutil
 import subprocess
 from contextlib import contextmanager
 from dataclasses import replace
@@ -18,7 +20,7 @@ import pytest
 
 from fcl.contracts.adapter import Answer, arm_manifest_sha256
 from fcl.contracts.budget import budget_values
-from fcl.contracts.canon import hash_obj, parse_json, root_id, sha256_hex
+from fcl.contracts.canon import hash_obj, json_bytes, parse_json, root_id, sha256_hex
 from fcl.contracts.errors import (
     ARM_NOT_AVAILABLE,
     BAD_REQUEST,
@@ -31,7 +33,7 @@ from fcl.contracts.ledger import UNSCORED, check_report, parse_metrics, verify_l
 from fcl.contracts.protocol import SEEDS
 from fcl.contracts.scoring import read_predictions
 from fcl.contracts.vocab import BUDGET_KEYS
-from fcl.runtime import code_state
+from fcl.runtime import code_state, recorder
 from fcl.runtime import manifest as records
 from fcl.runtime.code_state import code_root, read_code_state
 from fcl.runtime.paths import RESULTS_DIR_ENV
@@ -874,6 +876,86 @@ def test_a_run_that_was_not_touched_ends_as_before(tmp_path, on_shutdown):
         assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
 
 
+# --- 중단 앞의 점검이 찾은 것 --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    [
+        ("metrics.jsonl", "metrics.jsonl: cannot be read"),
+        ("outputs/calls.jsonl", "outputs/calls.jsonl: OSError"),
+    ],
+)
+def test_what_the_check_before_a_suspension_found_is_not_lost(
+    tmp_path, monkeypatch, name, reason
+):
+    """과제가 다 끝난 run이다. 중단 앞의 자기 점검이 그 파일을 읽는 한 번만 실패한다.
+
+    그 파일은 shutdown에서 세 번 읽힌다: 쓴 줄 그대로인지 보는 대조, 중단 앞의 점검, 닫는 점검.
+    """
+    path, reads = tmp_path / "runs/r1" / name, []
+    read_bytes, sha256_file = Path.read_bytes, recorder.sha256_file
+
+    def compared(target):
+        digest = sha256_file(target)
+        if target == path:
+            reads.append("the comparison")
+        return digest
+
+    def read(target):
+        if target == path and len(reads) == 1:
+            reads.append("a check that failed")
+            raise OSError(errno.EIO, "the disk broke")
+        data = read_bytes(target)
+        if target == path:
+            reads.append("a check")
+        return data
+
+    with asked(tmp_path, "suspend"):
+        monkeypatch.setattr(recorder, "sha256_file", compared)
+        monkeypatch.setattr(Path, "read_bytes", read)
+    monkeypatch.undo()
+    assert reads == ["the comparison", "a check that failed", "a check"]
+    found = reasons_of(tmp_path)  # 중단하지 않았고 INVALID다
+    assert reason in found and len(set(found)) == len(found)
+
+
+def test_an_entry_seen_only_before_the_suspension_is_not_lost(tmp_path, monkeypatch):
+    """run 폴더의 link가 중단 앞에 본 바로 뒤에 없어진다. 닫는 점검은 그것을 보지 못한다."""
+    hash_outputs, seen = records.hash_outputs, []
+
+    def look(folder, *args):
+        found = hash_outputs(folder, *args)
+        seen.append(found[1])
+        (tmp_path / "runs/r1/shortcut").unlink(missing_ok=True)
+        return found
+
+    with asked(tmp_path, "suspend") as run:
+        (run / "shortcut").symlink_to(tmp_path / "elsewhere")
+        monkeypatch.setattr(records, "hash_outputs", look)
+    assert seen[0] == [{"path": "shortcut", "kind": "link"}] and seen[1:] == [[], []]
+    assert reasons_of(tmp_path) == ["the run folder has entries that are not plain files"]
+    assert done(tmp_path)["irregular"] == []
+
+
+def test_what_both_checks_find_is_one_reason(tmp_path, monkeypatch):
+    """두 점검이 모두 읽지 못한다. 까닭은 중단하지 않는 설정의 것과 같고 겹치지 않는다."""
+    read_bytes, found = Path.read_bytes, []
+    for on_shutdown in ("close", "suspend"):
+        with monkeypatch.context() as patch:
+            with asked(tmp_path / on_shutdown, on_shutdown) as run:
+
+                def read(target, path=run / "metrics.jsonl"):
+                    if target == path:
+                        raise OSError(errno.EIO, "the disk broke")
+                    return read_bytes(target)
+
+                patch.setattr(Path, "read_bytes", read)
+        found.append(reasons_of(tmp_path / on_shutdown))
+    assert found[0] == found[1] and len(set(found[0])) == len(found[0])
+    assert found[0][0] == "metrics.jsonl: cannot be read"
+
+
 # --- 덧붙이는 기록 파일의 내용 ------------------------------------------------------------------------
 
 TEXTS = ("Who rang?", "Who sank?", "Who froze?")
@@ -1116,6 +1198,158 @@ def test_an_invalid_run_keeps_its_line(tmp_path):
     run = play(tmp_path, config=world_config(1, 2))
     row = append_run_line(tmp_path / "ledger.tsv", run, phase="P0-1")
     assert (row["status"], row["tiers"]) == ("INVALID", "in")
+
+
+def ended(root, run_id="r1", **changes):
+    """끝까지 돈 칸 하나의 run. 폴더를 돌려준다."""
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(root, run_id=run_id, **changes))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(root, run_id)["status"] == "OK"
+    return root / "runs" / run_id
+
+
+def has_no_line(ledger, run):
+    """줄을 만들지 못한다: LEDGER_MISMATCH이고 `ledger`는 bytes까지 그대로다. 오류의 글을 준다."""
+    before = ledger.read_bytes() if ledger.exists() else None
+    with pytest.raises(ContractError) as refused:
+        append_run_line(ledger, run, phase="P0-1")
+    assert refused.value.code == LEDGER_MISMATCH
+    assert (ledger.read_bytes() if ledger.exists() else None) == before
+    return refused.value.message
+
+
+def sealed_sha256(run):
+    """첫 이벤트에 적힌 봉인한 manifest의 sha256."""
+    first = lines(run / "events.jsonl")[0]
+    assert first["event"] == "start"
+    return first["manifest_sha256"]
+
+
+def take_the_manifest(run, other):
+    (run / "manifest.json").unlink()
+    shutil.copy(other / "manifest.json", run)
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+def test_a_run_with_the_manifest_of_another_run_has_no_line(tmp_path, on_shutdown):
+    """r1의 manifest가 닫기 전에 r2의 것으로 바뀌었다. r2의 줄은 r2만 만든다."""
+    ledger = tmp_path / "ledger.tsv"
+    other = ended(tmp_path, "r2")
+    with asked(tmp_path, on_shutdown) as run:
+        take_the_manifest(run, other)
+    assert reasons_of(tmp_path)[0] == "manifest.json is not the one that was sealed"
+    # 바뀐 뒤에 센 목록이라 `DONE`과는 맞는다
+    assert records.verify_outputs(run, done(tmp_path))["mismatched"] == []
+    has_no_line(ledger, run)
+    assert not ledger.exists()
+    append_run_line(ledger, other, phase="P0-1")
+    has_no_line(ledger, run)
+    assert [row["run_id"] for row in verify_ledger(ledger.read_bytes())] == ["r2"]
+
+
+def test_a_run_with_the_manifest_of_its_namesake_has_no_line(tmp_path):
+    """이름이 같은 다른 실행의 manifest다. 이름은 모두 r1이고 봉인한 sha256만 다르다."""
+    other = ended(tmp_path / "other", seeds={"harness_seed": 6})
+    with asked(tmp_path, "close") as run:
+        take_the_manifest(run, other)
+    manifest = json.loads((run / "manifest.json").read_bytes())
+    assert run.name == done(tmp_path)["run_id"] == manifest["run_id"] == "r1"
+    assert "sealed" in has_no_line(tmp_path / "ledger.tsv", run)
+    row = append_run_line(tmp_path / "ledger.tsv", other, phase="P0-1")
+    assert (row["run_id"], row["status"]) == ("r1", "OK")
+
+
+@pytest.mark.parametrize("other", ["folder", "DONE", "manifest"])
+def test_a_line_needs_one_name_in_the_folder_the_end_mark_and_the_manifest(tmp_path, other):
+    """셋 가운데 하나만 다른 이름이다. manifest는 봉인한 것이고 `DONE`의 목록도 맞는다."""
+    run = ended(tmp_path, "r2" if other == "manifest" else "r1")
+    if other != "DONE":
+        run = shutil.copytree(run, run.with_name("r1" if other == "manifest" else "r2"))
+    if other != "folder":
+        end = json.loads((run / "DONE").read_bytes())
+        end["run_id"] = "r1" if other == "manifest" else "r2"
+        (run / "DONE").write_bytes(json_bytes(end) + b"\n")
+    names = {
+        "folder": run.name,
+        "DONE": records.read_done(run)["run_id"],
+        "manifest": json.loads((run / "manifest.json").read_bytes())["run_id"],
+    }
+    assert names == {**dict.fromkeys(names, "r1"), other: "r2"}
+    assert sealed_sha256(run) == records.sha256_file(run / "manifest.json")
+    assert "name other runs" in has_no_line(tmp_path / "ledger.tsv", run)
+    assert not (tmp_path / "ledger.tsv").exists()
+
+
+def _lose_the_start(client):
+    """지운 파일을 다음 질문의 이벤트가 다시 만든다."""
+    (client.run / "events.jsonl").unlink()
+    client.ask("i2")
+
+
+def _drop_the_start(client):
+    path = client.run / "events.jsonl"
+    path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[1:]))
+
+
+def _rename_the_start(client):
+    change_once(client.run / "events.jsonl", b'"event":"start"', b'"event":"resume"')
+
+
+def _forget_the_seal(client):
+    data = f'"manifest_sha256":"{sealed_sha256(client.run)}",'.encode()
+    change_once(client.run / "events.jsonl", data, b"")
+
+
+def _break_the_start(client):
+    change_once(client.run / "events.jsonl", b"{", b"")
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [_lose_the_start, _drop_the_start, _rename_the_start, _forget_the_seal, _break_the_start],
+)
+def test_a_run_whose_seal_cannot_be_read_has_no_line(tmp_path, damage):
+    """manifest는 봉인한 그대로이고, 봉인한 값을 적은 첫 이벤트만 읽을 수 없다."""
+    with recorded(tmp_path, "close") as client:
+        manifest = (client.run / "manifest.json").read_bytes()
+        damage(client)
+    assert (client.run / "manifest.json").read_bytes() == manifest
+    end = done(tmp_path)
+    assert (end["status"], end["reason"]) == (
+        "INVALID", "events.jsonl is not the one this run wrote"
+    )  # fmt: skip
+    assert "sealed" in has_no_line(tmp_path / "ledger.tsv", client.run)
+    assert not (tmp_path / "ledger.tsv").exists()
+
+
+def test_a_run_without_its_manifest_or_its_end_mark_has_no_line(tmp_path):
+    with asked(tmp_path, "close") as run:
+        (run / "manifest.json").unlink()
+    with pytest.raises(FileNotFoundError):
+        append_run_line(tmp_path / "ledger.tsv", run, phase="P0-1")
+    with asked(tmp_path / "two", "suspend") as run:
+        pass
+    with pytest.raises(FileNotFoundError):
+        append_run_line(tmp_path / "ledger.tsv", run, phase="P0-1")
+    assert not (tmp_path / "ledger.tsv").exists()
+
+
+@pytest.mark.parametrize("damage, status", [(None, "OK"), (change_a_reask, "INVALID")])
+@pytest.mark.parametrize("resumed", [False, True], ids=["one process", "resumed"])
+def test_a_run_with_its_sealed_manifest_keeps_its_line(tmp_path, resumed, damage, status):
+    """손대지 않은 run과, 다른 기록만 바뀐 run. 이은 run의 첫 이벤트도 처음의 `start`다."""
+    with recorded(tmp_path, "close", resumed=resumed) as client:
+        if damage:
+            damage(client, None)
+    row = append_run_line(tmp_path / "ledger.tsv", client.run, phase="P0-1")
+    assert (row["run_id"], row["status"]) == ("r1", status)
+    assert row["manifest_sha256"] == sealed_sha256(client.run)
+    assert row["manifest_sha256"] == sha256_hex((client.run / "manifest.json").read_bytes())
+    assert len(verify_ledger((tmp_path / "ledger.tsv").read_bytes())) == 1
 
 
 def test_a_run_that_does_not_fit_has_no_line(tmp_path, world):
