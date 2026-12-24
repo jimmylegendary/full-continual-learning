@@ -891,12 +891,14 @@ def diverged_at(*branches: str) -> Callable[[Path], None]:
     return metas(lambda meta: meta.update(diverged=True) if meta["branch_id"] in branches else None)
 
 
-def test_a_format_failure_is_not_a_hit_of_the_other_rule(main, tmp_path):
+def test_a_format_failure_is_not_a_hit_of_the_other_rule(tmp_path):
     """조각 직후 2-hop에서 최종 표지가 format_fail이면 `hit_piece_rule`은 거짓이다(6.4절).
 
     조각 A는 그대로, B는 값이 없는 답, C는 발산한 가지로 낸 답, D는 발산해 생성하지 않은 행, E는 첫
     답 자리 logit이 유한하지 않은 답이다. 답의 글은 모두 그 질문의 다른 규칙 문장의 결과다(B만 아니다).
+    세계는 하나다. 세 세계 가운데 하나에만 행이 있으면 판정은 값을 내지 않는다.
     """
+    main = Files(tmp_path / "files", (W,))
     a, b, c, d, e = (f"{W}/c{n}/p{p}" for n, p in ((0, 1), (0, 2), (1, 1), (1, 2), (2, 1)))
     other = neighbour_of(c)  # 그 `wrong` 질문은 발산한 가지 C로 답한다
     world = real_world(W)

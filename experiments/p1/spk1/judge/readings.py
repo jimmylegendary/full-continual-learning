@@ -1,13 +1,15 @@
 """보고만 하는 판독과 진단(README.md 6.2절의 아래 행들). 판정은 이 값을 보지 않는다.
 
 `readings(Observed)`가 표 C의 값을 준다. 돌지 않은 조건과 재지 않은 값은 None이고 표에서
-NOT RUN이 된다.
+NOT RUN이 된다. 일부 세계만 잰 조건의 값도 None이고 표에서는 「일부 세계만 잼」이다.
 
 문서가 비워 둔 것과 여기서 정한 것:
 
 - 보조 판독의 모집단은 세계마다의 그 질문 가운데, 이 칸에서 돈 조건 모두에 답이 있는 질문이다.
-  조건은 그 조건의 행이 하나라도 있으면 돈 것이다. 발산해 생성하지 않은 행(형식 실패)만 있어도
-  그렇다.
+  조건은 이 칸이 읽는 세계마다 그 조건의 행이 하나라도 있으면 돈 것이다. 발산해 생성하지 않은
+  행(형식 실패)만 있어도 그렇다.
+- 일부 세계에만 행이 있는 조건은 돈 조건이 아니라서 모집단을 줄이지 않고, 값이 없다. 행이 있는 세계는
+  `partial_worlds`(조건 -> 세계 id들)에 적는다. 첫 token 후보 순위도 이 규칙을 따른다.
 - 조각의 재현은 쓰기 전과 후의 행이 둘 다 있고 손실이 둘 다 유한한 조각의 평균이다. 유한하지
   않은 조각의 수를 따로 적는다.
 - 첫 token 후보 순위에서 발산한 가지와 유한하지 않은 자리의 질문은 틀린 것으로 센다.
@@ -30,20 +32,31 @@ from experiments.p1.spk1.judge.score import ASKED, CORRECT, FORMAT_FAIL, MAIN, P
 Asked = tuple[ObservedWorld, str, dict[str, str]]  # (세계, 질문, 조건 -> 표지)
 
 
-def conditions_run(observed: Observed, reading: str, kind: str) -> tuple[str, ...]:
-    """행이 하나라도 있는 조건. 발산만 있고 행이 없는 조건은 들지 않는다.
+def worlds_with_rows(observed: Observed, reading: str, kind: str) -> dict[str, list[str]]:
+    """조건 -> 그 조건의 행이 하나라도 있는 세계의 id. 발산만 있고 행이 없는 세계는 들지 않는다."""
+    return {
+        condition: [
+            world.world.id
+            for world in observed.worlds
+            if any(
+                (question, reading, condition) in world.grades
+                for question in world.world.asked[reading, kind]
+            )
+        ]
+        for condition in ASKED[reading, kind]
+    }
+
+
+def conditions_run(
+    observed: Observed, reading: str, kind: str
+) -> tuple[tuple[str, ...], dict[str, list[str]]]:
+    """(이 칸이 읽는 세계 모두에 행이 있는 조건, 일부 세계에만 행이 있는 조건 -> 그 세계들).
 
     표의 「NOT RUN」은 행이 하나도 없는 조건이고, 「0/800」은 행은 있는데 모두 형식 실패인 조건이다.
     """
-    return tuple(
-        condition
-        for condition in ASKED[reading, kind]
-        if any(
-            (question, reading, condition) in world.grades
-            for world in observed.worlds
-            for question in world.world.asked[reading, kind]
-        )
-    )
+    found = worlds_with_rows(observed, reading, kind)
+    partial = {c: names for c, names in found.items() if 0 < len(names) < len(observed.worlds)}
+    return tuple(c for c, names in found.items() if names and c not in partial), partial
 
 
 def _answered(observed: Observed, reading: str, kind: str, run) -> Iterator[Asked]:
@@ -59,7 +72,7 @@ def _oracle(asked: Asked) -> dict:
 
 
 def _tally(asked: list[Asked], run) -> dict:
-    """조건마다의 표지별 수. 돌지 않은 조건은 None이다."""
+    """조건마다의 표지별 수. 돌지 않은 조건과 일부 세계만 잰 조건은 None이다."""
     return {
         "questions": len(asked),
         "labels": {
@@ -76,12 +89,13 @@ def ratio(tally: dict, condition: str, label: str = CORRECT) -> Fraction | None:
 
 def tally(observed: Observed, reading: str, kind: str) -> dict:
     """질문 종류 하나의 표지별 수. 값이 겹치는 질문을 뺀 수도 함께 있다(toy_world_spec.md 6.4절)."""
-    run = conditions_run(observed, reading, kind)
+    run, partial = conditions_run(observed, reading, kind)
     asked = list(_answered(observed, reading, kind, run)) if run else []
     found = {
         "planned": sum(len(world.world.asked[reading, kind]) for world in observed.worlds),
         **_tally(asked, run),
         "accuracy": {},
+        "partial_worlds": partial,
     }
     found["accuracy"] = {c: ratio(found, c) for c in ids.CONDITIONS}
     if kind == "hop2":
@@ -145,7 +159,7 @@ def corrections(observed: Observed) -> dict:
 
 
 def cumulative(observed: Observed) -> dict:
-    """누적 `v5`의 다른 표면. ρ는 네 조건이 모두 돌았을 때만 낸다."""
+    """누적 `v5`의 다른 표면. ρ는 네 조건이 모두 세계 모두에서 돌았을 때만 낸다."""
     found = tally(observed, "v5", "diff")
     estimates = stats.Estimates()
     if None not in found["labels"].values():
@@ -180,7 +194,7 @@ def first_token(observed: Observed) -> dict | None:
     if observed.value_token_ids is None:
         return None
     vocabs = score.distinct_first_tokens(observed.value_token_ids)
-    run = conditions_run(observed, *MAIN)
+    run, partial = conditions_run(observed, *MAIN)
     counts = {c: [0, 0] for c in run}
     for world, question, _ in _answered(observed, *MAIN, run) if run else ():
         oracle = world.world.oracle[question]
@@ -197,6 +211,7 @@ def first_token(observed: Observed) -> dict | None:
         "vocabs": sorted(vocabs),
         "accuracy": {c: score.share(*counts[c]) if c in counts else None for c in ids.CONDITIONS},
         "questions": max((total for _, total in counts.values()), default=0),
+        "partial_worlds": partial,
     }
 
 

@@ -7,7 +7,8 @@
 - 유리수는 {numerator, denominator, value}다. `value`는 읽기 위한 소수이고 비교에 쓰지 않는다.
 - 유한하지 않은 float는 글자 `+∞`다.
 - 실행마다 달라지는 것(run 폴더의 이름, manifest의 sha256)은 `runs` 아래에만 있다.
-- 재지 않은 칸은 NOT RUN, 재었지만 정의되지 않는 값은 「정의되지 않음」이다.
+- 재지 않은 칸은 NOT RUN, 재었지만 정의되지 않는 값은 「정의되지 않음」이다. 보조 판독에서 일부 세계에만
+  행이 있는 조건의 값은 「일부 세계만 잼」이고 그 세계는 result.json의 `partial_worlds`에 있다.
 - 「SPK-1 전체」는 언제나 NOT RUN이다. 다른 값을 넣는 인자가 없다(criteria.md 5.1절).
 """
 
@@ -27,6 +28,7 @@ from experiments.p1.spk1.judge.settings import Settings
 RESULT_FORMAT = "spk1-result-1"
 NOT_RUN = rules.NOT_RUN
 UNDEFINED = "정의되지 않음"
+PARTIAL = "일부 세계만 잼"
 NO_CALIBRATION = "보정 대조 없음"
 WHOLE_WHY = "첫 부분만으로 채우지 않는다"
 BASE_NAMES = {"s135": "135M", "s360": "360M"}
@@ -259,13 +261,16 @@ def _span(point, interval: Mapping) -> str:
     return f"{text} [{number(interval['lower'])}, {number(interval['upper'])}]"
 
 
-def _measured(value) -> str:
-    """보조 값: 재지 않았으면 NOT RUN."""
+def _measured(reading: Mapping, condition: str, values: Mapping | None = None) -> str:
+    """보조 판독의 조건 하나의 값(기본은 정답률): 재지 않았으면 NOT RUN."""
+    if condition in reading["partial_worlds"]:
+        return PARTIAL
+    value = (reading["accuracy"] if values is None else values)[condition]
     return NOT_RUN if value is None else number(value)
 
 
-def _four(values: Mapping) -> str:
-    return " / ".join(_measured(values[condition]) for condition in SHOWN)
+def _four(reading: Mapping) -> str:
+    return " / ".join(_measured(reading, condition) for condition in SHOWN)
 
 
 # --- 표 --------------------------------------------------------------------------------
@@ -367,8 +372,22 @@ def _world_rows(cells: Iterable[Mapping]) -> list[list[str]]:
     return rows
 
 
-def _pair(value, inner) -> str:
-    return NOT_RUN if value is None else f"{number(value)} ({number(inner)})"
+def _pair(reading: Mapping, rho) -> str:
+    """`쓰기`의 정답률과 ρ. ρ는 그 판독의 조건이 모두 있어야 나온다."""
+    write, partial = _measured(reading, "write"), reading["partial_worlds"]
+    if write in (NOT_RUN, PARTIAL):
+        return write
+    return f"{write} ({PARTIAL if partial else number(rho)})"
+
+
+def _piece_rule(solo: Mapping) -> str:
+    """조각 직후 2-hop의 보조 비율(쓰기)."""
+    if "write" in solo["partial_worlds"]:
+        return PARTIAL
+    if (ratio := solo["piece_rule_ratio"].get("write")) is None:
+        return NOT_RUN
+    apart = solo["piece_rule_ratio_without_overlap"]["write"]
+    return f"{number(ratio['ratio'])}(겹친 질문을 빼면 {number(apart['ratio'])})"
 
 
 def _diagnosis(cell: Mapping, equivalence: str) -> list[str]:
@@ -377,8 +396,6 @@ def _diagnosis(cell: Mapping, equivalence: str) -> list[str]:
         return [NOT_RUN] * len(columns)
     recall, same, solo = read["recall"], read["same_surface"], read["hop2_solo"]
     corrections, chain, first = read["corrections"], read["cumulative"], read["first_token"]
-    ratio = solo["piece_rule_ratio"].get("write")
-    apart = solo["piece_rule_ratio_without_overlap"].get("write")
     snapshots = read["diverged_snapshots"]
     failed = {c: found["ratio"] for c, found in cell["format_fail"].items()}
     found = {
@@ -388,24 +405,21 @@ def _diagnosis(cell: Mapping, equivalence: str) -> list[str]:
         "값 token 1순위 비율": NOT_RUN
         if recall is None
         else " → ".join(number(recall["top1"][phase]) for phase in ("before", "after")),
-        "같은 표면 acc(ρ)": _pair(same["accuracy"]["write"], same["rho"]),
+        "같은 표면 acc(ρ)": _pair(same, same["rho"]),
         "2-hop acc: base / ctx / 틀림 / 쓰기": "누적 "
-        + _four(read["hop2_cumulative"]["accuracy"])
+        + _four(read["hop2_cumulative"])
         + "; 조각 직후 "
-        + _four(solo["accuracy"]),
-        "조각 직후 2-hop 보조 비율": NOT_RUN
-        if ratio is None
-        else f"{number(ratio['ratio'])}(겹친 질문을 빼면 {number(apart['ratio'])})",
+        + _four(solo),
+        "조각 직후 2-hop 보조 비율": _piece_rule(solo),
         "정정: 새 값 / 옛 값 / 보존": " / ".join(
-            _measured(corrections[name]["write"]) for name in ("new", "old", "kept")
+            _measured(corrections[kind], "write", corrections[name])
+            for kind, name in (("revise", "new"), ("revise", "old"), ("keep", "kept"))
         ),
         "묶음별 맞힌 수의 분포: base / ctx / 틀림 / 쓰기": " / ".join(
             "-".join(map(str, cell["bundles"][condition])) for condition in SHOWN
         ),
-        "누적 다른 표면 acc(ρ_판정)": _pair(
-            chain["accuracy"]["write"], chain["estimates"]["rho_judged"]
-        ),
-        "첫 token 후보 순위": NOT_RUN if first is None else _four(first["accuracy"]),
+        "누적 다른 표면 acc(ρ_판정)": _pair(chain, chain["estimates"]["rho_judged"]),
+        "첫 token 후보 순위": NOT_RUN if first is None else _four(first),
         "형식 실패율: base / ctx / 틀림 / 쓰기": " / ".join(number(failed[c]) for c in SHOWN),
         "발산한 누적 가지": NOT_RUN if snapshots is None else str(snapshots["diverged"]),
     }

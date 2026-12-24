@@ -3,6 +3,8 @@
 **모델에 묻기 전에** 모든 대조를 마친다(`prepare`). 하나라도 어긋나면 `Refused`이고 자식을 띄우지 않는다.
 
 - 설정의 형식과 단계, 등록 문서·코드·낱말 목록·세계·일반 글·가중치의 sha256
+- 실제 기반: 모델 폴더의 파일이 등록한 값(README.md 7절 「등록한 기반 파일」, `ids.BASES`)과 같은가. 실행
+  설정을 만들 때에도 견준다
 - 이 기계의 라이브러리 판본과 GPU(다르면 채점이 그 shard를 모두 INVALID로 본다)
 - 세계를 같은 seed로 다시 만들어 낸 hash, 세계의 점검 결과, 일반 글 구간의 길이
 - 실제 기반: 추적 파일이 바뀌지 않은 작업 트리. 판정 단계에서는 설정과 보정 결과가 커밋된 파일인가
@@ -29,6 +31,10 @@
   기반 둘의 이름만 받기 때문이다. 산출물에는 `random-init-tiny`와 `counts_as_evidence: false`가 적힌다.
 - 보정한 코드와 지금 코드의 내용 hash가 다르면 판정 설정을 만들지 않는다. 일반 글, 기반의 revision과
   파일, 쓰기 설정이 보정 때와 다를 때도 그렇다(`judge/settings.py`의 `calibration_problems`).
+- 등록하지 않은 이름의 파일이 모델 폴더에 더 있는 것은 등록 값의 대조에 걸리지 않는다. 설정의 files에는
+  폴더의 파일을 모두 적고, 그 뒤의 대조는 모두 그 files와 통째로 한다.
+- stage.json의 `not_run`은 끝난 shard 모두가 뺀 묶음이고, 일부만 뺀 묶음은 `not_run_in_some_shards`에
+  뺀 shard의 이름과 함께 적는다. 옮겨 온 shard는 이번 명령과 다른 `--skip-optional`로 돌았을 수 있다.
 """
 
 from __future__ import annotations
@@ -111,6 +117,24 @@ def output_folder(given: str | None) -> tuple[Path, Path, str, str]:
 
 
 # --- 실행 전의 대조 ---------------------------------------------------------------------
+
+
+def folder_files(folder: str | os.PathLike) -> dict[str, str]:
+    """모델 폴더의 파일 이름 -> sha256. 점으로 시작하는 이름은 뺀다(`formats.weight_problems`와 같다)."""
+    return {
+        path.name: sha256_file(path)
+        for path in sorted(Path(folder).iterdir())
+        if path.is_file() and not path.name.startswith(".")
+    }
+
+
+def registered_problems(base: str, found: Mapping[str, str]) -> list[str]:
+    """등록한 파일(`ids.BASES`)이 `found`(이름 -> sha256)에 모두 있고 값이 같은가."""
+    return [
+        f"등록한 기반 파일과 다르다: {base}의 {name}({'sha256이 다르다' if name in found else '없다'})"
+        for name, registered in ids.BASES[base].files.items()
+        if found.get(name) != registered
+    ]
 
 
 def tree_problems(root: Path) -> list[str]:
@@ -263,7 +287,11 @@ def prepare(options, phase: str) -> Prepared:
             committed = COMMIT_CHECKED
     problems += formats.source_problems(record, options.worlds_dir, options.general_text, ROOT)
     for base in bases:
-        problems += formats.weight_problems(record, base, folders[base])
+        found = folder_files(folders[base])
+        registered = dict(record["bases"][base]["files"])
+        problems += formats.differs(f"{base}의 가중치와 tokenizer 파일", registered, found)
+        if not options.rehearsal:
+            problems += registered_problems(base, found)
     for name, found in _machine().items():
         problems += formats.differs(MACHINE[name], record[name], found)
     if problems:
@@ -300,21 +328,31 @@ def _failed(outcomes: Iterable[Mapping]) -> list[str]:
 
 
 def summary(prepared: Prepared, shards: Iterable[str], **more) -> dict:
-    """`stage.json`을 쓴다. 수는 이 폴더에서 끝난 shard의 `counts.json`을 더한 것이다."""
+    """`stage.json`을 쓴다. 수와 뺀 묶음은 이 폴더에서 끝난 shard의 `counts.json`에서 낸다."""
     totals = {name: Counter() for name in ("planned", "done", "not_done")}
     finished = [one for one in shards if not shard.shard_problems(prepared.out / one)]
+    left_out = {}
     for one in finished:
         path = prepared.out / one / shard.RESULTS_NAME / "counts.json"
         counts = json.loads(path.read_bytes())
         for name, total in totals.items():
             total.update(counts[name])
+        left_out[one] = counts["not_run"]
+    # 뺀 묶음의 목록은 `SKIP_ORDER`의 앞부분이라 가장 짧은 것이 모두가 뺀 것이다.
+    everywhere = min(left_out.values(), key=len, default=plan.SKIP_ORDER[: prepared.job["skip"]])
+    in_some = {
+        name: [one for one, names in left_out.items() if name in names]
+        for name in plan.SKIP_ORDER
+        if name not in everywhere
+    }
     rehearsal = prepared.record["rehearsal"]
     record = {
         "counts_as_evidence": not rehearsal,
         "phase": prepared.record["phase"],
         "settings_sha256": prepared.settings.sha256,
         "committed_settings": prepared.committed,
-        "not_run": list(plan.SKIP_ORDER[: prepared.job["skip"]]),
+        "not_run": list(everywhere),
+        "not_run_in_some_shards": {name: found for name, found in in_some.items() if found},
         "finished_shards": len(finished),
         **{name: dict(total) for name, total in totals.items()},
         **more,
@@ -395,9 +433,19 @@ def calibrate(options) -> int:
 # --- 실행 설정 -------------------------------------------------------------------------
 
 
+def _require_registered(files_of: Mapping[str, Mapping[str, str]]) -> None:
+    """기반 -> 파일의 sha256. 등록한 값과 다른 것이 있으면 실행 설정을 만들지 않는다."""
+    problems = [one for base, found in files_of.items() for one in registered_problems(base, found)]
+    if problems:
+        raise Refused("; ".join(problems))
+
+
 def _bases(folders: Mapping[str, str], rehearsal: bool) -> dict:
     from transformers import AutoTokenizer
 
+    hashed = {base: folder_files(folder) for base, folder in folders.items()}
+    if not rehearsal:
+        _require_registered(hashed)
     found = {}
     for base, folder in folders.items():
         tokenizer = AutoTokenizer.from_pretrained(
@@ -407,11 +455,7 @@ def _bases(folders: Mapping[str, str], rehearsal: bool) -> dict:
         found[base] = {
             "model_id": ids.TINY_MODEL_ID if rehearsal else registered.model_id,
             "revision": ids.TINY_MODEL_REVISION if rehearsal else registered.revision,
-            "files": {
-                path.name: sha256_file(path)
-                for path in sorted(Path(folder).iterdir())
-                if path.is_file() and not path.name.startswith(".")
-            },
+            "files": hashed[base],
             "chat_template_sha256": hashlib.sha256(
                 tokenizer.chat_template.encode("utf-8")
             ).hexdigest(),
@@ -478,6 +522,8 @@ def _judgement_settings(options) -> tuple[dict, bytes | None]:
         before.record["rehearsal"] != options.rehearsal
     ):
         raise Refused("--settings are those of the calibration phase of this kind of run")
+    if not options.rehearsal:
+        _require_registered({b: one["files"] for b, one in before.record["bases"].items()})
     if found.get("settings_sha256") != before.sha256:
         raise Refused("the calibration was not run with these settings")
     now = _sources(options, worlds_of(formats.JUDGEMENT, options.world_seeds))

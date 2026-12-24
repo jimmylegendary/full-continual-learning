@@ -1,7 +1,7 @@
 """기반 표, 식별자, 쓰기 설정 hash, shard id.
 
 정본: toy_world_spec.md 9.3절(식별자와 쓰기 설정 hash), README.md 4.2절(기반의
-revision). 식별자를 만드는 함수는 되읽는 함수(`parse_*`)와 짝이고, 되읽기는 만드는
+revision)과 7절(「등록한 기반 파일」). 식별자를 만드는 함수는 되읽는 함수(`parse_*`)와 짝이고, 되읽기는 만드는
 함수가 낼 수 있는 글자만 받는다.
 
 문서가 비워 둔 것과 여기서 정한 것:
@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -43,7 +44,26 @@ class Base:
     layers: int
     hidden: int
     ffn: int
+    files: Mapping[str, str]  # 등록한 파일의 이름 -> sha256(README.md 7절의 표)
 
+
+# 기반마다 등록한 여섯 파일(README.md 7절의 표를 글자 그대로 옮겼다). 끄거나 바꾸는 인자는 없다.
+_FILES_135M = {
+    "config.json": "8eb740e8bbe4cff95ea7b4588d17a2432deb16e8075bc5828ff7ba9be94d982a",
+    "generation_config.json": "87b916edaaab66b3899b9d0dd0752727dff6666686da0504d89ae0a6e055a013",
+    "model.safetensors": "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c",
+    "special_tokens_map.json": "2b7379f3ae813529281a5c602bc5a11c1d4e0a99107aaa597fe936c1e813ca52",
+    "tokenizer.json": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+    "tokenizer_config.json": "4ec77d44f62efeb38d7e044a1db318f6a939438425312dfa333b8382dbad98df",
+}
+_FILES_360M = {
+    "config.json": "224f72354f10d617a359cc82ad15a3c96e866b9b2ffadb81997eeea9e88e22ee",
+    "generation_config.json": "87b916edaaab66b3899b9d0dd0752727dff6666686da0504d89ae0a6e055a013",
+    "model.safetensors": "e6bffe7435d7ddc10fd3b9a9efd429dafbacb1cb17015fb5562664e7532bf86e",
+    "special_tokens_map.json": "2b7379f3ae813529281a5c602bc5a11c1d4e0a99107aaa597fe936c1e813ca52",
+    "tokenizer.json": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c",
+    "tokenizer_config.json": "4ec77d44f62efeb38d7e044a1db318f6a939438425312dfa333b8382dbad98df",
+}
 
 BASES = {
     "s135": Base(
@@ -53,6 +73,7 @@ BASES = {
         layers=30,
         hidden=576,
         ffn=1536,
+        files=_FILES_135M,
     ),
     "s360": Base(
         key="s360",
@@ -61,6 +82,7 @@ BASES = {
         layers=32,
         hidden=960,
         ffn=2560,
+        files=_FILES_360M,
     ),
 }
 
