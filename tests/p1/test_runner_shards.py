@@ -24,6 +24,7 @@ from experiments.p1.spk1.toy_world import bank
 from fcl.model.fast import store
 from fcl.model.fast.attach import attach
 from fcl.model.fast.branch import BranchSpec, a0_sha256
+from fcl.runtime import manifest as runtime
 from tests.p1.test_runner_files import (
     CAL,
     MAIN,
@@ -239,6 +240,68 @@ def test_the_answers_come_from_the_branch_they_name(full):
                     other = found[question, "wrong" if condition == "write" else "write"]
                     differs += other["output_token_ids"] != row["output_token_ids"]
     assert differs > 10  # 두 조건의 답이 원래 다르다. 뒤바뀌었으면 위에서 걸린다
+
+
+# 누적 판독의 (판독, 종류, 조건) 여섯. context마다 가지 하나에 묻는다.
+SNAPSHOT_GROUPS = {
+    ("v5", "diff", "write"), ("v5", "diff", "wrong"), ("v5", "hop2", "write"),
+    ("v5", "hop2", "wrong"), ("v6", "revise", "write"), ("v6", "keep", "write"),
+}  # fmt: skip
+
+
+def test_the_cumulative_answers_come_from_the_snapshot_they_name(full):
+    """context 여덟의 묶음마다 앞의 여덟 문항을, 행에 적힌 가지의 저장한 텐서로 다시 낸다.
+
+    실행기의 첫 묶음과 같은 여덟이라 padding까지 같고 token이 그대로 나와야 한다. 같은 문항을 틀린
+    상태(`write`는 같은 context의 앞 snapshot, `wrong`은 자기 context의 v5)에서 내면 답이 달라진다.
+    """
+    place, out = full
+    world = World(place.worlds / MAIN)
+    loaded = lm.load_base(place.tiny)
+    folder = results(out, WRITE) / "branches"
+    named = {where: meta["branch_id"] for where, meta in places(branch_metas(out, WRITE)).items()}
+    asked = defaultdict(list)
+    for row in answers(out, WRITE):
+        if row["reading"] != "solo":
+            assert row["not_generated"] is None
+            asked[row["branch_id"], (row["reading"], kind(row), row["condition"])].append(row)
+    written = defaultdict(set)
+    for branch, group in asked:
+        written[group].add(ids.parse_branch_id(branch).context)
+    assert dict(written) == dict.fromkeys(SNAPSHOT_GROUPS, set(world.contexts))
+    assert len(world.contexts) == 8 and len(asked) == 48
+
+    def different(chosen: list[dict], group: tuple, branch: str) -> list[str]:
+        """`branch`의 텐서를 끼우고 다시 낸 답이 행의 답과 다른 질문."""
+        reading, what, condition = group
+        attachment.use(store.load_tensors(folder / branch))
+        items = [
+            (q, lm.user_prompt_ids(loaded.tokenizer, world.text(q, reading, condition)))
+            for q in (row["question_id"] for row in chosen)
+        ]
+        again = lm.generate_batch(
+            loaded.model, items, group=lm.QuestionGroup(reading, condition, what, branch),
+            batch_size=8, pad_id=loaded.pad_token_id, stop_ids=loaded.stop_token_ids,
+            counters=lm.Counters(), phase="judgement",
+        )  # fmt: skip
+        return [
+            row["question_id"] for row in chosen
+            if list(again[row["question_id"]].token_ids) != row["output_token_ids"]
+        ]  # fmt: skip
+
+    moved = Counter()
+    with attach(loaded.model, BranchSpec(), init_seed=0) as attachment:
+        for (branch, group), found in asked.items():
+            chosen = sorted(found, key=lambda row: row["question_id"])[:8]
+            assert len(chosen) >= 5
+            assert different(chosen, group, branch) == [], (branch, group)
+            (context,) = {ids.parse_question_id(row["question_id"]).context for row in chosen}
+            reading = group[0]
+            if group[2] == "write":
+                reading = {"v5": "v4", "v6": "v5"}[reading]
+            assert (elsewhere := named[context, reading]) != branch
+            moved[group] += len(different(chosen, group, elsewhere))
+    assert set(+moved) == SNAPSHOT_GROUPS, moved
 
 
 def test_the_tensors_that_are_stored(full):
@@ -575,3 +638,48 @@ def test_a_function_check_that_fails_makes_the_shard_invalid(small, tmp_path, mo
     outcome = runner.run(TEXT)
     assert (outcome.status, outcome.reason) == ("INVALID", "함수 보존 점검이 실패했다")
     assert shard.shard_problems(tmp_path / "run" / TEXT)
+
+
+def _left_out(original, body, group, questions) -> int:
+    return 0
+
+
+def _asked_once_more(original, body, group, questions) -> int:
+    """질문 하나를 한 번 더 낸다. 행은 하나만 남아 답 파일은 그대로다."""
+    found = original(body, group, questions)
+    rows_before = list(body.answers)
+    original(body, group, questions[:1])
+    body.answers = rows_before
+    return found
+
+
+@pytest.mark.parametrize("change, done", [(_left_out, 1180 - 25), (_asked_once_more, 1180 + 1)])
+def test_a_shard_that_did_not_do_what_was_planned_is_invalid(
+    change, done, small, tmp_path, monkeypatch
+):
+    """계획은 그대로 두고 한 일을 바꾼다: c0의 누적 v5의 2-hop 25문항에서 하나도 묻지 않거나, 한 번 더 묻는다."""
+    place, path = small
+    original, target = shards.Body.ask, []
+
+    def ask(body, group, questions):
+        if not target and (group.reading, group.kind, group.condition) == ("v5", "hop2", "write"):
+            target.append(len(questions))
+            return change(original, body, group, questions)
+        return original(body, group, questions)
+
+    monkeypatch.setattr(shards.Body, "ask", ask)
+    runner = shards.Runner(
+        settings=path, out=tmp_path / "run", worlds_dir=place.worlds, general_text=place.text,
+        base_dirs={"s135": str(place.tiny)},
+    )  # fmt: skip
+    outcome = runner.run(WRITE)
+    assert target == [25] and outcome.status == "INVALID"
+    record = counts(tmp_path / "run", WRITE)
+    assert record["planned"]["generations"] == 1180 and record["done"]["generations"] == done
+    assert outcome.reason.startswith("계획한 수와 다르다: ")
+    planned, _, actual = outcome.reason.partition(" != ")
+    assert "'generations': 1180" in planned and f"'generations': {done}" in actual
+    closed = runtime.read_done(tmp_path / "run" / WRITE)
+    assert (closed["status"], closed["reason"]) == ("INVALID", outcome.reason)
+    assert "counts.json" in closed["outputs"]
+    assert shard.shard_problems(tmp_path / "run" / WRITE)
