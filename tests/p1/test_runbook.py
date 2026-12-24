@@ -208,6 +208,98 @@ def test_the_scoring_step_says_which_run_folders_to_give():
     assert "finished twice" in step and "다른 인스턴스에서 돈 run" in step
 
 
+def paragraphs(title: str) -> list[str]:
+    """`## <title>…` 절의 문단들. 빈 줄이나 다음 목록 항목에서 나뉜다. 명령 상자는 뺀다."""
+    parts = [one for one in re.split(r"^## ", text(), flags=re.MULTILINE) if one.startswith(title)]
+    assert len(parts) == 1, title
+    body = re.sub(r"```bash\n.*?```", "", parts[0], flags=re.DOTALL)
+    return re.split(r"\n\s*\n|\n(?=\s*- )", body)
+
+
+# 운영의 사실 -> (절, 한 문단에 함께 있어야 하는 말). 사실의 줄마다 하나다. 그 줄이 없으면 실패한다.
+SCOPE, REMOTE, REHEARSAL = "범위", "원격 run 하나를 다루는 법", "시작 전: host 리허설"
+FACTS = {
+    "worlds and text come first": (
+        SCOPE, ["세계 만들기 (b)", "일반 글 파일 (c)", "감독 세션의 일", "(d)의 보정보다 먼저", "(f)"],
+    ),
+    "one gpu and image": (
+        SCOPE, ["보정, 판정, 이어 돌기", "같은 GPU 상품과 같은 이미지", "settings-calibration.json",
+                "`libraries`", "`gpu`", "묻기 전에 거부"],
+    ),
+    "one command at a time": (
+        REMOTE, ["결과 폴더(`<results>`) 하나에", "한 번에 하나만", "`watch`가 도는 동안",
+                 "`collect`를 따로 부르지 않는다"],
+    ),
+    "the commit of the run": (
+        REMOTE, ["<results>/session.json", "`code_commit`", "`git rev-parse HEAD`",
+                 "근거로 쓰지 않는다", "마지막 `prepare`가 보낸 코드로"],
+    ),
+    "a launch that failed": (
+        REMOTE, ["`launch`", "`all`의 launch 단계", "0이 아닌 코드", "이미 떴을 수 있다",
+                 "다른 run id로 다시 띄우지 말고 같은 run id로 `watch`"],
+    ),
+    "the commit of the rehearsal": (
+        REHEARSAL, ["유료 실행에 쓸 커밋에서", "(c)의 커밋", "`experiments/p1/spk1/`", "`.py`",
+                    "다시 돌린다", "`rehearsal.json`의 `code_sha256`", "`settings-calibration.json`",
+                    "본 것이 아니다"],
+    ),
+    "the two times": (
+        "(a)", ["`--requested-at`은 인스턴스 만들기를 청한 때", "`--reachable-at`은 접속이 된 때",
+                "시간대가 있는", "「만들기 요청 → 접속 가능」이 빈다"],
+    ),
+    "the key of the host": (
+        "(a)", ["`--accept-new-host-key`", "known_hosts에 그 host의 key가 없을 때", "첫 접속에만"],
+    ),
+    "the 48GB class": (
+        "(a)", ["`--gpu-class 48`", "24GB 급의 결과 파일", "`--previous <24GB 급의 n2.json>`",
+                "모델을 올리기 전에 거부"],
+    ),
+    "a prepare that was cut": (
+        "(a)", ["끊긴 `prepare` 뒤에는 `probe`로 접속을 확인", "다시 부른다",
+                "인스턴스 쪽 단계", "더 돌 수 있다"],
+    ),
+    "a calibration stays on its instance": (
+        "(d)", ["보정은 인스턴스를 바꿔 이을 수 없다", "`plan --remaining-from`은 판정 shard만",
+                "`settings --phase calibration`", "부터 다시 한다"],
+    ),
+    "the wiring check": (
+        "(g)", ["`rehearse --wiring`", "채점에 준 run 폴더", "종료 코드가 0이 아니면",
+                "결과를 쓰지 않는다", "`shards_not_checked`"],
+    ),
+    "the wiring in the report": (
+        "(h)", ["`rehearse --wiring`", "본 행의 수(`checked_rows`)", "어긋난 행의 수(`misrouted`)"],
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("fact", FACTS)
+def test_the_runbook_states_the_fact_in_one_paragraph(fact):
+    title, words = FACTS[fact]
+    found = [one for one in paragraphs(title) if all(word in one for word in words)]
+    assert len(found) == 1, f"{title}: {words}"
+
+
+def test_the_first_measurement_is_given_the_two_times():
+    (arguments,) = [args for module, sub, args in module_calls()
+                    if (module, sub) == ("experiments.p1.remote", "all")]  # fmt: skip
+    for name in ("--requested-at", "--reachable-at"):
+        value = arguments[arguments.index(name) + 1]
+        assert value == f"<{name.removeprefix('--')}>"
+
+
+def test_the_wiring_check_follows_the_scoring_and_is_given_its_folders():
+    step = sections()["g"]
+    calls = [args for module, _, args in module_calls()
+             if module == "experiments.p1.spk1.rehearse" and "--wiring" in args]  # fmt: skip
+    (arguments,) = calls
+    options = rehearse.parser().parse_args(arguments)
+    assert step.index("judge judge") < step.index("rehearse --wiring <results>")
+    (scored,) = [args for module, sub, args in module_calls()
+                 if (module, sub) == ("experiments.p1.spk1.judge", "score")]  # fmt: skip
+    assert options.wiring == [scored[-1]]
+    assert options.worlds_dir == scored[scored.index("--worlds-dir") + 1]
+
+
 def test_the_model_folders_are_those_the_preparation_downloads():
     for base in ids.BASES.values():
         assert f"../../hf/hub/{steps._cache_name(base)}/snapshots/{base.revision}" in text()

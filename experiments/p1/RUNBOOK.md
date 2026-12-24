@@ -7,6 +7,8 @@
 - 돌리는 것: 첫 부분이다. 두 기반(`s135`, `s360`), 판정 세계 2000 ~ 2002, 쓰기 step 1·3·10, 학습 없는 쓰기.
 - 이 코드가 돌리지 않는 것: 예비 성공의 되풀이(dev 세계 반복 등)와 2단계 이후.
 - **첫 부분의 결과는 SPK-1 전체를 말하지 않는다.** 결과 파일의 「SPK-1 전체」는 NOT RUN이고 표 D도 NOT RUN이다.
+- 세계 만들기 (b)와 일반 글 파일 (c)는 감독 세션의 일이고, (d)의 보정보다 먼저 끝낸다. 그러니 판정 세계를 모델에 처음 묻는 (f)보다도 먼저다.
+- 보정, 판정, 이어 돌기는 모두 같은 GPU 상품과 같은 이미지에서 돈다. 보정 설정(`settings-calibration.json`)이 그때의 라이브러리 판본(`libraries`)과 GPU 이름(`gpu`)을 고정하고 판정 설정이 그것을 물려받는다. 하나라도 다르면 실행기가 모델에 묻기 전에 거부한다(종료 코드 2). 이미지 자체를 견주는 도구는 없다.
 - 시간과 금액: 첫 실측 뒤 채운다. 이 문서에는 적지 않는다.
 
 ## 표기
@@ -35,6 +37,8 @@
 - 종료 코드 3은 사본은 받았지만 run이 OK가 아니라는 뜻이고, 5는 run이 lost, invalid, missing이라는 뜻이다. 까닭을 `<results>/<run id>/log.txt`(받지 못했으면 `<results>/.partial/<run id>/log.txt`)에서 본다.
 - 끝났다고 확인되지 않은 run이 인스턴스에 있으면 `prepare`와 `launch`(`all`의 launch 단계 포함)가 거부한다. 그 run을 먼저 거둔다.
 - `launch`(또는 `all`의 launch 단계)가 0이 아닌 코드로 끝났으면 원격 작업이 이미 떴을 수 있다. 다른 run id로 다시 띄우지 말고 같은 run id로 `watch`를 부른다. `watch`가 5로 끝나고 상태가 missing이면 그 run은 뜨지 않은 것이다.
+- 결과 폴더(`<results>`) 하나에 `remote` 명령은 한 번에 하나만 돌린다. `watch`가 도는 동안 `collect`를 따로 부르지 않는다.
+- 거둔 뒤 `<results>/session.json`의 `runs`에서 그 run id의 `code_commit`이 보낸 commit(`prepare`를 부른 때의 `git rev-parse HEAD`)과 같은지 본다. 다르면 그 run을 근거로 쓰지 않는다. run은 마지막 `prepare`가 보낸 코드로 돈다.
 - 명령이 죽은 run은 같은 run id로 다시 띄울 수 없다. 새 run id로 띄우고, shard를 도는 run(보정, 판정)은 `--resume-run <앞 run id>`를 더해 끝난 shard를 이어받는다.
 
 ## 시작 전: host 리허설(근거 아님)
@@ -47,6 +51,7 @@
 ```
 
 - 통과하면 종료 코드 0이고 `<results>/rehearsal/rehearsal.json`의 `problems`가 비어 있다.
+- 유료 실행에 쓸 커밋에서 돌린다. (c)의 커밋은 `experiments/p1/spk1/` 아래에 `.py`를 더해 코드 경로의 내용 hash를 바꾸므로, 그 커밋 뒤에 새 `--out` 폴더로 다시 돌린다. `rehearsal.json`의 `code_sha256`이 (d)의 보정 설정(`settings-calibration.json`)의 `code_sha256`과 같은지 본다. 다르면 그 리허설은 유료 실행의 코드를 본 것이 아니다.
 - 끊기면 같은 명령을 다시 부른다. 끝난 것은 건너뛰고 run은 `--resume-run`으로 잇는다. 덜 끝난 것은 `.aborted-<n>`으로 옮긴다.
 
 ## (a) 첫 실측
@@ -57,12 +62,16 @@
 - 출력: `<results>/session.json`, `<results>/<n2-id>/results/`의 `n2.json`, `tables.md`, `items/`, `logs/`.
 
 ```bash
-.venv/bin/python -m experiments.p1.remote all --run-id <n2-id> --results-dir <results> --expect n2.json -- python -m experiments.p1.n2 --gpu-class <24|48>
+.venv/bin/python -m experiments.p1.remote all --run-id <n2-id> --results-dir <results> --requested-at <requested-at> --reachable-at <reachable-at> --expect n2.json -- python -m experiments.p1.n2 --gpu-class <24|48>
 .venv/bin/python -m experiments.p1.n2 tables --result <results>/<n2-id>/results/n2.json --session <results>/session.json --out <results>/n2-tables.md
 .venv/bin/python -m experiments.p1.spk1.runner plan --measurement <results>/<n2-id>/results/n2.json
 ```
 
+- `--requested-at`은 인스턴스 만들기를 청한 때, `--reachable-at`은 접속이 된 때다. 시간대가 있는 ISO 8601 시각으로 둘을 함께 준다. 하나라도 주지 않으면 첫 실측 문서 4절의 「만들기 요청 → 접속 가능」이 빈다.
+- `--accept-new-host-key`는 known_hosts에 그 host의 key가 없을 때의 첫 접속에만 준다.
+- `--gpu-class 48`은 24GB 급의 결과 파일이 있어야 한다. `--previous <24GB 급의 n2.json>`을 더한다. 없으면 모델을 올리기 전에 거부된다. 경로는 인스턴스의 코드 폴더에서 본 것이다. 커밋하지 않은 파일을 인스턴스에 보내는 명령은 이 저장소에 없으므로 코드 폴더 밖에 먼저 옮겨 둔다.
 - 끊겼을 때: `watch`, `collect`를 다시 부른다. run이 죽었으면 새 run id로 다시 띄운다(그 run은 처음부터 잰다). `prepare`가 남긴 `prepare.lock`은 파일에 적힌 PID의 프로세스가 없을 때만 지운다.
+  - 끊긴 `prepare` 뒤에는 `probe`로 접속을 확인한 뒤 `prepare`를 다시 부른다. 로컬에서 끊어도 인스턴스 쪽 단계(설치, 받기)는 더 돌 수 있다. `probe`는 그 단계가 남아 있는지를 말하지 않고, 겹친 준비는 서로를 막지 않는다.
 - 사람이 하는 일:
   - 첫 run에서 `nvidia-smi`의 compute 앱 목록에 실측 프로세스가 보이는지 확인한다. 보이지 않으면 GPU 메모리 칸은 근거가 아니다.
   - 인스턴스 이미지에 `HF_HUB_CACHE`가 미리 잡혀 있으면 모델이 `<s135-model>` 자리 밖에 받아져 `prepare`의 모델 확인이 실패한다. 그러면 진행하지 않는다.
@@ -110,6 +119,7 @@ sha256sum experiments/p1/spk1/general_text/<general-text-file>
 ```
 
 - 끊겼을 때: 같은 인스턴스면 새 run id로 띄우면서 `--resume-run <앞 cal-id>`를 더한다.
+- 인스턴스가 바뀌었을 때: 보정은 인스턴스를 바꿔 이을 수 없다(`plan --remaining-from`은 판정 shard만 낸다). 새 인스턴스에서 보정 설정(`settings --phase calibration`)부터 다시 한다. (b)의 세계도 그 인스턴스에 다시 만든다(sha256이 같아야 한다).
 - 사람이 하는 일: `stage.json`의 `stopped_at_gate`를 본다. 관문에 걸린 기반은 판정 설정에서 「보정 단계에서 걸림」이 되고 그 기반의 판정 세계는 돌리지 않는다. 두 기반이 모두 걸리면 판정 설정을 만들 수 없다. 관문과 η 고르기의 규칙(criteria.md 4절)은 고치지 않는다.
 
 ## (e) 실행 설정을 커밋한다
@@ -170,28 +180,31 @@ git commit -m "SPK-1 첫 부분의 판정 실행 설정" -- experiments/p1/spk1/
   - (f)의 `plan --remaining-from`에도 같은 규칙을 쓰고, 그때 준 폴더를 여기에도 준다.
 - 모델 폴더: `<s135-folder>`, `<s360-folder>`는 이 명령을 부르는 곳에 있는 두 기반의 모델 snapshot 폴더다. 파일의 sha256을 설정과 견주기만 하고 올리지 않는다. 보정에서 걸린 기반의 것도 준다. 하나라도 주지 않으면 `judge`는 판정하지 않는다(종료 코드 2). host에 두 폴더가 없으면 인스턴스를 끝내기 전에 그 인스턴스에서 원격 run으로 `judge`를 부른다. 그때 모델 폴더는 `<s135-model>`과 `<s360-model>`, 세계와 run 폴더는 `../../runs/<run id>/results`의 것이고 `--out`은 그 run의 결과 폴더 안이다.
 - 모델 호출: 없다.
-- 출력: `<results>/scores.jsonl`, `<results>/rejudge/`의 `result.json`, `tables.md`.
+- 출력: `<results>/scores.jsonl`, `<results>/rejudge/`의 `result.json`, `tables.md`. 배선 검사는 파일을 쓰지 않고 표준 출력에 JSON 한 줄을 낸다.
 
 ```bash
 .venv/bin/python -m experiments.p1.spk1.judge score --worlds-dir <results>/<world-id>/results/worlds --out <results>/scores.jsonl <results>/<judge-id>/results
 .venv/bin/python -m experiments.p1.spk1.judge judge --settings experiments/p1/spk1/settings/settings-judgement.json --worlds-dir <results>/<world-id>/results/worlds --general-text experiments/p1/spk1/general_text/<general-text-file> --calibration experiments/p1/spk1/settings/calibration.json --weights s135=<s135-folder> --weights s360=<s360-folder> --out <results>/rejudge <results>/<judge-id>/results
 cmp <results>/<judge-id>/results/judge/tables.md <results>/rejudge/tables.md
 diff <results>/<judge-id>/results/judge/result.json <results>/rejudge/result.json
+.venv/bin/python -m experiments.p1.spk1.rehearse --wiring <results>/<judge-id>/results --worlds-dir <results>/<world-id>/results/worlds
 ```
 
+- 배선 검사: 마지막 명령(`rehearse --wiring`)은 답 행의 가지가 그 조건의 가지인지, 그 가지에 쓴 조각이 맞는지를 본다. 리허설의 끝에서 하는 검사와 같다. 채점에 준 run 폴더를 그대로 준다(여럿이면 나란히). 종료 코드가 0이 아니면 결과를 쓰지 않는다. 0이어도 `shards_not_checked`(끝나지 않아 보지 않은 shard)가 비어 있는지 본다. `rows_without_branch_record`는 가지의 기록이 없어 쓴 조각을 대조하지 못한 행의 수이고, 발산해 만들지 않은 가지의 행이 여기에 든다.
 - 끊겼을 때: 채점 도구는 이미 있는 파일을 덮어쓰지 않는다. `score`의 `--out` 파일이 있거나 `judge`의 `--out` 폴더에 `result.json`이 있으면 `FileExistsError`(종료 코드 2)로 끝난다. 지우지 말고 새 이름(`<results>/scores-2.jsonl`, `<results>/rejudge-2`)을 `--out`에 준다.
 - 인스턴스가 바뀌어 폴더가 여럿이면 `results` 폴더(`<results>/<judge-id>/results <results-2>/<judge-id-2>/results`)를 끝에 나란히 준다. 그때는 인스턴스의 판정이 없으므로 다른 `--out`으로 두 번 판정해 견준다.
-- 사람이 하는 일: `tables.md`와 `result.json`이 모두 같아야 한다. 다른 값이 있으면 결과를 쓰지 않는다.
+- 사람이 하는 일: `tables.md`와 `result.json`이 모두 같아야 한다. 다른 값이 있으면 결과를 쓰지 않는다. 배선 검사의 종료 코드와 출력을 본다.
 
 ## (h) 보고
 
-- 입력: (f)의 `judge/`나 (g)의 `<results>/rejudge/`에 있는 `tables.md`와 `result.json`, (g)의 `scores.jsonl`, run id, 실행 설정. 인스턴스가 바뀌어 `judge/`가 없으면 아래 명령의 두 경로를 `<results>/rejudge/`의 것으로 바꾼다. (g)에서 새 이름을 썼으면 그 이름을 쓴다.
+- 입력: (f)의 `judge/`나 (g)의 `<results>/rejudge/`에 있는 `tables.md`와 `result.json`, (g)의 `scores.jsonl`과 배선 검사의 출력, run id, 실행 설정. 인스턴스가 바뀌어 `judge/`가 없으면 아래 명령의 두 경로를 `<results>/rejudge/`의 것으로 바꾼다. (g)에서 새 이름을 썼으면 그 이름을 쓴다.
 - 출력: 보고 글, 증거 파일의 sha256 목록, 요약 표. 큰 파일과 세계는 저장소 밖에 둔다. 저장소에는 sha256 목록과 요약 표만 둔다.
 - 모델 호출 수: 없다.
 - 끊겼을 때: 없다. `sha256sum`은 읽기만 하므로 다시 부른다.
 - 사람이 하는 일:
   - `tables.md`와 `result.json`, run id, 실행 설정의 sha256, 증거 파일의 sha256 목록을 보고한다.
   - 표 A의 판정, 관문에 걸린 조건, 뺀 생성, `aux-batch`의 표시, 재현 수준(README.md 6.4절)을 함께 적는다. 「SPK-1 전체」와 표 D는 NOT RUN이다.
+  - 배선 검사(`rehearse --wiring`)의 결과를 적는다: 조건마다 본 행의 수(`checked_rows`)와 어긋난 행의 수(`misrouted`). 0이 아닌 `rows_without_branch_record`와 `shards_not_checked`도 적는다.
   - 첫 부분만으로 SPK-1 전체를 말하지 않는다.
 
 ```bash
@@ -209,5 +222,5 @@ sha256sum <results>/<judge-id>/results/judge/result.json <results>/<judge-id>/re
 | (d) | `stopped_at_gate` 보기 | 관문과 η 고르기 |
 | (e) | 검토 확인, 묶음 크기 정하기, 커밋 | 설정 만들기 |
 | (f) | 지켜보기, 끊기면 잇기 | 실행, 판정 |
-| (g) | 값 견주기 | 채점, 판정 |
+| (g) | 값 견주기, 배선 검사의 종료 코드와 출력 보기 | 채점, 판정, 배선 검사 |
 | (h) | 보고, 인스턴스 끝내기 | 표 |
