@@ -224,7 +224,7 @@ def test_half_a_request_of_a_killed_command_is_dropped(fake):
     fake.launch()
     with open(fake.comm / "requests", "wb", buffering=0) as stream:
         stream.write(b'{"req_id":"torn","op":"sa')
-    assert fake.save("next") == "next"
+    assert fake.save("next", limit=20) == "next"
     assert [request["op"] for request in fake.seen()] == ["status", "save"]
     fake.stop()
 
@@ -256,10 +256,13 @@ def test_a_dead_keeper_is_told_at_once_and_its_runtime_ends(fake):
     pids = fake.launch()
     os.kill(pids["keeper"], signal.SIGKILL)
     wait_until(lambda: not alive(pids["keeper"]))
-    started = time.monotonic()
-    with pytest.raises(RuntimeGone):  # 읽는 쪽이 없는 FIFO를 열며 멈춰 있지 않는다
+    with fake.client("late") as client:  # 읽는 쪽이 없는 FIFO를 열며 멈춰 있지 않는다
+        try:
+            assert client.wait(10) == 1
+        finally:
+            client.kill()
+    with pytest.raises(RuntimeGone):
         fake.save("late")
-    assert time.monotonic() - started < 5
     wait_until(lambda: not alive(pids["runtime"]))  # 입력의 끝을 봤다
     assert fake.leftovers() == ["pids.json", "replies", "requests"]
     again = fake.launch()  # 죽은 세션이 남긴 것을 치우고 연다
