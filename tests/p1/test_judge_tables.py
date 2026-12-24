@@ -345,6 +345,29 @@ RULES = {
     "그 판독의 다른 조건은 그 조건을 빼고 세 세계의 문항으로 셈한다": README,
     "유한하지 않은 logit이 나오면 INVALID다(criteria.md 3절의 순서 1)": SPEC,
     "그 밖의 생성은 보조 생성(같은 표면, 2-hop, 누적 판독)이다": SPEC,
+    "가지 하나의 NLL 합은 저장한 구간의 합 32개를 구간 번호(일반 글 파일의 순서)대로 float64에 더한 것이다": CRITERIA,
+    "평균에 드는 가지를 모두 재지 않은 것으로 보고 순서 9를 적용한다": CRITERIA,
+    "끝난 빈 가지 실행 단위에 빈 가지의 행이 없으면 순서 1이다": CRITERIA,
+    "유효한 쌍이 하나도 없는 세계(n_w = 0)는 뽑지 않고": CRITERIA,
+    "구간이 임계를 걸친다는 것은 하한 < 임계 ≤ 상한이라는 뜻이다": CRITERIA,
+    "ρ_판정의 「경계」는 순서 8, 10, 11로 판정한 칸에만 붙인다": CRITERIA,
+    "마지막 step 뒤의 검사에서 걸린 발산의 step은 k로 적는다": CRITERIA,
+    "총수에는 그 칸이 쓰는 `base`와 `ctx`의 보조 생성도 들고": CRITERIA,
+    "라이브러리 판본이나 GPU가 실행 설정과 다른 것": CRITERIA,
+    "INVALID로 끝나고 다시 돌아 끝난 것이 없는 실행 단위를 쓰는 칸": CRITERIA,
+    "어느 세계에서도 시작한 적이 없으면 그 칸은 NOT RUN이다": CRITERIA,
+    "묻지 않은 질문의 답이 있으면 판정을 내지 않고 멈춘다": CRITERIA,
+    "순서 9인 칸은 저장한 가지로 perplexity만 재고 순서표를 다시 적용한다": CRITERIA,
+    "두 꼴 가운데 하나라도 유한하지 않으면 그 질문의 값은 유한하지 않다": CRITERIA,
+    "본 판정 생성(3절의 (b))으로 발산한 가지가 하나라도 있는 η도 그 평균을 −∞로 본다": CRITERIA,
+    "하나라도 다르거나 보정 결과에 없으면 판정 설정을 만들지 않고 판정하지 않는다": CRITERIA,
+    "보정 결과 파일이나 모델 폴더가 없으면 판정을 내지 않는다": CRITERIA,
+    "밝힌 쌍 말고는 한 세계의 어느 두 이름도, 장소 이름을 포함해, 모음 하나나 받침 하나만 다르지 않다": SPEC,
+    "다른 표면 질문에서 관계마다, 그리고 2-hop(누적의 질문 전체)에서 가장 흔한 정답을 고른다": SPEC,
+    "| 다른 표면의 관계마다, 그리고 2-hop에서 0.20 이하 |": SPEC,
+    "고르는 순서가 앞선 전 층 칸 가운데 돌아야 하는데 NOT RUN인 칸": SPEC,
+    "「자리와 rank」의 글자는 `down-all-r8`, `down-all-r4`, `down-all-r16`, `down-every5-r16`, "
+    "`all7-r8`이다": SPEC,
 }
 
 
@@ -358,3 +381,5 @@ def test_the_replaced_sentences_are_gone():
     assert "재야 하는 정해 둔 가지" not in CRITERIA
     assert "가지마다 그런 생성의 수를" not in CRITERIA
     assert "선택 칸, 진단 실행)" not in CRITERIA + README
+    assert "NLL 합은 일반 글 파일의 문서 순서" not in CRITERIA
+    assert "관계별로(2-hop은 누적의 질문 전체에서) 가장 흔한 정답" not in SPEC

@@ -24,6 +24,22 @@ SAID = [
     (CRITERIA, "이름 없는 바닥은 1/n이 아니라 max(acc_base, 1/n)이고 그 파일에 식으로 적는다"),
     (CRITERIA, "다른 기반의 확인된 성공 칸은 「NOT RUN(넘기는 기반이 아님)」이라고 적는다"),
     (CRITERIA, "L1과 L2는 「NOT RUN(그 기반에 넘길 가지 없음)」이고 FAIL이 아니다"),
+    (
+        CRITERIA,
+        "OL-1의 칸은 단계 1의 판정이 성공이든 반증이든 돈다. 그 기반의 단계 1 세 칸의 판정(base·ctx의 조건)이 "
+        "나온 뒤에 돈다. 측정은 아무것도 기다리지 않는다.",
+    ),
+    (CRITERIA, "앞 단계까지 돌아야 하는 칸의 판정, 전 층 칸의 되풀이, OL-1의 메모리·처리량 측정이 모두 끝난 뒤에 본다"),
+    (CRITERIA, "자리 변형 칸의 되풀이는 기다리지 않는다"),
+    (CRITERIA, "돌린 칸에 INVALID, 순서 9, 되풀이 대기가 남아 있으면 등록한 단계가 끝난 것이 아니다"),
+    (CRITERIA, "세 조건이 모두 거짓인 다른 칸도 없으면 멈춰 보고한다"),
+    (CRITERIA, "그 단계에서 돌아야 하는 칸의 판정이 모두 나온 뒤에 한 번에 한다"),
+    (CRITERIA, "라이브러리 판본, GPU, 보조 생성의 묶음 크기는 견주지 않고 함께 적는다"),
+    (CRITERIA, "OL-1의 메모리·처리량 측정이 남아 있으면 어느 행이든(행 3도) 「진행 중」을 붙인다"),
+    (CRITERIA, "자리 변형 칸(매 5층, 7행렬)의 확인된 성공 칸도 이 대상에 든다"),
+    (CRITERIA, "아래 가운데 하나라도 있으면 전체 판정과 넘기는 칸을 내지 않고 멈춰 보고한다"),
+    (CRITERIA, "손으로 적은 상태로 낸 것은 언제나 리허설이다"),
+    (CRITERIA, "dev 되풀이는 「NOT RUN(전체 판정이 읽기 갈림)」이다"),
     (README, "시작 조건은 단계 1의 예비 성공의 되풀이가 모두 끝난 뒤에 본다"),
     (README, "뒤 단계 칸도 돌리지 않고 「판정 불가(base·ctx)」로 적는다"),
     (PLAN, "뒤 단계 칸은 돌리지 않고 「판정 불가(base·ctx)」로 적는다"),
@@ -43,5 +59,6 @@ def test_the_documents_say_the_rule_once(text, phrase):
 def test_the_replaced_sentences_are_gone():
     assert "이름 없는 바닥 1/n" not in CRITERIA + PLAN
     assert "dev 되풀이는 확인된 성공 칸에만" not in CRITERIA
+    assert "측정.** 단계 1의 결과와 상관없이" not in CRITERIA
     lines = PLAN.splitlines()
     assert not [line for line in lines if "sources/sync에" in line and "아직 없다" in line]
