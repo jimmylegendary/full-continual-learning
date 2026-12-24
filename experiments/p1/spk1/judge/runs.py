@@ -39,6 +39,9 @@ sha256이 없거나 null이거나 서로 다를 때도 그렇다. 보정 결과 
 끝나지 않은 그 밖의 shard는 출력이 없는 것이다(유효하지 않은 조각, 보지 못한 가지). 쓴 가지에 일반 글
 행이 하나도 없으면 재지 않은 것이다(순서 9). 어느 세계의 write shard도 시작한 적이 없는 칸은
 NOT RUN이다.
+
+칸의 결과마다 `identity`(되풀이가 판정과 같은 설정으로 돈 것인지 `stages.py`가 견주는 값. 열쇠는
+`IDENTITY`)와 `environment`(견주지 않고 함께 적기만 하는 것)를 싣는다.
 """
 
 from __future__ import annotations
@@ -424,6 +427,44 @@ def collect(run_folders: Iterable[str | Path]) -> Runs:
 # --- 판정 ----------------------------------------------------------------------------
 
 
+# 되풀이가 판정과 「같은 설정」인지 견주는 값 -> 이름. 실행 설정 파일의 sha256은 세계가 달라 같을 수
+# 없으므로 여기 없다.
+IDENTITY = {
+    "eta": "η",
+    "code_sha256": "코드 경로의 내용 hash",
+    "documents": "등록 문서의 sha256",
+    "general_text_sha256": "일반 글의 sha256",
+    "base_revision": "기반의 revision",
+    "base_files": "기반의 파일",
+    "write_settings": "쓰기 설정",
+    "calibration_sha256": "보정 결과의 sha256",
+}
+
+
+def origin(settings: Settings, base: str, eta: str | None) -> dict:
+    """칸의 결과에 싣는 `identity`와 `environment`."""
+    record = settings.record
+    registered = record["bases"][base]
+    return {
+        "identity": {
+            "eta": eta,
+            "code_sha256": record["code_sha256"],
+            "documents": dict(record["documents"]),
+            "general_text_sha256": record["general_text"]["sha256"],
+            "base_revision": registered["revision"],
+            "base_files": dict(registered["files"]),
+            "write_settings": formats.without_eta(record["write_settings"]),
+            "calibration_sha256": record["calibration_sha256"],
+        },
+        "environment": {
+            "settings_sha256": settings.sha256,
+            "libraries": dict(record["libraries"]),
+            "gpu": record["gpu"],
+            "auxiliary_batch": record["generation"]["auxiliary_batch"],
+        },
+    }
+
+
 @dataclass
 class CellOutcome:
     cell: Cell
@@ -531,6 +572,8 @@ def judge(
                 _cell(settings, worlds, runs, read, known, base, k, steps[str(k)])
             )
         shared.clear()
+    for outcome in outcomes:
+        outcome.result |= origin(settings, outcome.cell.base, outcome.eta)
     return outcomes
 
 

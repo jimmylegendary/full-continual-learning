@@ -3,11 +3,12 @@
 - `REQUIRED_CELLS`: 5.2절의 필수 칸 58개와 그 자리(단계, 표의 행, 행 안의 값의 순서)
 - `Found`: 칸 하나에서 얻은 것(판정 세계의 판정, 되풀이의 판정, 표시). 최종 상태는 언제나 이 둘에서
   셈하고 바로 적는 자리가 없다
-- `whole`: 다섯 행의 전체 판정과 함께 적는 것
+- `whole`: 다섯 행의 전체 판정과 함께 적는 것. `split_whole`은 그것을 「판정 불가(읽기 갈림)」으로
+  덮어쓴다(5.4절)
 - `hand_over`: 뒤 실험에 넘기는 칸. 없으면 docs/21 §6.2의 「SPK-1이 넘길 칸 없이 끝났을 때의 경로」
 
 함수들은 필수 칸 58개의 `Found`를 모두 받는다. 하나라도 없으면 ValueError다. 돌리지 않은 칸도
-NOT RUN으로 적어 넣는다.
+NOT RUN으로 적어 넣는다. 상태들이 서로 모순되지 않는지는 여기서 보지 않는다(`stages.conflicts`).
 
 문서가 비워 둔 것과 여기서 정한 것:
 
@@ -17,8 +18,14 @@ NOT RUN으로 적어 넣는다.
 - 「진행 중」: 행 1은 돌아야 하는 단계 2의 칸이나 OL-1 측정이 남았을 때, 다른 행은 NOT RUN이나 되풀이
   대기인 칸이 남았을 때 붙는다(5.3절). OL-1 측정이 남았으면 행 3에도 붙는다(5.2절의 「예산」).
 - 「발산」과 「발산 미확인」은 판정 세계의 판정에 붙은 것만 센다.
-- 넘길 칸이 보여도 그 기반의 같은 단계나 앞 단계의 전 층 칸에 되풀이 대기가 남아 있으면 기다린다
-  (toy_world_spec.md 9.2절의 「되풀이가 끝나기 전에는 넘기지 않는다」).
+- 순서 9(원능력 측정 없음)는 끝난 판정이 아니다. 최종 상태와 「진행 중」은 5.3절의 글자대로 판정
+  불가이지만, 다시 잴 때까지 그 칸의 일이 남은 것으로 본다(`Found.unmeasured`, `remaining`). 되풀이의
+  판정이 순서 9여도 같고 그동안 되풀이가 끝난 것으로 세지 않는다.
+- 넘길 칸이 보여도 그 기반의 같은 단계나 앞 단계의 전 층 칸에 되풀이가 남아 있으면 기다린다
+  (toy_world_spec.md 9.2절의 「되풀이가 끝나기 전에는 넘기지 않는다」). 고르는 순서가 앞선 전 층 칸이
+  닫히지 않았을 때도 넘기지 않는다: 돌아야 하는데 NOT RUN, 고치지 못한 INVALID, 다시 측정.
+- 돌리지 않아도 되는 칸을 돌려 예비 성공이 나왔으면 그 되풀이가 끝날 때까지 「넘길 칸 없음」이 아니다.
+- 읽기 갈림으로 덮어쓴 전체에는 행이 없다. 순서대로 낸 판정과 성공 문구는 `ordered`에 옮겨 적는다.
 """
 
 from __future__ import annotations
@@ -103,6 +110,12 @@ def is_optional(cell: Cell) -> bool:
     )
 
 
+def stage_of(cell: Cell) -> int:
+    """필수 칸이나 선택 칸의 단계."""
+    required = dataclasses.replace(cell, k=OL1_STEPS[0]) if is_optional(cell) else cell
+    return REQUIRED_CELLS[slot(required)].stage
+
+
 def is_full(cell: Cell) -> bool:
     return cell.site in FULL_SITES
 
@@ -121,7 +134,7 @@ def order_of(cell: Cell) -> tuple[int, int, int, int]:
 def name(cell: Cell) -> str:
     """성공 문구가 적어야 하는 것 전부: 단계, 기반, 자리와 rank, 쓰기 방식, 증강, k."""
     return (
-        f"단계 {REQUIRED_CELLS[slot(cell)].stage}, {BASE_NAMES[cell.base]}, "
+        f"단계 {stage_of(cell)}, {BASE_NAMES[cell.base]}, "
         f"{SITE_NAMES[cell.site]}, {WRITE_NAMES[cell.write_method]}, "
         f"증강 {AUGMENTATION_NAMES[cell.augmentation]}, k = {cell.k}"
     )
@@ -132,6 +145,7 @@ def name(cell: Cell) -> str:
 CONFIRMED = "확인된 성공"
 STATE_KINDS = (CONFIRMED, REFUTED, MIDDLE, UNDECIDED, NOT_RUN)
 AT_BASE_CTX = "판정 불가(base·ctx)"
+UNMEASURED = rules.JUDGEMENTS[9]  # 저장한 가지로 perplexity를 잰 뒤 표를 다시 적용한다
 PENDING = "되풀이 대기"
 NOT_REPEATED = "되풀이에서 성공하지 못함"
 
@@ -214,6 +228,16 @@ class Found:
         done = rules.kind_of(self.repeated) not in (INVALID, NOT_RUN)
         return self.judged == SUCCESS and done
 
+    @property
+    def unmeasured(self) -> bool:
+        """판정이나 되풀이의 판정이 순서 9라 다시 재야 하는가."""
+        return UNMEASURED in (self.judged, self.repeated if self.judged == SUCCESS else None)
+
+    @property
+    def repeat_left(self) -> bool:
+        """예비 성공의 되풀이가 끝나지 않았는가."""
+        return self.state.note == PENDING or (self.judged == SUCCESS and self.unmeasured)
+
 
 def table(records: Iterable[Found]) -> dict[Cell, Found]:
     """필수 칸 -> `Found`, 5.2절의 순서. 58개가 꼭 하나씩 있어야 한다."""
@@ -250,22 +274,40 @@ def gate_passed(found: Mapping[Cell, Found], base: str) -> bool:
     )
 
 
+def is_due(found: Mapping[Cell, Found], cell: Cell) -> bool:
+    """5.2절의 시작 조건으로 보아 돌아야 하는 칸인가.
+
+    단계 2는 언제나 돌고(rank와 자리의 칸은 단계 1에 확인된 성공이 없을 때), 단계 3과 4는 앞 단계의
+    전 층 칸에 확인된 성공이 없을 때 돈다.
+    """
+    stage = REQUIRED_CELLS[cell].stage
+    if stage == 2:
+        return not (is_rank_or_site(cell) and confirmed_through(found, 1))
+    return not confirmed_through(found, stage - 1)
+
+
 def left(found: Mapping[Cell, Found], *, measured: bool) -> tuple[list[Cell], bool]:
     """5.2절에서 돌아야 하는데 끝나지 않은 (칸들, OL-1의 메모리·처리량 측정).
 
-    단계 2는 언제나 돌고(rank와 자리의 칸은 단계 1에 확인된 성공이 없을 때), 단계 3과 4는 앞 단계의
-    전 층 칸에 확인된 성공이 없을 때 돈다. 돌리지 않고 판정 불가로 적는 칸은 남은 것이 아니다.
+    「진행 중」의 글자가 이것을 따른다(5.3절). 돌리지 않고 판정 불가로 적는 칸은 남은 것이 아니다.
     """
-    cells = []
-    for cell, place in REQUIRED_CELLS.items():
-        if place.stage == 2:
-            due = not (is_rank_or_site(cell) and confirmed_through(found, 1))
-        else:
-            due = not confirmed_through(found, place.stage - 1)
-        if due and found[cell].state.open:
-            cells.append(cell)
+    cells = [cell for cell in REQUIRED_CELLS if is_due(found, cell) and found[cell].state.open]
     passed = any(gate_passed(found, base) for base in ids.BASES)
     return cells, passed and not measured
+
+
+def remaining(found: Mapping[Cell, Found], *, measured: bool) -> tuple[list[Cell], bool]:
+    """할 일이 남은 (칸들, OL-1의 메모리·처리량 측정). 모두 비어야 등록한 단계가 끝난 것이다.
+
+    `left`에 더해 다시 측정할 칸과, 돌리지 않아도 되지만 돌려서 되풀이나 다시 돌기가 남은 칸이 든다.
+    """
+    due, measurement = left(found, measured=measured)
+    cells = [
+        cell
+        for cell, record in found.items()
+        if cell in due or record.judged == INVALID or record.unmeasured or record.repeat_left
+    ]
+    return cells, measurement
 
 
 # --- 전체 판정(5.3절) -------------------------------------------------------------------------
@@ -374,11 +416,44 @@ def whole(records: Iterable[Found], *, measured: bool, optional: Iterable[Found]
     }
 
 
+# --- 전체 판정의 읽기 갈림(5.4절) ----------------------------------------------------------------
+
+
+def split_whole(found: Mapping, first: rules.Reading, second: rules.Reading) -> dict:
+    """순서대로 낸 전체 판정(`whole`의 결과)을 「판정 불가(읽기 갈림)」으로 덮어쓴다.
+
+    다른 판정으로는 바꾸지 못한다. 표에 행을 더하지 않으므로 `row`는 None이다.
+    """
+    for reading in (first, second):
+        if not isinstance(reading.text, str) or not reading.text.strip():
+            raise ValueError("a reading has its text")
+        if reading.judgement not in WHOLE.values():
+            raise ValueError(f"not a judgement of the whole: {reading.judgement!r}")
+    if first.text.strip() == second.text.strip() or first.judgement == second.judgement:
+        raise ValueError("two different readings with two different judgements are required")
+    if found["judgement"] not in (first.judgement, second.judgement):
+        raise ValueError(f"one of the readings gives {found['judgement']!r}, the ordered judgement")
+    split = rules.SPLIT_READING
+    return {
+        **found,
+        "row": None,
+        "judgement": split,
+        "text": f"{split}, {IN_PROGRESS}" if found["in_progress"] else split,
+        "successes": [],
+        "notes": [],
+        "split_readings": [dataclasses.asdict(first), dataclasses.asdict(second)],
+        "ordered": {
+            name: found[name] for name in ("row", "judgement", "text", "successes", "notes")
+        },
+    }
+
+
 # --- 넘기는 칸(6절, toy_world_spec.md 9.2절) ----------------------------------------------------
 
 BASE_UNKNOWN = "기반 확정을 기다림"
 STAGES_LEFT = "등록한 단계가 끝나지 않음"
 REPEATS_LEFT = "되풀이가 끝나기를 기다림"
+WHOLE_SPLIT = "넘기지 않음(전체 판정이 읽기 갈림)"
 HANDED = "넘긴다"
 NOTHING = "넘길 칸 없음"
 PATH = "SPK-1이 넘길 칸 없이 끝났을 때의 경로"
@@ -401,28 +476,40 @@ def _first(found: Mapping[Cell, Found], base: str, *, full: bool) -> Cell | None
     return min(confirmed, key=order_of, default=None)
 
 
-def hand_over(records: Iterable[Found], base: str | None, *, measured: bool) -> dict:
+def _unclosed(found: Mapping[Cell, Found], cell: Cell) -> bool:
+    """돌아야 하는데 NOT RUN이거나, 고치지 못한 INVALID거나, 다시 측정이 남았다."""
+    record = found[cell]
+    waiting = record.judged == NOT_RUN and is_due(found, cell)
+    return waiting or record.judged in (INVALID, UNMEASURED)
+
+
+def hand_over(
+    records: Iterable[Found], base: str | None, *, measured: bool, split: bool = False
+) -> dict:
     """`base`(뒤 실험이 쓰는 기반)에서 넘기는 칸. 다른 기반의 칸이나 자리 변형의 칸은 넘기지 않는다.
 
-    `variant`는 사용자가 설계 D-51의 (i)을 바꾸기로 정하면 넘길 자리 변형의 칸이다.
+    `variant`는 사용자가 설계 D-51의 (i)을 바꾸기로 정하면 넘길 자리 변형의 칸이다. `split`은 전체
+    판정을 읽기 갈림으로 덮어썼는가다. 그러면 아무것도 넘기지 않는다(5.4절).
     """
     check_base(base)
     found = table(records)
     result = {"base": base, "result": BASE_UNKNOWN, "cell": None, "variant": None, "path": None}
+    if split:
+        return {**result, "result": WHOLE_SPLIT}
     if base is None:
         return result
     chosen = _first(found, base, full=True)
     if chosen is not None:
-        last = order_of(chosen)[0]
-        waiting = any(
-            record.state.note == PENDING and is_full(cell) and REQUIRED_CELLS[cell].stage <= last
-            for cell, record in found.items()
-            if cell.base == base
-        )
-        if waiting:
+        full, at = [c for c in found if c.base == base and is_full(c)], order_of(chosen)
+        if any(_unclosed(found, cell) for cell in full if order_of(cell) < at):
+            return {**result, "result": STAGES_LEFT}
+        if any(found[cell].repeat_left for cell in full if order_of(cell)[0] <= at[0]):
             return {**result, "result": REPEATS_LEFT}
         return {**result, "result": HANDED, "cell": chosen}
-    if any(left(found, measured=measured)):
+    due, _ = left(found, measured=measured)
+    if any(r.repeat_left for cell, r in found.items() if cell.base == base and cell not in due):
+        return {**result, "result": REPEATS_LEFT}
+    if any(remaining(found, measured=measured)):
         return {**result, "result": STAGES_LEFT}
     return {
         **result,

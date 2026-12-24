@@ -1,7 +1,8 @@
 """판정의 산출물: result.json과 README.md 9절의 표 A ~ E.
 
 `result(...)`는 칸마다의 모든 값을 JSON으로 옮길 수 있는 사전으로, `markdown(result)`는 그 사전
-하나에서 표를 만든다. 셈은 하지 않는다.
+하나에서 표를 만든다. `read_cell`은 result.json의 칸 하나를 `rules`의 결과의 꼴로 되읽는다. 셈은
+하지 않는다.
 
 - 유리수는 {numerator, denominator, value}다. `value`는 읽기 위한 소수이고 비교에 쓰지 않는다.
 - 유한하지 않은 float는 글자 `+∞`다.
@@ -121,6 +122,37 @@ def cell_record(outcome: CellOutcome, *, first_part: bool) -> dict:
         "run_ids": list(outcome.run_ids),
     }
     return plain(record)
+
+
+def read_back(value):
+    """`plain`의 역. 유리수의 꼴은 `Fraction`으로, 글자 `+∞`는 float로 되읽는다."""
+    if isinstance(value, Mapping):
+        if set(value) != {"numerator", "denominator", "value"}:
+            return {key: read_back(one) for key, one in value.items()}
+        parts = value["numerator"], value["denominator"]
+        if any(type(one) is not int for one in parts) or parts[1] < 1:
+            raise ValueError(f"not a fraction: {dict(value)}")
+        found = Fraction(*parts)
+        if plain(found) != value:
+            raise ValueError(f"the fraction and its value differ: {dict(value)}")
+        return found
+    if isinstance(value, list):
+        return [read_back(one) for one in value]
+    return math.inf if value == "+∞" else value
+
+
+def read_cell(record: Mapping, *, first_part: bool) -> dict:
+    """`cell_record`가 적은 칸을 `rules`의 결과의 꼴로 되읽는다.
+
+    판정은 `order_table`에 적힌 것이다. 표에 적는 글자(`judgement`)가 그것과 다르면 ValueError다.
+    `order_table`이 없으면 판정이 None이다.
+    """
+    judged = record.get("order_table")
+    if isinstance(judged, str):
+        shown = _judgement({"judgement": judged}, first_part=first_part)
+        if record.get("judgement") != shown:
+            raise ValueError(f"the cell shows {record.get('judgement')!r}, not {shown!r}")
+    return {**read_back(record), "judgement": judged}
 
 
 def groups(outcomes: Sequence[CellOutcome]) -> dict:

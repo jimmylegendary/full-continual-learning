@@ -15,11 +15,10 @@ from experiments.p1.spk1.judge import overall, stages, stats
 from experiments.p1.spk1.judge.cell import Cell
 from experiments.p1.spk1.judge.overall import REQUIRED_CELLS
 from tests.p1.test_overall_common import (
-    BASE_CTX, BASES, CALIBRATION, CRITERIA, INVALID, NONE, OTHER, R, S, SPK1, first_stage, later,
-    ol1, rank_site, records, result, second_stage, stage,
+    BASE_CTX, BASES, CALIBRATION, CRITERIA, NONE, OTHER, PASSED, R, S, SPK1, first_stage,
+    later, ol1, plan_of, rank_site, records, result, second_stage, stage, states,
 )  # fmt: skip
 
-PASSED = {"s135": [], "s360": []}
 RANK_SITE = [c for c in REQUIRED_CELLS if stage(c) == 2 and c.write_method == "untrained"]
 OL1 = [c for c in REQUIRED_CELLS if stage(c) == 2 and c.write_method != "untrained"]
 THIRD = [c for c in REQUIRED_CELLS if stage(c) == 3]
@@ -28,9 +27,13 @@ FIRST = Cell("s135", 3)
 
 
 def go(results=None, repeats=None, gates=None, measured=False):
-    found = stages.plan(gates or PASSED, results or {}, repeats or {}, measured=measured)
+    found = plan_of(results, repeats, gates, measured)
     assert found.stop is None and found.action is None, found.stop
     assert set(found.steps) == set(REQUIRED_CELLS)
+    # 할 일이 남은 칸이나 측정이 있으면 끝난 것이 아니다.
+    doing = {"돈다", "되풀이한다", "다시 측정", "기다림"}
+    left = doing & {step.action for step in (*found.steps.values(), found.measurement)}
+    assert found.finished == (not left)
     return found
 
 
@@ -127,7 +130,7 @@ def test_a_base_undecided_by_base_and_ctx_does_not_run_its_later_cells(case, bas
 
 
 @pytest.mark.parametrize(
-    "orders", [(4, 5, 6), (2, 5, 6), (7, 5, 5), (5, 8, 5), (5, 5, 9), (10, 5, 5), (3, 6, 11)]
+    "orders", [(4, 5, 6), (2, 5, 6), (7, 5, 5), (5, 8, 5), (5, 5, 8), (10, 5, 5), (3, 6, 11)]
 )
 def test_one_cell_with_no_true_condition_keeps_the_base_running(orders):
     plan = go(first_stage(s135=orders))
@@ -159,7 +162,7 @@ def test_both_bases_undecided_by_base_and_ctx_end_after_the_measurement():
 def test_conditions_that_could_not_be_computed_stop_the_plan():
     results = first_stage(s135=(2, 5, 5))
     results[Cell("s135", 1)]["orders"] |= dict.fromkeys(("3", "4", "5", "6"))
-    found = stages.plan(PASSED, results, {}, measured=False)
+    found = plan_of(results)
     assert found.action == "멈추고 보고" and "셈할 수 없다" in found.stop
     results[FIRST] = result(8)
     assert go(results).base_ctx["s135"]["hit"] is False
@@ -293,7 +296,9 @@ def test_stage_3_runs_the_chosen_method_only():
     assert plan.steps[later(1, method="ol1-one")].why.endswith("쓰기 방식은 OL-1 소규모의 2차 미분")
     go({**results, later(1, method=SECOND): result(8)}, measured=True)
     wrong = {**results, later(1, method="ol1-first"): result(8)}
-    assert "미분 방식이 아니다" in stages.plan(PASSED, wrong, {}, measured=True).stop
+    assert "미분 방식이 아니다" in plan_of(wrong, measured=True).stop
+    both = {**wrong, later(1, method=SECOND): result(8)}
+    assert "한 필수 칸에 결과가 둘이다" in plan_of(both, measured=True).stop
 
 
 # --- 적히지 않은 상태(5.5절) ----------------------------------------------------------------------
@@ -333,7 +338,7 @@ UNWRITTEN = {
 @pytest.mark.parametrize("case", UNWRITTEN)
 def test_a_state_that_is_not_registered_stops_with_a_report(case):
     gates, results, repeats, measured = UNWRITTEN[case]
-    found = stages.plan(gates, results, repeats, measured=measured)
+    found = plan_of(results, repeats, gates, measured)
     assert found.action == "멈추고 보고" and found.stop
     assert not found.steps and found.measurement is None and not found.finished
     assert found.cells("돈다") == []
@@ -425,18 +430,6 @@ def test_a_task_without_pairs_or_bundles_is_not_a_success():
 # --- (11) 명령줄 --------------------------------------------------------------------------------
 
 
-def states(given=None, default=R, **changed) -> dict:
-    cells = [
-        {"cell": vars(r.cell), "judged": r.judged, "repeated": r.repeated, "flags": list(r.flags)}
-        for r in records(given, default)
-    ]
-    record = {
-        "format": "spk1-states-1", "counts_as_evidence": False, "base": "s135",
-        "ol1_measured": True, "cells": cells,
-    }  # fmt: skip
-    return {**record, **changed}
-
-
 def run(tmp_path, capsys, record) -> tuple[int, str, str]:
     path = tmp_path / "states.json"
     path.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
@@ -446,7 +439,9 @@ def run(tmp_path, capsys, record) -> tuple[int, str, str]:
 
 
 def test_the_command_reads_the_58_states(tmp_path, capsys):
-    code, out, _ = run(tmp_path, capsys, states({Cell("s360", 3): (S, S)}))
+    # 단계 1에 확인된 성공이 있으므로 단계 3과 4는 시작하지 않는다.
+    given = {**{cell: NONE for cell in [*THIRD, *FOURTH]}, Cell("s360", 3): (S, S)}
+    code, out, _ = run(tmp_path, capsys, states(given))
     found = json.loads(out)
     assert code == 0 and found["mark"] == "리허설(근거 아님)"
     assert found["whole"]["row"] == 1 and found["hand_over"]["result"] == "넘길 칸 없음"

@@ -20,7 +20,8 @@ import pytest
 from experiments.p1.spk1.common import codehash, ids, shard
 from experiments.p1.spk1.judge import __main__ as command
 from experiments.p1.spk1.judge import runs as run_folders
-from experiments.p1.spk1.judge import settings
+from experiments.p1.spk1.judge import settings, stages
+from experiments.p1.spk1.judge.cell import Cell
 from tests.p1.test_judge_files import (
     CAL,
     FACTS,
@@ -177,6 +178,51 @@ def test_six_equal_cells_do_not_decide_the_whole(kind, judgement, order, stage, 
     ]
     assert [row[-3] for row in table(text, "A")] == [judgement] * 6
     assert not [word for word in SHUNNED if word in text + json.dumps(record, ensure_ascii=False)]
+
+
+def test_the_result_file_gives_the_plan_of_the_cells_in_memory(stage, tmp_path, capsys):
+    """실제 모양의 결과: 칸마다의 식별 값과, 파일에서 되읽어 낸 다음 일이 메모리의 것과 같은가."""
+    folders = stage.runs(s135="good low low", s360="low low low")
+    stage.judge(tmp_path / "out", folders)
+    chosen = settings.load(stage.settings)
+    loaded = run_folders.load_worlds(chosen.record["worlds"], stage.worlds)
+    outcomes = run_folders.judge(chosen, loaded, run_folders.collect(folders))
+    memory = {outcome.cell: outcome.result for outcome in outcomes}
+    first = Cell("s135", 1)
+    write = dict(chosen.record["write_settings"])
+    write.pop("eta", None)
+    assert memory[first]["identity"] == {
+        "eta": "0.1",
+        "code_sha256": chosen.record["code_sha256"],
+        "documents": chosen.record["documents"],
+        "general_text_sha256": sha("a general text\n"),
+        "base_revision": ids.BASES["s135"].revision,
+        "base_files": chosen.record["bases"]["s135"]["files"],
+        "write_settings": write,
+        "calibration_sha256": hashlib.sha256(stage.calibration.read_bytes()).hexdigest(),
+    }
+    assert memory[first]["environment"] == {
+        "settings_sha256": chosen.sha256, "libraries": chosen.record["libraries"],
+        "gpu": chosen.record["gpu"], "auxiliary_batch": 1,
+    }  # fmt: skip
+    path = tmp_path / "out/result.json"
+    read = stages.read_files([path.read_bytes()])
+    assert list(read.results) == list(memory) and not read.repeats and not read.rehearsal
+    for cell, result in memory.items():
+        for name in "judgement flags orders estimates intervals by_world identity".split():
+            assert read.results[cell][name] == result[name], (cell, name)
+    plan = stages.plan(dict.fromkeys(BASES, []), memory, {}, measured=False)
+    assert stages.plan_files(read, measured=False) == (plan, [])
+    assert plan.stop is None and plan.steps[first].action == "되풀이한다"
+    # 판정 세계의 결과를 그대로 되풀이로 쓰지 못한다.
+    again = stages.plan(dict.fromkeys(BASES, []), memory, {first: memory[first]}, measured=False)
+    assert "결과가 쓴 세계가" in again.stop
+    capsys.readouterr()
+    given = ["--results", str(path), "--base", "s135", "--ol1-measured", "no"]
+    assert stages.main(given) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["whole"]["text"] == "판정 불가, 진행 중" and shown["counts_as_evidence"] is True
+    assert shown["hand_over"]["result"] == "등록한 단계가 끝나지 않음"
 
 
 def test_the_numbers_of_the_tables(stage, tmp_path):
