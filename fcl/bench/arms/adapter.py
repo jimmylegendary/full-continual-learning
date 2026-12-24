@@ -1,0 +1,182 @@
+"""transformer 군의 어댑터(`registry.GROUP_ADAPTERS`, docs/22 C5, docs/18 §4·§10.1).
+
+arm(`base`, `ctx-full`)은 같은 코드를 지나고 arm 설정(`manifest.py`)과 context를 만드는 함수
+(`base.py`, `ctx_full.py`)만 다르다.
+
+**state.** 유효한 조각의 순서 있는 버퍼 하나다. 철회와 교체는 runtime이 남은 조각을 주면 버퍼를 그것으로
+바꾼다. 답하면서 state를 바꾸지 않고, 답하면서 만든 값은 state에 들지 않는다. 그래서 모델이 만든 글을
+저장하는 일이 없다. `ctx-full`은 조각 하나를 빼면 모든 문항의 prompt가 바뀐다. 그래서 「그 조각과
+무관한 문항의 답은 그대로다」는 보장이 아니라 재서 보고할 값이다.
+
+**답.** 요청의 글은 `carry.request_parts`가 만든다. 입력(chat template 적용 뒤)과 답의 여유(최대 출력
+token)의 합이 served W를 넘으면 부르지 않고 `unavailable`로 답한다. 생성하는 두 방식은 형식 실패면
+한 번 다시 묻는다(다시 묻는 글이 넘치면 묻지 않고 첫 답을 둔다). choice-pmi는 생성 없이 조건부와
+사전의 log 확률만 준다: 선택지를 고르는 것은 채점의 일이다. 그 여유를 재는 입력은 선택지를 보이지
+않는 생성 틀이고, 그 뒤에 긴 후보 때문에 backend가 한도 오류를 내면 그대로 올린다.
+
+계량기에 직접 적는 호출은 없다. 모델 호출은 backend가 스스로 적는다.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict
+from pathlib import Path
+
+from fcl.bench.arms.carry import request_parts
+from fcl.bench.arms.manifest import arm_settings
+from fcl.contracts.adapter import (
+    Answer,
+    Backend,
+    Capabilities,
+    GroupAdapter,
+    Meter,
+    SessionSpec,
+    SourcePiece,
+    StateChange,
+    StateSize,
+    digest_state,
+)
+from fcl.contracts.canon import json_bytes, parse_json
+from fcl.contracts.files import Question
+from fcl.contracts.matching import extract_answer_line, is_hold, needs_retry, normalize
+from fcl.contracts.prompt import render_retry
+
+PIECES_FILE = "pieces.jsonl"
+
+
+def _amounts(pieces: Sequence[SourcePiece]) -> dict:
+    return {"pieces": len(pieces), "bytes": sum(len(piece.text.encode()) for piece in pieces)}
+
+
+class TransformerAdapter(GroupAdapter):
+    """정보를 버퍼에 그대로 두는 방식(`base`, `ctx-full`)."""
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(diff=True, reopen_feed=True)
+
+    def open_session(self, spec: SessionSpec, backend: Backend, meter: Meter) -> None:
+        self._arm = spec.arm
+        self._backend = backend
+        self._chat_template = backend.model_record["chat_template_sha256"] is not None
+        self._settings = arm_settings(spec.arm, self._chat_template)
+        self._pieces: list[SourcePiece] = []
+        self._opened: dict[str, SourcePiece] = {}  # diff의 기준: 열거나 복원한 때의 조각
+
+    def arm_manifest(self) -> Mapping:
+        return dict(self._settings)
+
+    # --- state --------------------------------------------------------------------
+
+    def _change(self) -> StateChange:
+        size = _amounts(self._pieces)
+        return StateChange(StateSize(state_bytes=size["bytes"], records=size["pieces"]))
+
+    def feed_piece(self, piece: SourcePiece) -> StateChange:
+        self._pieces.append(piece)
+        return self._change()
+
+    def end_feed(self) -> StateChange:
+        return self._change()
+
+    def retract_source(self, root_id: str, remaining: Sequence[SourcePiece]) -> StateChange:
+        self._pieces = list(remaining)
+        return self._change()
+
+    def replace_source(
+        self, root_id: str, replacement: SourcePiece, remaining: Sequence[SourcePiece]
+    ) -> StateChange:
+        self._pieces = list(remaining)  # 새 조각이 옛 조각의 자리에 들어 있다
+        return self._change()
+
+    def state_digest(self) -> str:
+        return digest_state({"pieces": self._pieces})
+
+    def diff(self) -> Mapping:
+        """세션을 열거나 복원한 뒤로 더하고 뺀 조각의 수와 bytes."""
+        now = {piece.root_id: piece for piece in self._pieces}
+        return {
+            "added": _amounts([now[root] for root in now if root not in self._opened]),
+            "removed": _amounts([self._opened[root] for root in self._opened if root not in now]),
+        }
+
+    def save(self, directory: Path) -> None:
+        records = (asdict(piece) for piece in self._pieces)
+        data = b"".join(
+            json_bytes({name: value for name, value in record.items() if name != "origin"}) + b"\n"
+            for record in records
+        )
+        (directory / PIECES_FILE).write_bytes(data)
+
+    def restore(self, directory: Path) -> StateChange:
+        data = (directory / PIECES_FILE).read_bytes()
+        self._pieces = [SourcePiece(**parse_json(line)) for line in data.split(b"\n")[:-1]]
+        self._opened = {piece.root_id: piece for piece in self._pieces}
+        return self._change()
+
+    # --- 답 -------------------------------------------------------------------------
+
+    def _over_limit(self, text: str) -> dict | None:
+        """`text`를 넣고 답의 여유를 두면 served W를 넘는가. 넘으면 그 길이들이다."""
+        tokens_in = self._backend.count_tokens(text)
+        reserve = self._settings["answer_reserve_tokens"]
+        window = self._backend.spec.served_w
+        if tokens_in + reserve <= window:
+            return None
+        return {
+            "reason": "context limit",
+            "tokens_in": tokens_in,
+            "reserve_tokens": reserve,
+            "served_w": window,
+        }
+
+    def ask(self, question: Question, mode: str) -> Answer:
+        parts = request_parts(
+            self._arm, self._pieces, question, mode, chat_template=self._chat_template
+        )
+        if mode == "choice-pmi":
+            return self._score_options(parts)
+        return self._generate(parts)
+
+    def _generate(self, parts: Mapping) -> Answer:
+        prompt, limit = parts["prompt"], parts["max_new_tokens"]
+        if over := self._over_limit(prompt):
+            return Answer("", None, "unavailable", trace={"unavailable": over})
+        first = self._backend.generate(prompt, max_new_tokens=limit).text
+        final, retries, trace = first, (), None
+        if needs_retry(first):
+            again = render_retry(prompt, first)
+            if over := self._over_limit(again):
+                trace = {"retry_skipped": over}
+            else:
+                final = self._backend.generate(again, max_new_tokens=limit, retry_index=1).text
+                retries = (final,)
+        line = extract_answer_line(final)
+        kind = "hold" if is_hold(line)[1] else "answer"
+        return Answer(
+            first, line if normalize(line) else None, kind, retry_texts=retries, trace=trace
+        )
+
+    def _score_options(self, parts: Mapping) -> Answer:
+        if over := self._over_limit(parts["context"]):
+            return Answer("", None, "unavailable", trace={"unavailable": over})
+        conditional = self._backend.loglik(parts["context"], parts["continuations"])
+        prior = self._backend.loglik(parts["prior_context"], parts["continuations"])
+        scores = [
+            {
+                "option_index": index,
+                "ll_cond_sum": given.ll_sum,
+                "ll_prior_sum": alone.ll_sum,
+                "n_tokens": given.n_tokens,
+            }
+            for index, (given, alone) in enumerate(zip(conditional, prior, strict=True))
+        ]
+        return Answer("", None, "answer", logprobs_by_option=scores)
+
+    # --- 없는 능력 --------------------------------------------------------------------
+
+    def fork_probe(self, questions: Sequence[Question], mode: str) -> Sequence[Answer]:
+        return super().fork_probe(questions, mode)
+
+    def sleep(self) -> StateChange:
+        return super().sleep()
