@@ -92,13 +92,16 @@ class Fake:
         self.seen_file.touch()
         self.command = (sys.executable, "-S", str(self.program))
         self.link = FifoLink(command=self.command, closing_limit=0.5)
+        self.started: set[tuple[int, str | None]] = set()
 
     def launch(self, *, idle=60, **config) -> dict:
         """세션을 띄우고 runtime과 지킴이의 PID를 돌려준다."""
         config = {"seen": str(self.seen_file), "slow": 1.5, **config}
         with self.link.launch(self.state, Launch(config, dict(os.environ), idle)) as channel:
-            assert channel.call("status")["pid"] == self.pids()["runtime"]
-            return self.pids()
+            pids = self.pids()
+            self.started |= {(pid, transport.started_at(pid)) for pid in pids.values()}
+            assert channel.call("status")["pid"] == pids["runtime"]
+            return pids
 
     def pids(self) -> dict:
         return {name: found["pid"] for name, found in transport.read_pids(self.comm).items()}
@@ -128,14 +131,11 @@ class Fake:
 def fake(tmp_path):
     session = Fake(tmp_path)
     yield session
-    try:  # 시험이 실패했을 때도 띄운 것을 남기지 않는다
-        pids = session.pids()
-    except (AttributeError, ContractError):
-        pids = {}
-    for pid in pids.values():
-        if alive(pid):
-            os.kill(pid, signal.SIGKILL)
-    assert not pids or not session.leftovers()
+    # 시험이 실패했을 때도 띄운 것을 남기지 않는다. pid 파일은 시험이 고친 것일 수 있어 보지 않는다
+    left = [pid for pid, start in session.started if transport.started_at(pid) == start]
+    for pid in left:
+        os.kill(pid, signal.SIGKILL)
+    assert left == []
 
 
 def gone(session: Fake, pids: dict) -> bool:
@@ -355,6 +355,17 @@ def test_a_request_in_work_is_not_idle(fake):
     done = time.monotonic()
     wait_until(lambda: gone(fake, pids))
     assert time.monotonic() - done > 0.9
+
+
+def test_the_request_of_a_killed_command_is_finished_before_the_idle_end(fake):
+    pids = fake.launch(idle=1, slow=3)
+    client = fake.client("slow")
+    wait_until(lambda: fake.seen("save"))
+    client.kill()  # 잠금은 풀렸고 요청은 아직 처리하는 중이다
+    client.communicate(timeout=30)
+    wait_until(lambda: gone(fake, pids))
+    assert [request["op"] for request in fake.seen()] == ["status", "save", "shutdown"]
+    assert "exit code 0" in (fake.comm / "runtime.log").read_text()
 
 
 def test_a_command_that_holds_the_lock_is_not_idle(fake):

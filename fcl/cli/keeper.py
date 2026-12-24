@@ -118,7 +118,7 @@ class Relay:
         """runtime의 출력이 끝났으면 거짓."""
         data = os.read(self._child_out, 1 << 16)
         self._to_client += data
-        self._waiting -= data.count(b"\n")
+        self._waiting = max(0, self._waiting - data.count(b"\n"))
         self._last = time.monotonic()
         return bool(data)
 
