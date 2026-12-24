@@ -287,7 +287,8 @@ class Suspension:
 def read_suspension(run_dir: Path) -> Suspension:
     """중단된 run을 읽는다. 아무것도 쓰지 않는다.
 
-    `DONE`이 있거나 마지막 이벤트가 `suspend`가 아니면 이미 쓴 폴더다(BAD_REQUEST). 그 이벤트에 이을 때
+    `DONE`이 있거나 마지막 이벤트가 `suspend`가 아니면 이미 쓴 폴더다(BAD_REQUEST). `DONE`이 있는지 알 수
+    없어도 있는 것으로 보고 거부한다: 끝난 run에 이어 쓰면 되돌리지 못한다. 그 이벤트에 이을 때
     쓰는 값(`_SUSPENDED_VALUES`)이 하나라도 없거나 null이면 LEDGER_MISMATCH다. 부른 쪽은 돌려준 이벤트의 그
     값이 있는 것으로 본다. 이벤트가 hash를 실은 파일이 중단할 때의 것과 다르거나 없어도 LEDGER_MISMATCH다.
     `events.jsonl`은 그 이벤트 앞까지의 bytes와, 그 이벤트의 줄이 줄바꿈으로 끝나는지를 본다: 끝의 줄바꿈이
@@ -295,7 +296,7 @@ def read_suspension(run_dir: Path) -> Suspension:
     견준다.
     """
     used = FormatError("the run folder is already used, and not by a run suspended last")
-    if os.path.lexists(run_dir / records.DONE_NAME):
+    if records.may_exist(run_dir / records.DONE_NAME):
         raise used
     try:
         lines = (run_dir / records.EVENTS_NAME).read_bytes().splitlines(keepends=True)

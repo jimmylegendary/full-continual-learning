@@ -965,6 +965,113 @@ def test_a_resumed_start_that_fails_at_its_end_deletes_nothing(tmp_path, monkeyp
     assert events(tmp_path)[-1]["event"] == "suspend"
 
 
+# --- 이을 때의 읽기와 훑기의 실패 -------------------------------------------------------------------
+
+
+def suspend_with_a_folder(root):
+    """칸이 하나인 run을 과제 뒤에 중단한다. 중단 저장본은 판 2이고 파일이 아래 폴더에도 있다."""
+    with running(config=suspending(2), adapter=doubles.NestedAdapterDouble) as client:
+        client.ok("session_start", start_payload(root))
+        client.feed(1, 2)
+        client.ok("save", {"snapshot": "s1"})
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    name = events(root)[-1]["snapshot"]
+    record = json.loads((root / f"state/r1/snapshots/{name}.json").read_bytes())
+    assert name != "s1" and record["version"] == 2
+
+
+@pytest.mark.parametrize(
+    "place", ["versions", "snapshots", "versions/v000002", "versions/v000002/deep"]
+)
+def test_a_resumed_start_that_cannot_open_a_folder_leaves_the_run_suspended(
+    tmp_path, monkeypatch, place
+):
+    """그 폴더를 여는 k번째만 실패한다. 판의 번호를 셀 때든 중단 저장본을 읽을 때든 같다."""
+    doubles.drifting(monkeypatch)
+
+    def story(number):
+        root = tmp_path / str(number)
+        suspend_with_a_folder(root)
+        before = doubles.tree(root)
+        with running(config=world_config(2), adapter=doubles.NestedAdapterDouble) as client:
+            with monkeypatch.context() as patch:
+                fault = doubles.fault_on_open(patch, root / "state/r1" / place, number)
+                error = client.send("session_start", start_payload(root)).error
+            if number == 0:
+                assert error is None
+                return fault.met
+            assert (error and error.code, fault.failed) == (INTERNAL, 1), number
+            assert client.ok("status")["state"] == "before_session"
+            assert doubles.tree(root) == before
+            doubles.go_on_and_close(client, root)
+
+    doubles.every_time(story)
+
+
+def test_a_resumed_start_that_does_not_know_of_the_lock_leaves_it(tmp_path, monkeypatch):
+    """`lock`을 묻는 일과, 잠근 뒤에 상태 폴더를 여는 일(두 번째다)이 함께 실패한다."""
+    suspend_with_a_folder(tmp_path)
+    state = tmp_path / "state/r1"
+    before = doubles.tree(tmp_path)
+    assert before["state/r1/lock"] is not None
+    with running(config=world_config(2), adapter=doubles.NestedAdapterDouble) as client:
+        with monkeypatch.context() as patch:
+            asked = doubles.fault_on_lstat(patch, state / "lock", 1)
+            opened = doubles.fault_on_open(patch, state, 2)
+            assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert asked.failed == opened.failed == 1
+        assert doubles.tree(tmp_path) == before
+        doubles.go_on_and_close(client, tmp_path)
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_run_that_may_have_a_done_is_not_continued(tmp_path, monkeypatch, there):
+    """`DONE`이 있는지 묻는 일이 한 번 실패한다. `there`면 다른 실행의 것이 정말로 있다."""
+    suspend_with_a_folder(tmp_path)
+    path = tmp_path / "runs/r1/DONE"
+    if there:
+        path.write_bytes(b"theirs\n")
+    before = doubles.tree(tmp_path)
+    with running(config=world_config(2), adapter=doubles.NestedAdapterDouble) as client:
+        with monkeypatch.context() as patch:
+            asked = doubles.fault_on_lstat(patch, path, 1)
+            error = client.send("session_start", start_payload(tmp_path)).error
+        assert asked.failed == 1
+        assert error is not None and (error.code, error.message) == (BAD_REQUEST, USED)
+        assert client.ok("status")["state"] == "before_session"
+        assert doubles.tree(tmp_path) == before
+        if there:
+            path.unlink()
+        doubles.go_on_and_close(client, tmp_path)
+
+
+def test_the_first_restore_goes_by_the_name_of_the_suspension(tmp_path, monkeypatch):
+    """중단 저장본 s1보다 나중에 저장한 s2가 있다. 이름을 주지 않아도 s1이고 s2는 읽지 않는다."""
+    with running(config=suspending(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        client.ok("save", {"snapshot": "s2"})
+        client.ok("restore", {"snapshot": "s1"})
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["snapshot"] == "s1"
+    other = tmp_path / "state/r1/snapshots/s2.json"
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_read(patch, other, None)
+            assert client.ok("restore")["snapshot"] == "s1"
+            assert fault.met == 0
+            with pytest.raises(OSError):  # 읽었으면 실패했다
+                other.read_bytes()
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    doubles.ended_ok(tmp_path)
+
+
 WORLD = dict(world_config(2, 3).world)
 
 
