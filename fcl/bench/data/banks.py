@@ -788,7 +788,7 @@ _SEALED_STATEMENTS = {
         A bundle of letters was tied with string.
         The spring thaw muddied the threshold.
         A quilt was aired over the balcony.
-        The kitchen hearth crackled all through supper.
+        The kitchen hearth stayed warm all through supper.
         The old well bucket leaked at the seam.
         A flock of starlings settled on the barn.
         The window frames were rubbed with beeswax.

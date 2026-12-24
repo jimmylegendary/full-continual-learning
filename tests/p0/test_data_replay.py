@@ -224,6 +224,16 @@ def test_items_with_two_answers_are_ambiguous(worlds):
     assert found.reason == "mismatch"
 
 
+def test_evidence_that_does_not_settle_the_answer_is_undetermined(worlds):
+    """근거가 모자란 것(모순도, 다른 답도 아니다)."""
+    stream = _stream(worlds, "ex-f1", "obs")
+    _, subtype, slots = QUESTIONS["F1-q2"]
+    assert identify.identify(subtype, slots, stream, {"S08", "S06"}).ok
+    # 직책(S08)만으로는 그 직책의 칸을 모른다. 전체로는 shrank다
+    found = identify.identify(subtype, slots, stream, {"S08"}, gold="shrank")
+    assert found == identify.Identified("undetermined", None, "shrank")
+
+
 def test_identify_takes_answerable_items_and_known_statements(worlds):
     stream = _stream(worlds, "ex-f1", "obs")
     with pytest.raises(ValueError, match="answerable"):
@@ -301,6 +311,36 @@ def test_the_rule_is_revealed_by_two_different_members():
     assert set(state.rule_source()) == {"D1", "E1", "H1", "D3", "E2"}
     state.apply(_RULE)  # 진술되면 규칙 문장이 파생 값 두 건을 대신한다
     assert state.rule_source() == ("R",)
+
+
+def test_members_with_their_own_badge_do_not_show_the_rule():
+    """자기 badge를 가진 사람의 파생 값은 그 badge를 되풀이할 뿐이라 규칙의 증거가 아니다."""
+    state = WorldState.replay(_HOUSE)
+    for statement in (_worn("D1", "Dimora", "violet"), _worn("D2", "Edwint", "jade")):
+        assert state.entails(statement)  # 규칙이 드러나기 전에도 이미 정해진 값이다
+        state.apply(statement)
+    assert not state.rule_revealed
+    assert state.rule_source() == ()
+    assert _color(state, "Cyrrel") == HOLD
+    # 상속받는 두 사람의 파생 값은 규칙을 드러낸다
+    for statement in (_worn("D3", "Boskin", "ochre"), _worn("D4", "Cyrrel", "ochre")):
+        assert not state.entails(statement)
+        state.apply(statement)
+    assert state.rule_revealed
+    assert set(state.rule_source()) == {"D3", "E1", "H1", "D4", "E2"}
+
+
+def test_one_inheriting_member_and_one_own_badge_are_not_two_examples():
+    state = WorldState.replay(
+        [*_HOUSE, _worn("D1", "Boskin", "ochre"), _worn("D2", "Dimora", "violet")]
+    )
+    assert not state.rule_revealed
+    # Dimora가 badge를 반납하면 그때부터는 상속받는 구성원이다
+    state.apply(_s("R1", "REV-OWN", place="Sarn", person="Dimora", old_color="violet",
+                   new_color=None))  # fmt: skip
+    assert not state.entails(_worn("D3", "Dimora", "ochre"))
+    state.apply(_worn("D3", "Dimora", "ochre"))
+    assert state.rule_revealed
 
 
 def test_a_stated_rule_needs_no_examples():

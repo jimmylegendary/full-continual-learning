@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter
-from itertools import combinations, permutations, product
+from itertools import combinations, pairwise, permutations, product
 
 import pytest
 
@@ -328,6 +328,40 @@ def test_a_value_can_be_revised_twice():
         assert replay.answer("v-rule", slots, state) == values[2]
         found = replay.lures("v-rule", slots, state)
         assert [value for value, kind in found.items() if kind == "stale"] == values[:2]
+
+
+def _house_with_every_color_used():
+    """head Aldren은 ochre다. Boskin의 자기 badge가 나머지 아홉 색을 모두 지나왔다."""
+    context = latent.LatentContext(
+        context="h1", family="F2", place="Sarn", schema=family_f2.SCHEMA,
+        persons=("Aldren", "Boskin", "Cyrrel"),
+        latent=(
+            {"person": "Aldren", "superior": None, "own_color": "ochre"},
+            {"person": "Boskin", "superior": "Aldren", "own_color": "violet"},
+            {"person": "Cyrrel", "superior": "Boskin", "own_color": None},
+        ),
+        facts=(),
+    )  # fmt: skip
+    colors = ["violet", *(color for color in vocab.COLORS if color not in ("ochre", "violet"))]
+    after = [
+        latent.Revision(
+            latent.make_statement(f"h1-r{number}", "REV-OWN", "h1", place="Sarn",
+                                  person="Boskin", old_color=old, new_color=new)
+        )
+        for number, (old, new) in enumerate(pairwise(colors), start=1)
+    ]  # fmt: skip
+    return context, after
+
+
+def test_an_own_badge_can_only_be_returned_when_no_color_is_left():
+    context, after = _house_with_every_color_used()
+    assert len(after) == 8  # 색 10개 가운데 head의 것과 Boskin이 처음 단 것을 뺀 수
+    for seed in range(20):
+        found = family_f2.propose_own_revision(random.Random(seed), context, "Boskin", after=after)
+        assert found.statement["slots"]["new_color"] is None
+    # head는 반납할 수 없으므로 바꿀 색이 없다고 거부한다
+    with pytest.raises(ValueError, match="no unused color"):
+        family_f2.propose_own_revision(random.Random(0), context, "Aldren", after=after)
 
 
 def test_the_hole_is_never_revised():

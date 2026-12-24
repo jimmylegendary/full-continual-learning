@@ -100,6 +100,38 @@ def test_neutral_sentences_hold_no_value_words(split):
                 assert not _value_words(template), template
 
 
+def _outcome_stems() -> set[str]:
+    """결과 값의 어간: 과거형과 원형에서 뒤의 ed와 겹친 자음, e를 뗀 것(glowed → glow)."""
+    stems = set()
+    for word in {*vocab.OUTCOMES, *vocab.OUTCOMES.values()}:
+        stem = word.removesuffix("ed")
+        if stem != word and stem[-1] == stem[-2]:  # dimmed → dim, hummed → hum
+            stem = stem[:-1]
+        stems.add(stem.removesuffix("e"))
+    return stems
+
+
+def test_outcome_stems_by_hand():
+    assert _outcome_stems() == {
+        "glow", "shrank", "shrink", "froz", "freez", "split", "rang", "ring", "sank", "sink",
+        "bloom", "drift", "dim", "rust", "hum", "crack",
+    }  # fmt: skip
+
+
+def test_sealed_neutral_sentences_hold_no_outcome_stem():
+    """활용형 목록에 없는 말(crackled)도 어간이 같으면 결과 값을 떠올리게 한다."""
+    found = [
+        (stem, word, template)
+        for shape, templates in banks.bank("sealed").statements.items()
+        if shape.startswith("NEUTRAL")
+        for template in templates
+        for word in _words(template)
+        for stem in _outcome_stems()
+        if word.startswith(stem)
+    ]
+    assert found == []
+
+
 @pytest.mark.parametrize("split", SPLITS)
 def test_statement_templates_use_exactly_the_surface_slots(split):
     for shape, templates in banks.bank(split).statements.items():
@@ -186,6 +218,20 @@ def test_four_gram_overlap_is_caught():
     leaks = split_text.check_banks({"train": statements}, {"dev": questions})
     assert not leaks.passed
     assert len(leaks.question_statement) == 1
+
+
+@pytest.mark.parametrize("statements_from", ["dev", "sealed"])
+def test_questions_are_compared_with_the_statements_of_every_split(statements_from):
+    """겹치는 투입 틀이 train이 아닌 분할에 있어도 잡는다."""
+    clean = ["{person} walked home before noon."]
+    shared = ["{person} holds the {color} badge in {place} hall."]
+    banks_by_split = {"train": clean, "dev": clean[:0], "sealed": clean[:0]}
+    questions = {"train": ["Tell who holds the {color} badge there."]}
+    assert split_text.check_banks(banks_by_split, questions).passed
+    leaks = split_text.check_banks({**banks_by_split, statements_from: shared}, questions)
+    assert [(gram.statement, gram.gram) for gram in leaks.question_statement] == [
+        (shared[0], ("holds", "the", "<slot>", "badge"))
+    ]
 
 
 def test_statement_hash_overlap_between_splits_is_caught():

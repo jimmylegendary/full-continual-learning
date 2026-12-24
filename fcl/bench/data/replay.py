@@ -6,8 +6,9 @@
 
 **현재 badge**는 재귀 정의다: 자기 badge가 있으면 그것, 없으면 보고하는 사람의 현재 badge.
 
-**상속 규칙이 드러나는 때**: 규칙 문장(RULE-INHERIT)이 나온 때이거나, 서로 다른 구성원의 파생
-값(DERIVED)이 둘 나온 때다. head의 파생 값은 세지 않는다(깊이 1 이상). 파생 값은 그때까지의
+**상속 규칙이 드러나는 때**: 규칙 문장(RULE-INHERIT)이 나온 때이거나, 자기 badge가 없는 서로
+다른 구성원의 파생 값(DERIVED)이 둘 나온 때다. 자기 badge를 가진 사람(head도 그렇다)의 파생 값은
+이미 아는 badge를 되풀이할 뿐이라 증거로 세지 않는다. 파생 값은 그때까지의
 보고선과 badge로 풀이될 때만 센다. 시간선은 보고선과 badge를 파생 값보다 앞에 두므로(§4.4) 온전한
 세계에서는 늘 풀이되고, 근거 문장만 재생할 때(`identify`)에만 차이가 난다: 풀이에 필요한 문장이
 빠지면 규칙이 드러나지 않는다.
@@ -242,8 +243,8 @@ class WorldState:
             raise ReplayError(f"{stmt} shows {color} on {person}, but the badge is {badge}")
         self._learn(("worn", person), color, stmt)
         self._said_badges.setdefault(person, set()).add(color)
-        explained = badge is not None and person not in self.heads.values()
-        if explained and not self.rule_revealed:
+        inherited = badge is not None and self.value("own", person) is None
+        if inherited and not self.rule_revealed:
             self._rule_examples.setdefault(person, (stmt, *support))
 
     def _revise(self, key: Key, old: str | None, new: str | None, stmt: str) -> None:
@@ -284,8 +285,9 @@ class WorldState:
     def entails(self, statement: Mapping) -> bool:
         """문장이 지금 상태와 드러난 규칙으로 이미 정해지는가(data-spec §6.2의 entailed).
 
-        재진술, 드러난 규칙으로 정해지는 파생 값, 이미 알려진 옛 값의 ANTI가 참이다. 값 없는
-        문장(NEUTRAL)은 더할 것이 없으므로 참이다.
+        재진술, 드러난 규칙으로 정해지는 파생 값, 이미 알려진 옛 값의 ANTI가 참이다. 자기 badge가
+        알려진 사람의 파생 값은 규칙이 없어도 정해진다. 값 없는 문장(NEUTRAL)은 더할 것이
+        없으므로 참이다.
         """
         s = statement["slots"]
         match statement["kind"]:
@@ -318,7 +320,7 @@ class WorldState:
             case "DERIVED":
                 if self.rule_revealed and self.line_badge(s["person"])[0] == s["color"]:
                     return True
-                return self._holds(("worn", s["person"]), s["color"])
+                return any(self._holds((key, s["person"]), s["color"]) for key in ("own", "worn"))
             case "RULE-INHERIT":
                 return self.rule_revealed
             case "REV-EDGE":

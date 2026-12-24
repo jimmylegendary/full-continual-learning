@@ -218,6 +218,7 @@ def test_name_shape(kind, name, ok):
         ((" Torvane",), False),  # 1 token
         ((" Tor", "vane"), True),  # 2
         ((" To", "rv", "an"), True),  # ' To', 'rv', 'an', 'e' = 4
+        ((" To", "rv"), False),  # ' To', 'rv', 'a', 'n', 'e' = 5
         ((" To",), False),  # ' To' r v a n e = 6
     ],
 )
@@ -319,6 +320,15 @@ def test_check6_options(tmp_path):
     assert N.check_options(values, long) is False  # token 차 0, 글자 7 대 4
     with pytest.raises(ValueError):
         N.check_options(["glowed", "froze", "shrank"], counter)
+
+
+def test_check6_refuses_a_token_spread_of_two(tmp_path):
+    """글자 수는 모두 6이고 token 수만 1, 2, 3으로 다르다."""
+    counter = hand_counter(tmp_path / "t", (" glowed", " shra", "nk", " di", "mm", "ed"))
+    assert [counter.count(f" {value}") for value in ("glowed", "shrank", "dimmed")] == [1, 2, 3]
+    assert N.check_options(["glowed", "shrank", "glowed", "shrank"], counter) is True  # 차 1
+    assert N.check_options(["shrank", "dimmed", "shrank", "dimmed"], counter) is True  # 차 1
+    assert N.check_options(["glowed", "dimmed", "glowed", "dimmed"], counter) is False  # 차 2
 
 
 def test_failed_name_check_reports_the_first_reason(tmp_path):
