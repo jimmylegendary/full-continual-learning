@@ -307,6 +307,11 @@ def test_nothing_but_asking_runs_the_model(tmp_path, tiny_dir, arm):
     adapter.restore(saved)
     assert adapter.state_digest() == digest
     adapter.retract_source(root_id("p2", "Piece 2."), source_pieces(1, 3))
+    new = piece(3, "The mill is quiet.")
+    replacement = SourcePiece.from_payload(new, received_at=None, ledger_index=None)
+    adapter.replace_source(
+        root_id("p3", "Piece 3."), replacement, [*source_pieces(1), replacement]
+    )
     adapter.restore(saved)
     assert forwards == [] and meter.calls == []
 

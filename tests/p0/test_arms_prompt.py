@@ -259,6 +259,15 @@ def test_choice_pmi_scores_each_option_twice(tmp_path, arm, record, prefix):
 # --- (3) 한도 ---------------------------------------------------------------------
 
 
+def files_under(folder):
+    """폴더 아래의 파일 전부. 읽지 못하는 폴더는 OSError로 드러난다."""
+    for path in folder.iterdir():
+        if path.is_dir():
+            yield from files_under(path)
+        else:
+            yield path
+
+
 def tokens_of(tiny_dir, text: str) -> int:
     spec = BackendSpec("fcl-tests/random-init-tiny", None, "cpu", "float32", 8192)
     return open_backend(spec, object(), model_dir=tiny_dir).count_tokens(text)
@@ -308,7 +317,7 @@ def test_the_answer_room_fits_exactly_or_nothing_is_called(tmp_path, tiny_dir, m
     run = tmp_path / "over/runs/r1"
     assert forwards == [] and call_rows(tmp_path / "over") == []
     assert (run / "outputs/calls.jsonl").read_bytes() == b""
-    assert not any(b"Question:" in path.read_bytes() for path in run.rglob("*") if path.is_file())
+    assert not any(b"Question:" in path.read_bytes() for path in files_under(run))
 
     with tiny_session(tmp_path / "fits", tiny_dir, "ctx-full", n + 40, forwards=forwards) as client:
         feed_words(client)
@@ -346,14 +355,15 @@ def test_a_candidate_over_the_window_is_an_error_and_not_unavailable(tmp_path, t
 
 def test_a_retry_that_would_not_fit_is_skipped(tmp_path):
     words = len(GEN["ctx-full"].split())
-    opener = Opener(replies=[""])
+    opener = Opener(replies=["glowed froze"])  # 형식 실패다
     with session(tmp_path, "ctx-full", opener, served_w=words + 40) as client:
         feed_three(client)
         answer = ask(client, "i1", "gen")
         client.ok("shutdown")
     (backend,) = opener.backends
     assert [call[3] for call in backend.asked] == [0]
-    assert (answer["raw_text"], answer["retry_texts"], answer["answer_line"]) == ("", [], None)
+    assert (answer["raw_text"], answer["retry_texts"]) == ("glowed froze", [])  # 첫 답이 남는다
+    assert (answer["answer_line"], answer["response_kind"]) == ("glowed froze", "answer")
     # 재질문의 글은 「Answer one value only.」와 「Answer:」의 낱말만큼 길다
     skipped = answer["trace"]["retry_skipped"]
     assert skipped["tokens_in"] > words and skipped["served_w"] == words + 40
