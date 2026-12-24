@@ -790,6 +790,155 @@ def test_a_suspension_without_one_of_its_values_is_not_continued(tmp_path, name,
         client.ok("restore")
 
 
+def split_the_suspension(root):
+    """`events.jsonl`의 내용을 마지막 줄 앞까지와 중단 이벤트로 가른다."""
+    *earlier, last = (root / "runs/r1/events.jsonl").read_bytes().splitlines(keepends=True)
+    event = json.loads(last)
+    assert event["event"] == "suspend" and json_bytes(event) + b"\n" == last
+    return b"".join(earlier), event
+
+
+def refused_start(root):
+    """잇는 시작이 거부된다. run은 중단된 그대로다. 오류의 코드와 글을 돌려준다."""
+    before = doubles.tree(root)
+    with running(config=world_config(2, 3)) as client:
+        error = client.send("session_start", start_payload(root)).error
+        assert client.ok("status")["state"] == "before_session"
+    assert doubles.tree(root) == before and "runs/r1/DONE" not in before
+    return error.code, error.message
+
+
+def go_on_to_the_end(root):
+    """`suspend_after_task`의 run을 이어 다음 칸까지 돌리고 OK로 닫는다. 잠금이 풀려 있어야 열린다."""
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(root))
+        client.ok("restore")
+        client.ok("end_feed")
+        client.feed(3, reopen=True)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert (done(root)["status"], done(root)["reason"]) == ("OK", None)
+
+
+# 값마다 바꿔 넣을 것과 잇는 시작의 오류. 파일의 hash는 그 파일과, 저장본의 값은 저장본과 다르다
+CHANGED = {
+    **dict.fromkeys(SUSPENDED, (OTHER_HASH, LEDGER_MISMATCH)),
+    "snapshot": ("s9", BAD_REQUEST),  # 없는 저장본이다
+    "weights_sha256": (OTHER_HASH, REVISION_MISMATCH),
+    "tier": ("near", LEDGER_MISMATCH),
+}
+
+
+@pytest.mark.parametrize("name", SUSPENDED)
+def test_a_suspension_with_one_of_its_values_changed_is_not_continued(tmp_path, name):
+    """이을 때 쓰는 값은 모두 파일, 저장본, 가중치와 견주어진다. 줄의 나머지와 줄바꿈은 그대로다."""
+    suspend_after_task(tmp_path)
+    earlier, event = split_the_suspension(tmp_path)
+    path = tmp_path / "runs/r1/events.jsonl"
+    value, code = CHANGED[name]
+    assert event[name] != value
+    path.write_bytes(earlier + json_bytes({**event, name: value}) + b"\n")
+    assert refused_start(tmp_path)[0] == code
+    path.write_bytes(earlier + json_bytes(event) + b"\n")
+    go_on_to_the_end(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "changes, names",
+    [
+        ({"tier": "near"}, "tier"),
+        ({"tier": "over2"}, "tier"),  # 설정에 없는 칸이다
+        ({"state_digest": OTHER_HASH}, "state_digest"),
+        ({"tier": "near", "state_digest": OTHER_HASH}, "tier, state_digest"),
+    ],
+)
+def test_the_suspension_says_the_same_as_its_snapshot(tmp_path, changes, names):
+    suspend_after_task(tmp_path)
+    earlier, event = split_the_suspension(tmp_path)
+    saved = json.loads((tmp_path / f"state/r1/snapshots/{event['snapshot']}.json").read_bytes())
+    assert {name: saved[name] for name in changes} == {name: event[name] for name in changes}
+    path = tmp_path / "runs/r1/events.jsonl"
+    path.write_bytes(earlier + json_bytes({**event, **changes}) + b"\n")
+    message = f"the suspend event and its snapshot differ in {names}"
+    assert refused_start(tmp_path) == (LEDGER_MISMATCH, message)
+
+
+# --- 중단 줄의 끝 ----------------------------------------------------------------------
+
+
+def test_a_suspend_line_without_its_newline_is_not_continued(tmp_path):
+    suspend_after_task(tmp_path)
+    path = tmp_path / "runs/r1/events.jsonl"
+    data = path.read_bytes()
+    assert data[-1:] == b"\n" and data[-2:-1] == b"}"
+    path.write_bytes(data[:-1])
+    message = "events.jsonl is not the one that was suspended"
+    assert refused_start(tmp_path) == (LEDGER_MISMATCH, message)
+    path.write_bytes(data)
+    go_on_to_the_end(tmp_path)
+    after = path.read_bytes()
+    assert after.startswith(data) and after.endswith(b"\n")
+    names = [event["event"] for event in events(tmp_path)]  # 줄마다 JSON 하나로 읽힌다
+    assert names[names.index("suspend") :] == [
+        "suspend", "resume", "restore", "segment-open", "segment-close", "segment-open", "asked",
+        "segment-close", "end",
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize("more", [b"\n", b" ", b"\r", b"{", b"null\n", b'{"event":"resume"'])
+def test_more_bytes_after_the_suspend_line_are_no_suspended_run(tmp_path, more):
+    suspend_after_task(tmp_path)
+    with open(tmp_path / "runs/r1/events.jsonl", "ab") as stream:
+        stream.write(more)
+    assert refused_start(tmp_path)[0] == BAD_REQUEST
+
+
+def _with_a_done(root, earlier, event):
+    (root / "runs/r1/DONE").write_text("{}\n")
+    return earlier + json_bytes(event)
+
+
+def _with_another_last_event(root, earlier, event):
+    return earlier + json_bytes({**event, "event": "resume"})
+
+
+def _without_its_tier(root, earlier, event):
+    return earlier + json_bytes({name: event[name] for name in event if name != "tier"})
+
+
+def _with_another_manifest(root, earlier, event):
+    _change_the_manifest(root)
+    return earlier + json_bytes(event)
+
+
+USED = "the run folder is already used, and not by a run suspended last"
+
+
+@pytest.mark.parametrize(
+    "damage, code, message",
+    [
+        (_with_a_done, BAD_REQUEST, USED),
+        (_with_another_last_event, BAD_REQUEST, USED),
+        (_without_its_tier, LEDGER_MISMATCH, "the suspend event has no tier"),
+        (_with_another_manifest, LEDGER_MISMATCH,
+         "manifest.json is not the one that was suspended"),
+    ],
+)  # fmt: skip
+def test_the_end_of_the_suspend_line_is_looked_at_after_the_older_checks(
+    tmp_path, damage, code, message
+):
+    """줄바꿈도 없는 폴더다. 먼저 있던 대조가 먼저 말한다."""
+    suspend_after_task(tmp_path)
+    path = tmp_path / "runs/r1/events.jsonl"
+    path.write_bytes(damage(tmp_path, *split_the_suspension(tmp_path)))
+    before = doubles.tree(tmp_path)
+    with running(config=world_config(2, 3)) as client:
+        error = client.send("session_start", start_payload(tmp_path)).error
+    assert (error.code, error.message) == (code, message)
+    assert doubles.tree(tmp_path) == before
+
+
 @pytest.mark.parametrize(
     "suspend", [suspend_before_feed, suspend_mid_feed, suspend_after_task]
 )

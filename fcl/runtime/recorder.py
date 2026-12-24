@@ -53,10 +53,15 @@ run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤�
 `suspend` 이벤트가 마지막 줄이 되고, 거기에 봉인한 manifest, `metrics.jsonl`, `outputs/`의 세 파일,
 그 줄 앞까지의 `events.jsonl`, source ledger, 이어받을 저장본의 sha256이 실린다. 그 점검이 어긋난 것을
 찾으면 중단하지 않고, 닫는 쪽의 점검이 그것을 다시 찾지 못해도 `DONE`의 이유에 남는다. `read_suspension`이
-그 값과 지금의 파일을 견준 run만 잇는다. 이을 때 쓰는 값이 하나라도 없는 이벤트로는 잇지 않는다.
-**한계:** 마지막 줄에 있는 값을 고친 것은 견줄 값이 없어 잡지 못한다. 이은 프로세스의 기록은 `release`까지
-메모리에 머문다: 저장본을 복원하지 못하고 끝난 프로세스는 run 폴더에 아무것도 남기지 않고, 그 run은 다시
-이을 수 있다.
+그 값과 지금의 파일을 견준 run만 잇는다. 이을 때 쓰는 값이 하나라도 없는 이벤트로는 잇지 않는다. 중단 줄이
+줄바꿈으로 끝나지 않는 파일로도 잇지 않는다: 이으면 다음 이벤트가 그 줄에 붙는다. 이은 프로세스의 기록은
+`release`까지 메모리에 머문다: 저장본을 복원하지 못하고 끝난 프로세스는 run 폴더에 아무것도 남기지 않고, 그
+run은 다시 이을 수 있다.
+
+**한계:** `events_sha256`은 중단 줄 앞까지의 것이라 그 줄 자신은 덮지 못한다. 이을 때 쓰는 값 하나를 고친 줄은
+그 값이 말하는 것(파일, 저장본, 가중치)과 달라 거부되지만, 여러 값을 서로 맞춰 고친 줄(다른 저장본의 이름과 그
+hash), 이을 때 쓰지 않는 값(시각, host 상태)을 고친 줄, 값이 같고 글이 다른 줄(빈칸)은 견줄 것이 없어 잡지
+못한다.
 
 **`ledger.tsv`의 줄.** runtime이 붙이지 않는다. 채점한 쪽이 `append_run_line`을 부른다. 줄은 그 run 자신의
 것이어야 하므로 폴더의 이름, `DONE`, manifest의 run_id가 같은지와, manifest가 첫 이벤트 `start`에 적힌 봉인한
@@ -279,7 +284,9 @@ def read_suspension(run_dir: Path) -> Suspension:
     `DONE`이 있거나 마지막 이벤트가 `suspend`가 아니면 이미 쓴 폴더다(BAD_REQUEST). 그 이벤트에 이을 때
     쓰는 값(`_SUSPENDED_VALUES`)이 하나라도 없거나 null이면 LEDGER_MISMATCH다. 부른 쪽은 돌려준 이벤트의 그
     값이 있는 것으로 본다. 이벤트가 hash를 실은 파일이 중단할 때의 것과 다르거나 없어도 LEDGER_MISMATCH다.
-    `events.jsonl`은 그 이벤트 앞까지의 bytes를 견준다: 마지막 줄 자신의 변경은 잡지 못한다.
+    `events.jsonl`은 그 이벤트 앞까지의 bytes와, 그 이벤트의 줄이 줄바꿈으로 끝나는지를 본다: 끝의 줄바꿈이
+    없는 것은 잡고, 그 줄의 값이 바뀐 것은 여기에 견줄 값이 없다. 저장본, 원천 장부, 가중치의 값은 부른 쪽이
+    견준다.
     """
     used = FormatError("the run folder is already used, and not by a run suspended last")
     if os.path.lexists(run_dir / records.DONE_NAME):
@@ -302,7 +309,7 @@ def read_suspension(run_dir: Path) -> Suspension:
     except (OSError, records.ManifestError):
         raise changed(records.MANIFEST_NAME) from None
     read = hashlib.sha256(b"".join(lines[:-1]))
-    if read.hexdigest() != last["events_sha256"]:
+    if read.hexdigest() != last["events_sha256"] or not lines[-1].endswith(b"\n"):
         raise changed(records.EVENTS_NAME)
     read.update(lines[-1])
     bodies, written = {}, {records.EVENTS_NAME: read}

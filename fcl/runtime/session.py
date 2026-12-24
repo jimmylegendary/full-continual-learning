@@ -62,6 +62,9 @@ retract_source, replace_source, restore, 그리고 「투입이 끝났는가」�
 
 - 과제 구간을 연 뒤(재는 시간은 과제의 것이다), 질문마다 군에 묻기 앞과 답한 뒤, 과제 구간을 닫을 때
 - 투입 구간을 연 뒤. 군을 부르기 앞이고 source ledger에 줄을 쓰기 앞이다. 투입 구간을 연 채 닫는 때도 본다
+- 이미 열린 투입 구간에서 조각, 철회, 교체, 복원, end_feed를 받았고 마지막 값이 지금의 것일 때. 그 구간에서
+  save, diff, 철회, 교체, 복원이 잰 뒤에 처음 오는 요청이 그렇다. 여기도 군을 부르기 앞이고 source ledger에 줄을
+  쓰기 앞이다. 군을 부르지 않는 요청(이미 유효한 조각만 받았다)에서는 재지 않는다
 - save와 diff의 앞과 뒤, 넣은 것 없이 받은 end_feed를 부르기 바로 앞, 중단할 저장본을 고르기 앞
 
 다르면 STATE_MUTATED다. `state-mutated` 이벤트 하나를 남기고 그 뒤로 status와 shutdown만 받으며, 중단하지
@@ -74,8 +77,13 @@ INTERNAL로 똑같이 끝낸다. state를 바꾸는 요청이 도중에 예외�
 
 STATE_MUTATED로 세션을 끝내는 것은 여기서 잰 digest뿐이다. 군의 ask, save, diff가 스스로 올린
 STATE_MUTATED는 digest가 그대로면 그 요청의 실패일 뿐이다. status가 싣는 digest는 견주지 않고 마지막
-값으로 삼지도 않는다. 재는 횟수는 요청마다 정해져 있고 조각마다 재지 않는다: 조각을 넣은 뒤로 아직 재지
-않은 동안에 바뀐 것은 드러나지 않는다.
+값으로 삼지도 않는다. 재는 횟수는 요청의 종류, 묶음의 문항 수, 마지막 값이 지금의 것인가로 정해진다. 조각마다
+재지 않으므로 조각의 수와는 무관하다.
+
+**한계.** 조각과 조각 사이(마지막으로 잰 뒤에 state를 바꾸는 호출이 있은 때)에 요청 없이 바뀐 state는 견줄
+값이 없어 잡지 못한다. 조각 다음에 온 것이 다른 요청이나 shutdown이어도 같다: 거기서 처음 잰 값이 이미 바뀐
+state의 것이다. 투입이나 과제를 열기 앞에 준비 구간에서 하는 복원도 부르기 앞에 재지 않는다: 복원한 뒤의 값만
+저장본과 견준다.
 
 **예산에 끊긴 state 변경.** 군의 feed_piece, end_feed, retract_source, replace_source가 BUDGET_EXCEEDED로
 끝나면 state가 source ledger와 맞는지 모른다. 응답은 BUDGET_EXCEEDED이고 세션은 끝내지 않지만 그 run은
@@ -123,7 +131,8 @@ state의 것이 아니면 스스로 저장하고, 끝나지 않은 장부의 자
 
 **이어하기.** 중단된 run 폴더로 온 session_start는 `recorder.read_suspension`의 대조(중단 이벤트에 이을 때
 쓰는 값이 다 있는지도 여기서 본다), 저장본과 source ledger의 대조, manifest의 대조
-(`recorder.check_same_run`), 가중치의 대조를 모두 지나야 그 run을 잇는다. 칸의 누적 조각 수는 run
+(`recorder.check_same_run`), 가중치의 대조를 모두 지나야 그 run을 잇는다. 중단 이벤트의 `tier`와
+`state_digest`는 sha256으로 확인한 저장본의 기록과 견준다. 칸의 누적 조각 수는 run
 manifest에 자리가 없어 저장본의 `replay_recipe`와 견준다. 이은 세션은 그 저장본을 복원하기 전에는
 restore, status, models_check, shutdown만 받고, 그 앞에 끝나면 run 폴더를 바꾸지 않는다. 준비 구간은
 세션을 연 때부터 복원이 끝난 때까지다.
@@ -357,13 +366,21 @@ class Session:
         self.store.abandon()
 
     def _suspended_bundle(self, resumed: Suspension) -> Bundle:
-        """중단 이벤트가 가리키는 저장본. source ledger도 중단할 때의 것인지 본다."""
+        """중단 이벤트가 가리키는 저장본. source ledger도 중단할 때의 것인지 본다.
+
+        이벤트의 칸과 state digest는 그 저장본의 기록과 같아야 한다: `_settle`이 그렇게 적는다.
+        """
         found = self.store.folder / SOURCE_LEDGER_NAME
         if not found.is_file() or sha256_file(found) != resumed.event["source_ledger_sha256"]:
             raise ContractError(LEDGER_MISMATCH, "the source ledger is not the suspended one")
         bundle = self.store.read(resumed.event["snapshot"])
         if bundle.sha256 != resumed.event["bundle_sha256"]:
             raise ContractError(LEDGER_MISMATCH, "the snapshot is not the suspended one")
+        said, saved = resumed.event, bundle.record
+        different = [name for name in ("tier", "state_digest") if said[name] != saved[name]]
+        if different:
+            message = f"the suspend event and its snapshot differ in {', '.join(different)}"
+            raise ContractError(LEDGER_MISMATCH, message)
         return bundle
 
     def _open(
@@ -768,8 +785,14 @@ class Session:
         return self._place + 1
 
     def _open_feed(self, place: int) -> None:
-        """그 칸의 투입 구간이 없으면 연다. 열린 과제 구간은 닫는다."""
+        """그 칸의 투입 구간이 없으면 연다. 열린 과제 구간은 닫는다.
+
+        군을 부르고 source ledger에 줄을 쓰기 앞에 부른다. 이미 열려 있으면, 마지막으로 잰 digest가 지금의
+        것일 때만 재어 견준다. 조각을 넣은 뒤로는 견줄 값이 없어 재지 않는다.
+        """
         if self._segment == "feed":
+            if self._current:
+                self._check_state("in the open feed")
             return
         if self._segment == "task":
             self._close_task()
@@ -853,9 +876,11 @@ class Session:
         # 앞선 end_feed 뒤에 넣은 것이 없으면(빈 다음 칸, 투입을 끝낸 저장본의 복원 뒤) state는
         # 그대로여야 한다
         ended = self._feed_ended
-        # 앞 프로세스의 투입이다. 구간이 없어 모델 연산은 거부된다
-        alone = ended and self.state is State.FEED_OPEN and self._segment is None
-        if not alone:
+        # 투입을 끝낸 저장본의 복원 뒤면 새로 열 구간이 없다. 복원한 투입 구간이 열려 있거나, 앞 프로세스의
+        # 투입이라 구간이 없다(그러면 모델 연산은 거부된다)
+        restored = ended and self.state is State.FEED_OPEN
+        alone = restored and self._segment is None
+        if not restored:
             self._open_feed(place)
         if ended:
             self._check_state("before end_feed")

@@ -1788,6 +1788,99 @@ def test_a_state_changed_after_a_save_in_an_open_feed_is_seen_at_the_end(
     ]
 
 
+# 열린 투입에서 digest를 재는 다섯 요청과, 그 바로 뒤에 올 수 있는 다섯 요청(`open_a_feed`의 세션의 것이다).
+# 사이에 state가 바뀌지 않았으면 어느 짝이든 받아들여진다
+MEASURING = {
+    "save": {"snapshot": "s2"},
+    "diff": {},
+    "source_retract": {"root_id": P1},
+    "source_replace": {"root_id": P1, "text": "Another."},
+    "restore": {"snapshot": "s1"},
+}
+FEEDING = {
+    "experience_add": {"pieces": [piece(4)]},
+    "source_retract": {"root_id": P2},
+    "source_replace": {"root_id": P2, "text": "One more."},
+    "restore": {"snapshot": "s1"},
+    "end_feed": {},
+}
+
+
+def open_a_feed(client, root):
+    """과제 뒤에 다시 연 투입에서, 조각 둘의 저장본 s1이 있고 셋째까지 넣은 때다. 세계 없는 세션이라 여기서
+    닫아도 INVALID일 다른 까닭이 없다."""
+    client.ok("session_start", start_payload(root, seeds={"world_seed": None}))
+    client.feed(1)
+    client.ok("end_feed")
+    client.ask("i1")
+    client.feed(2, reopen=True)
+    client.ok("save", {"snapshot": "s1"})
+    client.feed(3)
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("op", FEEDING)
+@pytest.mark.parametrize("measured", MEASURING)
+def test_a_state_changed_inside_an_open_feed_reaches_no_call(
+    tmp_path, group, measured, op, on_shutdown
+):
+    with running(config=RunConfig(on_shutdown=on_shutdown), adapter=group) as client:
+        open_a_feed(client, tmp_path)
+        client.ok(measured, MEASURING[measured])
+        rows = metrics(tmp_path)
+        doubles.drift(client)
+        changed = client.digest()
+        check_it_stops(client, group, tmp_path, op, FEEDING[op])
+    assert [e["segment"] for e in events(tmp_path, "segment-open")] == ["feed", "task", "feed"]
+    (mutated,) = events(tmp_path, "state-mutated")
+    assert (mutated["tier"], mutated["state_digest"]) == ("in", changed)
+    # 그 요청의 행은 없다. 닫으면서 구간의 행 하나만 는다
+    assert [r["row_type"] for r in metrics(tmp_path)[len(rows) :]] == ["segment"]
+    assert doubles.invalid(tmp_path) == ["the check in the open feed failed with STATE_MUTATED"]
+
+
+def test_an_open_feed_that_was_measured_goes_on(tmp_path, group):
+    """잰 뒤에 온 요청들이다. state가 그대로면 받아들여지고, 견준 것은 장부에도 이벤트에도 남지 않는다."""
+    requests = [
+        ("experience_add", {"pieces": [piece(1), piece(2)]}),
+        ("save", {"snapshot": "s1"}),
+        ("experience_add", {"pieces": [piece(3)]}),
+        ("diff", {}),
+        ("source_retract", {"root_id": P1}),
+        ("source_replace", {"root_id": P2, "text": "Another."}),
+        ("restore", {"snapshot": "s1"}),
+        ("experience_add", {"pieces": [piece(3), piece(4)]}),
+        ("save", {"snapshot": "s2"}),
+        ("end_feed", {}),
+        ("ask", ASK),
+    ]
+    with running(config=world_config(4), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        given = [client.ok(op, payload) for op, payload in requests]
+        client.ok("shutdown")
+    # 조각 하나는 8 bytes이고 바꾼 글도 그렇다
+    sizes = [data["state_size"]["state_bytes"] for data in given if "state_size" in data]
+    assert sizes == [16, 24, 16, 16, 16, 32, 32]
+    saved, restored, again, ended = (given[place]["state_digest"] for place in (1, 6, 8, 9))
+    assert saved == restored != again == ended
+    rows = check_metrics(metrics(tmp_path), complete=True)
+    states = [(r["input_index"], r["piece_id"], r["state_bytes"])
+              for r in rows if r["row_type"] == "state" and r["segment"] == "feed"]  # fmt: skip
+    assert states == [
+        (1, "p1", 8), (2, "p2", 16), (3, "p3", 24),
+        (None, None, 16), (None, None, 16), (None, None, 16),  # 철회, 교체, 복원
+        (4, "p3", 24), (5, "p4", 32), (None, None, 32),
+    ]  # fmt: skip
+    assert segments(rows) == [("prep", None, 0), ("feed", "in", 5), ("task", "in", 1)]
+    assert [e["event"] for e in events(tmp_path)] == [
+        "start", "segment-open", "save", "rebuild", "rebuild", "restore", "save",
+        "segment-close", "segment-open", "asked", "segment-close", "end",
+    ]  # fmt: skip
+    (answer,) = lines(tmp_path / "runs/r1/outputs/predictions.jsonl")
+    assert (answer["item_id"], answer["tier"], answer["raw_text"]) == ("i1", "in", doubles.REPLY)
+    assert (done(tmp_path)["status"], done(tmp_path)["reason"]) == ("OK", None)
+
+
 def test_an_empty_end_feed_that_was_cut_after_a_change_is_seen_at_the_end(tmp_path, reach):
     """넣은 것 없이 받은 end_feed는 예산에 끊겼어도 state를 바꿀 수 있는 호출이 아니다."""
 
@@ -1893,6 +1986,29 @@ def test_a_state_that_cannot_be_read_ends_the_session_everywhere(
     assert doubles.invalid(tmp_path)[0] == f"{UNCHECKED} {place} (RuntimeError)"
 
 
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("op", FEEDING)
+def test_a_state_that_cannot_be_read_inside_an_open_feed_ends_the_session(
+    tmp_path, group, op, on_shutdown
+):
+    with running(config=RunConfig(on_shutdown=on_shutdown), adapter=group) as client:
+        open_a_feed(client, tmp_path)
+        client.ok("diff")
+        before = doubles.tree(tmp_path / "state")
+        lose_now(client, group)
+        called = len(group.called)
+        error = client.send(op, FEEDING[op]).error
+        reason = f"{UNCHECKED} in the open feed (RuntimeError)"
+        assert (error.code, error.message) == (INTERNAL, reason)
+        assert group.called[called:] == ["state_digest"]
+        for later, data in LATER:
+            assert client.refused(later, data) == INTERNAL, later
+        client.ok("shutdown")
+    assert doubles.tree(tmp_path / "state") == before
+    assert events(tmp_path, "state-mutated") == []
+    assert doubles.invalid(tmp_path) == [reason]
+
+
 @pytest.mark.parametrize(
     "place, ended, on_shutdown, losing",
     [
@@ -1995,8 +2111,40 @@ def test_the_digest_is_taken_a_fixed_number_of_times(tmp_path, group):
         assert taken(*feed(2)) == 1
         assert taken(*feed(3, 4, 5, 6, 7)) == 0
         assert taken("source_retract", {"root_id": P2}) == 1
-        client.ok("end_feed")
+        # 열린 투입에서 앞의 요청이 잰 값이 아직 지금의 것이면 군을 부르기 앞에 한 번 더 잰다
+        assert taken("save", {"snapshot": "s1"}) == 2
+        assert taken(*feed(2)) == 1  # 철회했던 조각이라 다시 받는다
+        assert taken("source_replace", {"root_id": P2, "text": "Another."}) == 1  # 뒤만
+        assert taken("source_retract", {"root_id": P1}) == 2  # 앞과 뒤
+        assert taken("restore", {"snapshot": "s1"}) == 2
+        assert taken("end_feed", {}) == 2  # 앞과 닫을 때
+        client.ok("save", {"snapshot": "s2"})
+        client.ok("ask", ASK)
+        # 과제를 닫을 때, 투입을 열 때, 복원한 뒤
+        assert taken("restore", {"snapshot": "s2", "reopen": True}) == 3
+        # 넣은 것 없는 end_feed다. 투입이 이미 열려 있어도 앞에서는 한 번만 잰다
+        assert taken("end_feed", {}) == 2
         client.ok("shutdown")
+
+
+def test_only_a_piece_right_after_a_measured_request_is_measured(tmp_path, group):
+    with running(config=world_config(5), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        opened = len(group.called)
+        for number in (1, 2, 3):
+            client.feed(number)
+        # 투입 구간을 열 때 한 번이다. 조각과 조각 사이에는 견줄 값이 없다
+        assert group.called[opened:] == ["state_digest", *["feed_piece"] * 3]
+        client.ok("save", {"snapshot": "s1"})
+        saved = len(group.called)
+        client.feed(3)  # 이미 받은 조각이라 군에 가지 않는다
+        client.feed(4)
+        client.feed(5)
+        assert group.called[saved:] == ["state_digest", "feed_piece", "feed_piece"]
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
 
 
 # --- 끝난 세션의 표시와 이벤트 ------------------------------------------------------------------------
