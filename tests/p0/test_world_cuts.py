@@ -485,11 +485,13 @@ def test_writing_a_broken_basis_is_refused(copy):
     first, second, *rest = records
     stray = dataclasses.replace(second, item_id="0" * 12)
     no_question = dataclasses.replace(first, slots={"room": "x"})
+    another_key = dataclasses.replace(first, needs={**first.needs, "raw": ()})
     for says, broken in {
         "used twice": [first, first, *rest],
         "not in the item file": [first, stray, *rest],
         "do not follow": [second, first, *rest],
-        "item basis": [no_question, second, *rest],
+        "has no": [no_question, second, *rest],
+        "raw": [another_key, second, *rest],
     }.items():
         with pytest.raises(FormatError, match=says):
             write_item_basis(copy, broken)
