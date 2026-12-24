@@ -38,7 +38,10 @@ experience_add, 없으면 end_feed 하나다. 앞 칸에서 과제를 받았는�
 
 **모델 연산의 창.** 군이 모델과 계량기를 쓸 수 있는 때는 feed_piece, end_feed, retract_source,
 replace_source, ask 안이고 구간이 열려 있을 때뿐이다(`meter.window`). save, restore, diff,
-state_digest와 여는 중에 부른 것은 forward 앞에서 거부된다.
+state_digest와 여는 중에 부른 것은 forward 앞에서 거부된다. 창 밖의 save, restore, diff와 구간 없이 받은
+end_feed에서는 군이 그 거부를 삼키고 돌아왔어도 요청이 BAD_REQUEST로 끝난다(`_heard`). 응답과 그 뒤가
+삼키지 않은 군과 같다: 저장본은 제자리에 놓이지 않고, restore와 end_feed는 세션을 끝내며, save와 diff는
+그 요청만 실패한다. save와 diff의 뒤에 재는 state digest가 이것보다 앞선다.
 
 **닫지 않은 autograd 블록.** 다섯 호출은 `backend.autograd()`로 연 블록을 스스로 닫고 끝나야 한다. 연 채
 끝나면(돌아왔든 예외로 나왔든) 세션이 backend에 닫게 해서 그때까지의 행과 원시 줄을 그 구간에 남기고,
@@ -719,6 +722,14 @@ class Session:
         finally:
             self._check_state(f"after {what}", what)
 
+    def _heard(self, call: Callable[[], object]) -> object:
+        """모델 연산의 창 밖에서 부르는 군의 호출. 그 안에서 거부된 것이 있으면 군이 예외를 삼켰어도
+        거부로 끝난다."""
+        refused = self.meter.refused
+        result = call()
+        self.meter.check_refused(refused)
+        return result
+
     @contextmanager
     def _group_call(self, method: str) -> Iterator[None]:
         """군의 다섯 호출을 감싼다: 모델 연산의 창을 열고, 끝난 자리에서 열린 autograd 블록을 본다.
@@ -849,7 +860,7 @@ class Session:
         if ended:
             self._check_state("before end_feed")
         with self._group_call("end_feed"):
-            change = self.adapter.end_feed()
+            change = self._heard(self.adapter.end_feed)  # 구간이 열려 있으면 거부될 것이 없다
         if alone:
             digest = self._measure("after end_feed")
         else:
@@ -972,7 +983,7 @@ class Session:
         }
 
         def write(folder: Path) -> None:
-            self._unchanged("save", lambda: self.adapter.save(folder))
+            self._unchanged("save", lambda: self._heard(lambda: self.adapter.save(folder)))
 
         try:
             self._bundle = bundle = self.store.commit(name, write, record)
@@ -1017,7 +1028,7 @@ class Session:
         elif waiting is None:
             self._open_prep()
         self._current = False
-        change = self.adapter.restore(bundle.folder)
+        change = self._heard(lambda: self.adapter.restore(bundle.folder))
         digest = self._check_state("after restore")
         if digest != saved["state_digest"]:
             raise ContractError(INTERNAL, "the restored state is not the saved one")
@@ -1150,7 +1161,7 @@ class Session:
     def _diff(self, payload: Mapping) -> dict:
         """군이 준 목록. 모델 연산의 창 밖이고 장부에 남는 것이 없다."""
         self._check_state("before diff")
-        return {"changes": self._unchanged("diff", self.adapter.diff)}
+        return {"changes": self._unchanged("diff", lambda: self._heard(self.adapter.diff))}
 
     # ------------------------------------------------------------------------------
 

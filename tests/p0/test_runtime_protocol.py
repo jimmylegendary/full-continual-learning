@@ -18,7 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from fcl.contracts.adapter import BackendSpec
+from fcl.contracts.adapter import Answer, BackendSpec
+from fcl.contracts.budget import check_budget
 from fcl.contracts.canon import root_id, sha256_hex
 from fcl.contracts.errors import (
     BAD_REQUEST,
@@ -367,6 +368,111 @@ def test_the_four_ways_to_the_real_model_are_closed_outside_the_window(
         with running(config=read_config(tiny), adapter=adapter, open_backend=opener) as client:
             assert client.refused("session_start", payload) == INTERNAL
         assert ran == [] and not (root / "runs").exists()
+
+
+class CachedBlockAdapterDouble(doubles.AdapterDouble):
+    """질문마다 블록 하나만 돌린다. forward의 길이는 5, 3(두 줄), 5, 3이고, 마지막 것의 KV cache에 2를
+    잇는다."""
+
+    def ask(self, asked, mode):
+        import torch
+
+        with self.backend.autograd() as model, torch.no_grad():
+            for ids in ([[1, 2, 3, 4, 5]], [[1, 2, 3], [4, 5, 6]], [[5, 4, 3, 2, 1]]):
+                model(input_ids=torch.tensor(ids))
+            cache = model(input_ids=torch.tensor([[1, 2, 3]]), use_cache=True).past_key_values
+            model(input_ids=torch.tensor([[4, 5]]), past_key_values=cache)
+        return Answer("done", "done", "answer")
+
+
+@pytest.mark.parametrize(("limit", "within"), [(23, False), (24, True)])
+def test_the_tokens_a_cache_covers_count_against_the_budget(tiny, tmp_path, limit, within):
+    """무작위 초기화 소형 모델. 논리 입력은 5 + 6 + 5 + 3 + (3 + 2) = 24다."""
+    payload = start_payload(
+        tmp_path, base=f"local:{TINY}", seeds={"world_seed": None}, budget={"tokens_in": limit}
+    )
+    adapter = CachedBlockAdapterDouble
+    with running(config=read_config(tiny), adapter=adapter, open_backend=None) as client:
+        client.ok("session_start", payload)
+        client.feed(1)
+        client.ok("end_feed")
+        response = client.send("ask", ASKED)
+        assert (response.error is None) is within
+        if not within:
+            assert response.error.code == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    rows = doubles.metrics(tmp_path)
+    (row,) = doubles.calls(rows)
+    (raw,) = doubles.lines(tmp_path / "runs/r1/outputs/calls.jsonl")
+    assert (row["n_forward"], row["tokens_in_logical"], raw["tokens_in"]) == (5, 24, 24)
+    assert (row["tokens_cache_read"], row["tokens_in_uncached"]) == (3, 21)
+    verdict = check_budget(rows, {"tokens_in": limit})
+    assert [(e.item, e.value) for e in verdict.exceeded] == (
+        [] if within else [("tokens_in", 24)]
+    )
+
+
+def _call_the_model_in_a_hook(self):
+    """생성의 둘째 forward 안에서 층의 hook이 모델을 다시 부르고, 예외를 잡지 않는다."""
+    import torch
+
+    model, ran = self.backend._model, []
+
+    def hook(*args):
+        ran.append(1)
+        if len(ran) == 2:
+            model(input_ids=torch.tensor([[3, 4]]))
+
+    handle = model.model.layers[1].register_forward_hook(hook)
+    try:
+        self.backend.generate("Look back.", max_new_tokens=4, stop_rule="eos-only")
+    finally:
+        handle.remove()
+
+
+def test_a_question_whose_hook_calls_the_model_again_fails_alone(tiny, tmp_path, monkeypatch):
+    """무작위 초기화 소형 모델. 층 0에 건 hook이 실제로 돈 forward를 센다."""
+    ran = []
+
+    def opener(*args, **kwargs):
+        backend = open_backend(*args, **kwargs)
+        backend._model.model.layers[0].register_forward_hook(lambda *_: ran.append(1))
+        return backend
+
+    adapter = doubles.ReachingAdapterDouble
+    payload = start_payload(tmp_path, base=f"local:{TINY}", seeds={"world_seed": None})
+    with running(config=read_config(tiny), adapter=adapter, open_backend=opener) as client:
+        client.ok("session_start", payload)
+        client.feed(1)
+        client.ok("end_feed")
+        first = client.ask("i1")
+        monkeypatch.setattr(adapter, "where", "ask")
+        monkeypatch.setattr(adapter, "reach", _call_the_model_in_a_hook)
+        assert client.refused("ask", ASKED) == BAD_REQUEST
+        monkeypatch.setattr(adapter, "where", None)
+        assert client.ask("i3")["raw_text"] == first["raw_text"]  # 세션은 이어진다
+        client.ok("shutdown")
+    (failed,) = doubles.events(tmp_path, "ask-failed")
+    assert (failed["item_id"], failed["error_code"]) == ("i2", BAD_REQUEST)
+    rows = doubles.calls(doubles.metrics(tmp_path))
+    raw = doubles.lines(tmp_path / "runs/r1/outputs/calls.jsonl")
+    assert [row["item_or_piece_id"] for row in rows] == ["i1", "i2", "i3"]
+    assert (rows[1]["n_forward"], rows[1]["tokens_out"]) == (2, 1)
+    assert len(ran) == sum(row["n_forward"] for row in rows)
+    assert [line["call_index"] for line in raw] == [row["call_index"] for row in rows]
+    assert len(raw[1]["token_ids"]) == 1
+    assert (doubles.done(tmp_path)["status"], doubles.done(tmp_path)["reason"]) == ("OK", None)
+
+
+def test_a_generation_that_breaks_off_over_the_limit_ends_with_the_budget(left_open, tmp_path):
+    """무작위 초기화 소형 모델. 끊긴 생성의 행이 호출 수의 상한을 넘긴다."""
+    with left_open("ask", budget={"calls": 1}, reach=_call_the_model_in_a_hook) as client:
+        assert client.refused("ask", ASKED) == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    rows = doubles.calls(doubles.metrics(tmp_path))
+    assert [(row["item_or_piece_id"], row["n_forward"]) for row in rows][1:] == [("i2", 2)]
+    raw = doubles.lines(tmp_path / "runs/r1/outputs/calls.jsonl")
+    assert [line["call_index"] for line in raw] == [row["call_index"] for row in rows]
 
 
 # --- 닫지 않은 autograd 블록 --------------------------------------------------------------------

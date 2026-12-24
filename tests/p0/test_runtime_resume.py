@@ -1124,19 +1124,23 @@ def test_an_event_held_until_the_restore_is_missed_too(tmp_path, monkeypatch):
     assert "a line of events.jsonl could not be written" in end["reason"]
 
 
-@pytest.mark.parametrize("use", ["generate", "tool_call"])
+USES = {
+    "generate": lambda self: self.backend.generate("Look back.", max_new_tokens=4),
+    "tool_call": lambda self: self.meter.tool_call(
+        "search", argument_bytes=1, result_bytes=1, wall_ms=1.0
+    ),
+}
+
+
+@pytest.mark.parametrize("quiet", [False, True])  # 참이면 군이 거부를 삼키고 돌아온다
+@pytest.mark.parametrize("use", USES)
 def test_a_group_that_computes_while_it_restores_leaves_the_run_suspended(
-    tmp_path, monkeypatch, use
+    tmp_path, monkeypatch, use, quiet
 ):
     """준비 구간의 복원에서 모델이나 계량기를 부른다. 부르지 않는 군으로는 다시 이을 수 있다."""
-    uses = {
-        "generate": lambda self: self.backend.generate("Look back.", max_new_tokens=4),
-        "tool_call": lambda self: self.meter.tool_call(
-            "search", argument_bytes=1, result_bytes=1, wall_ms=1.0
-        ),
-    }
     monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", "restore")
-    monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", uses[use])
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", USES[use])
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "quiet", quiet)
     suspend_after_task(tmp_path)
     before = contents(tmp_path)
     opener = OpenBackendDouble()
@@ -1144,7 +1148,8 @@ def test_a_group_that_computes_while_it_restores_leaves_the_run_suspended(
     with running(config=world_config(2, 3), **arguments) as client:
         digest = client.ok("session_start", start_payload(tmp_path))["state_digest"]
         assert client.refused("restore") == BAD_REQUEST
-        assert client.digest() == digest  # 빈 state 그대로다
+        # 빈 state 그대로다. 삼킨 군은 제 state를 이미 되돌렸다
+        assert (client.digest() == digest) is not quiet
         client.ok("shutdown")
     assert client.exit_code == 0 and opener.backends[0].forwards == 0
     assert contents(tmp_path) == before
@@ -1159,9 +1164,11 @@ def test_a_group_that_computes_while_it_restores_leaves_the_run_suspended(
     assert done(tmp_path)["status"] == "OK"
 
 
-def test_the_end_of_a_feed_that_was_ended_before_uses_no_model(tmp_path, monkeypatch):
+@pytest.mark.parametrize("quiet", [False, True])
+def test_the_end_of_a_feed_that_was_ended_before_uses_no_model(tmp_path, monkeypatch, quiet):
     """앞 프로세스가 끝낸 투입의 end_feed에는 열린 구간이 없다."""
     monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", "end_feed")
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "quiet", quiet)
     monkeypatch.setattr(
         doubles.ReachingAdapterDouble, "reach",
         lambda self: self.backend.generate("Look back.", max_new_tokens=4),
@@ -1181,6 +1188,92 @@ def test_the_end_of_a_feed_that_was_ended_before_uses_no_model(tmp_path, monkeyp
         assert (tmp_path / "runs/r1/outputs/calls.jsonl").read_bytes() == raw
         client.ok("shutdown")
     assert done(tmp_path)["status"] == "INVALID"
+
+
+PLACES = {
+    # 군이 모델이나 계량기를 부르는 method, 그것을 부르게 하는 요청, 그 뒤에 세션이 끝나 있는가
+    "save": ("save", ("save", {"snapshot": "s2"}), False),
+    "diff": ("diff", ("diff", {}), False),
+    "restore": ("restore", ("restore", {"snapshot": "s1", "reopen": True}), True),
+    "first restore of a resumed run": ("restore", ("restore", {}), True),
+    "end_feed of a resumed run": ("end_feed", ("end_feed", {}), True),
+}
+
+
+def refused_story(root, monkeypatch, place, use, quiet):
+    """군이 `place`에서 거부되는 세션. 응답들과, 상태 폴더와 run에 남은 것을 준다."""
+    where, (op, payload), _ = PLACES[place]
+    resumed = place.endswith("resumed run")
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", None)
+    if resumed:
+        suspend_after_task(root)
+    answers = []
+    config = world_config(2, 3) if resumed else world_config(2)
+    with running(config=config, adapter=doubles.ReachingAdapterDouble) as client:
+        client.ok("session_start", start_payload(root))
+        if not resumed:
+            client.feed(1, 2)
+            client.ok("end_feed")
+            client.ok("save", {"snapshot": "s1"})
+        elif op != "restore":
+            client.ok("restore")
+        for name, value in {"where": where, "reach": USES[use], "quiet": quiet}.items():
+            monkeypatch.setattr(doubles.ReachingAdapterDouble, name, value)
+        asked = ("ask", {**question("i2"), "mode": "gen"})
+        for request in [(op, payload), asked, (op, payload), ("shutdown", {})]:
+            response = client.send(*request)
+            error = response.error
+            answers.append(response.data if error is None else (error.code, error.message))
+    ended = root / "runs/r1/DONE"
+    return {
+        "answers": answers,
+        "state": contents(root / "state"),
+        "events": [(e["event"], e.get("error_code"), e.get("snapshot")) for e in events(root)],
+        "calls": len(calls(metrics(root))),
+        "done": ended.exists() and (done(root)["status"], done(root)["reason"]),
+    }
+
+
+@pytest.mark.parametrize("use", USES)
+@pytest.mark.parametrize("place", PLACES)
+def test_a_group_that_swallows_a_refusal_ends_as_one_that_does_not(
+    tmp_path, monkeypatch, place, use
+):
+    loud, quiet = [
+        refused_story(tmp_path / name, monkeypatch, place, use, quiet)
+        for name, quiet in (("loud", False), ("quiet", True))
+    ]
+    assert quiet == loud
+    first, asked, again, _ = quiet["answers"]
+    assert first[0] == BAD_REQUEST and "used only while" in first[1]
+    if not PLACES[place][2]:  # 그 요청만 실패했다
+        assert asked["raw_text"] == doubles.REPLY and again == first
+        assert quiet["done"] == ("OK", None)
+    else:
+        assert asked[0] == again[0] == BAD_REQUEST and "status and shutdown" in asked[1]
+        if place.startswith("first restore"):  # 이은 run은 중단된 그대로다
+            assert quiet["done"] is False
+        else:
+            assert quiet["done"][0] == "INVALID"
+    assert not any("s2" in name for name in quiet["state"])  # 게시한 것이 없다
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+def test_a_suspension_whose_save_meets_a_refusal_makes_the_run_invalid(
+    tmp_path, monkeypatch, quiet
+):
+    """`shutdown`이 스스로 하는 save다. 응답에는 오류가 없고 까닭은 DONE에 있다."""
+    for name, value in {"where": "save", "reach": USES["generate"], "quiet": quiet}.items():
+        monkeypatch.setattr(doubles.ReachingAdapterDouble, name, value)
+    with running(config=suspending(2), adapter=doubles.ReachingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        client.ok("end_feed")
+        before = doubles.tree(tmp_path / "state/r1")
+        client.ok("shutdown")
+    assert doubles.tree(tmp_path / "state/r1") == before
+    assert events(tmp_path, "save") == []
+    assert doubles.invalid(tmp_path)[0] == "shutdown failed with BAD_REQUEST"
 
 
 def test_a_process_that_ends_before_the_end_of_an_ended_feed_keeps_the_snapshot(tmp_path):

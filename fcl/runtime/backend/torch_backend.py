@@ -7,6 +7,19 @@ lm_head, embedding, 몸통)을 통째 forward 밖에서 직접 부르면 거부�
 연산은 만들 때 받은 계량기에 그 직후 기록한다(`loglik`은 후보마다). 기록이 예외를 내도 그 연산의
 원시 출력은 `raw_sink`에 주고 계량기의 예외를 올린다. 문항을 묶어 돌리지 않는다.
 
+**연산 안에서 다시 부른 모델.** `generate`, `loglik`, `activations`가 도는 동안 시작되는 모델 통째의
+forward는 backend 자신이 부른 것만 돈다. 군의 hook이 부른 것은 어느 자리에서든(층의 hook, 통째의 hook과
+pre-hook, `activations`가 몸통만 돌리는 동안의 hook) 돌기 앞에 BAD_REQUEST다: 그 연산의 행에 들지 않고
+served W의 검사도 지나지 않는 forward이기 때문이다. hook이 그 예외를 잡으면 바깥 연산은 그대로 끝난다.
+블록 안에서 군이 부른 forward 안에서 다시 부른 것은 그 블록의 forward 하나로 센다. hook 안에서 부른
+backend의 연산은 제 행을 갖는다.
+
+**예외로 끝난 연산.** 모델을 한 번이라도 부른 연산은 예외로 끝나도 행과 원시 줄을 남기고 그 예외를
+그대로 올린다(기록이 예외를 내면 그것이 앞선다). `generate`의 `tokens_out`과 원시 줄은 그때까지 나온
+token의 것이고 `n_forward`는 모델을 부른 횟수다. 도중에 끊긴 마지막 forward도 하나로 센다: 얼마나 돌았는지
+모르는 위쪽 어림이다. `loglik`은 예외가 난 후보의 행까지 남고 그 원시 줄의 `ll_sum`이 null이다.
+`activations`의 행은 정상 때와 같다. 모델을 부르기 전의 거부(길이, `before_op`)에는 행이 없다.
+
 **받는 때.** `before_op`를 주면 forward 앞에서 부르고 그 예외를 그대로 올린다(`autograd`는 블록에
 들어갈 때와 블록 안의 forward마다). 세션은 여기에 「지금 모델 연산을 받는가」를 묻는 함수를 준다
 (`runtime/meter.py`). 주지 않으면 묻지 않는다.
@@ -29,12 +42,26 @@ cache를 남기는 backend가 cache를 버린다는 증거가 아니다. cache�
 **token 수.** 생성의 입력은 template을 적용한 prompt이고 `count_tokens`와 같다. 후보 채점의
 입력(`tokens_in_logical`)은 template을 적용한 문맥의 token 수이고 `count_tokens(context)`와
 같으며, 출력(`tokens_out`)은 후보의 token 수다. 둘을 더하면 모델이 지나간 길이가 된다(모델에
-넣는 것은 후보의 마지막 token을 뺀 것이다). `autograd` 행의 입력은 블록 안 forward가 받은 token의
-합이고 출력은 0이다. 블록 안의 forward도 한 줄의 길이가 served W를 넘지 못한다.
+넣는 것은 후보의 마지막 token을 뺀 것이다). `autograd` 행의 입력은 블록 안 forward의 논리 입력의
+합이고 출력은 0이다. 군이 앞 forward의 KV cache(`past_key_values`)를 준 forward의 논리 입력은 cache의
+길이와 새 입력을 더한 것이다(줄의 수를 곱한다). cache가 덮은 몫은 빼지 않고 행의 `tokens_cache_read`에
+따로 실리고, 새로 계산한 것은 `tokens_in_uncached`다. 원시 줄의 `tokens_in`과 `grad_tokens_in`도 논리
+입력이다. 블록 안의 forward도 한 줄의 길이(cache까지)가 served W를 넘지 못한다. `generate`가 스스로 쓰는
+cache는 다르다: 연산 하나의 입력은 prompt이고, 앞서 낸 token을 다시 입력으로 세지 않는다.
 
-**FLOPs.** 계약의 `estimate_tflop`을, `autograd` 행은 `estimate_autograd_tflop`을 그대로 쓴다.
-뒤의 것에 줄 수로 gradient를 켠 forward의 token과 횟수를 따로 센다(원시 기록의 `grad_tokens_in`,
-`grad_n_forward`). 켰는지는 forward에 들어갈 때의 `torch.is_grad_enabled()`로 본다.
+**FLOPs.** 계약의 `estimate_tflop`을, `autograd` 행은 `estimate_autograd_tflop`을 그대로 쓴다. 생성은
+cache로 한 번만 계산한 token을 한 번만 센다. 예외로 끝난 생성의 값은 끊긴 forward까지 모두 돌았다고 본
+것이다. 블록에는 논리 입력을 준다: cache가 덮은 token은 다시 계산하지 않았는데 계산한 것으로 세므로
+위쪽 어림이다. 계약의 식에는 그 둘을 나눌 자리가 없다.
+
+블록의 식에 줄 수로 gradient를 켠 forward의 횟수와 token을 따로 센다(원시 줄의 `grad_n_forward`,
+`grad_tokens_in`). 그 뜻은 「forward에 들어갈 때 `torch.is_grad_enabled()`가 참이던 것」이다. backward가
+있었는데 그런 것이 0이면 블록 안의 forward 전부로 잡는다: 군의 hook이 forward 안에서 gradient를 다시 켠
+것인데, 어느 forward인지 모르는 위쪽 어림이다. 그래서 섞인 블록의 값은 둘로 갈린다.
+
+- gradient를 끈 forward와 hook 안에서만 켠 forward만 있으면, 끈 것까지 든다.
+- 켠 채 들어간 forward가 하나라도 있으면, hook 안에서만 켠 forward는 들지 않는다. 그 forward의 backward
+  몫은 어림에서 빠진다: 이때는 위쪽 어림이 아니다.
 
 **원시 기록의 글.** 생성과 채점의 줄에는 받은 글(template을 적용하기 전)의 hash `prompt_sha256`과
 모델에 넣은 글(적용한 뒤)의 hash `input_sha256`이 함께 있다.
@@ -42,8 +69,9 @@ cache를 남기는 backend가 cache를 버린다는 증거가 아니다. cache�
 **결정성(KS-06).** `enable_determinism`이 켜고 무엇을 켰는지 돌려준다. 스레드 수와 고정 코어는
 runtime의 일이다. 확인한 장치는 CPU뿐이다.
 
-**한계.** forward가 예외로 끊긴 연산(메모리 부족 등)은 행이 없다. 임베딩과 도구 호출 형식은
-없다. 은닉 상태의 층 번호 i는 i번째(0부터) decoder 층의 출력이다(마지막 층도 끝의 norm 앞).
+**한계.** 통째 forward나 backend의 연산 안에서 hook이 모델의 부분(몸통, 층)을 다시 부르면 모델 자신의
+호출과 구별하지 못한다: 거부하지도 세지도 않는다. 임베딩과 도구 호출 형식은 없다. 은닉 상태의 층 번호
+i는 i번째(0부터) decoder 층의 출력이다(마지막 층도 끝의 norm 앞).
 """
 
 from __future__ import annotations
@@ -54,12 +82,14 @@ import inspect
 import json
 import math
 import os
+import sys
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import dataclass
 
 import torch
+from torch.nn.modules import module as torch_module
 
 from fcl.contracts.adapter import (
     Activations,
@@ -138,6 +168,24 @@ def _count(value: object, what: str, *, least: int) -> int:
     return value
 
 
+def _run(module: Module, inputs: Mapping):
+    """backend가 모델을 부르는 유일한 자리. `_is_own_forward`가 호출 stack에서 이것을 찾는다."""
+    return module(**inputs)
+
+
+def _is_own_forward() -> bool:
+    """감싼 통째 forward(이 함수를 부른 쪽)를 `_run`이 불렀는가.
+
+    둘 사이에는 `nn.Module`의 호출 코드만 있어야 한다. 부르기 앞에 표시를 세우고 forward가 들어서며 내리는
+    것으로는 가르지 못한다: 통째에 건 pre-hook은 그 사이에 불리므로, 거기서 다시 부른 forward가 표시를
+    가져간다.
+    """
+    frame = sys._getframe(2)
+    while frame is not None and frame.f_globals is vars(torch_module):
+        frame = frame.f_back
+    return frame is not None and frame.f_code is _run.__code__
+
+
 class _Autograd(AbstractContextManager):
     """`autograd` 블록 하나와 거기서 센 것. 한 번 들어가고 한 번 닫힌다.
 
@@ -151,8 +199,9 @@ class _Autograd(AbstractContextManager):
         self.grad_before = False  # 들어갈 때의 gradient 설정
         self.handles: list = []
         self.n_forward = 0
-        self.tokens = 0
-        self.grad_n_forward = 0  # 그 가운데 gradient를 켠 것
+        self.tokens = 0  # 논리 입력: KV cache가 덮은 몫까지
+        self.cached_tokens = 0  # 그 가운데 cache가 덮은 몫
+        self.grad_n_forward = 0  # 켠 채 들어간 것
         self.grad_tokens = 0
         self.backward_tasks: set[int] = set()
         self.entered = False
@@ -306,14 +355,30 @@ class TorchBackend:
     # --- 호출 -------------------------------------------------------------------
 
     @contextmanager
-    def _internal(self) -> Iterator[None]:
-        """backend 자신의 forward. `autograd`의 셈에 들지 않고 gradient가 없다."""
+    def _operation(self, record: Callable[[int, float], object]) -> Iterator[Callable]:
+        """모델 연산 하나. 안에서는 받은 함수로만 모델을 부른다(gradient가 없고 `autograd`의 셈에 들지
+        않는다).
+
+        나갈 때 `record(부른 횟수, ms)`를 부른다. 예외로 나가도 부르고 그 예외를 그대로 올린다.
+        `record`가 낸 예외는 그것보다 앞선다. 모델을 한 번도 부르지 않았으면 적을 것이 없다.
+        """
+        n_forward = 0
+
+        def run(module: Module, **inputs):
+            nonlocal n_forward
+            n_forward += 1  # 도중에 끊겨도 부른 것이다
+            return _run(module, inputs)
+
+        start = time.perf_counter_ns()
         self._internal_depth += 1
         try:
             with torch.no_grad():
-                yield
+                yield run
         finally:
             self._internal_depth -= 1
+            wall_ms = (time.perf_counter_ns() - start) / 1_000_000
+            if n_forward:
+                record(n_forward, wall_ms)
 
     def _tensor(self, ids: Sequence[int]):
         return torch.tensor([list(ids)], dtype=torch.long, device=self._device)
@@ -331,8 +396,9 @@ class TorchBackend:
         tokens_in: int,
         tokens_out: int,
         wall_ms: float,
-        n_forward: int = 1,
+        n_forward: int,
         n_backward: int = 0,
+        tokens_cache_read: int = 0,
         tflop_est: float | None = None,
         retry_index: int = 0,
     ) -> None:
@@ -349,6 +415,7 @@ class TorchBackend:
                 tokens_in_logical=tokens_in,
                 tokens_out=tokens_out,
                 wall_ms=wall_ms,
+                tokens_cache_read=tokens_cache_read,
                 n_forward=n_forward,
                 n_backward=n_backward,
                 tflop_est=tflop_est,
@@ -384,56 +451,60 @@ class TorchBackend:
         text_in, ids = self._encode(prompt)
         self._check_length(len(ids), max_new_tokens)
         until_newline = stop_rule == STOP_RULES[0]
+        hashes = {
+            "prompt_sha256": sha256_hex(prompt.encode()),
+            "input_sha256": sha256_hex(text_in.encode()),
+        }
         self._ask()
 
         token_ids: list[int] = []
         tops: list[tuple[tuple[int, float], ...]] = []
-        start = time.perf_counter_ns()
-        with self._internal():
-            next_ids, past = self._tensor(ids), None
-            while len(token_ids) < max_new_tokens:
-                output = self._model(
-                    input_ids=next_ids, past_key_values=past, use_cache=True, logits_to_keep=1
+        text = ""
+
+        def record(n_forward: int, wall_ms: float) -> None:
+            raw = {
+                **hashes,
+                "tokens_in": len(ids),
+                "token_ids": token_ids,
+                "text": text,
+                "top_logprobs": [[[i, _finite_or_none(v)] for i, v in top] for top in tops],
+                "retry_index": retry_index,
+            }
+            self._report(
+                "generate",
+                raw,
+                tokens_in=len(ids),
+                tokens_out=len(token_ids),
+                wall_ms=wall_ms,
+                n_forward=n_forward,
+                retry_index=retry_index,
+            )
+
+        with self._operation(record) as run:
+            next_ids, past, ended = self._tensor(ids), None, False
+            while not ended and len(token_ids) < max_new_tokens:
+                output = run(
+                    self._model,
+                    input_ids=next_ids,
+                    past_key_values=past,
+                    use_cache=True,
+                    logits_to_keep=1,
                 )
                 past = output.past_key_values
                 logprobs = torch.log_softmax(output.logits[0, -1].float(), dim=-1)
                 # 동률이면 번호가 작은 token. 첫 것이 greedy의 답이다.
                 values, indices = torch.sort(logprobs, descending=True, stable=True)
-                top = tuple(
-                    zip(indices[:TOP_LOGPROBS].tolist(), values[:TOP_LOGPROBS].tolist())
-                )
+                top = tuple(zip(indices[:TOP_LOGPROBS].tolist(), values[:TOP_LOGPROBS].tolist()))
                 token = top[0][0]
                 token_ids.append(token)
                 tops.append(top)
-                if token in self._eos:
-                    break
-                if until_newline and "\n" in self._decode(token_ids):
-                    break
+                # 다음 forward가 예외로 끊겨도 행에 남도록 token마다 그때까지의 글을 만든다
+                ended = token in self._eos
+                text = self._decode(token_ids[:-1] if ended else token_ids)
+                if until_newline:
+                    text, newline, _ = text.partition("\n")
+                    ended = ended or bool(newline)
                 next_ids = self._tensor([token])
-        wall_ms = (time.perf_counter_ns() - start) / 1_000_000
-
-        said = token_ids[:-1] if token_ids[-1] in self._eos else token_ids
-        text = self._decode(said)
-        if until_newline:
-            text = text.split("\n", 1)[0]
-        raw = {
-            "prompt_sha256": sha256_hex(prompt.encode()),
-            "input_sha256": sha256_hex(text_in.encode()),
-            "tokens_in": len(ids),
-            "token_ids": token_ids,
-            "text": text,
-            "top_logprobs": [[[i, _finite_or_none(v)] for i, v in top] for top in tops],
-            "retry_index": retry_index,
-        }
-        self._report(
-            "generate",
-            raw,
-            tokens_in=len(ids),
-            tokens_out=len(token_ids),
-            wall_ms=wall_ms,
-            n_forward=len(token_ids),
-            retry_index=retry_index,
-        )
         if not all(math.isfinite(value) for top in tops for _, value in top):
             raise ContractError(INTERNAL, "the model produced a log-probability that is not finite")
         return GenerationWithLogprobs(text, tuple(token_ids), len(ids), tuple(tops))
@@ -466,22 +537,18 @@ class TorchBackend:
         scores = []
         for continuation, ids in encoded:
             self._ask()
-            start = time.perf_counter_ns()
-            with self._internal():
-                output = self._model(
-                    input_ids=self._tensor(context_ids + ids[:-1]),
-                    use_cache=False,
-                    logits_to_keep=len(ids),
-                )
-                logprobs = torch.log_softmax(output.logits[0].float(), dim=-1)
-                targets = self._tensor(ids)[0]
-                chosen = logprobs.gather(1, targets[:, None])[:, 0]
-                ll_sum = float(chosen.double().sum())
-            wall_ms = (time.perf_counter_ns() - start) / 1_000_000
+            named = {**hashes, "continuation_sha256": sha256_hex(continuation.encode())}
+            scores.append(self._score(context_ids, ids, named))
+        return tuple(scores)
+
+    def _score(self, context_ids: list[int], ids: list[int], hashes: Mapping) -> Score:
+        """후보 하나의 forward와 그 행."""
+        ll_sum = math.nan  # 예외로 끊기면 이대로라 원시 줄의 값이 null이다
+
+        def record(n_forward: int, wall_ms: float) -> None:
             raw = {
                 **hashes,
                 "tokens_in": len(context_ids),
-                "continuation_sha256": sha256_hex(continuation.encode()),
                 "ll_sum": _finite_or_none(ll_sum),
                 "n_tokens": len(ids),
             }
@@ -491,11 +558,23 @@ class TorchBackend:
                 tokens_in=len(context_ids),
                 tokens_out=len(ids),
                 wall_ms=wall_ms,
+                n_forward=n_forward,
             )
-            if not math.isfinite(ll_sum):
-                raise ContractError(INTERNAL, "the model produced a score that is not finite")
-            scores.append(Score(ll_sum, len(ids)))
-        return tuple(scores)
+
+        with self._operation(record) as run:
+            output = run(
+                self._model,
+                input_ids=self._tensor(context_ids + ids[:-1]),
+                use_cache=False,
+                logits_to_keep=len(ids),
+            )
+            logprobs = torch.log_softmax(output.logits[0].float(), dim=-1)
+            targets = self._tensor(ids)[0]
+            chosen = logprobs.gather(1, targets[:, None])[:, 0]
+            ll_sum = float(chosen.double().sum())
+        if not math.isfinite(ll_sum):
+            raise ContractError(INTERNAL, "the model produced a score that is not finite")
+        return Score(ll_sum, len(ids))
 
     def activations(
         self, text: str, *, hidden: Iterable[int] = (), ffn: Iterable[int] = ()
@@ -529,26 +608,34 @@ class TorchBackend:
 
             return hook
 
-        start = time.perf_counter_ns()
-        try:
-            for index in hidden:
-                handles.append(layers[index].register_forward_hook(keep_output(index)))
-            for index in ffn:
-                down = layers[index].mlp.down_proj
-                handles.append(down.register_forward_pre_hook(keep_input(index)))
-            with self._internal():
-                self._model.model(input_ids=self._tensor(ids), use_cache=False)
-        finally:
-            for handle in handles:
-                handle.remove()
-        wall_ms = (time.perf_counter_ns() - start) / 1_000_000
         raw = {
             "input_sha256": sha256_hex(text_in.encode()),
             "tokens_in": len(ids),
             "hidden_layers": list(hidden),
             "ffn_layers": list(ffn),
         }
-        self._report("hidden", raw, tokens_in=len(ids), tokens_out=0, wall_ms=wall_ms)
+
+        def record(n_forward: int, wall_ms: float) -> None:
+            self._report(
+                "hidden",
+                raw,
+                tokens_in=len(ids),
+                tokens_out=0,
+                wall_ms=wall_ms,
+                n_forward=n_forward,
+            )
+
+        with self._operation(record) as run:
+            try:
+                for index in hidden:
+                    handles.append(layers[index].register_forward_hook(keep_output(index)))
+                for index in ffn:
+                    down = layers[index].mlp.down_proj
+                    handles.append(down.register_forward_pre_hook(keep_input(index)))
+                run(self._model.model, input_ids=self._tensor(ids), use_cache=False)
+            finally:
+                for handle in handles:
+                    handle.remove()
         return Activations(states, inputs)
 
     # --- autograd ---------------------------------------------------------------
@@ -574,6 +661,10 @@ class TorchBackend:
         def whole_model(*args, **kwargs):
             if not self._internal_depth:
                 self._enter_block_forward(parameters.bind(*args, **kwargs).arguments)
+            elif not _is_own_forward():
+                raise _refuse(
+                    "the whole model is not called again while an operation of the backend runs"
+                )
             self._whole_depth += 1
             try:
                 return forward(*args, **kwargs)
@@ -594,13 +685,16 @@ class TorchBackend:
             raise _refuse("a forward takes input_ids or inputs_embeds with a batch dimension")
         batch, length = given.shape[:2]
         past = arguments.get("past_key_values")
-        self._check_length(length + (0 if past is None else past.get_seq_length()), 0)
+        cached = 0 if past is None else int(past.get_seq_length())  # tensor로 주는 cache가 있다
+        self._check_length(cached + length, 0)
         self._ask()
+        tokens = batch * (cached + length)
         block.n_forward += 1
-        block.tokens += batch * length
+        block.tokens += tokens
+        block.cached_tokens += batch * cached
         if torch.is_grad_enabled():
             block.grad_n_forward += 1
-            block.grad_tokens += batch * length
+            block.grad_tokens += tokens
 
     def _watch_backward(self, block: _Autograd) -> list:
         """gradient가 지나는 출력마다 hook을 걸어 backward를 센다."""
@@ -694,6 +788,7 @@ class TorchBackend:
             wall_ms=wall_ms,
             n_forward=block.n_forward,
             n_backward=backward,
+            tokens_cache_read=block.cached_tokens,
             tflop_est=flops,
         )
 

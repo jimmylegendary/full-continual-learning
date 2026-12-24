@@ -31,7 +31,8 @@
 **모델 연산을 받는 때.** 세션이 `window`를 연 동안이면서 구간이 열려 있을 때뿐이다(계약의
 `GroupAdapter`). backend는 forward 앞에서 `check_op`를 부르고, 군이 직접 적는 셋(`tool_call`,
 `write_step`, `store_move`)은 여기서 같은 것을 본다. 거부한 것은 BAD_REQUEST이고 행도 원시 줄도
-없으며 수만 센다(`refused`): 군이 여는 중에 모델을 부르고 예외를 삼켜도 세션이 그것을 안다.
+없으며 수만 센다(`refused`): 군이 창 밖에서 모델을 부르고 예외를 삼켜도 세션이 그것을 안다. 여는 중의
+것은 세션이 직접 보고, 그 뒤의 것은 `check_refused`가 삼킨 거부를 다시 올린다.
 `state`와 `call`은 보지 않는다. 앞의 것은 runtime이 적고, 뒤의 것은 이미 한 연산의 기록이다.
 manifest를 봉인하기 전(`allow_rows` 전)에 온 행도 거부하고 센다(INTERNAL).
 
@@ -52,6 +53,14 @@ from fcl.contracts.clock import Segment, SegmentClock
 from fcl.contracts.errors import BAD_REQUEST, BUDGET_EXCEEDED, INTERNAL, ContractError
 from fcl.contracts.ledger import MODEL_OP_KINDS, exact, shown
 from fcl.contracts.meter import MeterContext, MeterRecorder
+
+
+def _outside_the_window() -> ContractError:
+    return ContractError(
+        BAD_REQUEST,
+        "the model and the meter are used only while a piece, the end of a feed, a "
+        "rebuild or a question is worked on in an open segment",
+    )
 
 
 class BudgetMeter:
@@ -111,11 +120,12 @@ class BudgetMeter:
         """모델 연산 하나의 forward 앞. 받을 때가 아니면 세고 BAD_REQUEST다."""
         if not (self._window and self._segment()):
             self.refused += 1
-            raise ContractError(
-                BAD_REQUEST,
-                "the model and the meter are used only while a piece, the end of a feed, a "
-                "rebuild or a question is worked on in an open segment",
-            )
+            raise _outside_the_window()
+
+    def check_refused(self, before: int) -> None:
+        """`refused`가 `before`이던 때 뒤로 `check_op`가 거부한 것이 있으면 그것과 같은 예외를 낸다."""
+        if self.refused > before:
+            raise _outside_the_window()
 
     def _segment(self) -> Segment | None:
         try:

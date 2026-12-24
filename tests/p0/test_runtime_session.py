@@ -1319,9 +1319,12 @@ def traces_of(root, opener):
 
 
 @pytest.mark.parametrize("use", USES)
+@pytest.mark.parametrize("quiet", [False, True])  # 참이면 군이 거부를 삼키고 돌아온다
 @pytest.mark.parametrize("where", ["save", "diff"])
-def test_a_group_does_not_work_while_it_is_saved_or_compared(tmp_path, reach, where, use):
-    reach(where, USES[use])
+def test_a_group_does_not_work_while_it_is_saved_or_compared(
+    tmp_path, reach, where, quiet, use
+):
+    reach(where, USES[use], quiet=quiet)
     opener = OpenBackendDouble()
     with running(config=world_config(2), adapter=Reaching, open_backend=opener) as client:
         client.ok("session_start", start_payload(tmp_path))
@@ -1415,8 +1418,9 @@ def test_weights_that_cannot_be_read_at_the_end_make_the_run_invalid(tmp_path, o
     assert "weights_sha256" not in events(tmp_path)[-1]
 
 
+@pytest.mark.parametrize("quiet", [False, True])
 @pytest.mark.parametrize("use", ["generate", "tool_call"])
-def test_a_restore_that_uses_the_model_is_refused(tmp_path, reach, use):
+def test_a_restore_that_uses_the_model_is_refused(tmp_path, reach, use, quiet):
     """한 프로세스 안의 투입 구간. 실패한 복원과 같은 처리다."""
     opener = OpenBackendDouble()
     with running(config=world_config(2), adapter=Reaching, open_backend=opener) as client:
@@ -1425,9 +1429,10 @@ def test_a_restore_that_uses_the_model_is_refused(tmp_path, reach, use):
         client.ok("save", {"snapshot": "s1"})
         client.feed(2)
         before, digest = traces_of(tmp_path, opener), client.digest()
-        reach("restore", USES[use])
+        reach("restore", USES[use], quiet=quiet)
         assert client.refused("restore", {"snapshot": "s1"}) == BAD_REQUEST
-        assert traces_of(tmp_path, opener) == before and client.digest() == digest
+        assert traces_of(tmp_path, opener) == before
+        assert (client.digest() == digest) is not quiet  # 삼킨 군은 제 state를 이미 되돌렸다
         assert client.refused("end_feed") == BAD_REQUEST  # status와 shutdown만 받는다
         assert client.ok("status")["session"]["pieces"] == 2
         client.ok("shutdown")
@@ -1935,6 +1940,36 @@ def test_an_unreadable_state_comes_before_the_error_of_the_call(tmp_path, group,
         client.ok("shutdown")
     assert events(tmp_path, "state-mutated") == []
     assert doubles.invalid(tmp_path) == [f"{UNCHECKED} after {op} (RuntimeError)"]
+
+
+@pytest.mark.parametrize("quiet", [False, True])
+@pytest.mark.parametrize(
+    ("act", "code"), [(doubles.note, STATE_MUTATED), (doubles.lose, INTERNAL)]
+)
+@pytest.mark.parametrize("op", ["save", "diff"])
+def test_the_state_comes_before_a_refusal_in_the_call(
+    tmp_path, group, reach, op, act, code, quiet
+):
+    """군이 save나 diff 안에서 모델을 불러 거부되고, state도 바꾸거나 읽지 못하게 했다."""
+    reach(op, USES["generate"], quiet=quiet)
+    opener = OpenBackendDouble()
+    with running(config=world_config(2), adapter=group, open_backend=opener) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1, 2)
+        assert client.refused(op) == BAD_REQUEST  # 거부만이면 그 요청의 실패다
+        before = doubles.tree(tmp_path / "state/r1")
+        group.after.append((op, act))
+        assert client.refused(op) == code
+        assert group.after == []
+        assert client.refused("end_feed") == code
+        client.ok("shutdown")
+    assert opener.backends[0].forwards == 0
+    assert doubles.tree(tmp_path / "state/r1") == before
+    assert len(events(tmp_path, "state-mutated")) == (code == STATE_MUTATED)
+    reason = f"{op} failed with STATE_MUTATED"
+    if code == INTERNAL:
+        reason = f"{UNCHECKED} after {op} (RuntimeError)"
+    assert doubles.invalid(tmp_path)[0] == reason
 
 
 def test_the_digest_is_taken_a_fixed_number_of_times(tmp_path, group):

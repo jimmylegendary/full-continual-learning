@@ -11,12 +11,19 @@ from __future__ import annotations
 import gc
 import hashlib
 import math
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from types import SimpleNamespace
 
 import pytest
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer, LlamaConfig, LlamaForCausalLM
+from transformers import (
+    AutoModelForCausalLM,
+    AutoTokenizer,
+    DynamicCache,
+    LlamaConfig,
+    LlamaForCausalLM,
+    StaticCache,
+)
 
 from fcl.contracts import errors, ledger
 from fcl.contracts.adapter import BackendSpec, LowRankDelta
@@ -224,7 +231,7 @@ class ScriptedModelDouble:
         return SimpleNamespace(logits=logits, past_key_values="cache")
 
 
-def scripted(script, eos=(EOS,)):
+def scripted(script, eos=(EOS,), raw_sink=None):
     rows = []
     clock = SegmentClock("r1")
     clock.open("task", "in")
@@ -239,6 +246,7 @@ def scripted(script, eos=(EOS,)):
         weights_origin="random-init",
         shape=ModelShape(1, 1, 1.0, 1.0),
         eos_token_ids=eos,
+        raw_sink=raw_sink,
     )
     return backend, model, rows
 
@@ -571,6 +579,271 @@ def test_without_a_raw_sink_nothing_happens(tiny_dir):
     assert len(rig.rows) == 1
 
 
+# --- 연산 안에서 다시 부른 모델 -----------------------------------------------------------------
+
+
+def work_of(rows) -> list[dict]:
+    """행에서 시계의 값과 문항을 뺀 것."""
+    names = ("call_kind", "tokens_in_logical", "tokens_in_uncached", "tokens_cache_read",
+             "tokens_out", "n_forward", "n_backward", "tflop_est", "retry_index")  # fmt: skip
+    return [{name: row[name] for name in names} for row in rows]
+
+
+def plain(result):
+    """견줄 수 있는 값으로 바꾼 연산의 결과."""
+    if hasattr(result, "hidden"):
+        return {layer: state.tolist() for layer, state in result.hidden.items()}
+    return result
+
+
+# 연산과, 그 연산의 forward마다 한 번 불리는 hook을 거는 자리
+PLACES = {
+    "a layer of generate": ("generate", lambda m: m.model.layers[1].register_forward_hook),
+    "a layer of loglik": ("loglik", lambda m: m.model.layers[1].register_forward_hook),
+    "a layer of activations": ("hidden", lambda m: m.model.layers[1].register_forward_hook),
+    "after the model of generate": ("generate", lambda m: m.register_forward_hook),
+    "after the model of loglik": ("loglik", lambda m: m.register_forward_hook),
+    "before the model of generate": ("generate", lambda m: m.register_forward_pre_hook),
+    "before the model of loglik": ("loglik", lambda m: m.register_forward_pre_hook),
+    "after the body of activations": ("hidden", lambda m: m.model.register_forward_hook),
+    "before the body of activations": ("hidden", lambda m: m.model.register_forward_pre_hook),
+}
+AGAIN = torch.tensor([[3, 4, 5]])
+
+
+def call_again(model, codes, call=lambda model: model(input_ids=AGAIN)):
+    """모델을 다시 부르고 예외를 잡는 hook. 다시 부른 것 안에서는 부르지 않는다."""
+    inside = []
+
+    def hook(*args):
+        if inside:
+            return
+        inside.append(True)
+        try:
+            call(model)
+            codes.append(None)
+        except ContractError as error:
+            codes.append(error.code)
+        finally:
+            inside.clear()
+
+    return hook
+
+
+@pytest.mark.parametrize(
+    "call", [lambda model: model(input_ids=AGAIN), lambda model: model.forward(input_ids=AGAIN)]
+)
+@pytest.mark.parametrize("place", PLACES)
+def test_the_model_is_not_called_again_inside_an_operation(tiny_dir, place, call):
+    """무작위 초기화 소형 모델. 층 0에 건 hook이 실제로 돈 몸통을 backend와 따로 센다."""
+    kind, register = PLACES[place]
+    alone, rig = Rig(tiny_dir), Rig(tiny_dir)
+    expected = every_operation(alone.backend)[kind]()
+    codes = []
+    model = rig.backend._model
+    hook = register(model)(call_again(model, codes, call))
+    result = every_operation(rig.backend)[kind]()  # hook이 예외를 잡았으므로 그대로 끝난다
+    hook.remove()
+    ran = rig.forwards.count("layers.0")
+    assert codes == [errors.BAD_REQUEST] * ran and ran > 0
+    assert ran == sum(row["n_forward"] for row in rig.rows)
+    assert plain(result) == plain(expected)
+    assert work_of(rig.rows) == work_of(alone.rows) and rig.raws == alone.raws
+    assert rig.forwards == alone.forwards
+
+
+@pytest.mark.parametrize("opened", ["around the operation", "inside the hook"])
+def test_a_block_does_not_let_the_model_in_again(rig, opened):
+    codes = []
+    backend = rig.backend
+    around, inside = backend.autograd, nullcontext
+    if opened == "inside the hook":
+        around, inside = inside, around
+
+    def again(model):
+        with inside():
+            model(input_ids=AGAIN)
+
+    layer = backend._model.model.layers[1]
+    hook = layer.register_forward_hook(call_again(backend._model, codes, again))
+    with around():
+        backend.loglik("D", [" Bo"])
+    hook.remove()
+    assert codes == [errors.BAD_REQUEST]
+    assert rig.forwards.count("layers.0") == 1
+    assert sorted((row["call_kind"], row["n_forward"]) for row in rig.rows) == [
+        ("loglik", 1), ("train", 0)
+    ]  # fmt: skip
+
+
+def test_a_model_called_again_inside_a_forward_of_a_block_is_a_forward_of_the_block(rig):
+    codes = []
+    with rig.backend.autograd() as model:
+        hook = model.model.layers[1].register_forward_hook(call_again(model, codes))
+        model(input_ids=torch.tensor([[3, 4, 5, 6, 7]]))
+        hook.remove()
+    assert codes == [None]  # 거부되지 않았다
+    (row,) = rig.rows
+    assert (row["n_forward"], row["tokens_in_logical"]) == (2, 5 + 3)
+    assert rig.forwards.count("layers.0") == 2
+
+
+def test_an_operation_called_inside_a_hook_has_its_own_row(tiny_dir):
+    alone, rig = Rig(tiny_dir), Rig(tiny_dir)
+    expected = alone.backend.generate(PROMPT, max_new_tokens=2)
+    codes = []
+    layer = rig.backend._model.model.layers[1]
+    hook = layer.register_forward_hook(
+        call_again(rig.backend, codes, lambda backend: backend.loglik("D", [" Bo"]))
+    )
+    assert rig.backend.generate(PROMPT, max_new_tokens=2) == expected
+    hook.remove()
+    assert codes == [None, None]
+    assert [(row["call_kind"], row["n_forward"]) for row in rig.rows] == [
+        ("loglik", 1), ("loglik", 1), ("generate", 2)
+    ]  # fmt: skip
+    assert rig.forwards.count("layers.0") == 4
+    assert work_of(rig.rows[2:]) == work_of(alone.rows)
+
+
+# --- 예외로 끝난 연산 --------------------------------------------------------------------------
+
+
+def break_off(rig, at: int, error: BaseException):
+    """층 0이 `at`번째로 돈 바로 뒤에 `error`를 내는 hook. 돈 수는 `rig.forwards`가 따로 센다."""
+    ran = []
+
+    def hook(*args):
+        ran.append(1)
+        if len(ran) == at:
+            raise error
+
+    return rig.backend._model.model.layers[0].register_forward_hook(hook)
+
+
+def start_over(rig) -> tuple[list[dict], list[dict]]:
+    """지금까지의 행과 원시 줄을 돌려주고 비운다. 돈 수도 0부터 센다."""
+    kept = rig.rows[:], rig.raws[:]
+    for noted in (rig.rows, rig.raws, rig.forwards):
+        noted.clear()
+    return kept
+
+
+@pytest.mark.parametrize("error", [RuntimeError("the hook broke"), KeyboardInterrupt()])
+@pytest.mark.parametrize("k", [1, 3])
+def test_a_generation_that_breaks_off_leaves_its_row(rig, reference, k, error):
+    """무작위 초기화 소형 모델. k번째 forward가 끊기면 나온 token은 k−1개다."""
+    _, tokenizer = reference
+    whole = rig.backend.generate(PROMPT, max_new_tokens=4, retry_index=1)
+    assert len(whole.token_ids) >= 3
+    (_,), (full,) = start_over(rig)
+    hook = break_off(rig, k, error)
+    with pytest.raises(type(error)) as caught:
+        rig.backend.generate(PROMPT, max_new_tokens=4, retry_index=1)
+    hook.remove()
+    assert caught.value is error
+    (row,), (raw,) = rig.rows, rig.raws
+    check_row(row)
+    assert row["n_forward"] == k == rig.forwards.count("layers.0")
+    assert (row["tokens_in_logical"], row["tokens_out"]) == (whole.tokens_in, k - 1)
+    assert (row["call_kind"], row["retry_index"]) == ("generate", 1) and row["wall_ms"] > 0
+    assert row["tflop_est"] == estimate_tflop(rig.backend.shape, whole.tokens_in, k - 1)
+    said = tokenizer.decode(whole.token_ids[: k - 1], skip_special_tokens=True)
+    assert raw == {
+        **full,
+        "token_ids": list(whole.token_ids[: k - 1]),
+        "text": said.lstrip().split("\n")[0],
+        "top_logprobs": full["top_logprobs"][: k - 1],
+    }
+    json_bytes(raw)
+    # 다음 생성은 전과 같다
+    assert rig.backend.generate(PROMPT, max_new_tokens=4, retry_index=1) == whole
+    assert rig.raws[1:] == [full]
+
+
+def test_the_text_so_far_is_in_the_raw_record():
+    """대역의 글이 다 떨어지면 셋째 forward가 예외로 끝난다."""
+    raws = []
+    backend, _, rows = scripted([GLOWED, MORE], raw_sink=raws.append)
+    with pytest.raises(IndexError):
+        backend.generate("p", max_new_tokens=4)
+    assert [(row["n_forward"], row["tokens_out"]) for row in rows] == [(3, 2)]
+    assert [(raw["token_ids"], raw["text"]) for raw in raws] == [([GLOWED, MORE], "glowedmore")]
+
+
+def test_a_candidate_that_breaks_off_leaves_its_row(rig):
+    given = ("Kade reports to", [" Bo", " Threa and Ko", " d"])
+    rig.backend.loglik(*given)
+    rows, raws = start_over(rig)
+    error = RuntimeError("the hook broke")
+    hook = break_off(rig, 2, error)
+    with pytest.raises(RuntimeError) as caught:
+        rig.backend.loglik(*given)
+    hook.remove()
+    assert caught.value is error
+    assert rig.forwards.count("layers.0") == 2  # 셋째 후보는 채점하지 않았다
+    assert work_of(rig.rows) == work_of(rows[:2])
+    assert rig.raws == [raws[0], {**raws[1], "ll_sum": None}]
+    for row, raw in zip(rig.rows, rig.raws):
+        check_row(row)
+        json_bytes(raw)
+
+
+def test_activations_that_break_off_leave_their_row(rig):
+    rig.backend.activations("Kade", hidden=[1], ffn=[0])
+    rows, raws = start_over(rig)
+    error = RuntimeError("the hook broke")
+    hook = break_off(rig, 1, error)
+    hooks = hooks_on(rig.backend)
+    with pytest.raises(RuntimeError) as caught:
+        rig.backend.activations("Kade", hidden=[1], ffn=[0])
+    assert caught.value is error and hooks_on(rig.backend) == hooks
+    hook.remove()
+    assert rig.forwards.count("layers.0") == 1
+    assert work_of(rig.rows) == work_of(rows) and rig.raws == raws
+    check_row(rig.rows[0])
+
+
+@pytest.mark.parametrize("kind", ["generate", "loglik", "hidden"])
+def test_the_error_of_the_meter_comes_before_the_one_that_broke_the_operation_off(
+    tiny_dir, kind
+):
+    rig = Rig(tiny_dir, meter=lambda recorder: RaisingMeter(recorder, 1))
+    error = RuntimeError("the hook broke")
+    hook = break_off(rig, 1, error)
+    with pytest.raises(ContractError) as caught:
+        every_operation(rig.backend)[kind]()
+    hook.remove()
+    assert caught.value.code == errors.BUDGET_EXCEEDED
+    assert caught.value.__context__ is error
+    assert [raw["call_kind"] for raw in rig.raws] == [kind]
+
+
+@pytest.mark.parametrize("kind", ["generate", "loglik", "hidden"])
+def test_an_operation_that_ends_before_the_model_is_called_has_no_row(rig, monkeypatch, kind):
+    def fail(ids):
+        raise RuntimeError("the device is gone")
+
+    monkeypatch.setattr(rig.backend, "_tensor", fail)
+    with pytest.raises(RuntimeError, match="device"):
+        every_operation(rig.backend)[kind]()
+    assert (rig.rows, rig.raws, rig.forwards) == ([], [], [])
+
+
+@pytest.mark.parametrize("kind", ["generate", "loglik", "hidden"])
+def test_the_refusal_of_a_model_called_again_ends_the_operation(rig, kind):
+    """hook이 그 예외를 잡지 않는다. 끊긴 forward도 행에 있다."""
+    hook = rig.backend._model.model.layers[1].register_forward_hook(
+        lambda *args: rig.backend._model(input_ids=AGAIN)
+    )
+    with pytest.raises(ContractError, match="not called again") as caught:
+        every_operation(rig.backend)[kind]()
+    hook.remove()
+    assert caught.value.code == errors.BAD_REQUEST
+    assert [(row["call_kind"], row["n_forward"]) for row in rig.rows] == [(kind, 1)]
+    assert rig.forwards.count("layers.0") == 1
+
+
 # --- 은닉 상태 ----------------------------------------------------------------------
 
 
@@ -750,6 +1023,19 @@ def gradient_from_a_hook(model):
     logits.sum().backward()
 
 
+def teacher_and_a_hook(model):
+    """gradient를 끈 forward 둘. 뒤의 것 안에서만 hook이 켠다."""
+    with torch.no_grad():
+        model(input_ids=torch.tensor([[3, 4, 5, 6, 7]]))
+    gradient_from_a_hook(model)
+
+
+def student_and_a_hook(model):
+    """gradient를 켠 forward와, hook 안에서만 켠 forward. backward는 하나씩이다."""
+    loss_of(model, [3, 4]).backward()
+    gradient_from_a_hook(model)
+
+
 @pytest.mark.parametrize(
     ("step", "tokens", "n_forward", "grad_tokens", "grad_n_forward", "n_backward"),
     [
@@ -759,6 +1045,8 @@ def gradient_from_a_hook(model):
         (no_backward, 3, 1, 3, 1, 0),
         (two_rows_at_once, 6, 1, 6, 1, 1),
         (gradient_from_a_hook, 3, 1, 3, 1, 1),
+        (teacher_and_a_hook, 8, 2, 8, 2, 1),  # 어느 forward의 것인지 몰라 teacher까지 든다
+        (student_and_a_hook, 5, 2, 2, 1, 2),  # 켠 채 들어간 것만 든다
     ],
 )
 def test_forwards_with_gradient_are_counted_apart(
@@ -778,6 +1066,23 @@ def test_forwards_with_gradient_are_counted_apart(
     assert row["tflop_est"] == estimate_autograd_tflop(rig.backend.shape, **counted)
     if not n_backward:  # backward가 없으면 forward만의 값이다
         assert row["tflop_est"] == estimate_tflop(rig.backend.shape, 3, 0, 1)
+
+
+def test_the_flops_of_a_block_that_mixes_in_a_hook(rig):
+    """손으로 센 token과 횟수에서 바로 낸 값. 앞의 것은 위쪽 어림이고, 뒤의 것에는 hook 안에서만 켠
+    forward(token 3)의 backward 몫이 없다."""
+    rig.backend.attach_delta("d", factors())
+    for step in (teacher_and_a_hook, student_and_a_hook):
+        with rig.backend.autograd() as model:
+            step(model)
+    shape = rig.backend.shape
+    first, second = [row["tflop_est"] for row in rig.rows]
+    assert first == pytest.approx(3 * estimate_tflop(shape, 8, 0, 2), rel=1e-12)
+    assert first == pytest.approx(1.173504e-06, rel=1e-9)
+    # backward 둘을 token 2의 forward 하나에 잡는다
+    backward = 2 * 2 * estimate_tflop(shape, 2, 0, 1)
+    assert second == pytest.approx(estimate_tflop(shape, 5, 0, 2) + backward, rel=1e-12)
+    assert second == pytest.approx(7.5584e-07, rel=1e-9)
 
 
 def test_an_empty_block_is_a_row_without_work(rig):
@@ -876,8 +1181,51 @@ def test_a_forward_of_a_block_is_as_long_as_the_served_window(tiny_dir):
         # cache 뒤에 잇는 forward의 길이는 지나간 것까지다
         refused(model, input_ids=torch.tensor([[4, 5, 6]]), past_key_values=cache)
         model(input_ids=torch.tensor([[4, 5]]), past_key_values=cache)
-    (row,) = rig.rows  # 5 + 6 + 5 + 3 + 2
-    assert (row["n_forward"], row["tokens_in_logical"]) == (5, 21)
+    (row,), (raw,) = rig.rows, rig.raws
+    check_row(row)
+    # 5 + 2 × 3 + 5 + 3 + (cache의 3 + 2). cache의 3은 다시 계산하지 않았다
+    assert (row["n_forward"], row["tokens_in_logical"]) == (5, 24)
+    assert (row["tokens_cache_read"], row["tokens_in_uncached"]) == (3, 21)
+    assert (raw["tokens_in"], raw["grad_tokens_in"]) == (24, 24)
+    assert row["tflop_est"] == estimate_tflop(rig.backend.shape, 24, 0, 5)
+
+
+def test_the_tokens_of_a_cache_are_counted_for_every_row_of_the_batch(rig):
+    """gradient를 끈 forward(2줄 × 3)의 cache에 켠 forward(2줄 × 2)를 잇는다."""
+    rig.backend.attach_delta("d", factors())
+    with rig.backend.autograd() as model:
+        with torch.no_grad():
+            first = model(input_ids=torch.tensor([[1, 2, 3], [4, 5, 6]]), use_cache=True)
+        more = torch.tensor([[7, 8], [9, 10]])
+        model(input_ids=more, past_key_values=first.past_key_values).logits.sum().backward()
+    (row,), (raw,) = rig.rows, rig.raws
+    check_row(row)
+    assert row["tokens_in_logical"] == raw["tokens_in"] == 6 + 2 * (3 + 2)
+    assert (row["tokens_cache_read"], row["tokens_in_uncached"]) == (6, 10)
+    assert (raw["grad_tokens_in"], raw["grad_n_forward"], raw["n_backward"]) == (10, 1, 1)
+    shape = rig.backend.shape
+    assert row["tflop_est"] == pytest.approx(
+        estimate_tflop(shape, 16, 0, 2) + 2 * estimate_tflop(shape, 10, 0, 1), rel=1e-12
+    )
+
+
+@pytest.mark.parametrize(
+    "new_cache",
+    [
+        lambda config: DynamicCache(),
+        lambda config: StaticCache(config=config, max_cache_len=8),  # 길이를 tensor로 준다
+    ],
+)
+def test_an_empty_cache_covers_nothing(rig, new_cache):
+    with rig.backend.autograd() as model, torch.no_grad():
+        cache = new_cache(model.config)
+        model(input_ids=torch.tensor([[1, 2, 3]]), past_key_values=cache)
+        model(input_ids=torch.tensor([[4, 5]]), past_key_values=cache)
+    (row,), (raw,) = rig.rows, rig.raws
+    check_row(row)
+    assert (row["tokens_in_logical"], row["tokens_cache_read"]) == (3 + 5, 3)
+    assert raw["tokens_in"] == 8 and raw["grad_tokens_in"] == 0
+    json_bytes(raw)
 
 
 def test_a_forward_without_a_batch_of_inputs_is_refused(rig):
