@@ -6,6 +6,11 @@ status로 남기고 종료 코드는 0이다. 부모가 죽으면 kernel이 이 
 
 M2~M5의 적재는 SPK-1의 실행기와 같다(`lm.load_base`, eager, 결정적 알고리즘 강제). M6은
 라이브러리의 기본 attention을 먼저 쓰므로 결정적 구현이 없는 연산은 경고만 하게 한다.
+
+「실제 가중치」(`real_weights`)는 등록한 기반의 모양이고, 소형 모델의 표지가 없고, 등록한
+파일(`ids.BASES`)이 모두 있고 sha256이 같을 때만 참이다. 거짓이면 까닭을 항목의
+`real_weights_reason`에 적는다(경로는 적지 않는다). 준비 항목(M2)은 시계가 도는 구간의 앞과
+사이에 기반 폴더의 파일을 더 읽지 않는다. 그 밖의 항목은 적재 전에 정한다.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ import signal
 import sys
 import time
 import traceback
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from experiments.p1.n2 import outer
@@ -92,30 +98,75 @@ def _write_question_ids(count: int) -> list[str]:
     ]
 
 
-def is_real(base: str, base_dir: str, config) -> bool:
-    """등록한 기반의 모양이고 소형 모델의 표지가 없는가. 가중치의 hash는 M2가 남긴다."""
-    if base not in ids.BASES or (Path(base_dir) / TINY_CARD).exists():
-        return False
-    known = ids.BASES[base]
-    found = (config.num_hidden_layers, config.hidden_size, config.intermediate_size)
-    return found == (known.layers, known.hidden, known.ffn)
-
-
-def mark_weights(job: dict, report: Report) -> None:
-    """실제 가중치인가를 적재 전에 config에서 적는다. 적재 중의 OOM에서도 남는다."""
+def read_config(job: dict):
+    """모양을 볼 config. 읽지 못하면 None이다(어느 파일이 어긋났는지는 파일의 대조가 말한다)."""
     from transformers import AutoConfig
 
-    config = AutoConfig.from_pretrained(
-        job["base_dir"], local_files_only=True, trust_remote_code=False
-    )
-    report.data["real_weights"] = is_real(job["base"], job["base_dir"], config)
+    try:
+        return AutoConfig.from_pretrained(
+            job["base_dir"], local_files_only=True, trust_remote_code=False
+        )
+    except (OSError, ValueError):
+        return None
+
+
+def file_sha256(folder: str, names: Iterable[str]) -> dict[str, str]:
+    """`names` 가운데 읽을 수 있는 파일의 sha256."""
+    found = {}
+    for name in names:
+        try:
+            found[name] = sha256_file(Path(folder) / name)
+        except OSError:  # 없거나 읽지 못하면 등록한 값과 같을 수 없다
+            continue
+    return found
+
+
+def weights_problem(
+    base: str, base_dir: str, config, hashes: Mapping[str, str] | None = None
+) -> str | None:
+    """실제 가중치로 볼 수 없는 까닭. 실제 가중치면 None. 파일은 이름만 적는다.
+
+    `hashes`(파일 이름 -> sha256)가 없으면 여기서 낸다.
+    """
+    folder = Path(base_dir)
+    if (folder / TINY_CARD).exists():
+        return "소형 모델 표지가 있다"
+    if base not in ids.BASES:
+        return "등록한 기반이 아니다"
+    known = ids.BASES[base]
+    # config.json이 없으면 transformers가 폴더 이름으로 config를 짐작하기도 해서 모양은 보지 않는다
+    if config is not None and (folder / "config.json").is_file():
+        names = ("num_hidden_layers", "hidden_size", "intermediate_size")
+        shape = tuple(getattr(config, name, None) for name in names)
+        if shape != (known.layers, known.hidden, known.ffn):
+            return "모양이 다르다"
+    if hashes is None:
+        hashes = file_sha256(base_dir, known.files)
+    different = [
+        f"{name}: {'sha256이 다르다' if name in hashes else '없거나 읽지 못한다'}"
+        for name, registered in known.files.items()
+        if hashes.get(name) != registered
+    ]
+    if different:
+        return f"등록한 파일과 다르다({', '.join(different)})"
+    return None if config is not None else "config를 읽지 못해 모양을 확인하지 못했다"
+
+
+def mark_weights(
+    job: dict, report: Report, config, hashes: Mapping[str, str] | None = None
+) -> None:
+    """실제 가중치인가를 항목에 적는다. 아니면 까닭도 적는다."""
+    problem = weights_problem(job["base"], job["base_dir"], config, hashes)
+    report.data["real_weights"] = problem is None
+    if problem is not None:
+        report.data["real_weights_reason"] = problem
 
 
 def load(job: dict, report: Report, attention: str | None = "eager"):
     """모델과 고정 입력. `attention`이 None이면 라이브러리의 기본 구현이다."""
     import torch
 
-    mark_weights(job, report)
+    mark_weights(job, report, read_config(job))  # 적재 전에: 적재 중의 OOM에서도 남는다
     loaded = lm.load_base(
         job["base_dir"],
         dtype=TORCH_DTYPES[job["dtype"]],
@@ -162,26 +213,32 @@ def preparation(job: dict, report: Report, channel) -> None:
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     device, folder = job["device"], Path(job["base_dir"])
-    mark_weights(job, report)
+    config = read_config(job)  # config만 읽는다. sha256은 시계가 도는 구간 앞에서 내지 않는다
     lm.set_deterministic()
     torch.set_num_threads(job["threads"])
     sync = sync_for(device)
     reset_peak(device)
     sync()
     start = time.perf_counter()
-    tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
-    model = AutoModelForCausalLM.from_pretrained(
-        folder,
-        local_files_only=True,
-        trust_remote_code=False,
-        dtype=torch.float32,
-        attn_implementation="eager",
-    )
-    model.to(device).eval()
-    tokens = fixed_inputs(allowed_ids(tokenizer))["forward"][:PIECE_TOKENS]
-    with torch.no_grad():
-        model(input_ids=torch.tensor([tokens], device=device), use_cache=False)
-    sync()
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(
+            folder, local_files_only=True, trust_remote_code=False
+        )
+        model = AutoModelForCausalLM.from_pretrained(
+            folder,
+            local_files_only=True,
+            trust_remote_code=False,
+            dtype=torch.float32,
+            attn_implementation="eager",
+        )
+        model.to(device).eval()
+        tokens = fixed_inputs(allowed_ids(tokenizer))["forward"][:PIECE_TOKENS]
+        with torch.no_grad():
+            model(input_ids=torch.tensor([tokens], device=device), use_cache=False)
+        sync()
+    except Exception:
+        mark_weights(job, report, config)  # 적재에 실패한 뒤에 sha256을 내고 예외는 그대로 낸다
+        raise
     first_forward = time.perf_counter() - start
     report.data["attention"] = model.config._attn_implementation
     report.row("m2.load", seconds=first_forward, repeats=1, reduced=False)
@@ -193,6 +250,7 @@ def preparation(job: dict, report: Report, channel) -> None:
         if path.is_file() and not path.name.startswith(".")
     }
     hashed = time.perf_counter() - start
+    mark_weights(job, report, config, {name: one["sha256"] for name, one in files.items()})
     report.row(
         "m2.hash",
         seconds=hashed,

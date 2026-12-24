@@ -1,7 +1,8 @@
 """GPU에서만 생기는 칸을 가짜 nvidia-smi와 가짜 자식으로 시험한다. 측정이 아니다.
 
-가짜 nvidia-smi는 살아 있는 자식의 표지만 compute 프로세스로 세고(자식마다 3072 MiB), 센 것을
-표지로 남긴다. 가짜 자식은 자기가 세어진 것을 보고 끝나므로 표본을 놓치지 않는다.
+가짜 nvidia-smi는 살아 있는 자식의 표지만 compute 프로세스로 세고(메모리는 표지에 적힌 값),
+센 것을 표지로 남긴다. 가짜 자식은 자기가 세어진 것을 보고 끝나므로 표본을 놓치지 않는다.
+성공하는 병렬 항목의 일꾼은 둘이 함께 세어진 표본이 둘 더 쌓인 뒤에 끝난다.
 """
 
 from __future__ import annotations
@@ -16,36 +17,80 @@ import torch
 import transformers
 
 from experiments.p1.n2 import child, common, parent
-from experiments.p1.spk1.common import ids
+from tests.p1.test_n2_weights import registered_folder
 
 SMI = """#!/bin/sh
 case "$1" in
  --query-compute-apps*)
+   n=0
    for f in {folder}/alive.*; do
      [ -e "$f" ] || continue
      pid=${{f##*.}}
      kill -0 "$pid" 2>/dev/null || continue
-     echo "$pid, 3072"
+     echo "$pid, $(cat "$f")"
      : > "{folder}/seen.$pid"
-   done ;;
+     n=$((n+1))
+   done
+   if [ "$n" -ge 2 ]; then echo x >> "{folder}/together"; fi ;;
  --query-gpu=name) echo "Fake GPU parent" ;;
  *) echo "1500, 50, 80" ;;
 esac
 """
 
-# m2와 m5는 OOM, m3과 m4와 조각 1개의 m6은 성공, 조각 3개의 m6은 결과 없이 죽는다.
+# m2와 s360의 m5는 OOM, m3과 m4와 조각 1개의 m6은 성공, 조각 3개의 m6은 결과 없이 죽는다.
+# s135의 m5는 일꾼마다 2048 MiB를 쓰고 성공한다.
 CHILD = r"""
-import json, os, sys, time
+import glob, json, os, sys, time
 
 folder = sys.argv[1]
 job = json.loads(sys.stdin.readline())
-open(f"{folder}/alive.{os.getpid()}", "w").close()
-limit = time.monotonic() + 60
-while not os.path.exists(f"{folder}/seen.{os.getpid()}"):
-    if time.monotonic() > limit:
-        sys.exit(3)
-    time.sleep(0.02)
 kind = job["kind"]
+parallel_ok = kind == "m5" and job["base"] == "s135"
+limit = time.monotonic() + 60
+
+
+def wait(done):
+    while not done():
+        if time.monotonic() > limit:
+            sys.exit(3)
+        time.sleep(0.02)
+
+
+def mark(name, text):
+    part = f"{folder}/part.{os.getpid()}"
+    with open(part, "w") as stream:
+        stream.write(text)
+    os.replace(part, f"{folder}/{name}.{os.getpid()}")
+
+
+def samples():
+    try:
+        with open(f"{folder}/together") as stream:
+            return len(stream.read().split())
+    except FileNotFoundError:
+        return 0
+
+
+mark("alive", "2048" if parallel_ok else "3072")
+wait(lambda: os.path.exists(f"{folder}/seen.{os.getpid()}"))
+if parallel_ok:
+    print(json.dumps({"ready": True}), flush=True)
+    sys.stdin.readline()
+    start = time.monotonic()
+    mark("started", "")
+    wait(lambda: len(glob.glob(f"{folder}/started.*")) >= 2)
+    before = samples()
+    wait(lambda: samples() >= before + 2)
+    worker = {
+        "real_weights": True,
+        "device_name": "Fake GPU child",
+        "attention": "eager",
+        "spans": [[start, time.monotonic()]],
+        "rss_gib": 1.0,
+        "memory": {"peak_allocated_gib": 1.0, "peak_reserved_gib": 1.5, "total_gib": 24.0},
+    }
+    print(json.dumps({"status": "ok", "error": None, "rows": [], "data": worker}), flush=True)
+    sys.exit(0)
 if kind == "m6" and job["pieces"] == 3:
     os._exit(7)
 memory = {"peak_allocated_gib": 1.0, "peak_reserved_gib": 2.0, "total_gib": 24.0}
@@ -129,6 +174,35 @@ def test_a_failed_parallel_item_keeps_what_its_worker_reported(measured):
     assert row["counts_as_evidence"] is True  # 실제 가중치, GPU, 줄이지 않음, 버리지 않음
 
 
+def test_a_parallel_item_that_finishes_adds_up_its_two_processes(tmp_path, monkeypatch):
+    """성공한 병렬 항목과 OOM인 병렬 항목을 함께 돈다. 일꾼 둘이 2048 MiB씩 쓰면 4.0 GiB다."""
+    fake_smi(tmp_path, monkeypatch)
+    monkeypatch.setattr(parent, "CHILD", [sys.executable, "-c", CHILD, str(tmp_path)])
+    monkeypatch.setattr(parent, "SAMPLE_SECONDS", 0.05)
+    header = {"rehearsal": False, "gpu_class": "24", "run_id": "sim", "previous": None}
+    out = parent.open_out(tmp_path / "n2", header)
+    context = parent.Context(
+        out=out,
+        device="cuda",
+        rehearsal=False,
+        repeats=common.FULL,
+        base_dirs={"s135": "unused", "s360": "unused"},
+        vcpu=8,
+        run_id="sim",
+    )
+    items = [parent.item("m5", "s135", p=2), parent.item("m5", "s360", p=2)]
+    assert parent.run(context, header, items) == 0  # OOM도 결과다
+    document = json.loads((out / "n2.json").read_text(encoding="utf-8"))
+    rows = {row["base"]: row for row in document["rows"] if row["measure"] == "m5"}
+    assert (rows["s135"]["status"], rows["s135"]["gpu_smi_gib"]) == ("ok", 4.0)
+    assert rows["s135"]["gpu_reserved_gib"] == 3.0  # nvidia-smi의 값이 아니라 torch의 합
+    assert rows["s360"]["status"] == "oom"
+    found = {one["key"]: one for one in document["items"]}
+    assert found["m5_s135_p2"]["gpu_smi_gib"] == 4.0
+    record = json.loads((out / "items" / "m5_s135_p2.json").read_text(encoding="utf-8"))
+    assert record["gpu_smi_gib"] == 4.0
+
+
 def test_the_process_usage_of_nvidia_smi_is_kept_for_every_single_item(measured):
     document, folder = measured
     items = {one["key"]: one for one in document["items"]}
@@ -160,15 +234,7 @@ def test_the_usage_is_the_largest_sum_over_the_samples():
 
 @pytest.mark.parametrize("step", ["load", "preparation"])
 def test_an_oom_while_loading_still_says_the_weights_are_real(step, tmp_path, monkeypatch):
-    base = ids.BASES["s135"]
-    shape = {
-        "model_type": "llama",
-        "num_hidden_layers": base.layers,
-        "hidden_size": base.hidden,
-        "intermediate_size": base.ffn,
-        "num_attention_heads": 9,
-    }
-    (tmp_path / "config.json").write_text(json.dumps(shape), encoding="utf-8")
+    registered_folder(tmp_path, monkeypatch)  # 등록한 여섯 파일이 있어야 실제 가중치다
 
     def no_memory(*args, **kwargs):
         raise torch.cuda.OutOfMemoryError("simulated")

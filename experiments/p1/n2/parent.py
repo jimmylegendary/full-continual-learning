@@ -19,6 +19,7 @@
   칸의 `gpu_smi_gib`에 적는다. 한 번도 보지 못했으면 None이다. M5의 행은 모두 돌던 구간의
   값을 따로 갖는다.
 - GPU의 이름은 자식이 알린다. 알리지 못하면 부모가 nvidia-smi에서 읽는다.
+- 자식이 실제 가중치가 아니라고 한 까닭(`real_weights_reason`)은 항목의 요약에도 옮긴다.
 """
 
 from __future__ import annotations
@@ -702,27 +703,27 @@ def assemble(header: Mapping, records: list[dict], repeats: Repeats) -> dict:
         rows += rows_of(record, rehearsal, repeats, record["run_id"])
         if record["base"] and record["data"].get("input_sha256"):
             inputs.setdefault(record["base"], record["data"]["input_sha256"])
-        items.append(
-            {
-                key: record[key]
-                for key in (
-                    "key",
-                    "kind",
-                    "base",
-                    "status",
-                    "error",
-                    "discard_reason",
-                    "before",
-                    "after",
-                    "threads",
-                    "run_id",
-                )
-            }
-            | {
-                "memory": record["data"].get("memory"),
-                "gpu_smi_gib": record.get("gpu_smi_gib"),
-            }
-        )
+        summary = {
+            key: record[key]
+            for key in (
+                "key",
+                "kind",
+                "base",
+                "status",
+                "error",
+                "discard_reason",
+                "before",
+                "after",
+                "threads",
+                "run_id",
+            )
+        } | {
+            "memory": record["data"].get("memory"),
+            "gpu_smi_gib": record.get("gpu_smi_gib"),
+        }
+        if reason := record["data"].get("real_weights_reason"):
+            summary["real_weights_reason"] = reason
+        items.append(summary)
     return {
         "schema_version": SCHEMA_VERSION,
         "description": REHEARSAL_BANNER if rehearsal else BANNER,
