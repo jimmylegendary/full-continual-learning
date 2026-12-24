@@ -1,0 +1,491 @@
+"""`fcl-eval score`: 닫힌 run 하나를 채점해 `result.json`과 `score_meta.json`을 쓴다(docs/22 C4).
+
+차례는 인자와 봉인의 확인(읽기 방식, sealed의 봉인) → 세계 대조 → 무결 검사 → 세계 내용의 대조 →
+옮긴 예측 합치기 → 계약의 `score_run`이다. 앞의 확인에서 걸리면 아무 파일도 쓰지 않고 종료 코드 2이고,
+그 뒤에 걸린 것은 INVALID 사유로 모두 적고 두 파일을 쓴다(3).
+
+**판정하지 않는다.** 결과 상태는 늘 NOT RUN, 등급은 0이다. run을 근거로 쓸 수 있는지는
+`score_meta.json`의 `evidence_eligible`과 그것을 막은 조건의 이름(`evidence_blockers`)에 있다.
+
+`score_meta.json`은 `result.json`에 자리가 없는 사실이다. 시각을 넣지 않으므로 다시 채점하면 두 파일이
+같은 bytes다.
+
+**중간 채점**(`--interim --out <파일>`)은 `DONE`이 없는 run에서 문항을 모두 물은 칸만 본다. 결과를 그
+파일에, 사실을 같은 폴더의 `<이름>.score_meta.json`에 쓰고 run 폴더에는 쓰지 않는다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+from fcl.bench.arms.carry import (
+    CARRIED_FILE,
+    CARRY_ARMS,
+    Carried,
+    Cell,
+    plan_carry,
+    read_carried,
+    request_bytes,
+)
+from fcl.bench.eval import integrity
+from fcl.bench.eval.integrity import SCORE_META_FILE, Records, Run, World, told
+from fcl.contracts import files, matching, scoring, vocab
+from fcl.contracts.canon import (
+    check_record,
+    closed_object,
+    compile_schema,
+    json_bytes,
+    nullable,
+    parse_json,
+    pattern,
+    sha256_hex,
+)
+from fcl.contracts.errors import ContractError, FormatError, SealError
+from fcl.contracts.scoring import Prediction, RunState
+from fcl.contracts.seal import check_world_seal, verify_seal
+from fcl.runtime import manifest as records
+from fcl.runtime.paths import check_under_results
+
+SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v0"
+CODE_SOURCES = ("git", "bootstrap")  # 근거로 쓸 수 있는 코드의 출처. `test`는 시험이 준 값이다
+
+_SHA256 = pattern(vocab.SHA256_PATTERN)
+_BOOL = {"type": "boolean"}
+_COUNT = {"type": "integer", "minimum": 0}
+_TIER = {"enum": list(vocab.TIERS)}
+_CHECKED = nullable(_BOOL)  # null은 보지 못했다는 뜻이다
+
+BLOCKERS = (
+    "invalid_reasons", "ledger_match", "weights_origin", "code_dirty", "code_source",
+    "done_status", "interim", "stream_match", "question_match",
+)  # fmt: skip
+
+_SCORE_META = compile_schema(
+    closed_object(
+        {
+            "schema_version": {"const": SCORE_META_SCHEMA_VERSION},
+            "run_id": pattern(vocab.RUN_ID_PATTERN),
+            "result_sha256": nullable(_SHA256),
+            "sealed_readout_mode": nullable({"enum": list(vocab.READOUT_MODES)}),
+            "interim": _BOOL,
+            "weights_origin": nullable({"enum": list(vocab.WEIGHTS_ORIGINS)}),
+            "rehearsal": _BOOL,  # 무작위 초기화 모델의 run
+            "evidence_eligible": _BOOL,
+            "evidence_blockers": {"type": "array", "items": {"enum": list(BLOCKERS)}},
+            "arm_manifest_compared": _BOOL,
+            "code_dirty": _BOOL,
+            "code_source": nullable({"enum": list(records.CODE_SOURCES)}),
+            "contaminated": _CHECKED,
+            "ledger_checks": closed_object({name: _CHECKED for name in integrity.CHECKS}),
+            "stream_match": _CHECKED,
+            "stream_difference": nullable(
+                closed_object(
+                    {
+                        "kind": {"enum": ["rebuild", "piece", "tier"]},
+                        "tier": nullable(_TIER),
+                        # 조각의 순번(1부터). kind가 tier이면 그 칸 안의 순번이다
+                        "position": nullable({"type": "integer", "minimum": 1}),
+                    }
+                )
+            ),
+            "question_match": _CHECKED,
+            "question_difference": nullable(
+                closed_object(
+                    {
+                        "kind": {"enum": ["ask-failed", "request"]},
+                        "item_id": pattern(vocab.ITEM_ID_PATTERN),
+                        "tier": _TIER,
+                    }
+                )
+            ),
+            "invalid_reasons": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "carried_items": closed_object({}, {tier: _COUNT for tier in vocab.TIERS}),
+            "reasked_tiers": {"type": "array", "items": _TIER},  # 모두 옮길 수 있어 다시 물은 칸
+            "retried_items": _COUNT,
+            # 다시 물은 문항 가운데 첫 답이 정식 판정으로는 형식 실패가 아닌 것
+            "retry_judgement_differs": _COUNT,
+        }
+    )
+)
+
+
+def write_meta(path: str | os.PathLike, record: Mapping) -> None:
+    check_record(record, _SCORE_META, "score meta")
+    Path(path).write_bytes(json_bytes(record) + b"\n")
+
+
+def read_meta(path: str | os.PathLike) -> dict:
+    record = parse_json(Path(path).read_bytes())
+    check_record(record, _SCORE_META, "score meta")
+    return record
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """채점 하나의 결과. 파일은 아직 쓰지 않았다."""
+
+    run: Run
+    result: Mapping
+    meta: Mapping
+    carried: Mapping[str, list[str]]  # 칸 → 옮긴 문항
+
+    @property
+    def files(self) -> dict[str, bytes]:
+        """run 폴더의 파일 이름 → 쓸 bytes."""
+        return {
+            scoring.RESULT_FILE: json_bytes(self.result) + b"\n",
+            SCORE_META_FILE: json_bytes(self.meta) + b"\n",
+        }
+
+
+# --- 인자와 봉인, 세계 ----------------------------------------------------------------------
+
+
+def _open_world(
+    run: Run,
+    oracle_dir: str | os.PathLike,
+    seal_file: str | os.PathLike | None,
+    expected_seal: str | None,
+) -> World:
+    """`--oracle-dir`의 상위 폴더. sealed 세계는 봉인을 확인한 뒤에만 연다."""
+    oracle = Path(os.path.abspath(oracle_dir))
+    if oracle.name != "oracle":
+        raise FormatError("--oracle-dir is a folder named oracle in a world folder")
+    try:
+        os.listdir(oracle)
+        manifest = files.read_world_manifest(oracle.parent)
+    except (OSError, FormatError) as error:
+        raise FormatError(f"--oracle-dir is not in a world folder ({told(error)})") from None
+    if (seal_file is None) != (expected_seal is None):
+        raise SealError("the seal file and its expected hash come together")
+    if seal_file is not None:
+        check_world_seal(manifest, verify_seal(seal_file, expected_seal))
+    elif "sealed" in (manifest["split"], run.data["split_id"]):
+        raise SealError("a sealed world is opened with its seal file and the expected hash")
+    try:
+        return World(oracle.parent, run.rendering)
+    except OSError as error:
+        raise FormatError(f"the world folder cannot be read ({told(error)})") from None
+
+
+# --- 옮긴 예측 --------------------------------------------------------------------------------
+
+
+def merge_carried(
+    run: Run,
+    world: World,
+    moved: Sequence[Carried],
+    predictions: Sequence[Prediction],
+    *,
+    chat_template: bool | None,
+    request: Callable[..., bytes] = request_bytes,
+) -> tuple[list[Prediction], list[str]]:
+    """옮긴 줄마다 확인하고 뒤 칸의 예측을 만든다: (만든 예측, 어긋난 줄의 사유).
+
+    두 칸의 요청이 byte로 같고, 가져온 칸의 예측이 runtime의 것(`predictions`)이고, 뒤 칸에는 runtime의
+    예측이 없어야 한다. 예측은 칸만 바꾸고 나머지는 그대로다. `request`는 요청의 bytes를 만드는 함수다.
+    """
+    own = {(prediction.item_id, prediction.tier): prediction for prediction in predictions}
+    made, reasons = [], []
+    for number, line in enumerate(moved, start=1):
+        try:
+            if not run.in_arm_group or run.arm not in CARRY_ARMS:
+                raise FormatError("예측을 옮기지 않는 arm임")
+            if chat_template is None:
+                raise FormatError("arm 설정을 몰라 요청을 다시 만들 수 없음")
+            requests = []
+            for tier in (line.source_tier, line.tier):
+                if tier not in run.tiers or line.item_id not in world.item_ids(tier):
+                    raise FormatError(f"{tier} 칸에서 묻는 문항이 아님")
+                mode = run.sealed_mode or "gen"
+                requests.append(
+                    request(
+                        run.arm, world.pieces(tier), world.question(line.item_id, mode), mode,
+                        chat_template=chat_template,
+                    )
+                )  # fmt: skip
+            if requests[0] != requests[1]:
+                raise FormatError("두 칸의 요청이 byte로 같지 않음")
+            if (line.item_id, line.tier) in own:
+                raise FormatError(f"{line.tier} 칸에 runtime의 예측이 따로 있음")
+            if (source := own.get((line.item_id, line.source_tier))) is None:
+                raise FormatError(f"가져온 {line.source_tier} 칸에 runtime의 예측이 없음")
+        except (ContractError, OSError) as error:
+            reasons.append(f"옮긴 기록의 {number}번째 줄({line.item_id}): {told(error)}")
+            continue
+        made.append(replace(source, tier=line.tier))
+    return made, reasons
+
+
+def _reasked(run: Run, world: World, moved: Sequence[Carried], chat_template: bool) -> list[str]:
+    """한 칸의 문항이 모두 옮길 수 있는 것이라 옮기지 않고 다시 물은 칸."""
+    cells = [
+        Cell(
+            tier,
+            world.pieces(tier),
+            [world.question(item_id, run.sealed_mode) for item_id in world.item_ids(tier)],
+        )
+        for tier in run.tiers
+    ]
+    plan = plan_carry(run.arm, cells, run.sealed_mode, chat_template=chat_template)
+    return [tier for tier in plan.reasked if tier not in {line.tier for line in moved}]
+
+
+# --- 채점 --------------------------------------------------------------------------------------
+
+
+def _asked_tiers(world: World, tiers: Sequence[str], found: Records, moved: Sequence[Carried]):
+    """문항을 모두 물었고 과제 구간을 닫은 칸. 예측 파일은 구간을 닫을 때 쓰인다."""
+    asked = Counter()
+    closed: dict[str, bool] = {}
+    for event in found.events:
+        tier = event.get("tier")
+        if event.get("event") == "asked":
+            asked[event.get("item_id"), tier] += 1
+        elif event.get("segment") == "task":
+            closed[tier] = event.get("event") == "segment-close"
+    taken = {(line.item_id, line.tier) for line in moved}
+    return [
+        tier for tier in tiers
+        if closed.get(tier)
+        and all(asked[item, tier] or (item, tier) in taken for item in world.item_ids(tier))
+    ]  # fmt: skip
+
+
+def evaluate(
+    run_dir: str | os.PathLike,
+    oracle_dir: str | os.PathLike,
+    mode: str,
+    *,
+    interim: bool = False,
+    seal_file: str | os.PathLike | None = None,
+    expected_seal: str | None = None,
+    request: Callable[..., bytes] = request_bytes,
+) -> Outcome:
+    """run 하나를 채점한다. 파일을 쓰지 않는다. 결과 레코드를 만들 수 없는 입력은 ContractError다."""
+    run = integrity.open_run(run_dir)
+    if run.sealed_mode not in (None, mode):
+        raise FormatError(f"the run was sealed with the readout mode {run.sealed_mode}")
+    if records.may_exist(run.path / records.DONE_NAME) == interim:
+        raise FormatError(
+            "--interim is for a run without DONE" if interim else "the run has no DONE yet"
+        )
+    world = _open_world(run, oracle_dir, seal_file, expected_seal)
+
+    reasons = integrity.world_reasons(run, world)
+    is_world = world.sha256 == run.data["world_sha256"]
+    found = integrity.read_records(run, ended=not interim)
+    reasons += integrity.find_reasons(run, found)
+
+    moved, carried_sha256, carried_read = [], None, True
+    try:
+        carried_sha256 = records.sha256_file(run.path / CARRIED_FILE)
+        moved = read_carried(run.path / CARRIED_FILE)
+        if not moved:
+            raise FormatError("옮긴 문항이 없음")
+    except FileNotFoundError:
+        pass
+    except (ContractError, OSError) as error:
+        carried_read = False
+        reasons.append(f"{CARRIED_FILE}을 쓸 수 없음: {told(error)}")
+
+    tiers = [tier for tier in run.tiers if world.item_ids(tier)]
+    if interim:
+        tiers = _asked_tiers(world, tiers, found, moved)
+    if not tiers:
+        raise FormatError("there is no tier to score in this run and world")
+
+    # 판정하는 조건을 갖고 있지 않으므로 상태와 등급은 늘 이 둘이다
+    state = RunState(
+        run_id=run.run_id, mode=mode, rendering=run.rendering, status="NOT RUN", grade=0,
+        world_hash=world.sha256, carried_sha256=carried_sha256,
+    )  # fmt: skip
+    lines, unread = integrity.read_predictions(run.path / scoring.PREDICTIONS_FILE)
+    reasons += unread
+    items = {item.item_id: item for item in world.items}
+
+    def refusal(prediction: Prediction) -> str | None:
+        """계약의 채점이 받지 않을 예측의 까닭."""
+        if prediction.tier not in tiers or prediction.item_id not in world.item_ids(
+            prediction.tier
+        ):
+            return "그 칸에서 묻는 문항이 아님"
+        try:
+            scoring.match_prediction(
+                items[prediction.item_id], prediction, world.person_names, state
+            )
+        except FormatError as error:
+            return error.message
+        return None
+
+    own: list[Prediction] = []
+    for number, prediction in lines:
+        if interim and prediction.tier not in tiers:
+            continue  # 아직 다 묻지 않은 칸
+        if (why := refusal(prediction)) is None:
+            own.append(prediction)
+        else:
+            reasons.append(f"예측 파일의 {number}번째 줄을 채점할 수 없음: {why}")
+
+    checks: dict[str, bool | None] = dict.fromkeys(integrity.CHECKS)
+    matched = None
+    if not interim:
+        carried_items = _by_tier(moved) if carried_read else None
+        checks, wrong = integrity.check_ledger(run, found, world, own, tiers, carried_items)
+        reasons += wrong
+        matched = integrity.ledger_match(checks)
+
+    chat_template = None
+    if run.in_arm_group:
+        try:
+            chat_template = integrity.arm_template(run)
+        except ContractError:  # 사유는 `find_reasons`가 적었다
+            pass
+    # 세계의 내용은 세계가 run의 것이고 장부가 온전해야 견줄 수 있다
+    look = not interim and is_world and checks["metrics"] is True
+    stream = question = (None, None)
+    reasked: list[str] = []
+    if look:
+        stream = _compared(lambda: integrity.compare_stream(run, found, world))
+        if chat_template is not None and run.sealed_mode is not None:
+            question = _compared(
+                lambda: integrity.compare_questions(run, found, world, own, chat_template)
+            )
+            try:
+                reasked = _reasked(run, world, moved, chat_template)
+            except (ContractError, OSError) as error:
+                reasons.append(f"옮길 수 있는 문항을 다시 계산하지 못함: {told(error)}")
+
+    made, wrong = merge_carried(
+        run, world, moved, own, chat_template=chat_template, request=request
+    )
+    reasons += wrong
+    made = [prediction for prediction in made if prediction.tier in tiers]
+    result = scoring.score_run(
+        replace(state, invalid_reasons=tuple(reasons), ledger_match=matched),
+        world.items, [*own, *made], world.person_names, tiers=tiers,
+    )  # fmt: skip
+
+    retried = [prediction for prediction in own if prediction.retry_texts]
+    differs = 0
+    for prediction in retried:
+        first = scoring.match_prediction(
+            items[prediction.item_id], replace(prediction, retry_texts=()),
+            world.person_names, state,
+        )  # fmt: skip
+        fails = first is not None and first.category == "format_fail"
+        differs += matching.needs_retry(prediction.raw_text) != fails
+
+    code, origin = run.manifest["code"], run.weights_origin
+    holds = {
+        "invalid_reasons": not result["invalid_reasons"],
+        "ledger_match": matched is True,
+        "weights_origin": origin == "pinned-revision",
+        "code_dirty": not code["dirty"],
+        "code_source": code.get("source") in CODE_SOURCES,
+        "done_status": found.done is not None and found.done["status"] == "OK",
+        "interim": not interim,
+        "stream_match": stream[0] is True,
+        "question_match": question[0] is True,
+    }
+    blockers = [name for name in BLOCKERS if not holds[name]]
+    meta = {
+        "schema_version": SCORE_META_SCHEMA_VERSION,
+        "run_id": run.run_id,
+        "result_sha256": sha256_hex(json_bytes(result) + b"\n"),
+        "sealed_readout_mode": run.sealed_mode,
+        "interim": interim,
+        "weights_origin": origin,
+        "rehearsal": origin == "random-init",
+        "evidence_eligible": not blockers,
+        "evidence_blockers": blockers,
+        "arm_manifest_compared": run.in_arm_group,
+        "code_dirty": code["dirty"],
+        "code_source": code.get("source"),
+        "contaminated": found.contaminated,
+        "ledger_checks": checks,
+        "stream_match": stream[0],
+        "stream_difference": stream[1],
+        "question_match": question[0],
+        "question_difference": question[1],
+        "invalid_reasons": result["invalid_reasons"],
+        "carried_items": {tier: len(moved_items) for tier, moved_items in _by_tier(moved).items()},
+        "reasked_tiers": reasked,
+        "retried_items": len(retried),
+        "retry_judgement_differs": differs,
+    }
+    check_record(meta, _SCORE_META, "score meta")
+    return Outcome(run, result, meta, _by_tier(moved))
+
+
+def _by_tier(moved: Sequence[Carried]) -> dict[str, list[str]]:
+    found: dict[str, list[str]] = {}
+    for line in moved:
+        found.setdefault(line.tier, []).append(line.item_id)
+    return found
+
+
+def _compared(look: Callable[[], dict | None]) -> tuple[bool | None, dict | None]:
+    """(같은가, 처음 다른 자리). 견줄 파일이 읽히지 않으면 보지 못한 것이다."""
+    try:
+        difference = look()
+    except (ContractError, OSError):
+        return None, None
+    return difference is None, difference
+
+
+# --- 명령 ---------------------------------------------------------------------------------------
+
+
+def add_seal_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--seal-file", type=Path, help="sealed 세계의 봉인 파일")
+    parser.add_argument("--expected-seal", metavar="SHA256", help="봉인 파일의 기대 hash")
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    scoring.add_score_arguments(parser)
+    add_seal_arguments(parser)
+    parser.add_argument("--interim", action="store_true", help="DONE이 없는 run의 중간 채점")
+    parser.add_argument("--out", type=Path, help="중간 채점의 결과 파일(run 폴더 밖)")
+
+
+def _check_regular(path: Path) -> None:
+    """쓸 자리가 비었거나 일반 파일인가. link를 따라가 다른 파일을 고치지 않는다."""
+    if records.may_exist(path) and (path.is_symlink() or not path.is_file()):
+        raise FormatError(f"{path.name} is there and is not a regular file")
+
+
+def _interim_paths(options: argparse.Namespace, environ: Mapping[str, str]) -> tuple[Path, Path]:
+    out = check_under_results(options.out, environ)
+    world = Path(os.path.abspath(options.oracle_dir)).parent
+    for folder in (options.run_dir, world):
+        if out.is_relative_to(folder.resolve()):
+            raise FormatError("--out is outside the run folder and the world folder")
+    return out, out.with_name(f"{out.stem}.{SCORE_META_FILE}")
+
+
+def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    if options.interim != (options.out is not None):
+        raise FormatError("--interim and --out come together")
+    if options.interim:
+        paths = _interim_paths(options, environ)
+    else:
+        run_dir = check_under_results(options.run_dir, environ)
+        paths = run_dir / scoring.RESULT_FILE, run_dir / SCORE_META_FILE
+    for path in paths:
+        _check_regular(path)
+    outcome = evaluate(
+        options.run_dir, options.oracle_dir, options.mode, interim=options.interim,
+        seal_file=options.seal_file, expected_seal=options.expected_seal,
+    )  # fmt: skip
+    scoring.write_result(paths[0], outcome.result)
+    write_meta(paths[1], outcome.meta)
+    print(f"{outcome.run.run_id}: {paths[0].name}과 {paths[1].name}을 썼다 (판정 전)")
+    for reason in outcome.result["invalid_reasons"]:
+        print(f"  INVALID: {reason}")
+    return scoring.exit_code(outcome.result)
