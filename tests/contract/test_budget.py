@@ -86,6 +86,24 @@ def test_storage_is_judged_at_its_peak_not_at_the_end():
     assert verdict.exceeded == (budget.Excess("state_bytes", 500, 300),)
 
 
+def test_a_state_that_grows_when_the_feed_ends_is_judged_at_that_size():
+    """조각 뒤에는 25 bytes, 투입이 끝난 뒤(요약 등)에는 1,041 bytes다."""
+
+    def fed(*after):
+        rows = [segment("feed", 1, n_inputs=1), segment("task", 2), state(1, 25, seq=1)]
+        return [*rows, *(state(None, size, seq=1) for size in after)]
+
+    limits = {"state_bytes": 35}
+    over = budget.check_budget(fed(1041), limits)
+    assert (over.status, over.exceeded) == ("초과", (budget.Excess("state_bytes", 1041, 35),))
+    assert budget.budget_values(fed(1041))["state_bytes"] == 1041
+    within = budget.check_budget(fed(), limits)
+    assert (within.status, within.values["state_bytes"]) == ("통과", 25)
+    # 같은 투입 구간에 둘이고 앞의 것이 크다
+    assert budget.budget_values(fed(1041, 30))["state_bytes"] == 1041
+    assert budget.check_budget(fed(1041, 30), limits).status == "초과"
+
+
 def test_the_limits_are_for_the_whole_run_and_not_for_a_tier():
     """두 칸의 run: 모델 연산은 준비 1, in 3, near 5다. 어느 칸도 혼자서는 5를 넘지 않는다."""
     assert budget.check_budget(two_tier_run(), {"calls": 9}).status == "통과"

@@ -19,6 +19,7 @@ from fcl.contracts.errors import BAD_REQUEST, LEDGER_MISMATCH, ContractError
 from tests.contract import mini_worlds
 
 HASH = "a" * 64
+CARRIED = "c" * 64  # 옮긴 기록 파일의 hash 자리에 넣는 값
 MODEL = "HuggingFaceTB/SmolLM2-135M-Instruct"
 
 
@@ -112,6 +113,11 @@ def score(world, rendering="doc", tiers=("in", "near"), answers=None, kinds=None
             match = scoring.match_prediction(item, prediction, world.people, state)
             scored.append(scoring.Scored(item, prediction, match))
     return scoring.aggregate(state, scored, required=required)
+
+
+def moved(world, *args, **run):
+    """옮긴 문항이 있는 run의 결과: 옮긴 기록의 hash가 들어 있다."""
+    return score(world, *args, carried_sha256=CARRIED, **run)
 
 
 def line(world, rows, result=None, rendering="doc", status="OK", **over):
@@ -351,6 +357,7 @@ def test_an_asked_item_that_the_result_forgot_is_a_mismatch(world, item_id):
     result = score(world, forget=[("near", item_id)], status="PASS")
     assert result["tiers"]["near"]["required"] == 3
     ledgers_refuse(world, play(world), result)
+    result = moved(world, forget=[("near", item_id)], status="PASS")
     ledgers_refuse(world, play(world), result, carried={"near": [item_id]})
 
 
@@ -358,7 +365,7 @@ def test_an_item_that_was_never_asked_is_a_mismatch(world):
     rows = play(world, ask=skipping(("near", "F1-q4")))
     ledgers_refuse(world, rows, score(world))
     # 다른 칸에서 옮겼다고 적은 것으로는 메워지지 않는다
-    ledgers_refuse(world, rows, score(world), carried={"in": ["F1-q4"]})
+    ledgers_refuse(world, rows, moved(world), carried={"in": ["F1-q4"]})
     # 채점 전의 줄에서는 대조할 것이 없다
     assert line(world, rows)["task_score"] == "채점 전"
 
@@ -366,16 +373,16 @@ def test_an_item_that_was_never_asked_is_a_mismatch(world):
 def test_a_carried_prediction_is_said_and_was_not_asked(world):
     """앞 칸에서 물은 q2의 예측을 near로 옮겼다. near의 과제 구간에는 q2의 호출이 없다."""
     rows = play(world, ask=skipping(("near", "F1-q2")))
-    row = line(world, rows, score(world), carried={"near": {"F1-q2"}})
+    row = line(world, rows, moved(world), carried={"near": {"F1-q2"}})
     assert row["task_score"].endswith("near:recall=1/1/1,combine=1/1/1,revise=0/0/0,"
                                       "transfer=1/1/1,unknown=1/1/1")  # fmt: skip
     assert row["task_calls"] == 4  # in 1 + near 3
     # 옮겼다고 적었는데 물었다
-    ledgers_refuse(world, play(world), score(world), carried={"near": {"F1-q2"}})
+    ledgers_refuse(world, play(world), moved(world), carried={"near": {"F1-q2"}})
     # 옮겼다는 문항이 그 칸의 결과에 없다
-    ledgers_refuse(world, rows, score(world), carried={"near": {"F1-q2", "F1-q3"}})
-    ledgers_refuse(world, rows, score(world), carried={"near": {"F1-q2"}, "over2": {"F1-q2"}})
-    forgot = score(world, forget=[("near", "F1-q2")])
+    ledgers_refuse(world, rows, moved(world), carried={"near": {"F1-q2", "F1-q3"}})
+    ledgers_refuse(world, rows, moved(world), carried={"near": {"F1-q2"}, "over2": {"F1-q2"}})
+    forgot = moved(world, forget=[("near", "F1-q2")])
     ledgers_refuse(world, rows, forgot, carried={"near": {"F1-q2"}})
 
 
@@ -393,7 +400,7 @@ def test_a_carried_prediction_is_said_and_was_not_asked(world):
 )
 def test_carried_maps_a_tier_to_a_collection_of_ids(world, carried):
     rows = play(world, ask=skipping(("near", "F1-q2")))
-    for result in (score(world), None):
+    for result in (moved(world), None):
         with raises_code(BAD_REQUEST):
             line(world, rows, result, carried=carried)
 
@@ -451,6 +458,138 @@ def test_a_task_call_that_names_no_item_hides_what_was_asked(world):
         ledger.asked_items(rows)
     ledgers_refuse(world, rows, score(world))
     assert line(world, rows)["task_score"] == "채점 전"
+
+
+def test_a_carried_item_was_asked_in_a_smaller_tier(world):
+    """near에서 q1을 묻지 않고 옮겼다고 적었다. in은 q2만 물었으므로 옮길 예측이 없다."""
+    rows = play(world, ask=skipping(("near", "F1-q1")))
+    assert ledger.asked_items(rows)["in"] == {"F1-q2"}
+    refusal = "tier near: the items \\['F1-q1'\\] are said to be carried but no smaller tier"
+    with pytest.raises(ContractError, match=f"^{LEDGER_MISMATCH}: {refusal}"):
+        line(world, rows, moved(world), carried={"near": {"F1-q1"}})
+    # 옮긴 것 가운데 하나만 그래도 그 하나를 짚는다
+    rows = play(world, ask=skipping(("near", "F1-q1"), ("near", "F1-q2")))
+    with pytest.raises(ContractError, match=f"^{LEDGER_MISMATCH}: {refusal}"):
+        line(world, rows, moved(world), carried={"near": {"F1-q1", "F1-q2"}})
+
+
+def test_a_probe_in_the_smaller_tier_is_nothing_to_carry(world):
+    """in에서 q1은 그 칸의 문항이 아니고 probe로만 물었다."""
+
+    def with_probe(recorder, tier, item_id):
+        if (tier, item_id) != ("near", "F1-q1"):
+            ask_once(recorder, tier, item_id)
+        if tier == "in":
+            with recorder.using(probe=True, item_or_piece_id="F1-q1"):
+                ask_once(recorder, tier, "F1-q1")
+
+    rows = play(world, ask=with_probe)
+    probes = [row["item_or_piece_id"] for row in rows if row.get("probe")]
+    assert probes == ["F1-q1"]
+    with pytest.raises(ContractError, match="tier near: .*F1-q1.* no smaller tier asked"):
+        line(world, rows, moved(world), carried={"near": {"F1-q1"}})
+
+
+def test_a_carried_item_that_is_unavailable_needs_no_earlier_call(world):
+    rows = play(world, ask=skipping(("near", "F1-q1")))
+    result = moved(world, kinds={"F1-q1": "unavailable"})
+    row = line(world, rows, result, carried={"near": {"F1-q1"}})
+    assert ";near:recall=0/0/1," in row["task_score"]
+
+
+def test_an_item_can_be_carried_over_more_than_one_tier(world):
+    """q2는 in에서만, q1은 near에서만 물었고 둘 다 over2까지 옮겼다."""
+    tiers = ("in", "near", "over2")
+    rows = play(world, tiers=tiers, ask=skipping(
+        ("near", "F1-q2"), ("over2", "F1-q2"), ("over2", "F1-q1")))  # fmt: skip
+    result = moved(world, tiers=tiers)
+    carried = {"over2": {"F1-q1", "F1-q2"}, "near": {"F1-q2"}}  # 적은 순서는 상관없다
+    assert line(world, rows, result, carried=carried)["status"] == "OK"
+
+
+def test_an_item_asked_only_in_a_larger_tier_cannot_be_carried_back(world):
+    """q2를 near에서만 물었다. in의 q2는 뒤 칸에서 옮겨 올 수 없다."""
+    rows = play(world, ask=skipping(("in", "F1-q2")))
+    ledgers_refuse(world, rows, moved(world), carried={"in": {"F1-q2"}})
+
+
+def test_a_result_with_carried_items_names_their_records(world):
+    """옮긴 문항이 있는데 결과에 옮긴 기록의 hash가 없다. 있으면 그대로 줄이 된다."""
+    rows = play(world, ask=skipping(("near", "F1-q2")))
+    carried = {"near": {"F1-q2"}}
+    assert line(world, rows, moved(world), carried=carried)["status"] == "OK"
+    refusal = "items are said to be carried but the result has no carried_sha256"
+    with pytest.raises(ContractError, match=f"^{LEDGER_MISMATCH}: {refusal}"):
+        line(world, rows, score(world), carried=carried)
+
+
+@pytest.mark.parametrize("carried", [None, {}, {"near": ()}, {"in": [], "near": set()}])
+def test_a_result_without_carried_items_names_no_records(world, carried):
+    rows = play(world)
+    assert line(world, rows, score(world), carried=carried)["status"] == "OK"
+    refusal = "the result has a carried_sha256 but no item is said to be carried"
+    with pytest.raises(ContractError, match=f"^{LEDGER_MISMATCH}: {refusal}"):
+        line(world, rows, moved(world), carried=carried)
+
+
+@pytest.mark.parametrize("status", ["FAILED", "INVALID"])
+def test_a_line_that_is_not_ok_does_not_look_for_the_carried_records(world, status):
+    rows = play(world)
+    full = line(world, rows, score(world))["task_score"]
+    for row in (
+        line(world, rows, moved(world), status=status),
+        line(world, rows, score(world), carried={"near": {"F1-q2"}}, status=status),
+    ):
+        assert (row["status"], row["task_calls"]) == (status, 5)
+        assert row["task_score"] == (full if status == "FAILED" else None)
+
+
+# --- 다시 물은 문항의 요청 수 ---------------------------------------------------------------
+
+
+def test_the_line_counts_every_time_a_choice_was_asked(world):
+    """near의 q1만 두 번 물었다. 후보마다 한 행이므로 행은 6 × 5다."""
+
+    def choices(recorder, tier, item_id):
+        for number in (1, 2) if (tier, item_id) == ("near", "F1-q1") else (1,):
+            with recorder.using(ask_index=number):
+                for _ in range(5):
+                    recorder.call("loglik", tokens_in_logical=100, tokens_out=2, wall_ms=1)
+
+    rows = play(world, ask=choices)
+    row = line(world, rows, score(world))
+    assert (row["task_calls"], row["task_answer_requests"]) == (30, 6)
+    found = ledger.tier_values(rows)
+    assert [found[tier]["increment"]["answer_requests"] for tier in found] == [1, 5]
+    assert ledger.asked_items(rows) == ASKED
+    # 물은 차례를 적지 않은 장부에서는 같은 구간의 두 번이 하나로 보인다
+    old = [{name: value for name, value in r.items() if name != "ask_index"} for r in rows]
+    assert line(world, old, score(world))["task_answer_requests"] == 5
+
+
+@pytest.mark.parametrize("status", ["OK", "FAILED", "INVALID"])
+def test_a_result_comes_with_the_hash_of_its_file(world, status):
+    rows, result = play(world), score(world)
+    assert line(world, rows, result, status=status)["result_sha256"] == HASH
+    with raises_code(BAD_REQUEST):
+        line(world, rows, result, status=status, result_sha256=None)
+
+
+@pytest.mark.parametrize("status", ["OK", "FAILED"])
+def test_a_scored_line_without_the_result_hash_is_refused(world, status):
+    row = line(world, play(world), score(world), status=status)
+    data = ledger.append_ledger(b"", row)
+    ledger.verify_ledger(data)
+    with raises_code(BAD_REQUEST):  # 붙일 때
+        ledger.append_ledger(b"", {**row, "result_sha256": None})
+    # 읽을 때: 파일의 글에서 그 칸만 비웠다. 한 줄뿐이라 hash 사슬은 그대로 맞다
+    header, text = data[:-1].split(b"\n")
+    cells = text.split(b"\t")
+    place = ledger.LEDGER_COLUMNS.index("result_sha256")
+    assert cells[place] == HASH.encode()
+    cells[place] = b""
+    with raises_code(LEDGER_MISMATCH):
+        ledger.verify_ledger(header + b"\n" + b"\t".join(cells) + b"\n")
 
 
 def test_lines_of_real_runs_pass_the_check_of_the_line(world):

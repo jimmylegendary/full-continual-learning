@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -269,8 +270,14 @@ def bootstrap(
     patterns: list[str],
     uv_version: str = DEFAULT_UV_VERSION,
     results_dir: Path | None = None,
-) -> Source:
+) -> tuple[Source, list[dict]]:
+    """보낸 코드와, 단계마다 걸린 초(`{"name", "seconds"}`)를 돌려준다.
+
+    시간은 보내는 쪽의 단조 시계로 잰다. 단계가 끝나는 대로 그 단계의 줄에 적으므로 도중에
+    실패해도 그때까지의 시간과 실패한 단계의 시간이 출력에 남는다.
+    """
     source = read_source(repo)  # 깨끗하지 않으면 원격에 닿기 전에 끝난다.
+    timings = []
     with tempfile.TemporaryDirectory(prefix="fcl-sync-") as temporary:
         stage = Path(temporary)
         write_stage(source, stage)
@@ -282,5 +289,13 @@ def bootstrap(
             (results_dir / "bootstrap" / source.commit).mkdir(parents=True, exist_ok=True)
         for name, argv in steps:
             print(f"[bootstrap] {name}", flush=True)
-            run_step(runner, argv, name)
-    return source
+            began = time.monotonic()
+            outcome = "failed after"
+            try:
+                run_step(runner, argv, name)
+                outcome = "done in"
+            finally:
+                seconds = round(time.monotonic() - began, 3)
+                print(f"[bootstrap] {name}: {outcome} {seconds:.3f} s", flush=True)
+            timings.append({"name": name, "seconds": seconds})
+    return source, timings

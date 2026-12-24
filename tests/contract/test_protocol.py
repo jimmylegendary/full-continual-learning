@@ -323,13 +323,24 @@ def test_nested_keys_are_closed_too():
     _refused(lambda: Request("r", "session_start", {**START, "seeds": seeds}))
 
 
-def test_only_state_changing_ops_take_reopen():
+def test_only_state_changing_ops_and_end_feed_take_reopen():
     for op in EXAMPLES:
         payload = _payload(op, reopen=True)
-        if op in STATE_OPS:
+        if op in STATE_OPS | {"end_feed"}:
             Request("r", op, payload)
         else:
             _refused(lambda op=op, payload=payload: Request("r", op, payload))
+
+
+def test_end_feed_takes_reopen_and_nothing_else():
+    for payload in ({}, {"reopen": True}, {"reopen": False}):
+        line = encode_line(Request("r", "end_feed", payload))
+        assert Request.from_record(decode_line(line)).payload == payload
+    for payload in (
+        {"reopen": None}, {"reopen": 1}, {"reopen": "true"}, {"tier": "near"},
+        {"reopen": True, "tier": "near"}, {"reopen": True, "pieces": []},
+    ):  # fmt: skip
+        _refused(lambda payload=payload: Request("r", "end_feed", payload))
 
 
 def test_learner_records_fit_the_payloads():
@@ -769,6 +780,47 @@ def test_the_session_answers_for_the_group_arm_and_device_asked_for(change):
     _refused(lambda: Response.from_record(record, request))
 
 
+OTHER_PLACEMENT = [{"device": "cuda:0"}, {"dtype": "bfloat16"}, {"served_w": 4096}]
+OTHER_ID = {**MODEL, "id": "HuggingFaceTB/SmolLM2-360M-Instruct"}
+OTHER_REVISION = {**MODEL, "revision": "f" * 40}
+PINNED = f"{BASE}@{REVISION}"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"dtype": "bfloat16"},
+        {"served_w": 4096},
+        {"model": OTHER_ID},
+        {"model": OTHER_REVISION},
+    ],
+)
+def test_the_session_answers_for_the_placement_and_the_model_asked_for(change):
+    start = {**START, "base": PINNED}
+    assert _reply("session_start", start).ok
+    _refused(lambda: _reply("session_start", start, **change))
+
+
+def test_a_session_without_a_pinned_revision_takes_any_revision():
+    assert _reply("session_start", START, model=OTHER_REVISION).ok
+    _refused(lambda: _reply("session_start", START, model=OTHER_ID))
+
+
+@pytest.mark.parametrize("change", OTHER_PLACEMENT)
+def test_a_checked_model_is_placed_where_it_was_asked_for(change):
+    asked = {"base": BASE, **PLACEMENT}
+    assert _reply("models_check", asked).ok
+    _refused(lambda: _reply("models_check", asked, **change))
+    # 하나만 줘도 그 값은 견준다
+    ((name, _),) = change.items()
+    only = {"base": BASE, name: PLACEMENT[name]}
+    assert _reply("models_check", only).ok
+    _refused(lambda: _reply("models_check", only, **change))
+    # 주지 않은 값은 견주지 않는다
+    others = {key: value for key, value in asked.items() if key != name}
+    assert _reply("models_check", others, **change).ok
+
+
 # --- 함께 쓰는 이름 ---------------------------------------------------------------------
 
 
@@ -829,6 +881,16 @@ TABLE = {
     "fork_probe": ("BAD_REQUEST", OPEN, CLOSED),
     "diff": ("BAD_REQUEST", OPEN, CLOSED),
 }
+# 투입 닫힘에서 `reopen: true`를 능력 `reopen_feed`와 함께 받았을 때의 다음 상태
+REOPENED = {
+    "experience_add": OPEN,
+    "source_retract": OPEN,
+    "source_replace": OPEN,
+    "sleep": OPEN,
+    "store": OPEN,
+    "restore": OPEN,
+    "end_feed": CLOSED,  # 빈 투입을 열고 닫았다
+}
 CELLS = [(state, op) for op in TABLE for state in STATES]
 
 
@@ -864,8 +926,8 @@ def test_every_cell_with_reopen(state, op):
     expected = TABLE[op][STATES.index(state)]
     # 능력 표시가 없으면 reopen이 없는 것과 같다
     assert _outcome(state, op, ALL - {"reopen_feed"}, payload) == expected
-    if state == CLOSED and op in STATE_OPS:
-        expected = OPEN
+    if state == CLOSED:
+        expected = REOPENED.get(op, expected)
     assert _outcome(state, op, ALL, payload) == expected
 
 
@@ -899,6 +961,45 @@ def test_a_reopened_feed_must_be_closed_again():
 def test_reopen_must_be_true():
     payload = _payload("experience_add", reopen=False)
     assert _outcome(CLOSED, "experience_add", ALL, payload) == "FEED_CLOSED"
+
+
+# (상태, payload, 능력 reopen_feed가 있는가) → 결과
+END_FEED = [
+    (BEFORE, {}, True, "BAD_REQUEST"),
+    (BEFORE, {"reopen": False}, True, "BAD_REQUEST"),
+    (BEFORE, {"reopen": True}, True, "BAD_REQUEST"),
+    (BEFORE, {"reopen": True}, False, "BAD_REQUEST"),
+    (OPEN, {}, True, CLOSED),
+    (OPEN, {}, False, CLOSED),
+    (OPEN, {"reopen": False}, True, CLOSED),
+    (OPEN, {"reopen": False}, False, CLOSED),
+    (OPEN, {"reopen": True}, True, CLOSED),
+    (OPEN, {"reopen": True}, False, CLOSED),
+    (CLOSED, {}, True, "FEED_CLOSED"),
+    (CLOSED, {}, False, "FEED_CLOSED"),
+    (CLOSED, {"reopen": False}, True, "FEED_CLOSED"),
+    (CLOSED, {"reopen": False}, False, "FEED_CLOSED"),
+    (CLOSED, {"reopen": True}, True, CLOSED),
+    (CLOSED, {"reopen": True}, False, "FEED_CLOSED"),
+]
+
+
+@pytest.mark.parametrize(("state", "payload", "able", "expected"), END_FEED)
+def test_the_end_of_a_feed_and_an_empty_feed(state, payload, able, expected):
+    capabilities = {"reopen_feed"} if able else ALL - {"reopen_feed"}
+    assert _outcome(state, "end_feed", capabilities, payload) == expected
+
+
+def test_a_run_passes_a_tier_without_new_pieces():
+    """칸 셋: 둘째 칸에는 새 조각이 없어 빈 투입으로 넘기고, 셋째 칸은 조각으로 연다."""
+    steps = [
+        ("session_start", {}), ("experience_add", {}), ("end_feed", {}), ("task_batch", {}),
+        ("end_feed", {"reopen": True}), ("task_batch", {}),
+        ("experience_add", {"reopen": True}), ("end_feed", {}), ("task_batch", {}),
+    ]  # fmt: skip
+    assert _walk({"reopen_feed"}, *steps) == CLOSED
+    with pytest.raises(ContractError, match="^FEED_CLOSED:"):
+        _walk(set(), *steps[:5])
 
 
 def test_restore_and_retract_without_reopening():

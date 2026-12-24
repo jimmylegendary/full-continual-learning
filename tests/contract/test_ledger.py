@@ -286,6 +286,8 @@ def test_the_sample_rows_are_valid_and_survive_a_round_trip():
         {**state(1, 1), "input_index": 0},
         {**state(1, 1), "root_id": None},
         {**state(1, 1), "root_id": "d1"},
+        {**state(1, 1), "input_index": None, "root_id": None},  # piece_id만 있다
+        {**state(1, 1), "input_index": None, "piece_id": None},  # root_id만 있다
         state(1, 1, segment_name="sleep"),
         {**state(1, 1), "store_bytes": {"resident": 1}},
         {**state(1, 1), "summary_tokens": -1},
@@ -319,6 +321,7 @@ def test_good_rows_of_every_kind():
         *(segment(tier=tier) for tier in vocab.TIERS),
         {**state(1, 1), "piece_id": None, "store_bytes": None},  # 세계의 조각이 아닌 입력
         *(state(None, 1, segment_name=name) for name in ("sleep", "task", "prep")),
+        state(None, 1),  # 투입 구간에서 입력 하나의 것이 아닌 크기: 셋 다 null이다
         *({**store(), "source": "archived", "target": layer} for layer in vocab.STORE_LAYERS),
         *(write(call_kind=kind) for kind in ("train", "sleep")),
         call(1, kind="tool", ext={**TOOL, "denied": True}),
@@ -350,6 +353,53 @@ def test_a_tool_row_has_no_tokens_and_says_what_was_called(change):
 def test_a_call_without_backward_needs_none_of_them():
     ledger.check_row(call(1, n_forward=None, n_backward=None, tflop_est=None))
     ledger.check_row(call(1, n_forward=None, n_backward=0, tflop_est=None))
+
+
+# `encode_row(call(1, item="q1"))`를 손으로 쓴 것: key는 정렬하고 빈칸이 없다
+ENCODED_CALL = (
+    '{"call_index":1,"call_kind":"generate","clock_id":"clock-a","context_limit":8192,'
+    '"ext":null,"item_or_piece_id":"q1",'
+    '"model_requested":"HuggingFaceTB/SmolLM2-135M-Instruct",'
+    '"model_responded":"HuggingFaceTB/SmolLM2-135M-Instruct",'
+    '"n_backward":null,"n_forward":null,"origin":null,"probe":false,"retry_index":0,'
+    '"row_type":"call","run_id":"r1","segment":"task","segment_seq":4,"tflop_est":0.5,'
+    '"tokens_cache_read":0,"tokens_cache_write":0,"tokens_in_logical":100,'
+    '"tokens_in_uncached":100,"tokens_out":10,"wall_ms":5}\n'
+).encode()
+
+
+def test_the_ask_index_is_an_optional_place_of_a_task_call():
+    assert ledger.encode_row(call(1, item="q1")) == ENCODED_CALL
+    # 두 형식을 모두 읽는다
+    named = ENCODED_CALL.replace(b'{"call_index"', b'{"ask_index":2,"call_index"')
+    assert ledger.parse_metrics(ENCODED_CALL) == [call(1, item="q1")]
+    assert ledger.parse_metrics(named) == [call(1, item="q1", ask_index=2)]
+    assert ledger.encode_row(call(1, item="q1", ask_index=2)) == named
+    for kind in vocab.CALL_KINDS:
+        ledger.check_row(call(1, kind=kind, item="q1", ask_index=1))
+    assert "ask_index" not in ledger.ROW_COLUMNS["call"]
+
+
+@pytest.mark.parametrize("value", [0, -1, "1", True, None, 1.0])
+def test_a_bad_ask_index_is_refused(value):
+    ledger.check_row(call(1, item="q1", ask_index=1))
+    with raises_code(BAD_REQUEST):
+        ledger.check_row(call(1, item="q1", ask_index=value))
+
+
+@pytest.mark.parametrize("name", ["feed", "sleep", "prep"])
+def test_only_a_task_call_has_an_ask_index(name):
+    ledger.check_row(call(1, segment=name, seq=2, item="q1"))
+    with raises_code(BAD_REQUEST):
+        ledger.check_row(call(1, segment=name, seq=2, item="q1", ask_index=1))
+
+
+@pytest.mark.parametrize("row", [segment(), state(None, 1, segment_name="task"),
+                                 store(4, segment_name="task"), write(4, segment_name="task")])
+def test_the_other_rows_have_no_ask_index(row):
+    ledger.check_row(row)
+    with raises_code(BAD_REQUEST):
+        ledger.check_row({**row, "ask_index": 1})
 
 
 def test_learning_values_go_only_into_ext():
@@ -484,6 +534,7 @@ def _in_tier():
 
 
 def _fed(n_inputs, *indexes):
+    """입력 `n_inputs`개를 센 투입 구간과, 순번이 `indexes`인 state 행. None은 끝의 크기다."""
     rows = [segment("feed", 1, n_inputs=n_inputs), segment("task", 2)]
     return [*rows, *(state(index, 1, seq=1) for index in indexes)]
 
@@ -505,6 +556,12 @@ INCOMPLETE = {
     "an index that starts at 2": _fed(1, 2),
     "an index twice": _fed(2, 1, 1),
     "indexes out of order": _fed(2, 2, 1),
+    # 입력 하나의 것이 아닌 크기는 빠지거나 뒤섞인 입력의 행을 메우지 않는다
+    "only the size after the feed": _fed(1, None),
+    "a state row too few and the size after": _fed(3, 1, 2, None),
+    "a state row too many and the size after": _fed(1, 1, 2, None),
+    "a gap in the index and the size after": _fed(2, 1, 3, None),
+    "indexes out of order and the size after": _fed(2, 2, 1, None),
     "no first segment": [segment("feed", 2, n_inputs=0), segment("task", 3)],
     "no segment in the middle": [segment("feed", 1, n_inputs=0), segment("task", 3)],
     "no first segment of the second clock": [
@@ -536,6 +593,24 @@ def test_complete_ledgers():
     ]
     for rows in (sample_run(), two_tier_run(), _fed(2, 1, 2), _fed(0), reopened):
         assert ledger.check_metrics(rows, complete=True) == rows
+
+
+def test_the_size_after_the_feed_may_be_there_or_not():
+    """투입이 끝난 뒤의 크기. 조각이 없는 투입 구간에도, 둘이 있어도, 조각의 행 사이에도 된다."""
+    for indexes in ((1, 2), (1, 2, None), (1, 2, None, None), (None, 1, 2), (1, None, 2)):
+        rows = _fed(2, *indexes)
+        assert ledger.check_metrics(rows, complete=True) == rows
+        assert ledger.five_values(rows)["feed"]["n_inputs"] == 2
+    ledger.check_metrics(_fed(0, None), complete=True)
+
+
+def test_the_last_size_is_the_end_value_whoever_it_belongs_to():
+    feed, task = segment("feed", 1, n_inputs=2), segment("task", 2)
+    pieces = [state(1, 25, seq=1), state(2, 30, seq=1)]
+    for after, end, most in (((), 30, 30), ((1041,), 1041, 1041), ((1041, 40), 40, 1041)):
+        rows = [*pieces, *(state(None, size, seq=1) for size in after), feed, task]
+        found = ledger.state_and_flops(rows)
+        assert (found["state_bytes_end"], found["state_bytes_max"]) == (end, most)
 
 
 def test_a_ledger_is_not_both_finished_and_open():
@@ -692,6 +767,102 @@ def test_the_same_item_asked_after_a_restart_is_another_request():
     ]
     values = ledger.five_values(rows)
     assert (values["model_ops"], values["answer_requests"]) == (4, 2)
+
+
+# (문항, 그 문항을 물은 차례)의 묶음 셋: [하나, 둘] 다음에 하나를 다시, 그 다음에 [둘, 셋]
+BATCHES = ([("one", 1), ("two", 1)], [("one", 2)], [("two", 2), ("three", 1)])
+
+
+def _asked_in_batches(clocks, numbered=True):
+    """choice-pmi로 물은 run. 묶음마다 자기 시계의 과제 구간(시계마다 하나)에 적힌다."""
+    rows = []
+    for clock in dict.fromkeys(clocks):
+        rows += [segment("feed", 1, clock, n_inputs=0), segment("task", 2, clock)]
+    calls = []
+    for clock, batch in zip(clocks, BATCHES, strict=True):
+        for item, number in batch:
+            place = {"ask_index": number} if numbered else {}
+            for _ in range(5):  # 후보마다 한 행
+                calls.append(call(len(calls) + 1, seq=2, clock=clock, kind="loglik", item=item,
+                                  **place))  # fmt: skip
+    return [*rows, *calls]
+
+
+ONE_PROCESS = ("clock-a", "clock-a", "clock-a")
+RESUMED = ("clock-a", "clock-b", "clock-b")  # 첫 묶음 뒤에 프로세스를 다시 띄웠다
+
+
+def requests(rows):
+    """요청 수를 내는 자리마다의 값. 모두 같아야 한다."""
+    values = ledger.five_values(rows)
+    (tier,) = ledger.tier_values(rows).values()
+    return {
+        values["answer_requests"],
+        values["task"]["answer_requests"],
+        tier["increment"]["answer_requests"],
+        ledger.report_totals(rows)["answer_requests"],
+        ledger_row(metrics=rows)["task_answer_requests"],
+        ledger.answer_requests(rows),
+    }
+
+
+@pytest.mark.parametrize("clocks", [ONE_PROCESS, RESUMED])
+def test_asking_again_is_another_request_wherever_the_run_was_cut(clocks):
+    assert requests(_asked_in_batches(clocks)) == {5}
+
+
+@pytest.mark.parametrize(("clocks", "count"), [(ONE_PROCESS, 3), (RESUMED, 5)])
+def test_rows_without_an_ask_index_are_counted_as_before(clocks, count):
+    rows = _asked_in_batches(clocks, numbered=False)
+    assert requests(rows) == {count}
+    # 옛 장부는 call 행만 주어도 세어진다
+    assert ledger.answer_requests([r for r in rows if r["row_type"] == "call"]) == count
+
+
+def test_one_request_whose_rows_are_in_two_segments_is_one_request():
+    rows = [
+        segment("feed", 1, n_inputs=0), segment("task", 2),
+        segment("feed", 1, "clock-b", n_inputs=0), segment("task", 2, "clock-b"),
+        call(1, seq=2, kind="loglik", item="q1", ask_index=1),
+        call(2, seq=2, clock="clock-b", kind="loglik", item="q1", ask_index=1),
+    ]  # fmt: skip
+    assert requests(rows) == {1}
+
+
+def test_an_item_asked_once_in_each_of_two_tiers_is_two_requests():
+    rows = [
+        segment("feed", 1, n_inputs=0, tier="in"), segment("task", 2, tier="in"),
+        segment("feed", 3, n_inputs=0), segment("task", 4),
+        call(1, seq=2, kind="loglik", item="q1", ask_index=1),
+        call(2, seq=2, kind="loglik", item="q1", ask_index=1),
+        call(3, seq=4, kind="loglik", item="q1", ask_index=1),
+    ]  # fmt: skip
+    values = ledger.five_values(rows)
+    assert (values["answer_requests"], values["task"]["answer_requests"]) == (2, 2)
+    assert ledger_row(metrics=rows)["task_answer_requests"] == 2
+    found = ledger.tier_values(rows)
+    assert [found[tier]["increment"]["answer_requests"] for tier in found] == [1, 1]
+
+
+def test_retries_generations_and_unnumbered_rows_beside_an_ask_index():
+    numbered = {"kind": "loglik", "item": "q1", "ask_index": 1}
+    rows = [
+        segment("feed", 1, n_inputs=0), segment("task", 2),
+        call(1, seq=2, **numbered), call(2, seq=2, **numbered),
+        call(3, seq=2, **numbered, retry_index=1),  # 재질문은 다른 건이다
+        call(4, seq=2, kind="loglik", item="q1"),  # 차례를 적지 않은 행은 그 행끼리 묶인다
+        call(5, seq=2, **{**numbered, "kind": "generate"}),  # 생성은 행마다 한 건이다
+        call(6, seq=2, **{**numbered, "kind": "generate"}),
+        call(7, seq=2, **{**numbered, "ask_index": 9}, probe=True),
+        call(8, seq=2, item="q1", kind="tool", ask_index=8),
+    ]  # fmt: skip
+    assert requests(rows) == {5}
+
+
+def test_a_numbered_call_whose_tier_is_unknown_is_not_grouped():
+    rows = _asked_in_batches(ONE_PROCESS)
+    with raises_code(LEDGER_MISMATCH):
+        ledger.answer_requests([row for row in rows if row["row_type"] == "call"])
 
 
 def test_a_task_loglik_row_needs_its_item():
@@ -878,6 +1049,7 @@ def test_the_tiers_column_lists_the_tiers_from_the_smallest(tiers):
 def test_bad_tiers_and_scores_are_refused_in_a_ledger_line(change):
     row = {"prev_row_sha256": HASH, **ledger_row()}
     score = "in:recall=0/0/3;near:recall=1/2/3,combine=0/0/0"
+    row["result_sha256"] = HASH  # 점수가 거부될 때 결과 hash가 없어서인 것이 아니게 한다
     ledger.check_ledger_row({**row, "tiers": "in,near", "task_score": score})
     with pytest.raises(FormatError):
         ledger.check_ledger_row({**row, **change})
@@ -920,7 +1092,8 @@ def refused_in_both_ways(row, **cells):
 )
 def test_a_score_that_contradicts_its_line_is_refused(tiers, score):
     for status in ("OK", "FAILED"):
-        refused_in_both_ways(ledger_row(status=status), tiers=tiers, task_score=score)
+        row = ledger_row(status=status, result_sha256=HASH)
+        refused_in_both_ways(row, tiers=tiers, task_score=score)
 
 
 def test_scores_that_fit_their_line():
@@ -929,7 +1102,7 @@ def test_scores_that_fit_their_line():
         ("near", "near:recall=1/1/2,combine=10/10/10"),
         ("in,over2", "in:recall=1/2/3;over2:recall=0/9/10"),
     ):
-        data = _line_with(ledger_row(), tiers=tiers, task_score=score)
+        data = _line_with(ledger_row(result_sha256=HASH), tiers=tiers, task_score=score)
         (row,) = ledger.verify_ledger(data)
         assert (row["tiers"], row["task_score"]) == (tiers, score)
 
@@ -966,8 +1139,22 @@ def test_an_ok_line_of_a_run_without_model_operations_or_states():
 
 def test_an_invalid_line_has_no_score():
     for score in ("near:recall=1/1/1", "채점 전"):
-        refused_in_both_ways(ledger_row(status="INVALID"), task_score=score)
+        row = ledger_row(status="INVALID", result_sha256=HASH)
+        refused_in_both_ways(row, task_score=score)
     refused_in_both_ways(ledger_row(status="FAILED"), tiers="", task_score="채점 전")
+
+
+def test_a_line_without_a_score_needs_no_result_hash():
+    lines = [
+        (ledger_row(), "채점 전"),
+        (ledger_row(status="FAILED"), "채점 전"),
+        (ledger_row(status="INVALID"), None),
+        ({**ledger_row(status="FAILED"), "task_score": None}, None),
+    ]
+    for row, score in lines:
+        assert row["result_sha256"] is None
+        (read,) = ledger.verify_ledger(ledger.append_ledger(b"", row))
+        assert (read["task_score"], read["result_sha256"]) == (score, None)
 
 
 @pytest.mark.parametrize("wall", [2**53 + 1, 10**23])
@@ -1103,6 +1290,65 @@ def test_flops_match_the_table_of_section_5_9(name, constants, tflop):
     shape = ledger.ModelShape(*constants)
     assert ledger.MODEL_SHAPES[f"HuggingFaceTB/SmolLM2-{name}-Instruct"] == shape
     assert round(ledger.estimate_tflop(shape, 7163, 40), 1) == tflop
+
+
+# 층 1, 폭 2, 본체 4, 임베딩 3. forward 한 번에 token 4이면 c_attn = 1 + 1 × 2 × 4 ÷ 4 = 3이고
+# F = 2 × 4 × 4 × 3 + 2 × 3 × 1 = 102다. 두 번(token 8)이면 204다
+SMALL = ledger.ModelShape(layers=1, hidden=2, n_body=4, n_emb=3)
+
+
+@pytest.mark.parametrize(
+    ("counts", "flops"),
+    [
+        # (token, forward, gradient를 켠 token, 켠 forward, backward)
+        ((8, 2, 8, 2, 1), 612),  # 204 + 2 × 204
+        ((8, 2, 4, 1, 1), 408),  # 204 + 2 × 102: 하나는 teacher라 backward의 몫이 없다
+        ((4, 1, 4, 1, 3), 714),  # 102 + 2 × 102 × 3
+        ((8, 2, 8, 2, 3), 816),  # 204 + 2 × 204 × 3/2
+        ((8, 2, 8, 2, 0), 204),
+        ((8, 2, 4, 1, 0), 204),
+        ((8, 2, 0, 0, 0), 204),
+        ((0, 0, 0, 0, 0), 0),
+    ],
+)
+def test_the_flops_of_a_row_with_backward(counts, flops):
+    names = ("tokens_in", "n_forward", "grad_tokens_in", "grad_n_forward", "n_backward")
+    found = ledger.estimate_autograd_tflop(SMALL, **dict(zip(names, counts, strict=True)))
+    assert found == pytest.approx(flops * 1e-12, rel=1e-12, abs=0)
+
+
+def test_without_a_backward_the_flops_are_those_of_the_forwards():
+    shape = ledger.MODEL_SHAPES[MODEL]
+    for tokens, forwards in ((7163, 1), (900, 3)):
+        found = ledger.estimate_autograd_tflop(
+            shape, tokens_in=tokens, n_forward=forwards, grad_tokens_in=tokens,
+            grad_n_forward=forwards, n_backward=0,
+        )  # fmt: skip
+        assert found == ledger.estimate_tflop(shape, tokens, 0, forwards)
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        (8, 2, 0, 0, 1),  # backward가 있는데 gradient를 켠 forward가 없다
+        (0, 0, 0, 0, 1),
+        (8, 2, 8, 3, 1),  # 켠 forward가 전부보다 많다
+        (8, 2, 9, 2, 1),  # 켠 token이 전부보다 많다
+        (8, 2, 9, 2, 0),
+        (8, 0, 0, 0, 0),  # forward가 없는데 token이 있다
+        (8, 2, 4, 0, 0),
+        (-1, 2, -1, 1, 1),
+        (8, 2, 8, 2, -1),
+    ],
+)
+def test_the_flops_of_a_row_with_backward_refuse_impossible_counts(counts):
+    names = ("tokens_in", "n_forward", "grad_tokens_in", "grad_n_forward", "n_backward")
+    with pytest.raises(ValueError):
+        ledger.estimate_autograd_tflop(SMALL, **dict(zip(names, counts, strict=True)))
+
+
+def test_the_two_of_the_backward_is_said_to_be_a_convention():
+    assert "관례(어림)" in ledger.estimate_autograd_tflop.__doc__
 
 
 def test_flops_refuse_impossible_counts():

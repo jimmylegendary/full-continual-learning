@@ -12,7 +12,7 @@
 | calls | 「모델 연산 전체 수」(`ledger.MODEL_OP_KINDS`의 call 행, 모든 구간) |
 | tokens_in, tokens_out | 같은 행의 `tokens_in_logical`, `tokens_out`의 합 |
 | tool_calls | tool 행의 수 |
-| state_bytes | state 행에 적힌 크기의 최댓값(끝값이 아니다. 투입 밖의 행도 센다) |
+| state_bytes | state 행에 적힌 크기의 최댓값(끝값이 아니다. 조각의 행, 투입이 끝난 뒤나 다시 만든 뒤의 행, 투입 밖의 행을 모두 센다) |
 | wall_ms | segment 행의 `wall_ms`의 합 |
 
 다섯 행 종류 가운데 store 행과 write 행은 예산에 세지 않는다.

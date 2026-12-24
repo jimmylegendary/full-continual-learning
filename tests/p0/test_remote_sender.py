@@ -1,5 +1,5 @@
-"""원격 도구의 보내는 쪽 시험: 회수, 보고, 출력 위치, 코드 대조, bootstrap 표지, 모델 확인,
-도움말.
+"""원격 도구의 보내는 쪽 시험: 회수, 보고, 출력 위치, 코드 대조, bootstrap의 표지와 시간,
+설치 전 점검, 모델 확인, 도움말.
 
 원격 script는 이 기계의 `sh -c`로, rsync는 원격 인자를 임시 폴더 경로로 바꿔 실제 rsync로
 돌린다. 네트워크와 실제 SSH는 쓰지 않는다. uv 설치·`uv sync`·환경 사실 단계는 돌리지 않고
@@ -11,10 +11,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +25,7 @@ import pytest
 
 import fcl
 from fcl.runtime import manifest
+from fcl.runtime.remote import bootstrap as remote_bootstrap
 from fcl.runtime.remote import cli as remote_cli
 from fcl.runtime.remote import codecheck as remote_codecheck
 from fcl.runtime.remote import job as remote_job
@@ -57,27 +60,42 @@ def _snapshot(folder):
     return entries
 
 
+# 네트워크가 필요해 돌리지 않고 성공한 것으로 치는 준비 단계
+SKIPPED_STEPS = ("install uv", "uv sync", "environment facts")
+
+
 class Shell(Loopback):
-    """`Loopback`과 같되 `capture`를 실제 runner처럼 따르고 호출을 모은다."""
+    """`Loopback`과 같되 `capture`를 실제 runner처럼 따르고 호출을 모은다.
+
+    준비 단계인지는 script의 글자가 아니라, 준비가 실제로 만든 단계의 인자 목록과 같은지로
+    가린다(`watch`). `fail`은 실패시킬 준비 단계의 이름이다.
+    """
 
     def __init__(self, home, fail=None, during_uv_sync=None):
         super().__init__(home)
         self.fail = fail
         self.during_uv_sync = during_uv_sync
         self.calls = []
+        self.steps = []
+
+    def watch(self, plan):
+        def watched(*args, **kwargs):
+            self.steps = plan(*args, **kwargs)
+            return self.steps
+
+        return watched
 
     def __call__(self, argv, capture):
         self.calls.append(list(argv))
-        script = argv[-1] if argv[0] == "ssh" else " ".join(argv[3:])
-        if self.fail and self.fail in script:
+        step = next((name for name, planned in self.steps if planned == list(argv)), None)
+        if step is not None and step == self.fail:
             return subprocess.CompletedProcess(argv, 1, "", "injected failure")
+        if step == "uv sync" and self.during_uv_sync:
+            self.during_uv_sync()
+        if step in SKIPPED_STEPS:
+            return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[0] == "ssh":
-            if "sync --locked" in script and self.during_uv_sync:
-                self.during_uv_sync()
-            if any(step in script for step in ("astral.sh/uv", "sync --locked",
-                                               "fcl.runtime.facts")):
-                return subprocess.CompletedProcess(argv, 0, "", "")
-            command = ["sh", "-c", script]
+            command = ["sh", "-c", argv[-1]]
         else:
             command = ["rsync"] + [
                 f"{self.home}/{a.split(':', 1)[1]}" if a.startswith("runner@") else a
@@ -234,6 +252,148 @@ def test_fetch_replaces_old_files_that_have_the_same_size_and_time(remote, capsy
     assert _snapshot(final) == _snapshot(remote.run)
 
 
+# --- 이어받기와 새 회수의 판정은 같다 ------------------------------------------------
+# 전송이 건너뛰는 이름(link, FIFO)에 앞서 받은 일반 파일이 남아 있어도 그렇다.
+
+
+def _end_with(remote, *changes):
+    """결과를 바꾸고 감싸개가 적는 대로 `DONE`을 다시 쓴다. 셀 수 없는 항목이 있으면 INVALID다."""
+    results = remote.run / "results"
+    for change in changes:
+        change(results)
+    outputs, irregular = manifest.hash_outputs(results)
+    (remote.run / "DONE").unlink()
+    manifest.write_done(
+        remote.run, run_id="r1", exit_code=0, status="INVALID" if irregular else "OK",
+        reason="results contain entries that cannot be counted" if irregular else None,
+        finished_at=AT, outputs=outputs, irregular=irregular,
+    )
+
+
+def _to_link(results):
+    (results / "a.json").unlink()
+    (results / "a.json").symlink_to("sub/b.txt")
+
+
+def _to_fifo(results):
+    (results / "a.json").unlink()
+    os.mkfifo(results / "a.json")
+
+
+def _old_copy(remote):
+    """앞서 다 받은 사본(옛 `DONE` 포함)을 받는 자리에 둔다."""
+    staging = remote.results / ".partial" / "r1"
+    shutil.copytree(remote.run, staging)
+    return staging
+
+
+def _old_folder(remote):
+    """`a.json`이 폴더이던 때의 사본."""
+    staging = _old_copy(remote)
+    (staging / "results" / "a.json").unlink()
+    (staging / "results" / "a.json" / "deep").mkdir(parents=True)
+    (staging / "results" / "a.json" / "deep" / "x").write_text("x")
+    return staging
+
+
+@pytest.mark.parametrize("left", [None, _old_copy, _old_folder],
+                         ids=["empty", "old-file", "old-folder"])
+@pytest.mark.parametrize("change, kind", [(_to_link, "link"), (_to_fifo, "special")],
+                         ids=["link", "fifo"])
+def test_an_old_file_does_not_change_the_verdict_of_a_skipped_entry(
+    remote, capsys, left, change, kind
+):
+    if left is not None:
+        left(remote)
+    _end_with(remote, change)
+    assert _fetch(remote) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert (report["copy_ok"], report["run_status"]) == (True, "INVALID")
+    assert report["irregular"] == [{"path": "a.json", "kind": kind}]
+    assert (report["unexpected"], report["copy_irregular"], report["files"]) == ([], [], 1)
+    final = remote.results / "r1" / "results"
+    assert not os.path.lexists(final / "a.json") and (final / "sub" / "b.txt").read_text() == "b"
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["empty", "old-files"])
+def test_skipped_entries_beyond_the_listed_ones_are_judged_the_same(remote, capsys, left):
+    # `DONE`은 셀 수 없는 항목을 100개까지만 적는다. 나머지 다섯의 옛 파일도 남으면 안 된다.
+    names = [f"n{i:03d}" for i in range(105)]
+    for name in names:
+        (remote.run / "results" / name).write_text(name)
+    if left:
+        _old_copy(remote)
+
+    def to_links(results):
+        for name in names:
+            (results / name).unlink()
+            (results / name).symlink_to("a.json")
+
+    _end_with(remote, to_links)
+    assert _fetch(remote) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["copy_ok"] is True and report["irregular_omitted"] == 5
+    assert report["unexpected"] == []
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["empty", "old-files"])
+def test_a_file_that_done_does_not_explain_still_fails_the_fetch(remote, capsys, left):
+    _end_with(remote, _to_link)
+    (remote.run / "results" / "extra.txt").write_text("written after DONE")
+    if left:  # 같은 파일을 앞서 이미 받았다. 원본에 있으므로 옛 파일로 치워지면 안 된다.
+        staging = remote.results / ".partial" / "r1" / "results"
+        staging.mkdir(parents=True)
+        shutil.copy2(remote.run / "results" / "extra.txt", staging / "extra.txt")
+        (staging / "a.json").write_text("{}")
+    for _ in range(2):  # 이어받기를 되풀이해도 같다.
+        assert _fetch(remote) == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["copy_ok"] is False and report["unexpected"] == ["extra.txt"]
+        assert not (remote.results / "r1").exists()
+
+
+@pytest.mark.parametrize("left", [False, True], ids=["empty", "old-files"])
+def test_a_results_folder_that_became_a_link_is_not_replaced_by_the_old_one(
+    remote, capsys, left
+):
+    if left:
+        _old_copy(remote)
+    outputs, irregular = {}, [{"path": None, "kind": "link"}]
+    shutil.rmtree(remote.run / "results")
+    (remote.run / "results").symlink_to(remote.home)
+    (remote.run / "DONE").unlink()
+    manifest.write_done(remote.run, run_id="r1", exit_code=0, status="INVALID", reason="link",
+                        finished_at=AT, outputs=outputs, irregular=irregular)
+    assert _fetch(remote) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["copy_ok"] is False and "results folder is missing" in report["problem"]
+
+
+def test_an_empty_results_folder_is_fetched_again(remote, capsys):
+    _old_copy(remote)
+    _end_with(remote, lambda results: shutil.rmtree(results), lambda results: results.mkdir())
+    assert _fetch(remote) == 0
+    assert (remote.results / "r1" / "results").is_dir()
+
+
+def test_only_old_files_inside_the_receiving_place_are_touched(tmp_path, remote, capsys):
+    # 받는 자리의 link는 따라가지 않는다. 가리키는 곳의 파일은 내용도 시각도 그대로다.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "mine.txt").write_text("mine")
+    staging = _old_copy(remote)
+    (staging / "results" / "folder").symlink_to(outside)
+    (staging / "results" / "file").symlink_to(outside / "mine.txt")
+    kept = remote.results / "other" / "a.json"
+    kept.parent.mkdir()
+    kept.write_text("{}")
+    before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in (outside / "mine.txt", kept)]
+    _end_with(remote, _to_link)
+    assert _fetch(remote) == 3
+    after = [(path.read_bytes(), path.stat().st_mtime_ns) for path in (outside / "mine.txt", kept)]
+    assert after == before
+
+
 # --- `DONE`은 일반 파일만 읽는다 ------------------------------------------------
 
 
@@ -302,6 +462,43 @@ def test_fetch_does_not_follow_a_link_named_done(tmp_path, remote, capsys):
     assert (staging / "DONE").is_symlink()  # 전송이 link를 남긴 경우를 본 것이다
     assert not (remote.results / "r1").exists()
     assert (outside.read_bytes(), outside.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("kind", NOT_FILES)
+def test_an_old_done_is_not_read_for_a_done_that_was_not_sent(tmp_path, remote, capsys, kind):
+    # 옛 `DONE`은 OK이고 그 목록은 결과와 맞는다. 남아 있으면 회수가 성공한다.
+    staging = _old_copy(remote)
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    _replace_done(remote.run, kind, keep)
+    assert _fetch(remote) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["copy_ok"] is False and report["run_status"] is None and report["problem"]
+    assert not (remote.results / "r1").exists()
+    assert not (staging / "DONE").is_file()
+
+
+@pytest.mark.parametrize("kind", ["file", "link", "fifo"])
+def test_before_the_transfer_only_an_old_regular_done_is_removed(tmp_path, remote, capsys, kind):
+    staging = _old_copy(remote)
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    if kind != "file":
+        _replace_done(staging, kind, keep)
+    names = _snapshot(staging)
+    seen = []
+
+    def broken(argv, capture):  # 전송이 끊겼다
+        seen.append(_snapshot(staging))
+        return subprocess.CompletedProcess(argv, 12, "", "injected: connection lost")
+
+    assert _fetch(remote, runner=broken) == 1
+    assert "injected" in capsys.readouterr().err
+    expected = {name: entry for name, entry in names.items() if kind != "file" or name != "DONE"}
+    assert seen == [expected] and _snapshot(staging) == expected
+    assert ("DONE" in expected) is (kind != "file")
+    # 원본이 온전하면 다음 회수가 이어받아 끝난다. 받는 자리의 link와 FIFO는 rsync가 바꾼다.
+    assert _fetch(remote) == 0
 
 
 # --- 완료 기록의 일관성 ----------------------------------------------------------
@@ -462,8 +659,12 @@ def instance(tmp_path):
 
 
 def _bootstrap(instance, runner=None, variant="cpu"):
+    runner = runner or instance.runner
     argv = ["bootstrap", *instance.args, "--variant", variant, "--repo", str(instance.repo)]
-    return remote_cli.main(argv, environ={}, runner=runner or instance.runner)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(remote_bootstrap, "plan_bootstrap",
+                      runner.watch(remote_bootstrap.plan_bootstrap))
+        return remote_cli.main(argv, environ={}, runner=runner)
 
 
 def _run(instance, run_id, *command, expect=()):
@@ -501,6 +702,24 @@ def test_a_bootstrapped_instance_runs_and_the_result_is_fetched(tmp_path, instan
     assert report["copy_ok"] is True and report["run_status"] == "OK" and report["files"] == 1
     copied = (results / "good" / "results" / "y").read_bytes()
     assert hashlib.sha256(copied).hexdigest() == hashlib.sha256(b"y\n").hexdigest()
+
+
+@pytest.mark.parametrize("words", ["https://astral.sh/uv/install.sh", "uv sync --locked",
+                                   "python -m fcl.runtime.facts"])
+def test_a_command_that_mentions_a_bootstrap_step_really_runs(instance, words):
+    # 가짜 실행기가 준비 단계로 잘못 알고 건너뛰면 결과 파일이 없다.
+    command = 'printf %s "$1" > "$FCL_RESULTS_DIR/said"'
+    assert _run(instance, "said", "sh", "-c", command, "sh", words) == 0
+    assert _done(instance, "said")["status"] == "OK"
+    assert (instance.root / "runs" / "said" / "results" / "said").read_text() == words
+
+
+def test_the_shell_skips_the_network_steps_and_nothing_else(instance):
+    names = [name for name, _ in instance.runner.steps]
+    assert set(SKIPPED_STEPS) <= set(names) and len(names) == len(set(names))
+    # 건너뛴 단계가 만들 것은 없고, 돌린 단계가 만든 것은 있다.
+    assert not (instance.root / "uv").exists() and not (instance.root / "env.json").exists()
+    assert (instance.code / "SYNC.json").is_file() and (instance.root / "ready.json").is_file()
 
 
 def test_fetch_of_results_with_a_link_over_real_rsync(tmp_path, instance, capfd):
@@ -601,6 +820,19 @@ def test_run_refuses_a_code_folder_that_differs_from_its_record(
     assert "code check failed" in error or "SYNC.json" in error
 
 
+@pytest.mark.parametrize(
+    "lists",
+    [{"links": {}}, {"files": ["a.py"], "links": {}}, {"files": {}, "links": "a.py"}],
+    ids=["no-files", "files-is-a-list", "links-is-text"],
+)
+def test_a_record_without_a_file_list_is_refused(tmp_path, lists):
+    record = {"commit": "a" * 40, "content_sha256": "b" * 64, **lists}
+    (tmp_path / "SYNC.json").write_text(json.dumps(record))
+    assert remote_codecheck.differences(tmp_path, record) == ["SYNC.json has no file list"]
+    with pytest.raises(remote_codecheck.CodeCheckError, match="no file list"):
+        remote_codecheck.check(tmp_path)
+
+
 def _wrapper(tmp_path, monkeypatch, record, files=None, links=None):
     code = tmp_path / "code"
     code.mkdir()
@@ -647,6 +879,46 @@ def test_wrapper_starts_with_a_readable_record(tmp_path, monkeypatch):
     assert start["code_commit"] == "a" * 40 and start["code_content_sha256"] == content
 
 
+# --- 시작하지 못한 감싸개 --------------------------------------------------------
+
+
+def _break_the_wrapper(instance, line):
+    """감싸개를 부를 때만 `line`을 돌리는 원격 Python. 코드 대조는 그대로 지나간다."""
+    python = instance.root / "venv" / "bin" / "python"
+    python.write_text(
+        f'#!/bin/sh\ncase " $* " in *" fcl.runtime.remote.job "*) {line};; esac\n'
+        f'exec {shlex.quote(sys.executable)} "$@"\n'
+    )
+
+
+@pytest.mark.parametrize("line", ['echo "injected: no such library" >&2; exit 1', "exit 0"],
+                         ids=["error", "silent"])
+def test_a_wrapper_that_did_not_start_points_to_its_log(instance, capsys, monkeypatch, line):
+    monkeypatch.setattr(remote_jobs, "PID_WAIT_SECONDS", 1, raising=False)
+    _break_the_wrapper(instance, line)
+    capsys.readouterr()
+    assert _run(instance, "stillborn", "true") == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "the wrapper did not start" in output.err
+    assert "runs/stillborn/log.txt" in output.err
+    # 원격의 절대 경로, 주소, 사용자는 싣지 않는다.
+    for private in (str(instance.home), "host.example.invalid", "runner", "2222"):
+        assert private not in output.err, private
+    run = instance.root / "runs" / "stillborn"
+    assert sorted(path.name for path in run.iterdir()) == ["log.txt", "results"]
+    assert ("injected" in (run / "log.txt").read_text()) is ("injected" in line)
+
+
+def test_a_refusal_before_the_wrapper_does_not_point_to_a_log(instance, capsys):
+    (instance.code / "extra.txt").write_text("x")
+    error = _refused(instance, capsys)
+    assert error == (
+        "error: run failed with exit code 1\ncode check failed (run bootstrap again):\n"
+        "not in the record: 'extra.txt'\n"
+    )
+
+
 # --- bootstrap 성공 표지 ----------------------------------------------------------
 
 
@@ -664,8 +936,8 @@ def test_bootstrap_leaves_a_marker_for_its_commit_and_variant(instance, capsys):
 
 @pytest.mark.parametrize(
     "fail",
-    ["files.from0", "SYNC.sha256", "sha256sum --quiet -c", "astral.sh/uv", "sync --locked",
-     "fcl.runtime.facts", "codecheck"],
+    ["sync tracked files", "sync record", "verify synced files", "install uv", "uv sync",
+     "environment facts", "activate"],
     ids=["sync-files", "sync-record", "verify", "install-uv", "uv-sync", "facts", "activate"],
 )
 def test_run_is_refused_after_a_bootstrap_that_failed_midway(instance, capsys, fail):
@@ -739,6 +1011,10 @@ BAD_MARKERS = {
     "finished-at-with-offset": lambda good: {**good, "finished_at": "2026-12-23T00:00:01+09:00"},
     "finished-at-without-zone": lambda good: {**good, "finished_at": "2026-12-23T00:00:01"},
     "finished-at-with-newline": lambda good: {**good, "finished_at": AT + "\n"},
+    **{f"finished-at-{text}": lambda good, text=text: {**good, "finished_at": text}
+       for text in ("2026-02-30T00:00:00Z", "2026-13-01T00:00:00Z", "2026-12-23T24:00:00Z",
+                    "2026-12-23T23:60:00Z", "2026-12-23T23:59:60Z", "2026-00-10T00:00:00Z",
+                    "2027-02-29T00:00:00Z")},
     "not-an-object": lambda good: [good["commit"]],
 }
 
@@ -747,6 +1023,12 @@ BAD_MARKERS = {
 def test_run_is_refused_with_an_incomplete_marker(instance, capsys, change):
     _write_marker(instance, change(_marker(instance)))
     assert "marker" in _refused(instance, capsys)
+
+
+def test_a_marker_with_a_real_time_is_accepted(instance):
+    for text in ("2028-02-29T23:59:59Z", "2026-12-31T00:00:00Z"):  # 2028년은 윤년이다
+        _write_marker(instance, {**_marker(instance), "finished_at": text})
+        remote_codecheck.check(instance.code, instance.root / "ready.json")
 
 
 @pytest.mark.parametrize("variant", ["cpu", "cu128"])
@@ -760,11 +1042,173 @@ def test_the_marker_bootstrap_writes_passes_the_code_check(instance, capsys, var
     remote_codecheck.check(instance.code, instance.root / "ready.json")
 
 
+# --- 준비의 단계별 시간 -----------------------------------------------------------
+
+STEPS = ["prepare", "sync tracked files", "sync record", "verify synced files", "install uv",
+         "uv sync", "environment facts", "activate"]
+
+
+def _step_seconds(output, word):
+    """단계 줄에서 읽은 (단계, 초)."""
+    found = re.findall(rf"^\[bootstrap\] (.+): {word} (\d+\.\d{{3}}) s$", output, re.MULTILINE)
+    return [(name, float(seconds)) for name, seconds in found]
+
+
+def test_bootstrap_tells_how_long_each_step_took(instance, capsys):
+    capsys.readouterr()
+    runner = Shell(instance.home, during_uv_sync=lambda: time.sleep(0.5))
+    assert _bootstrap(instance, runner) == 0
+    output = capsys.readouterr().out
+    record = json.loads(output.splitlines()[-1])
+    assert set(record) == {"commit", "content_sha256", "steps"}
+    assert record["commit"] == instance.commit and len(record["content_sha256"]) == 64
+    assert [step["name"] for step in record["steps"]] == STEPS
+    seconds = {step["name"]: step["seconds"] for step in record["steps"]}
+    assert 0.5 <= seconds["uv sync"] < 30 and 0 <= seconds["install uv"] < 0.5
+    assert _step_seconds(output, "done in") == [
+        (step["name"], step["seconds"]) for step in record["steps"]
+    ]
+
+
+def test_bootstrap_that_fails_keeps_the_time_of_the_failed_step(instance, capsys):
+    capsys.readouterr()
+
+    def slow_failure():
+        time.sleep(0.3)
+        raise OSError(5, "injected")  # 실행기 자체의 오류도 단계의 실패다
+
+    assert _bootstrap(instance, Shell(instance.home, during_uv_sync=slow_failure)) == 1
+    output = capsys.readouterr().out
+    assert [name for name, _ in _step_seconds(output, "done in")] == STEPS[:5]
+    ((name, seconds),) = _step_seconds(output, "failed after")
+    assert name == "uv sync" and 0.3 <= seconds < 30
+    assert _bootstrap(instance, Shell(instance.home, fail="sync record")) == 1
+    output = capsys.readouterr().out
+    assert [name for name, _ in _step_seconds(output, "done in")] == STEPS[:2]
+    assert [name for name, _ in _step_seconds(output, "failed after")] == ["sync record"]
+
+
+# --- 설치 전 점검 ----------------------------------------------------------------
+
+
+@pytest.fixture
+def bare(tmp_path, monkeypatch):
+    """준비하지 않은 인스턴스. 원격 작업 폴더가 없다. 로그인한 때처럼 `HOME`도 그 홈이다."""
+    home = tmp_path / "bare-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    (home / ".profile").write_text("# kept\n")
+    return SimpleNamespace(home=home, args=_connection_args(tmp_path), runner=Shell(home))
+
+
+def _inspect(bare, capsys):
+    before = _snapshot(bare.home)
+    capsys.readouterr()
+    assert remote_cli.main(["inspect", *bare.args], environ={}, runner=bare.runner) == 0
+    assert _snapshot(bare.home) == before
+    output = capsys.readouterr()
+    assert output.err == ""
+    return json.loads(output.out)
+
+
+INSPECTED = {"schema_version", "os", "machine", "cpu_model", "cpu_count", "memory_total_bytes",
+             "home_disk_free_bytes", "gpus", "gpu_driver", "tools"}
+
+
+def _fake_tools(tmp_path, monkeypatch, scripts, real=()):
+    """PATH에 `scripts`(이름 → sh 본문)와 이 기계의 `real`만 둔다."""
+    folder = tmp_path / "tools"
+    folder.mkdir()
+    for name in ("sh", *real):
+        (folder / name).symlink_to(shutil.which(name))
+    for name, body in scripts.items():
+        (folder / name).write_text("#!/bin/sh\n" + body + "\n")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder))
+
+
+UNAME = """case "$1" in -srm) echo "Linux 5.15.0-1055-example x86_64";;
+*) echo "Linux somehost 5.15.0-1055-example x86_64";; esac"""
+DF = """echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/secret-disk 1000000 250000 700000 27% /people/someone" """
+SMI = """echo "NVIDIA GeForce RTX 4090, 24564, 550.54.14"
+echo "NVIDIA A100-SXM4-40GB, [N/A], 550.54.14" """
+
+
+def test_inspect_reports_an_instance_that_was_not_prepared(bare, capsys):
+    report = _inspect(bare, capsys)
+    assert set(report) == INSPECTED
+    (call,) = bare.runner.calls
+    assert call[0] == "ssh" and "fcl-remote" not in call[-1]
+    assert report["os"]["system"] == "Linux" and report["os"]["release"]
+    assert report["cpu_count"] == os.cpu_count()
+    assert report["memory_total_bytes"] > 0 and report["home_disk_free_bytes"] > 0
+    assert report["tools"] == {name: shutil.which(name) is not None for name in ("rsync", "curl")}
+
+
+def test_inspect_reads_the_answers_of_the_tools(tmp_path, bare, capsys, monkeypatch):
+    _fake_tools(tmp_path, monkeypatch, {"uname": UNAME, "df": DF, "nvidia-smi": SMI, "curl": ":"},
+                real=["grep"])
+    report = _inspect(bare, capsys)
+    assert (report["os"]["system"], report["os"]["release"]) == ("Linux", "5.15.0-1055-example")
+    assert report["machine"] == "x86_64"
+    assert report["home_disk_free_bytes"] == 700000 * 1024
+    assert report["gpus"] == [
+        {"name": "NVIDIA GeForce RTX 4090", "memory_bytes": 24564 * 1024 * 1024},
+        {"name": "NVIDIA A100-SXM4-40GB", "memory_bytes": None},
+    ]
+    assert report["gpu_driver"] == "550.54.14"
+    assert report["tools"] == {"rsync": False, "curl": True}
+
+
+def test_inspect_tells_nothing_that_identifies_the_instance(tmp_path, bare, capsys, monkeypatch):
+    _fake_tools(tmp_path, monkeypatch, {"uname": UNAME, "df": DF, "nvidia-smi": SMI},
+                real=["grep"])
+    text = json.dumps(_inspect(bare, capsys))
+    for private in ("somehost", "someone", "secret-disk", "/dev", "/people", "host.example.invalid",
+                    "runner", str(tmp_path), os.environ["HOME"]):
+        assert private not in text, private
+
+
+def test_inspect_says_null_for_what_it_cannot_know(tmp_path, bare, capsys, monkeypatch):
+    # grep, df, uname이 없고 nvidia-smi는 driver와 말하지 못한다(이유를 stdout에 적는다).
+    _fake_tools(tmp_path, monkeypatch, {"nvidia-smi": 'echo "NVIDIA-SMI has failed"; exit 9'})
+    report = _inspect(bare, capsys)
+    assert report["os"] == {"system": None, "release": None, "pretty_name": None}
+    assert report["tools"] == {"rsync": False, "curl": False}
+    for name in INSPECTED - {"schema_version", "os", "tools"}:
+        assert report[name] is None, name
+
+
+def test_inspect_tells_a_machine_without_a_gpu_from_an_unknown_one(
+    tmp_path, bare, capsys, monkeypatch
+):
+    _fake_tools(tmp_path, monkeypatch, {"nvidia-smi": 'echo "No devices were found"'})
+    report = _inspect(bare, capsys)
+    assert report["gpus"] == [] and report["gpu_driver"] is None
+
+
+@pytest.mark.parametrize("stdout, code", [("", 255), ("", 0), ("Welcome\n", 0)],
+                         ids=["connection-failed", "no-answer", "only-a-banner"])
+def test_inspect_without_an_answer_fails(bare, capsys, stdout, code):
+    def runner(argv, capture):
+        return subprocess.CompletedProcess(argv, code, stdout, "")
+
+    assert remote_cli.main(["inspect", *bare.args], environ={}, runner=runner) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and "inspect" in output.err
+
+
 # --- 도움말 --------------------------------------------------------------------
 
 
 def test_bootstrap_help_says_one_at_a_time(capsys):
     assert "한 원격 작업 폴더에 준비는 한 번에 하나" in _help("bootstrap", capsys)
+
+
+def test_inspect_help_says_it_creates_nothing(capsys):
+    text = _help("inspect", capsys)
+    assert "creates nothing on the instance" in text and "need not be prepared" in text
 
 
 def test_fetch_help_says_the_transfer_compares_contents(capsys):
@@ -791,9 +1235,12 @@ def _download_function(tmp_path, files):
     def snapshot_download(repo_id, revision, allow_patterns):
         snapshot = tmp_path / "snapshots" / revision
         snapshot.mkdir(parents=True, exist_ok=True)
-        for name, text in files.items():
+        for name, text in files.items():  # 글이면 파일, Path면 그것을 가리키는 link
             (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
-            (snapshot / name).write_text(text)
+            if isinstance(text, Path):
+                (snapshot / name).symlink_to(text)
+            else:
+                (snapshot / name).write_text(text)
         return str(snapshot)
 
     return snapshot_download
@@ -842,6 +1289,25 @@ INCOMPLETE.update({
     "shard-is-parent-folder": (_with_index(".."), [INDEX]),
     "shard-is-not-text": (_with_index(1), [INDEX]),
 })
+# 이름이 있는데 읽을 수 없는 색인, 겹치는 키, 빈 가중치. 빈 파일은 있다는 것만으로 통과하면 안 된다.
+WHOLE = {"config.json": "{}", "tokenizer.json": "{}", "model.safetensors": "w"}
+SHARDED = {"config.json": "{}", "tokenizer.json": "{}", INDEX: _index(*SHARDS),
+           SHARDS[0]: "w", SHARDS[1]: "w"}
+INCOMPLETE.update({
+    "index-is-a-dangling-link": ({**WHOLE, INDEX: Path("nowhere")}, [INDEX]),
+    "index-is-a-folder": ({**WHOLE, INDEX + "/x": "x"}, [INDEX]),
+    "index-is-a-link-to-a-folder": ({**WHOLE, INDEX: Path(".")}, [INDEX]),
+    "index-repeats-a-key": (
+        {**SHARDED, INDEX: '{"weight_map": {"a": "%s", "a": "%s"}}' % tuple(SHARDS)}, [INDEX]),
+    "index-repeats-the-map": (
+        {**SHARDED, INDEX: '{"weight_map": {"a": "%s"}, "weight_map": {"b": "%s"}}'
+         % tuple(SHARDS)}, [INDEX]),
+    "shard-empty": ({**SHARDED, SHARDS[1]: ""}, [SHARDS[1], "empty"]),
+    "shard-is-a-link-to-an-empty-file": (
+        {**SHARDED, "blob": "", SHARDS[1]: Path("blob")}, [SHARDS[1], "empty"]),
+    "weights-empty": ({**WHOLE, "model.safetensors": ""}, ["model.safetensors", "empty"]),
+    "one-of-the-weights-empty": ({**WHOLE, "more.safetensors": ""}, ["more.safetensors", "empty"]),
+})
 
 
 @pytest.mark.parametrize("files, named", INCOMPLETE.values(), ids=INCOMPLETE.keys())
@@ -865,12 +1331,20 @@ def test_incomplete_model_is_refused_without_a_hash_record(tmp_path, files, name
         {"config.json": "{}", "tokenizer.model": "t", "model.safetensors": "w"},
         {"config.json": "{}", "tokenizer.json": "{}", INDEX: _index(*SHARDS),
          SHARDS[0]: "w", SHARDS[1]: "w"},
+        # Hugging Face cache의 snapshot은 blob을 가리키는 link다.
+        {"config.json": "{}", "tokenizer.json": "{}", "blob-index": _index(*SHARDS),
+         INDEX: Path("blob-index"), "blob": "w", SHARDS[0]: Path("blob"), SHARDS[1]: "w"},
     ],
-    ids=["tokenizer-json", "tokenizer-model", "sharded"],
+    ids=["tokenizer-json", "tokenizer-model", "sharded", "links-to-blobs"],
 )
 def test_complete_model_is_recorded(tmp_path, files):
     out = remote_models.download(SPEC, ["*"], tmp_path, _download_function(tmp_path, files))
     assert sorted(json.loads(out.read_text())["files"]) == sorted(files)
+
+
+def test_the_limit_of_the_model_check_is_documented():
+    text = " ".join(remote_models.__doc__.split())
+    assert "이 검사는 파일이 있고 비어 있지 않으며 hash를 냈다는 것까지" in text
 
 
 def test_a_shard_named_by_an_absolute_path_is_refused(tmp_path):

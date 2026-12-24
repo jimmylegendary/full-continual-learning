@@ -27,6 +27,7 @@ from fcl.contracts.adapter import (
     SessionSpec,
     SourcePiece,
     StateSize,
+    arm_manifest_sha256,
     check_delta_drops_kv_cache,
     digest_state,
 )
@@ -128,6 +129,7 @@ def test_answer_and_state_size_fit_the_protocol():
 C5_METHODS = {
     "capabilities": "능력 표시",
     "open_session": "세션 열기",
+    "arm_manifest": "arm의 설정",
     "feed_piece": "조각 투입",
     "end_feed": "투입 끝",
     "ask": "질문",
@@ -250,12 +252,142 @@ def test_the_meter_methods_keep_their_names_and_arguments():
 
 def test_backend_interface():
     assert _members(Backend) == {
-        "spec", "abilities", "model_record", "count_tokens", "generate", "loglik",
-        "activations", "autograd", "attach_delta", "replace_delta", "detach_delta",
+        "spec", "abilities", "model_record", "model_max_context", "weights_origin",
+        "stop_token_ids", "weights_sha256", "encode",
+        "count_tokens", "generate", "loglik", "activations",
+        "autograd", "attach_delta", "replace_delta", "detach_delta",
         "kv_cache_tokens", "drop_kv_cache",
     }  # fmt: skip
     assert {"hidden", "ffn"} == {field.name for field in fields(adapter.Activations)}
     assert {"device", "dtype"} <= {field.name for field in fields(adapter.BackendSpec)}
+
+
+def test_the_backend_says_its_longest_input_and_where_its_weights_come_from():
+    for name, kind in (("model_max_context", int), ("weights_origin", str)):
+        attribute = vars(Backend)[name]
+        assert isinstance(attribute, property) and attribute.fset is None  # 읽기 전용
+        assert get_type_hints(attribute.fget)["return"] is kind
+    assert "served W는 model_max_context보다 크지 않다" in Backend.model_max_context.__doc__
+    assert "vocab.WEIGHTS_ORIGINS" in Backend.weights_origin.__doc__
+    toy = ToyBackend()
+    assert (toy.model_max_context, toy.weights_origin) == (8192, "random-init")
+    for name in ("model_max_context", "weights_origin"):
+        with pytest.raises(AttributeError):
+            setattr(toy, name, None)
+
+
+def test_the_backend_shows_its_tokens_its_stop_tokens_and_its_weights():
+    encode = inspect.signature(Backend.encode).parameters
+    assert list(encode)[1:] == ["text", "template"]
+    assert encode["template"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert encode["template"].default is inspect.Parameter.empty  # 틀을 씌울지 꼭 말한다
+    assert get_type_hints(Backend.encode)["return"] == tuple[int, ...]
+    stop = vars(Backend)["stop_token_ids"]
+    assert isinstance(stop, property) and stop.fset is None
+    assert get_type_hints(stop.fget)["return"] == tuple[int, ...]
+    assert get_type_hints(Backend.weights_sha256)["return"] is str
+    assert "얹은 변화량은 들지 않는다" in Backend.weights_sha256.__doc__
+
+
+def test_when_a_group_may_use_the_model_is_written_down():
+    doc = GroupAdapter.__doc__
+    allowed, elsewhere = doc.split("모델을 부를 수 있는 때.")[1].split("그 밖")
+    for name in ("generate", "loglik", "activations", "autograd", "tool_call", "write_step",
+                 "store_move", "feed_piece", "end_feed", "retract_source", "replace_source",
+                 "ask"):  # fmt: skip
+        assert f"`{name}`" in allowed
+    for name in ("open_session", "save", "restore", "state_digest", "capabilities",
+                 "arm_manifest", "diff"):  # fmt: skip
+        assert f"`{name}`" in elsewhere
+    assert "BAD_REQUEST" in elsewhere
+
+
+def test_which_end_feed_changes_nothing_is_written_down():
+    doc = " ".join(GroupAdapter.end_feed.__doc__.split())
+    for sentence in (
+        "앞선 end_feed 뒤에 넣은 것이 없으면 state를 바꾸지 않는다",
+        "새 조각 없이 칸을 넘기는 end_feed(누적 조각 수가 같은 다음 칸의 빈 투입)와, 투입을 끝낸 "
+        "저장본을 복원한 뒤 넣거나 철회·교체한 것 없이 받는 end_feed는 state를 바꾸지 않는다. "
+        "runtime이 앞뒤의 digest를 견준다.",
+    ):
+        assert sentence in doc
+
+
+# --- arm의 설정 -----------------------------------------------------------------------
+
+ARM = {
+    "name": "rag",
+    "max_new_tokens": 40,
+    "search": {"k": 5, "threshold": 0.25, "rerank": False},
+    "stop_rule": None,
+    "layers": [3, 1],
+}
+# hash용 정규 JSON을 손으로 쓴 것: key는 정렬하고 빈칸이 없고 수는 십진 문자열이다
+ARM_CANONICAL = (
+    b'{"layers":["3","1"],"max_new_tokens":"40","name":"rag",'
+    b'"search":{"k":"5","rerank":false,"threshold":"0.25"},"stop_rule":null}'
+)
+
+
+def test_the_arm_hash_is_the_sha256_of_the_canonical_settings():
+    assert arm_manifest_sha256(ARM) == hashlib.sha256(ARM_CANONICAL).hexdigest()
+
+
+def test_the_order_of_the_settings_does_not_change_the_arm_hash():
+    turned = {name: ARM[name] for name in reversed(ARM)}
+    turned["search"] = {name: ARM["search"][name] for name in reversed(ARM["search"])}
+    assert list(turned) != list(ARM)
+    assert arm_manifest_sha256(turned) == arm_manifest_sha256(ARM)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"max_new_tokens": 41},
+        {"name": "rag2"},
+        {"stop_rule": "eos-only"},
+        {"search": {**ARM["search"], "k": 6}},
+        {"search": {**ARM["search"], "rerank": True}},
+        {"layers": [1, 3]},
+        {"extra": None},
+    ],
+)
+def test_one_changed_setting_changes_the_arm_hash(change):
+    assert arm_manifest_sha256({**ARM, **change}) != arm_manifest_sha256(ARM)
+
+
+def test_a_number_and_its_decimal_text_have_one_arm_hash():
+    """hash용 정규 JSON은 수를 십진 문자열로 쓴다. 파일용 JSON의 hash라면 달랐을 것이다."""
+    assert arm_manifest_sha256({**ARM, "max_new_tokens": "40"}) == arm_manifest_sha256(ARM)
+    assert "40과\n    \"40\"의 hash가 같다" in arm_manifest_sha256.__doc__
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        None,
+        [("name", "rag")],
+        "rag",
+        {},
+        {**ARM, "threshold": math.nan},
+        {**ARM, "search": {"threshold": math.nan}},
+        {**ARM, "prefix": b"x"},
+        {**ARM, "layers": [b"x"]},
+        {**ARM, 1: "x"},
+        {**ARM, "search": {1: "x"}},
+        {**ARM, "layers": [{1: "x"}]},
+    ],
+)
+def test_settings_the_arm_hash_cannot_hold_are_refused(settings):
+    with pytest.raises(FormatError):
+        arm_manifest_sha256(settings)
+
+
+def test_what_belongs_to_the_arm_settings_is_written_down():
+    doc = " ".join(GroupAdapter.arm_manifest.__doc__.split())
+    for words in ("`open_session` 뒤에만", "답에 영향을 주는 설정 전부", "세션 동안 바뀌지 않는다",
+                  "시각, 경로, 순번은 넣지 않는다", "canon.hash_obj", "십진 문자열"):  # fmt: skip
+        assert words in doc
 
 
 def test_the_kv_cache_duty_is_written_down():
@@ -273,6 +405,14 @@ class ToyBackend:
         self.hides = hides  # 남은 cache를 0이라고 말한다
         self.deltas = {}
         self.cache = None
+
+    @property
+    def model_max_context(self):
+        return 8192
+
+    @property
+    def weights_origin(self):
+        return "random-init"
 
     @property
     def kv_cache_tokens(self):

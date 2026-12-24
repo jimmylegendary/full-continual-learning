@@ -9,20 +9,22 @@
 |---|---|
 | call | call. `tokens_in_uncached`는 `tokens_in_logical − tokens_cache_read`. tool은 거부한다 |
 | tool_call | call. `call_kind`는 tool, token 칸은 0, 내역은 `ext`에 |
-| state | state. `StateSize`의 여섯 값과 어느 입력인지 |
+| state | state. `StateSize`의 여섯 값과, 입력 하나를 넣은 뒤이면 어느 입력인지 |
 | store_move | store |
 | write_step | write |
 
 segment 행은 `clock.SegmentClock.close`가 만든다. 시험용과 실제의 계량기가 같은 행을 만들도록
 행의 모양은 여기에만 적는다.
 
-**문맥.** 군과 backend는 문항이나 조각의 id, probe 여부, origin, 모델 이름, context 한도, 몇 번째
-입력인지를 계량기에 알리지 않는다. runtime이 `MeterContext`로 정해 두고, 문항 하나나 조각 하나
-동안만 `using`이나 `feeding`으로 바꾼다.
+**문맥.** 군과 backend는 문항이나 조각의 id, 그 문항을 묻는 차례, probe 여부, origin, 모델 이름,
+context 한도, 몇 번째 입력인지를 계량기에 알리지 않는다. runtime이 `MeterContext`로 정해 두고,
+문항 하나나 조각 하나 동안만 `using`이나 `feeding`으로 바꾼다.
 
 **투입.** 입력 하나를 `feeding` 안에서 넣고 그 안에서 `state`를 꼭 한 번 부른다. 빠뜨리거나 두 번
-부르면 `ledger.check_metrics`가 완전하지 않은 장부로 거부한다. 투입 구간 밖(Sleep 뒤 등)의
-`state`는 입력이 아닌 state의 크기이고 `input_index`가 null이다.
+부르면 `ledger.check_metrics`가 완전하지 않은 장부로 거부한다. 투입 구간이지만 `feeding` 밖에서
+부른 `state`는 입력 하나의 것이 아닌 크기다(투입이 끝난 뒤, 철회·교체·복원으로 다시 만든 뒤).
+`input_index`, `root_id`, `piece_id`가 모두 null이고 몇 번이든 된다. 투입 구간 밖(Sleep 뒤 등)의
+`state`도 입력이 아닌 state의 크기이고 `input_index`가 null이다.
 """
 
 from __future__ import annotations
@@ -39,7 +41,11 @@ from fcl.contracts.ledger import check_row
 
 @dataclass(frozen=True)
 class MeterContext:
-    """`Meter`의 인자가 아닌 칸의 값. 앞의 여섯은 call 행, 뒤의 셋은 state 행에 적는다."""
+    """`Meter`의 인자가 아닌 칸의 값. 앞의 일곱은 call 행, 뒤의 셋은 state 행에 적는다.
+
+    `ask_index`는 그 (문항, 칸)을 물은 차례이고 1부터다. 과제 구간에서만 준다. None이면 행에 그
+    key가 없다(`ledger.answer_requests`가 이 값으로 후보 묶음을 센다).
+    """
 
     item_or_piece_id: str | None = None
     probe: bool = False
@@ -47,12 +53,18 @@ class MeterContext:
     model_requested: str | None = None
     model_responded: str | None = None
     context_limit: int | None = None
+    ask_index: int | None = None
     input_index: int | None = None
     root_id: str | None = None
     piece_id: str | None = None
 
 
 # --- 행 함수. `stamp`는 run_id와 구간(`SegmentClock.stamp`)이다 ---------------------------
+
+
+def _ask_index(context: MeterContext) -> dict:
+    """call 행의 선택 자리. 값이 없으면 key도 없다."""
+    return {} if context.ask_index is None else {"ask_index": context.ask_index}
 
 
 def call_row(
@@ -93,6 +105,7 @@ def call_row(
         "model_requested": context.model_requested,
         "model_responded": context.model_responded,
         "ext": None,
+        **_ask_index(context),
     }
 
 
@@ -135,6 +148,7 @@ def tool_row(
             "result_bytes": result_bytes,
             "denied": denied,
         },
+        **_ask_index(context),
     }
 
 

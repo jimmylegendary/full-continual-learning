@@ -1,4 +1,4 @@
-"""`python -m fcl.runtime.remote <bootstrap|run|status|fetch>`."""
+"""`python -m fcl.runtime.remote <inspect|bootstrap|run|status|fetch>`."""
 
 from __future__ import annotations
 

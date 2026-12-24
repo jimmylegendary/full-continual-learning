@@ -221,7 +221,6 @@ def test_call_and_tool_rows_share_one_count_and_the_other_rows_have_none():
         ),
         lambda w: w.write_step("generate"),
         lambda w: w.store_move(source="disk", target="resident", moved_bytes=1, wall_ms=1),
-        lambda w: w.state(StateSize()),  # 투입 구간인데 어느 입력인지 모른다
         lambda w: w.state(StateSize(state_bytes=-1)),
         lambda w: w.tool_call("", argument_bytes=0, result_bytes=0, wall_ms=0),
         lambda w: w.call("tool", tokens_in_logical=100, tokens_out=22, wall_ms=1),
@@ -235,6 +234,23 @@ def test_a_refused_row_is_not_written_and_uses_no_number(attempt):
     assert rows == []
     writer.call("generate", tokens_in_logical=1, tokens_out=1, wall_ms=1)
     assert rows[0]["call_index"] == 1
+
+
+def test_a_size_outside_an_input_belongs_to_none_of_them():
+    """투입 구간이지만 `feeding` 밖이다: 투입이 끝난 뒤의 크기처럼 어느 입력의 것도 아니다."""
+    writer, rows, timer = recorder()
+    with writer.feeding(ROOT, "d1"):
+        writer.state(StateSize(state_bytes=25))
+    writer.state(StateSize(state_bytes=1041))
+    found = [(row["input_index"], row["root_id"], row["piece_id"]) for row in rows]
+    assert found == [(1, ROOT, "d1"), (None, None, None)]
+    assert [row["state_bytes"] for row in rows] == [25, 1041]
+    closed = timer.close()
+    assert closed["n_inputs"] == 1
+    data = b"".join(ledger.encode_row(row) for row in [*rows, closed])
+    ledger.check_metrics(
+        ledger.parse_metrics(data), complete=True, required_segments=("feed",)
+    )
 
 
 def test_a_tool_call_has_its_own_method():
@@ -324,6 +340,58 @@ def test_the_context_changes_only_inside_the_block():
     with pytest.raises(TypeError):
         with writer.using(gold="x"):
             pass
+
+
+# 물은 차례가 없는 call 행의 bytes를 손으로 쓴 것(key는 정렬하고 빈칸이 없다)
+WITHOUT_ASK_INDEX = (
+    b'{"call_index":1,"call_kind":"loglik","clock_id":"clock-a","context_limit":null,"ext":null,'
+    b'"item_or_piece_id":"q1","model_requested":null,"model_responded":null,"n_backward":0,'
+    b'"n_forward":1,"origin":null,"probe":false,"retry_index":0,"row_type":"call",'
+    b'"run_id":"r1","segment":"task","segment_seq":1,"tflop_est":null,"tokens_cache_read":0,'
+    b'"tokens_cache_write":null,"tokens_in_logical":100,"tokens_in_uncached":100,'
+    b'"tokens_out":5,"wall_ms":1}\n'
+)
+
+
+def test_the_ask_index_is_on_the_rows_of_its_block_only():
+    writer, rows, _ = recorder(MeterContext(item_or_piece_id="q1"), segment="task")
+    assert MeterContext().ask_index is None
+
+    def both():
+        writer.call("loglik", tokens_in_logical=100, tokens_out=5, wall_ms=1)
+        writer.tool_call("ls", argument_bytes=0, result_bytes=9, wall_ms=1)
+
+    both()
+    with writer.using(item_or_piece_id="q2", ask_index=2):
+        both()
+        writer.write_step("train")  # call 행이 아닌 행에는 없다
+        writer.state(StateSize())
+        writer.store_move(source="lowered", target="resident", moved_bytes=1, wall_ms=1)
+        with writer.using(ask_index=3):
+            both()
+        both()
+    both()
+    found = [(r["item_or_piece_id"], r.get("ask_index", "none")) for r in rows if "ext" in r]
+    assert found == [
+        *[("q1", "none")] * 2, *[("q2", 2)] * 2, *[("q2", 3)] * 2, *[("q2", 2)] * 2,
+        *[("q1", "none")] * 2,
+    ]  # fmt: skip
+    assert ["ask_index" in r for r in rows if "ext" not in r] == [False] * 3
+    # 값이 없으면 그 자리가 없던 때와 같은 bytes다
+    assert ledger.encode_row(rows[0]) == WITHOUT_ASK_INDEX
+
+
+@pytest.mark.parametrize("segment, value", [("task", 0), ("task", "1"), ("task", True),
+                                            ("feed", 1), ("sleep", 1)])  # fmt: skip
+def test_a_bad_ask_index_is_not_written(segment, value):
+    writer, rows, _ = recorder(MeterContext(item_or_piece_id="q1"), segment=segment)
+    for attempt in (
+        lambda: writer.call("generate", tokens_in_logical=1, tokens_out=1, wall_ms=1),
+        lambda: writer.tool_call("ls", argument_bytes=0, result_bytes=0, wall_ms=1),
+    ):
+        with writer.using(ask_index=value), raises_code(BAD_REQUEST):
+            attempt()
+    assert (rows, writer.next_call_index) == ([], 1)
 
 
 def test_each_input_is_counted_and_named():

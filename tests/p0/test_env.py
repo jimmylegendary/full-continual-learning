@@ -60,7 +60,7 @@ def test_isolation_is_applied_before_test_modules_import_libraries():
     assert str(Path.home()).startswith(root + os.sep)
 
 
-@pytest.mark.parametrize("command", ["fcl", "fcl-runtime", "fcl-eval"])
+@pytest.mark.parametrize("command", ["fcl", "fcl-eval"])
 @pytest.mark.parametrize("args", [[], ["--help"]])
 def test_console_script_places_exit_2_with_notice(command, args):
     result = subprocess.run(
@@ -258,8 +258,9 @@ def test_manifest_rejects_connection_info_and_paths_in_allowed_values(tmp_path):
 # --- manifest 값의 형식 --------------------------------------------------------
 # 반례와 기대값은 docs/18 §2·§3·§4와 조사 기록의 실행 행렬에서 손으로 옮겼다.
 
-VALUE_FLAGS = ["--group", "--base", "--arm", "--suite", "--layer", "--worlds", "--volume",
-               "--task-types", "--session-mode", "--kind"]
+VALUE_FLAGS = ["--group", "--base", "--arm", "--arms", "--suite", "--layer", "--worlds",
+               "--volume", "--task-types", "--session-mode", "--kind", "--cell", "--served-w",
+               "--device", "--dtype"]
 PRODUCT_FIELDS = ["version", "requested_model", "effort", "tools", "options"]
 LIST_PRODUCT_FIELDS = {"tools", "options"}
 BAD_VALUES = {
@@ -331,6 +332,11 @@ def test_flag_values_outside_the_format_are_rejected(flag, bad):
         ("--base", "product:claude/model/high effort"),
         ("--base", "example-org/example-model"),
         ("--arm", "ctx-everything"),
+        ("--arms", "base,ctx-everything"),
+        ("--arms", "base,"),
+        ("--arms", ",base"),
+        ("--arms", "base,,rag"),
+        ("--arms", "base, rag"),
         ("--group", "gpu-host"),
         ("--suite", "my-suite"),
         ("--layer", "O"),
@@ -345,6 +351,12 @@ def test_flag_values_outside_the_format_are_rejected(flag, bad):
 )
 def test_wrapped_or_unknown_flag_values_are_rejected(flag, value):
     _assert_flag_rejected(flag, value)
+
+
+@pytest.mark.parametrize("argv", [["eval", "--arms", ""], ["eval", "--arms="]])
+def test_an_empty_arm_list_is_rejected(argv):
+    with pytest.raises(manifest.ManifestError, match="--arms"):
+        manifest.select_flags(argv)
 
 
 # docs/18 §4와 실행 행렬, docs/09의 절제 arm, docs/21의 적응 arm에서 손으로 옮긴 것.
@@ -371,6 +383,9 @@ DOCUMENTED_ARMS = (
         ("--base", "product:codex/gpt-6.1-sol/medium"),
         ("--base", "product:agy/gemini-3.1-pro/high"),
         *[("--arm", arm) for arm in DOCUMENTED_ARMS],
+        ("--arms", "base"),
+        ("--arms", "base,ctx-full,ctx-compact,rag,agent,np0,oracle-ctx"),
+        ("--arms", "oracle-ctx,oracle-ctx+k,oracle-ctx-fill"),
         ("--suite", "tr1b"),
         ("--layer", "S"),
         ("--layer", "R"),
@@ -414,12 +429,77 @@ def test_a_value_attached_to_a_flag_that_takes_none_stops_the_run(argv):
 
 def test_what_follows_the_end_of_flags_is_not_read():
     assert manifest.select_flags(["--trace", "--", "--trace=bad"]) == {"--trace": True}
+    # 뒤는 다른 명령의 인자다. 되풀이와 줄임도 보지 않는다.
+    rest = ["--trace", "--arm", "rag", "--arm", "base", "--vol", "in"]
+    assert manifest.select_flags(["--arm", "np0", "--", *rest]) == {"--arm": "np0"}
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--arm", "base", "--arm", "rag"], ["--arm=base", "--arm", "rag"],
+     ["--arm", "base", "--arm=rag"], ["--arm", "rag", "--arm", "rag"],
+     ["--trace", "--trace"], ["--arms", "base", "--arms", "rag"],
+     ["eval", "--volume", "in", "--trace", "--volume=near"]],
+)
+def test_an_allowed_flag_given_twice_stops_the_run(argv):
+    # 값은 모두 유효하다. 덮어쓰면 기록에는 뒤의 값만 남는다.
+    with pytest.raises(manifest.ManifestError, match="more than once") as caught:
+        manifest.select_flags(argv)
+    assert "rag" not in str(caught.value) and "near" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--vol", "in"], ["--vol=in"], ["--tra"], ["--task", "recall"], ["--served=8192"],
+     ["--s", "tr1b"], ["--arm", "rag", "--vol", "in"], ["--volum=runner@somehost"]],
+)
+def test_a_shortened_allowed_flag_stops_the_run(argv):
+    # 조용히 빼면 기록이 실제 실행과 달라진다.
+    with pytest.raises(manifest.ManifestError, match="shortened") as caught:
+        manifest.select_flags(argv)
+    assert "somehost" not in str(caught.value)
+
+
+def test_flags_outside_the_list_are_still_left_out():
+    argv = ["--arm", "base", "--state", "a", "--state", "b", "--volumes", "x", "--groups=y",
+            "-vol", "in", "--set", "q", "--no-trace"]
+    # `--arm`은 `--arms`의 앞부분이지만 그 자체가 목록에 있는 인자다.
+    assert manifest.select_flags(argv) == {"--arm": "base"}
+
+
+# docs/18 §2.4의 `fcl eval` 줄에 있는 인자 여섯에 §3·§4의 값을 넣은 것.
+def _eval_argv(arms):
+    return ["eval", "--suite", "tr1b", "--layer", "S", "--worlds", "dev", "--arms", arms,
+            "--volume", "in,near,over2", "--task-types", "recall,combine,revise,transfer,unknown"]
+
+
+@pytest.mark.parametrize("arms", ["base,ctx-full", "ctx-full,oracle-ctx,oracle-ctx+k"])
+def test_the_arms_of_an_eval_run_stay_in_the_record(tmp_path, arms):
+    record = manifest.environment_record(
+        facts=FACTS, lock_sha256=H, environ={}, argv=_eval_argv(arms), threads=8,
+    )
+    assert record["flags"] == {
+        "--suite": "tr1b", "--layer": "S", "--worlds": "dev", "--arms": arms,
+        "--volume": "in,near,over2", "--task-types": "recall,combine,revise,transfer,unknown",
+    }
+    manifest.write_manifest(tmp_path, _manifest(environment=record))
+    read = manifest.read_manifest(tmp_path)
+    assert read["environment"]["flags"]["--arms"] == arms
+
+
+def test_the_arms_flag_belongs_to_v1_records():
+    def flags(schema):
+        return schema["properties"]["environment"]["properties"]["flags"]["properties"]
+
+    assert "--arms" in flags(manifest.MANIFEST_SCHEMA)
+    assert "--arms" not in flags(manifest.MANIFEST_SCHEMA_V0)
 
 
 @pytest.mark.parametrize(
     "flag, value",
     [("--volume", "in,in"), ("--volume", "in,near,in"), ("--task-types", "recall,recall"),
-     ("--task-types", "recall,combine,recall")],
+     ("--task-types", "recall,combine,recall"), ("--arms", "base,base"),
+     ("--arms", "oracle-ctx+k,base,oracle-ctx+k")],
 )
 def test_a_list_flag_does_not_repeat_an_item(flag, value):
     _assert_flag_rejected(flag, value)
@@ -438,6 +518,12 @@ def test_a_list_flag_value_has_at_most_256_characters():
         manifest.select_flags(["--volume", over_limit])
     with pytest.raises(manifest.ManifestError, match="format"):
         manifest.select_flags(["--task-types", ",".join(["recall"] * 40)])
+    arms_at_limit, arms_over_limit = ",".join(["agent"] * 42 + ["hope"]), ",".join(["rag"] * 65)
+    assert (len(arms_at_limit), len(arms_over_limit)) == (256, 259)
+    with pytest.raises(manifest.ManifestError, match="repeats"):
+        manifest.select_flags(["--arms", arms_at_limit])
+    with pytest.raises(manifest.ManifestError, match="format"):
+        manifest.select_flags(["--arms", arms_over_limit])
     with pytest.raises(manifest.ManifestError, match="maxLength"):
         manifest.validate_manifest(_with_flag(_manifest(), "--volume", over_limit))
 
@@ -933,6 +1019,15 @@ def _connection_args(tmp_path, *extra):
             "--key-file", str(key), "--known-hosts", str(known), *extra]
 
 
+def _connection_args_with(tmp_path, flag, value):
+    """접속 인자에서 `flag`만 `value`로 바꾼 것. 그 인자는 한 번만 나온다."""
+    arguments = _connection_args(tmp_path)
+    if flag in arguments:
+        at = arguments.index(flag)
+        del arguments[at : at + 2]
+    return [*arguments, f"{flag}={value}"]
+
+
 def _git(repo, *arguments):
     subprocess.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
@@ -986,14 +1081,20 @@ def test_remote_without_connection_information_fails(argv, capsys):
 
 
 @pytest.mark.parametrize(
-    "flag, value",
-    [("--host", "-oProxyCommand=x"), ("--host", "a b"), ("--user", "x@y"), ("--port", "0"),
-     ("--port", "ssh"), ("--remote-dir", "a/../b"), ("--remote-dir", "a;b")],
+    "flag, value, reason",
+    [("--host", "-oProxyCommand=x", "host: not a host name"),
+     ("--host", "a b", "host: not a host name"),
+     ("--user", "x@y", "user: not a user name"),
+     ("--port", "0", "port: not a TCP port number"),
+     ("--port", "ssh", "port: not a TCP port number"),
+     ("--remote-dir", "a/../b", "remote dir: use a plain path"),
+     ("--remote-dir", "a;b", "remote dir: use a plain path")],
 )
-def test_remote_rejects_unsafe_connection_values(tmp_path, flag, value):
+def test_remote_rejects_unsafe_connection_values(tmp_path, capsys, flag, value, reason):
     recorder = Recorder()
-    argv = [*_connection_args(tmp_path), f"{flag}={value}"]  # 뒤의 값이 앞의 값을 덮는다.
+    argv = _connection_args_with(tmp_path, flag, value)
     assert remote_cli.main(["status", "--run-id", "r1", *argv], environ={}, runner=recorder) == 2
+    assert reason in capsys.readouterr().err  # 되풀이가 아니라 그 값 때문에 거부됐다
     assert recorder.calls == []
 
 
@@ -1414,3 +1515,31 @@ def test_remote_run_refuses_changed_code(instance, capsys):
     argv = ["run", *arguments, "--run-id", "job-4", "--", "true"]
     assert remote_cli.main(argv, environ={}, runner=runner) == 1
     assert not (root / "runs" / "job-4").exists()
+
+
+# --- 뒤 단위가 채울 빈 패키지 ------------------------------------------------------
+
+EMPTY_PACKAGES = ("fcl.bench.data", "fcl.bench.arms", "fcl.bench.audit", "fcl.runtime.backend")
+
+
+def _loaded_after(statement):
+    code = f"import sys\n{statement}\nprint(*sorted(sys.modules), sep='\\n')"
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60,
+        check=True,
+    )
+    return set(result.stdout.split())
+
+
+def test_importing_the_bench_package_loads_no_part_of_it():
+    loaded = _loaded_after("import fcl.bench")
+    assert "fcl.bench" in loaded
+    assert not loaded & {"fcl.bench.data", "fcl.bench.eval", "fcl.bench.audit", "fcl.bench.arms"}
+
+
+@pytest.mark.parametrize("name", EMPTY_PACKAGES)
+def test_the_empty_packages_can_be_imported_and_say_what_they_are_for(name):
+    loaded = _loaded_after(f"import {name}\nassert {name}.__doc__.strip()")
+    assert name in loaded
+    assert "torch" not in loaded

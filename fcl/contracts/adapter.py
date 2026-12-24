@@ -11,6 +11,8 @@ runtime은 등록표(`registry`)로 군의 `GroupAdapter`를 찾고, 계량기�
 - 쓰기 step, store 이동, 도구 호출: 군이 `Meter`에 직접 알린다. 어느 구간의 어느 조각이나
   문항인지는 runtime이 계량기에 정해 두므로 군이 적지 않는다.
 
+모델 연산과 군이 직접 하는 계량이 허용되는 때는 `GroupAdapter`의 설명에 있다.
+
 torch의 자료형은 import하지 않고 글로만 적는다(`Tensor`, `Module`).
 """
 
@@ -26,7 +28,7 @@ from typing import Any, Protocol
 
 from fcl.contracts import errors
 from fcl.contracts.canon import hash_obj, root_id, sha256_hex
-from fcl.contracts.errors import ContractError
+from fcl.contracts.errors import ContractError, FormatError
 from fcl.contracts.files import Question
 
 type Tensor = Any  # torch.Tensor
@@ -248,12 +250,17 @@ class Meter(Protocol):
         """
 
     def state(self, size: StateSize) -> None:
-        """조각 하나를 넣은 뒤의 state 크기 → state 행 하나. runtime이 부른다.
+        """지금 state의 크기 → state 행 하나. runtime이 부른다.
 
         `StateSize`의 여섯 값 `state_bytes`, `files`, `index_items`, `records`, `summary_tokens`,
-        `store_bytes`를 모두 적는다. 어느 입력인지는 runtime이 정해 둔 문맥에서 채운다:
-        `input_index`(그 feed 구간에서 몇 번째로 넣은 입력인지, 1부터), `root_id`(입력의 내용
-        hash), `piece_id`(없으면 null. 사용자의 답처럼 세계의 조각이 아닌 입력).
+        `store_bytes`를 모두 적는다. 어느 때의 크기인지는 runtime이 정해 둔 문맥에서 채운다.
+
+        - 투입 구간에서 입력 하나를 넣은 뒤(입력마다 꼭 한 번): `input_index`(그 feed 구간에서
+          몇 번째로 넣은 입력인지, 1부터), `root_id`(입력의 내용 hash), `piece_id`(없으면 null.
+          사용자의 답처럼 세계의 조각이 아닌 입력).
+        - 투입 구간에서 입력 하나의 것이 아닌 크기(투입이 끝난 뒤, 철회·교체·복원으로 다시 만든
+          뒤. 몇 번이든 된다): 세 값이 모두 null이다.
+        - 다른 구간(Sleep 뒤 등): `input_index`가 null이다.
         """
 
 
@@ -319,6 +326,41 @@ class Backend(Protocol):
     def model_record(self) -> Mapping:
         """session manifest에 적는 id, revision, 파일 hash(프로토콜의 `model`과 같은 꼴)."""
 
+    @property
+    def model_max_context(self) -> int:
+        """모델이 받는 가장 긴 입력의 token 수. 양의 정수다.
+
+        served W는 model_max_context보다 크지 않다.
+        """
+
+    @property
+    def weights_origin(self) -> str:
+        """가중치의 출처(vocab.WEIGHTS_ORIGINS의 이름). run manifest에 적는다."""
+
+    @property
+    def stop_token_ids(self) -> tuple[int, ...]:
+        """`generate`가 만나면 실제로 멈추는 종료 token의 id. 겹침 없이 오름차순이다.
+
+        run manifest의 `decode.stop_token_ids`에 적는다. 줄바꿈에서 멈추는 것은 글의 규칙이라
+        여기에 없다.
+        """
+
+    def weights_sha256(self) -> str:
+        """지금 메모리에 있는 기반 가중치의 hash(hex 64자). 얹은 변화량은 들지 않는다.
+
+        세션의 앞뒤에 재어 기반이 바뀌지 않았는지 본다(docs/18 KS-04). 받은 파일의 hash(`model_record`)
+        와는 다른 값이다. 모델을 부르지 않지만 모델 크기만큼 시간이 걸린다.
+        """
+
+    def encode(self, text: str, *, template: bool) -> tuple[int, ...]:
+        """이 글이 모델에 들어갈 때의 token id. 모델을 부르지 않고 장부에 행을 남기지 않는다.
+
+        `template`이 참이면 `generate`의 prompt, `loglik`의 문맥과 같은 틀(chat template)을 씌운
+        것이고 길이는 `count_tokens(text)`와 같다. 거짓이면 `loglik`의 후보와 같은 맨 token이고
+        길이는 그 후보의 `Score.n_tokens`와 같다. token이 하나도 없는 글은 그 자리들에서처럼
+        BAD_REQUEST다.
+        """
+
     def count_tokens(self, prompt: str) -> int:
         """`generate`가 이 prompt를 받을 때의 입력 token 수(chat template 포함)."""
 
@@ -337,6 +379,7 @@ class Backend(Protocol):
         """gradient가 흐르는 모델을 내준다. 모듈을 직접 쓰는 유일한 자리다.
 
         안에서 일어난 forward와 backward의 수, token, 시간, FLOPs 어림을 나갈 때 한 행으로 적는다.
+        FLOPs 어림의 식은 `ledger.estimate_autograd_tflop`이다.
         기반 가중치에는 gradient가 없고, 얹은 변화량의 A와 B는 그대로 그래프에 든다.
         """
 
@@ -477,6 +520,22 @@ def digest_state(parts: Mapping[str, Any]) -> str:
     return hash_obj({"version": STATE_DIGEST_VERSION, "parts": _digest_part(parts)})
 
 
+# --- arm의 설정 --------------------------------------------------------------------
+
+
+def arm_manifest_sha256(manifest: Mapping) -> str:
+    """`GroupAdapter.arm_manifest`가 준 설정의 hash(hex 64자).
+
+    runtime, 채점기, 시험이 모두 이 함수로 낸다. hash용 정규 JSON(`canon.hash_obj`)의 sha256이고
+    파일용 `json_bytes`의 것이 아니다: key의 순서는 상관없고, 수는 십진 문자열로 바뀌므로 40과
+    "40"의 hash가 같다. mapping이 아니거나, 비었거나, 정규 JSON에 담을 수 없는 값(NaN, bytes,
+    어느 깊이에서든 문자열이 아닌 key)이 있으면 FormatError다.
+    """
+    if not isinstance(manifest, Mapping) or not manifest:
+        raise FormatError("arm manifest: a mapping with at least one setting")
+    return hash_obj(manifest)
+
+
 # --- 군 어댑터 ---------------------------------------------------------------------
 
 
@@ -495,6 +554,16 @@ class GroupAdapter(ABC):
       `state_digest`를 비교하고 다르면 STATE_MUTATED로 세션을 버린다.
     - 만든 글은 `GeneratedText`로 저장한다.
     - 읽고 쓰는 폴더는 받은 것뿐이다.
+
+    **모델을 부를 수 있는 때.** 계량되는 모델 연산(backend의 `generate`, `loglik`, `activations`,
+    `autograd` 블록의 forward)과 군이 계량기에 직접 적는 호출(`tool_call`, `write_step`,
+    `store_move`)은 같은 규칙을 따른다: runtime이 `feed_piece`, `end_feed`, `retract_source`,
+    `replace_source`, `ask`를 부르는 동안이면서 구간이 열려 있는 동안에만 된다. 그 밖
+    (`open_session`, `save`, `restore`, `state_digest`, `capabilities`, `arm_manifest`, `diff` 안과
+    구간이 없는 때)에는 BAD_REQUEST다. 거부는 forward를 하거나 행을 적기 전이라, 거부된 것은 돌지
+    않고 장부에도 남지 않는다. 그래서 복원하면서 모델로 다시 계산하는 군은 만들 수 없다: 계산한
+    것을 `save`가 저장본에 넣거나, 복원 뒤의 첫 투입이나 첫 질문에서 계산한다(그때는 그 구간에
+    계량된다).
     """
 
     @abstractmethod
@@ -506,6 +575,17 @@ class GroupAdapter(ABC):
         """빈 state로 시작한다. `spec.checkpoint`가 있으면 학습된 것을 읽는다."""
 
     @abstractmethod
+    def arm_manifest(self) -> Mapping:
+        """이 세션의 arm의 설정. `open_session` 뒤에만 부른다.
+
+        arm의 답에 영향을 주는 설정 전부를 담고(검색의 k, 요약의 길이, `max_new_tokens` 등), 세션
+        동안 바뀌지 않는다. 시각, 경로, 순번은 넣지 않는다: 같은 설정의 두 run은 hash가 같아야 한다.
+        비지 않은 mapping이고 값은 `canon.hash_obj`가 받는 것(JSON 값)이다. hash는
+        `arm_manifest_sha256`으로 내며 수는 십진 문자열로 hash된다. run manifest와 `session_start`
+        응답의 `arm_manifest_sha256`이 이것이다.
+        """
+
+    @abstractmethod
     def feed_piece(self, piece: SourcePiece) -> StateChange:
         """조각 하나를 넣는다. runtime이 순서대로 하나씩 부른다."""
 
@@ -513,7 +593,15 @@ class GroupAdapter(ABC):
     def end_feed(self) -> StateChange:
         """투입의 끝. 앞선 end_feed 뒤에 넣은 것이 없으면 state를 바꾸지 않는다.
 
-        복원한 뒤에도 과제 전에 다시 불리므로 필요한 성질이다.
+        복원한 뒤에도 과제 전에 다시 불리고, 새 조각이 없는 다음 칸의 빈 투입(프로토콜의
+        `reopen: true`인 end_feed)에서도 불리므로 필요한 성질이다.
+
+        새 조각 없이 칸을 넘기는 end_feed(누적 조각 수가 같은 다음 칸의 빈 투입)와, 투입을 끝낸
+        저장본을 복원한 뒤 넣거나 철회·교체한 것 없이 받는 end_feed는 state를 바꾸지 않는다.
+        runtime이 앞뒤의 digest를 견준다.
+
+        이미 끝낸 투입을 이은 프로세스에서 다시 불릴 때는 구간 밖이라 모델도 계량기도 쓰지 못한다
+        (`GroupAdapter`의 설명).
         """
 
     @abstractmethod

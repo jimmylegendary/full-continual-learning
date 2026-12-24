@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
@@ -20,8 +19,10 @@ import re
 import stat
 import sys
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 
+from fcl.runtime.args import StrictParser
 from fcl.runtime.manifest import sha256_file
 
 SYNC_SCHEMA_VERSION = "fcl.sync/v0"
@@ -105,6 +106,17 @@ def differences(code_dir: Path, record: Mapping) -> list[str]:
     return found
 
 
+def _is_utc_time(value: object) -> bool:
+    """`2026-12-23T00:00:00Z` 꼴이고 달력에 있는 시각인가."""
+    if not isinstance(value, str) or not _FINISHED_AT.fullmatch(value):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:  # 2월 30일, 24시, 60분
+        return False
+    return True
+
+
 def _marker_commit(marker: Path) -> str:
     """bootstrap 성공 표지의 commit. 표지의 세 값이 모두 제 꼴일 때만 돌려준다."""
     try:
@@ -113,11 +125,11 @@ def _marker_commit(marker: Path) -> str:
         raise CodeCheckError("the bootstrap marker cannot be read") from None
     if not isinstance(record, dict):
         raise CodeCheckError("the bootstrap marker is not a JSON object")
-    commit, finished_at = record.get("commit"), record.get("finished_at")
+    commit = record.get("commit")
     usable = {
         "commit": isinstance(commit, str) and _COMMIT.fullmatch(commit),
         "variant": record.get("variant") in VARIANTS,
-        "finished_at": isinstance(finished_at, str) and _FINISHED_AT.fullmatch(finished_at),
+        "finished_at": _is_utc_time(record.get("finished_at")),
     }
     for key, good in usable.items():
         if not good:
@@ -143,7 +155,7 @@ def check(code_dir: Path, marker: Path | None = None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m fcl.runtime.remote.codecheck")
+    parser = StrictParser(prog="python -m fcl.runtime.remote.codecheck")
     parser.add_argument("--code-dir", required=True, type=Path)
     parser.add_argument("--marker", type=Path, help="bootstrap success marker to compare")
     options = parser.parse_args(argv)
