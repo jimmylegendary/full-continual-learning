@@ -33,7 +33,8 @@
 
 - `watch`가 종료 코드 4(최대 시간)로 끝나도 원격 작업은 계속 돈다. 같은 run id로 `watch`를 다시 부른다.
 - 종료 코드 3은 사본은 받았지만 run이 OK가 아니라는 뜻이고, 5는 run이 lost, invalid, missing이라는 뜻이다. 까닭을 `<results>/<run id>/log.txt`(받지 못했으면 `<results>/.partial/<run id>/log.txt`)에서 본다.
-- 끝났다고 확인되지 않은 run이 인스턴스에 있으면 `prepare`가 거부한다. 그 run을 먼저 거둔다.
+- 끝났다고 확인되지 않은 run이 인스턴스에 있으면 `prepare`와 `launch`(`all`의 launch 단계 포함)가 거부한다. 그 run을 먼저 거둔다.
+- `launch`(또는 `all`의 launch 단계)가 0이 아닌 코드로 끝났으면 원격 작업이 이미 떴을 수 있다. 다른 run id로 다시 띄우지 말고 같은 run id로 `watch`를 부른다. `watch`가 5로 끝나고 상태가 missing이면 그 run은 뜨지 않은 것이다.
 - 명령이 죽은 run은 같은 run id로 다시 띄울 수 없다. 새 run id로 띄우고, shard를 도는 run(보정, 판정)은 `--resume-run <앞 run id>`를 더해 끝난 shard를 이어받는다.
 
 ## 시작 전: host 리허설(근거 아님)

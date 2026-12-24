@@ -45,6 +45,13 @@ PROG = "python -m experiments.p1.remote"
 DEFAULT_INTERVAL_S = 30 * 60.0
 DEFAULT_MAX_WAIT_S = 24 * 60 * 60.0
 
+# launch가 0이 아닌 코드로 끝났을 때의 순서. 줄마다 문장 하나라 문장 안에서 줄이 나뉘지 않는다.
+_LAUNCH_NOTE = """\
+launch(또는 all의 launch 단계)가 0이 아닌 코드로 끝났으면 원격 작업이 이미 떴을 수 있다.
+다른 run id로 다시 띄우지 말고 같은 run id로 watch를 부른다.
+watch가 5로 끝나고 상태가 missing이면 그 run은 뜨지 않은 것이다.
+"""
+
 _HELP = """\
 이미 있는 인스턴스에서 준비, 실행, 회수를 한다. 인스턴스를 만들거나 없애는 명령은 없다.
 결과를 다 받았다는 표지를 본 사람이 인스턴스를 끝낸다.
@@ -68,7 +75,7 @@ FCL_REMOTE_USER, FCL_REMOTE_KEY_FILE, FCL_REMOTE_KNOWN_HOSTS, FCL_REMOTE_DIR(선
   3  사본은 대조됐지만 run이 OK가 아니다
   4  watch의 최대 시간이 지났다. 원격 작업은 끊지 않는다
   5  run이 lost, invalid, missing이다. 명령이 멈췄다는 뜻이 아니다
-"""
+""" + "\n" + _LAUNCH_NOTE
 
 
 def _seconds(value: str, *, positive: bool) -> float:
@@ -137,18 +144,18 @@ def parser() -> argparse.ArgumentParser:
     def command(name: str, text: str, parents: list, tail: str = "") -> None:
         commands.add_parser(
             name, help=text, description=text, parents=[common, *parents], allow_abbrev=False,
-            epilog=tail,
+            epilog=tail, formatter_class=argparse.RawDescriptionHelpFormatter,
         )  # fmt: skip
 
     after = "인스턴스에서 돌 명령은 `--` 뒤에 쓴다."
     ended = "표지를 본 사람이 인스턴스를 끝낸다. 이 명령은 끝내지 않는다."
     command("probe", "설치 전에 환경을 읽는다", [])
     command("prepare", "bootstrap을 모델 없이, 135M, 360M으로 나눠 부른다", [preparing])
-    command("launch", "run을 띄운다. " + after, [launching])
+    command("launch", "run을 띄운다. " + after, [launching], _LAUNCH_NOTE)
     command("watch", "끝날 때까지 상태를 묻고 중간 사본을 받는다", [watching])
     command("collect", "회수를 마치고 대조한 사본에 표지를 남긴다", [], ended)
     command("all", "probe, prepare, launch, watch, collect. " + after,
-            [preparing, launching, watching], ended)  # fmt: skip
+            [preparing, launching, watching], ended + "\n\n" + _LAUNCH_NOTE)  # fmt: skip
     return found
 
 

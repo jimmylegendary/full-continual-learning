@@ -29,7 +29,7 @@ from experiments.p1.remote.common import (
 from experiments.p1.spk1.common import ids
 from fcl.runtime.remote import jobs
 from fcl.runtime.remote.connection import Connection, RemoteError, run_step
-from fcl.runtime.manifest import is_run_id
+from fcl.runtime.manifest import DONE_NAME, is_run_id
 
 # n2_first_measurement.md 3절의 읽기 일곱 가지. 보내는 글이 곧 명령이다.
 PROBE_READS = (
@@ -42,6 +42,8 @@ PROBE_READS = (
     ("df", "df -h"),
 )
 PREPARE_LOCK = "prepare.lock"
+# 원격 도구의 fetch가 사본이 DONE과 다르다고 말하는 줄. 끝나지 않은 run의 중간 회수에서만 뺀다.
+NOT_MATCHING_LINE = "fetch failed: the copy does not match DONE"
 MARKER_OK = "회수 완료"
 MARKER_NOT_OK = "회수 완료, run은 OK 아님"
 MODEL_STEPS = (("environment", None), ("download_s135", "s135"), ("download_s360", "s360"))
@@ -49,8 +51,9 @@ TIMINGS_METHOD = (
     "원격 bootstrap을 모델 없이·135M·360M으로 나눠 불러 출력 줄 [bootstrap] <이름>의 시각"
     "(단조 시계)으로 쟀다. environment는 모델 없는 호출의 첫 줄부터 끝까지, download_*는 그 "
     "모델 호출의 download models 줄부터 다음 줄까지(받기와 파일 sha256 계산 포함), "
-    "request_to_reachable은 --requested-at과 --reachable-at의 차이다. 이미 venv나 모델 "
-    "cache가 있던 구간은 timings_s에 적지 않는다."
+    "request_to_reachable은 --requested-at과 --reachable-at의 차이다. environment는 원격 "
+    "폴더가 없거나 비어 있었을 때만, download_*는 그 모델의 cache 폴더가 없었을 때만 "
+    "timings_s에 적는다."
 )
 _RELEASE = re.compile(r"\d+\.\d+(?:\.\d+)*[\w.+~-]*")
 
@@ -119,11 +122,15 @@ def _cache_name(base: ids.Base) -> str:
 
 
 def precheck_script(connection: Connection) -> str:
-    """준비 전의 읽기: venv와 코드 폴더가 있는가, run의 목록, 모델 cache. 읽기 명령뿐이다."""
+    """준비 전의 읽기: venv와 코드 폴더, 작업 폴더에 항목이 있는가, run의 목록, 모델 cache.
+
+    읽기 명령뿐이다.
+    """
     lines = [
         f"d={shlex.quote(connection.remote_dir)}",
         'if [ -d "$d/venv" ]; then echo venv; fi',
         'if [ -n "$(ls -A "$d/code" 2>/dev/null)" ]; then echo code; fi',
+        'if [ -n "$(ls -A "$d" 2>/dev/null)" ]; then echo work-dir-not-empty; fi',
         'if [ -e "$d/runs" ] && ! ls "$d/runs" >/dev/null 2>&1; then echo runs-unreadable; fi',
         'for entry in "$d"/runs/*; do',
         '  if [ -e "$entry" ] || [ -L "$entry" ]; then echo "run ${entry##*/}"; fi',
@@ -169,6 +176,25 @@ def run_state(context: Context, run_id: str) -> str | None:
     return state if state in ("done", "running", "lost", "invalid", "missing") else None
 
 
+def _survey(context: Context) -> tuple[list[str], dict[str, str | None], dict[str, str | None]]:
+    """준비 전 읽기와 run마다의 상태. prepare와 launch가 함께 쓴다.
+
+    돌려주는 것은 읽은 줄, run마다의 상태, 끝났다고(state가 done) 확인되지 않은 것이다. runs
+    폴더를 읽지 못하면 그것도 확인되지 않은 것이다.
+    """
+    found = _read_lines(context, precheck_script(context.connection), "준비 전 읽기")
+    runs = [line[len("run "):] for line in found if line.startswith("run ")]
+    states = {name: run_state(context, name) if is_run_id(name) else None for name in runs}
+    busy = {name: state for name, state in states.items() if state != "done"}
+    if "runs-unreadable" in found:
+        busy["runs 폴더"] = None
+    return found, states, busy
+
+
+def _listed(busy: dict[str, str | None]) -> str:
+    return ", ".join(f"{name}={state or '알 수 없음'}" for name, state in busy.items())
+
+
 def _marks(result: ToolResult) -> list[tuple[float, str]]:
     head = "[bootstrap] "
     return [(at, line[len(head):]) for at, line in result.lines if line.startswith(head)]
@@ -212,20 +238,15 @@ def prepare(
 
 
 def _prepare(context, entry, repo, requested_at, reachable_at) -> int:
-    found = _read_lines(context, precheck_script(context.connection), "준비 전 읽기")
-    runs = [line[len("run "):] for line in found if line.startswith("run ")]
+    found, states, busy = _survey(context)
     venv, code = "venv" in found, "code" in found
+    held = "work-dir-not-empty" in found  # 앞선 준비가 남긴 것이 있으면 처음 잰 시간이 아니다.
     cached = {line.split()[1] for line in found if line.startswith("cache ")}
-    states = {name: run_state(context, name) if is_run_id(name) else None for name in runs}
-    entry["found"] = {"prepared": venv and code, "venv": venv, "run_states": states,
-                      "model_cache": sorted(cached)}  # fmt: skip
-    busy = {name: state for name, state in states.items() if state != "done"}
-    if "runs-unreadable" in found:
-        busy["runs 폴더"] = None
+    entry["found"] = {"prepared": venv and code, "venv": venv, "work_dir_had_entries": held,
+                      "run_states": states, "model_cache": sorted(cached)}  # fmt: skip
     if busy:
-        listed = ", ".join(f"{name}={state or '알 수 없음'}" for name, state in busy.items())
         context.warn(
-            f"[prepare] 거부한다. 끝났다고 확인되지 않은 run이 있다: {listed}. lost는 명령이 "
+            f"[prepare] 거부한다. 끝났다고 확인되지 않은 run이 있다: {_listed(busy)}. lost는 명령이 "
             "멈췄다는 뜻이 아니다. 새 run은 자동으로 띄우지 않는다."
         )
         return FAILED
@@ -258,7 +279,7 @@ def _prepare(context, entry, repo, requested_at, reachable_at) -> int:
         marks = _marks(result)
         if base is None:
             seconds = ended - marks[0][0] if marks else None
-            cold = not venv
+            cold = not held
         else:
             seconds = _span(marks, "download models")
             cold = base not in cached
@@ -296,8 +317,22 @@ def local_traces(results: Path, run_id: str) -> list[str]:
 
 
 def launch(context: Context, command: Sequence[str], expect: Sequence[str] = ()) -> int:
+    """run 하나를 띄운다. 끝났다고 확인되지 않은 run이 있으면 띄우지 않는다."""
     with context.step("launch") as entry:
         entry["exit_code"] = FAILED
+        try:
+            found, states, busy = _survey(context)
+        except RemoteError as error:
+            context.warn(f"[launch] {error}")
+            return FAILED
+        entry["found"] = {"run_states": states, "runs_unreadable": "runs-unreadable" in found}
+        if busy:
+            again = " 같은 run id로 watch를 부른다." if context.run_id in busy else ""
+            context.warn(
+                f"[launch] 거부한다. 끝났다고 확인되지 않은 run이 있다: {_listed(busy)}. lost는 "
+                f"명령이 멈췄다는 뜻이 아니다. 새 run을 띄우지 않았다.{again}"
+            )
+            return FAILED
         arguments = ["run", "--run-id", context.run_id]
         arguments += [f"--expect={path}" for path in expect]
         result = call_tool(context, [*arguments, "--", *command])
@@ -337,10 +372,24 @@ def _summary(report: dict | None, errors: Sequence[str]) -> dict:
     return entry
 
 
-def _fetch(context: Context, by: str) -> tuple[int, dict]:
+def _fetch(context: Context, by: str, *, hold_errors: bool = False) -> tuple[int, dict]:
+    """원격 도구의 fetch 하나. 종료 코드 1은 셋으로 갈린다.
+
+    보고가 없으면 전송 실패다. 보고가 있고 받는 폴더에 DONE이라는 이름의 항목이 없으면 run이
+    아직 끝나지 않은 것이고(`unfinished`), 있으면 대조 불일치다. `hold_errors`면 원격 도구의
+    stderr 줄을 붙잡았다가 내보낸다. 아직 끝나지 않은 것이면 판정을 말하는 줄은 뺀다.
+    """
     arguments = ["fetch", "--run-id", context.run_id, "--results-dir", str(context.results)]
-    result = call_tool(context, arguments)
-    summary = _summary(last_json(result), result.errors)
+    result = call_tool(context, arguments, hold_errors=hold_errors)
+    report = last_json(result)
+    done = context.results / jobs.PARTIAL_DIR / context.run_id / DONE_NAME
+    unfinished = result.code == FAILED and report is not None and not os.path.lexists(done)
+    if hold_errors:
+        verdict = context.redact(NOT_MATCHING_LINE)
+        for line in result.errors:
+            if not (unfinished and line == verdict):
+                context.warn(line)
+    summary = {"unfinished": unfinished, **_summary(report, result.errors)}
     final = result.code in (OK, RUN_NOT_OK)
     context.session.append_fetch(
         context.run_id,
@@ -372,7 +421,7 @@ def _finished_in_watch(context: Context, code: int, summary: dict) -> None:
 
 def _watch(context: Context, entry: dict, interval: float, max_wait: float) -> int:
     started = context.clock()
-    ones = blind = polls = 0
+    failures = blind = polls = 0  # failures: 연달아 실패한 중간 회수의 수
     while True:
         state = run_state(context, context.run_id)
         polls += 1
@@ -383,7 +432,7 @@ def _watch(context: Context, entry: dict, interval: float, max_wait: float) -> i
             return OK
         if state == "running":
             blind = 0
-            code, summary = _fetch(context, "watch")
+            code, summary = _fetch(context, "watch", hold_errors=True)
             if code in (OK, RUN_NOT_OK):
                 _finished_in_watch(context, code, summary)
                 context.say(
@@ -393,12 +442,16 @@ def _watch(context: Context, entry: dict, interval: float, max_wait: float) -> i
             if code != FAILED:
                 context.warn(f"[watch] 중간 회수가 종료 코드 {code}로 실패했다")
                 return FAILED
-            ones += 1
-            note = f", 중간 회수 1({summary.get('problem')})"
-            if ones >= 3:
-                context.warn(
-                    f"[watch] 중간 회수가 연달아 {ones}번 1이다: {summary.get('problem')}"
-                )
+            if summary["unfinished"]:  # 사본은 받았다. run이 아직 끝나지 않은 것은 실패가 아니다.
+                failures = 0
+                note = ", 중간 사본을 받았고 run은 아직 끝나지 않았다"
+            else:
+                failures += 1
+                note = f", 중간 회수 실패({summary.get('problem')})"
+                if failures >= 3:
+                    context.warn(
+                        f"[watch] 중간 회수가 연달아 {failures}번 실패했다: {summary.get('problem')}"
+                    )
         elif state is None:
             blind += 1
             if blind >= 3:

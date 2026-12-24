@@ -58,6 +58,7 @@ STATUS_SCRIPT_TAIL = "--tail 0\n"
 PRECHECK_SCRIPT = f"""d={REMOTE_DIR}
 if [ -d "$d/venv" ]; then echo venv; fi
 if [ -n "$(ls -A "$d/code" 2>/dev/null)" ]; then echo code; fi
+if [ -n "$(ls -A "$d" 2>/dev/null)" ]; then echo work-dir-not-empty; fi
 if [ -e "$d/runs" ] && ! ls "$d/runs" >/dev/null 2>&1; then echo runs-unreadable; fi
 for entry in "$d"/runs/*; do
   if [ -e "$entry" ] || [ -L "$entry" ]; then echo "run ${{entry##*/}}"; fi
@@ -110,6 +111,9 @@ class Instance:
         self.cached: set[str] = set()
         self.records: set[str] = set()
         self.lose_model: str | None = None  # 받은 뒤 cache에서 사라지는 기반
+        self.other_entries = False  # venv, code, cache, run 말고도 작업 폴더에 남은 것
+        self.runs_unreadable = False
+        self.lose_launch = False  # 원격 작업을 띄운 뒤에 접속이 끊긴다
         self.runs: dict[str, dict] = {}
         self.probe_text = dict(PROBE_TEXT)
         self.probe_fail: set[str] = set()
@@ -121,9 +125,10 @@ class Instance:
 
     # --- run의 상태 ---
 
-    def add_run(self, run_id, states=("done",), status="OK", copy_done=None, corrupt=False):
+    def add_run(self, run_id, states=("done",), status="OK", copy_done=None, corrupt=False,
+                done_as=None):  # fmt: skip
         self.runs[run_id] = {"states": list(states), "status": status, "copy_done": copy_done,
-                             "corrupt": corrupt, "last": None}  # fmt: skip
+                             "corrupt": corrupt, "done_as": done_as, "last": None}  # fmt: skip
 
     # --- runner ---
 
@@ -160,6 +165,9 @@ class Instance:
             return "probe", 0, self.probe_text[script], ""
         if script == PRECHECK_SCRIPT:
             lines = ["venv"] * self.venv + ["code"] * self.code
+            held = self.venv or self.code or self.cached or self.runs or self.other_entries
+            lines += ["work-dir-not-empty"] * bool(held)
+            lines += ["runs-unreadable"] * self.runs_unreadable
             lines += [f"run {name}" for name in self.runs]
             lines += [f"cache {key}" for key in sorted(self.cached)]
             return "precheck", 0, "\n".join([*lines, "end"]) + "\n", ""
@@ -182,7 +190,8 @@ class Instance:
         if "astral.sh/uv/" in script:
             return "bs-uv", 0, "", ""
         if "sync --locked --extra cu128" in script:
-            self.venv = True
+            if "bs-sync" not in self.fail:
+                self.venv = True
             return "bs-sync", 0, "", ""
         if "fcl.runtime.facts" in script and "--require-cuda" in script:
             return "bs-facts", 0, "", ""
@@ -204,6 +213,8 @@ class Instance:
                 if run_id in self.runs:
                     return "launch", 1, "", "mkdir: File exists"
                 self.add_run(run_id, **getattr(self, "next_run", {}))
+                if self.lose_launch:
+                    return "launch", 255, "", "Connection closed by remote host"
             return "launch", 0, "4242 987654\n", ""
         self.unexpected.append(["ssh", script])
         return "unexpected", 99, "", "unexpected command"
@@ -240,10 +251,17 @@ class Instance:
         done = run["copy_done"]
         if done is None:  # 상태를 묻기 전이면 첫 상태가 지금 상태다.
             done = (run["last"] or run["states"][0]) == "done"
-        if done:
+        if run["done_as"] == "link":  # DONE이라는 이름의 끊긴 link
+            (folder / "DONE").symlink_to("nowhere")
+        elif run["done_as"] == "folder":
+            (folder / "DONE").mkdir()
+        elif run["done_as"] == "garbage":
+            (folder / "DONE").write_text("not a manifest")
+        elif done:
             manifest.write_done(
-                folder, run_id=run_id, exit_code=0 if run["status"] == "OK" else 1,
-                status=run["status"], finished_at="2026-12-24T01:00:00Z",
+                folder, run_id="other-run" if run["done_as"] == "other-run" else run_id,
+                exit_code=0 if run["status"] == "OK" else 1, status=run["status"],
+                finished_at="2026-12-24T01:00:00Z",
                 reason=None if run["status"] == "OK" else "exit code 1",
                 outputs=manifest.hash_outputs(results)[0],
             )  # fmt: skip
@@ -669,7 +687,7 @@ def test_the_read_scripts_say_what_the_work_folder_holds(run, tmp_path):
     root.mkdir()
     (root / "code").mkdir()
     (root / "runs").mkdir()
-    assert local_shell(tmp_path, precheck) == ["end"]
+    assert local_shell(tmp_path, precheck) == ["work-dir-not-empty", "end"]
     (root / "venv").mkdir()
     (root / "code" / "abc").mkdir()
     (root / "runs" / "r1").mkdir()
@@ -678,8 +696,8 @@ def test_the_read_scripts_say_what_the_work_folder_holds(run, tmp_path):
     repo_folder = root / "hf" / "hub" / ("models--" + base.model_id.replace("/", "--"))
     snapshot = repo_folder / "snapshots" / base.revision
     snapshot.mkdir(parents=True)
-    assert local_shell(tmp_path, precheck) == ["venv", "code", "run r1", "run r2", "cache s135",
-                                               "end"]  # fmt: skip
+    assert local_shell(tmp_path, precheck) == ["venv", "code", "work-dir-not-empty", "run r1",
+                                               "run r2", "cache s135", "end"]  # fmt: skip
     (repo_folder / "blobs").mkdir()
     for name in ("config.json", "model.safetensors"):
         (repo_folder / "blobs" / name).write_text("x")
@@ -707,6 +725,51 @@ def test_the_record_name_is_the_one_the_download_writes(run, tmp_path):
     assert f'"$d/models/{out.name}"' in script
 
 
+@pytest.mark.parametrize("entry", ["uv/", "cache/", "code/", ".hidden"])
+def test_one_leftover_entry_of_an_earlier_preparation_is_said(run, tmp_path, entry):
+    precheck = steps.precheck_script(run.instance.connection())
+    root = tmp_path / REMOTE_DIR
+    assert local_shell(tmp_path, precheck) == ["end"]  # 폴더가 없다.
+    root.mkdir()
+    assert local_shell(tmp_path, precheck) == ["end"]  # 비었다.
+    if entry.endswith("/"):
+        (root / entry).mkdir()
+    else:
+        (root / entry).write_text("x")
+    assert local_shell(tmp_path, precheck) == ["work-dir-not-empty", "end"]
+
+
+@pytest.mark.parametrize("leftover", [False, True], ids=["empty folder", "something was left"])
+def test_the_environment_time_is_cold_only_on_an_empty_work_folder(run, leftover):
+    run.instance.other_entries = leftover  # venv는 없다.
+    assert run("prepare") == 0
+    session = run.session()
+    step = session["steps"][-1]
+    assert step["found"]["work_dir_had_entries"] is leftover and step["found"]["venv"] is False
+    assert step["measured"]["environment"] == {"seconds": 118.0, "cold": not leftover}
+    assert session["timings_s"]["environment"] == (None if leftover else 118.0)
+    # 모델 받기의 cold는 그 모델의 cache 폴더가 없었는가로 정한다.
+    assert session["timings_s"]["download_s135"] == 30.0
+    assert session["timings_s"]["download_s360"] == 70.0
+    assert "원격 폴더가 없거나 비어 있었을 때만" in session["timings_method"]
+
+
+def test_a_preparation_after_one_that_failed_in_uv_sync_is_not_cold(run):
+    run.instance.fail = {"bs-sync"}
+    assert run("prepare") == 1
+    run.instance.fail = set()
+    assert run.instance.venv is False and run.instance.code is True
+    assert run("prepare") == 0
+    session = run.session()
+    measured = session["steps"][-1]["measured"]
+    assert measured["environment"] == {"seconds": 118.0, "cold": False}
+    assert measured["download_s135"] == {"seconds": 30.0, "cold": True}
+    assert measured["download_s360"] == {"seconds": 70.0, "cold": True}
+    assert session["timings_s"]["environment"] is None
+    assert session["timings_s"]["download_s135"] == 30.0
+    assert session["timings_s"]["download_s360"] == 70.0
+
+
 # --- watch ------------------------------------------------------------------------------
 
 
@@ -726,7 +789,8 @@ def test_watch_asks_every_thirty_minutes_and_fetches_what_is_there(run):
     assert [f["fetch_exit_code"] for f in fetches] == [1, 1, 1]
     for one in fetches:
         assert one["copy_ok"] is False and "no DONE" in one["problem"] and one["final"] is False
-    assert "연달아 3번" in run.err
+        assert one["unfinished"] is True
+    assert run.err == ""  # 끝나지 않은 run의 중간 회수는 실패가 아니다.
     lines = [line for line in run.out.split("\n") if line.startswith("[watch]")]
     assert len(lines) == 4 and "상태=running" in lines[0]
     assert (run.results / ".partial" / RUN / "results" / "n2.json").is_file()
@@ -786,11 +850,237 @@ def test_launch_passes_the_expected_files_to_the_remote_tool(run):
     run.instance.next_run = {"states": ["done"]}
     assert run("launch", "--expect", "n2.json", "--expect", "tables.md",
                job=("python", "-m", "experiments.p1.n2", "--gpu-class", "24")) == 0  # fmt: skip
-    (script,) = [c[-1] for c in run.instance.calls]
+    assert run.instance.kinds == ["precheck", "launch"]
+    script = run.instance.calls[-1][-1]
     assert "--expect=n2.json" in script and "--expect=tables.md" in script
     assert "python -m experiments.p1.n2 --gpu-class 24" in script
     record = run.session()["runs"][RUN]
     assert record["remote_pid"] == 4242 and record["expect"] == ["n2.json", "tables.md"]
+
+
+NOT_MATCHING = "fetch failed: the copy does not match DONE"  # 원격 도구가 판정을 말하는 줄
+STILL_RUNNING = "중간 사본을 받았고 run은 아직 끝나지 않았다"
+
+
+def watched(run, **options) -> int:
+    """띄운 뒤의 watch 하나. 화면은 watch의 것만 남긴다."""
+    launched(run, **options)
+    run.out, run.err = "", ""
+    return run("watch", "--interval-s", "10")
+
+
+def test_watch_of_an_unfinished_run_is_quiet(run):
+    assert watched(run, states=["running"] * 5 + ["done"]) == 0
+    assert run.err == ""  # 러너의 경고도 원격 도구의 「fetch failed」 줄도 없다.
+    fetches = run.session()["runs"][RUN]["fetches"]
+    assert [(f["unfinished"], f["final"]) for f in fetches] == [(True, False)] * 5
+    lines = [line for line in run.out.split("\n") if line.startswith("[watch]")]
+    assert len(lines) == 6 and "상태=done" in lines[-1]
+    assert all("상태=running" in line and STILL_RUNNING in line for line in lines[:5])
+
+
+def test_the_other_lines_of_the_transfer_come_out_hidden(run):
+    launched(run, states=["running", "done"])
+    run.instance.leak = run.leak
+    run.err = ""
+    assert run("watch", "--interval-s", "10") == 0
+    (line,) = run.err.splitlines()
+    assert "connect to host" in line and "[가림]" in line
+    for value in SECRETS:
+        assert value not in line, value
+
+
+def test_the_third_lost_transfer_in_a_row_is_the_first_to_warn(run):
+    run.instance.fail = {"fetch"}
+    assert watched(run, states=["running"] * 3 + ["done"]) == 0
+    lines = run.err.splitlines()
+    failed = [n for n, line in enumerate(lines) if "error: fetch failed with exit code 1" in line]
+    warned = [n for n, line in enumerate(lines) if line.startswith("[watch]")]
+    assert len(failed) == 3 and len(warned) == 1 and warned[0] > failed[2]
+    assert "연달아 3번 실패했다" in lines[warned[0]] and "injected failure" in lines[warned[0]]
+    fetches = run.session()["runs"][RUN]["fetches"]
+    assert [(f["unfinished"], f["fetch_exit_code"]) for f in fetches] == [(False, 1)] * 3
+    assert STILL_RUNNING not in run.out
+
+
+def test_an_unfinished_copy_starts_the_count_of_failures_again(run, monkeypatch):
+    lost = [True, True, False, True, True]  # 주기마다 전송이 실패하는가
+    run.instance.fail = {"fetch"}
+    sleep = run.clock.sleep
+    cycle = iter(lost[1:] + [False])
+
+    def turning(seconds):
+        run.instance.fail = {"fetch"} if next(cycle) else set()
+        sleep(seconds)
+
+    monkeypatch.setattr(run.clock, "sleep", turning)
+    assert watched(run, states=["running"] * 5 + ["done"]) == 0
+    assert "연달아" not in run.err and "[watch]" not in run.err
+    fetches = run.session()["runs"][RUN]["fetches"]
+    assert [f["unfinished"] for f in fetches] == [not one for one in lost]
+
+
+@pytest.mark.parametrize(
+    "broken, problem",
+    [
+        ({"copy_done": True, "corrupt": True}, "mismatched=1"),
+        ({"done_as": "link"}, "DONE is unreadable"),
+        ({"done_as": "folder"}, "DONE is unreadable"),
+        ({"done_as": "garbage"}, "DONE is unreadable"),
+        ({"copy_done": True, "done_as": "other-run"}, "DONE belongs to another run"),
+    ],
+    ids=["a changed file", "a link", "a folder", "unreadable", "of another run"],
+)
+def test_a_copy_that_has_a_done_and_does_not_match_counts_as_a_failure(run, broken, problem):
+    assert watched(run, states=["running"] * 3 + ["done"], **broken) == 0
+    fetches = run.session()["runs"][RUN]["fetches"]
+    assert [f["unfinished"] for f in fetches] == [False] * 3
+    assert all(problem in f["problem"] for f in fetches), fetches[0]["problem"]
+    assert run.err.count(NOT_MATCHING) == 3  # 원격 도구의 줄이 지금처럼 나온다.
+    assert "연달아 3번 실패했다" in run.err and problem in run.err
+    assert STILL_RUNNING not in run.out
+
+
+@pytest.mark.parametrize("state", ["lost", "invalid"])
+def test_the_fetch_of_a_run_that_cannot_be_settled_says_the_lines_at_once(run, state):
+    launched(run, states=[state])
+    run.err = ""
+    assert run("watch") == 5
+    assert NOT_MATCHING in run.err
+    assert run.session()["runs"][RUN]["fetches"][-1]["unfinished"] is True
+
+
+def test_collect_says_the_lines_of_the_remote_tool_as_they_are(run):
+    launched(run, states=["running"])
+    run.err = ""
+    assert run("collect") == 1
+    assert NOT_MATCHING in run.err
+    assert run.session()["runs"][RUN]["fetches"][-1]["unfinished"] is True
+
+
+def test_a_finished_copy_is_not_marked_as_unfinished(run):
+    launched(run, states=["running"], status="FAILED", copy_done=True)
+    run.err = ""
+    assert run("watch") == 0
+    assert "the copy matches DONE, but the run ended as FAILED" in run.err  # 붙잡았던 줄
+    record = run.session()["runs"][RUN]
+    assert record["fetches"][-1]["unfinished"] is False
+    assert record["final_fetch"]["unfinished"] is False
+
+
+def test_watch_gives_up_on_a_fetch_that_ends_with_another_code(run, monkeypatch):
+    launched(run, states=["running"])
+    real = remote_cli.main
+
+    def refusing(argv, **options):
+        if argv[0] != "fetch":
+            return real(argv, **options)
+        print("error: made up refusal", file=sys.stderr)
+        return 2
+
+    monkeypatch.setattr(common.remote_cli, "main", refusing)
+    run.err = ""
+    assert run("watch") == 1
+    assert run.err.splitlines() == ["error: made up refusal",
+                                    "[watch] 중간 회수가 종료 코드 2로 실패했다"]  # fmt: skip
+    assert run.session()["runs"][RUN]["fetches"][-1]["unfinished"] is False
+
+
+def bare_context(run) -> common.Context:
+    """러너 안의 도우미를 바로 부르는 시험의 context. 화면은 StringIO다."""
+    run.results.mkdir(exist_ok=True)
+    connection = run.instance.connection()
+    redact = common.Redactor(connection, run.environ)
+    return common.Context(
+        environ=run.environ, runner=run.instance, clock=run.clock, sleep=run.clock.sleep,
+        now=run.clock.now, stdout=io.StringIO(), stderr=io.StringIO(), connection=connection,
+        redact=redact, results=run.results, run_id=RUN,
+        session=common.Session(run.results, redact.deep),
+    )  # fmt: skip
+
+
+def test_the_held_lines_are_not_lost_when_the_call_is_terminated(run, monkeypatch):
+    def terminated(argv, **options):
+        print(f"fetching from {HOST}", file=sys.stderr)
+        raise SystemExit(143)
+
+    monkeypatch.setattr(common.remote_cli, "main", terminated)
+    context = bare_context(run)
+    with pytest.raises(SystemExit):
+        common.call_tool(context, ["fetch"], hold_errors=True)
+    assert context.stderr.getvalue() == "fetching from [가림]\n"
+
+
+SAME_ID = "같은 run id로 watch를 부른다"
+
+
+@pytest.mark.parametrize("state", ["running", "lost", "invalid", "missing", "unreadable"])
+@pytest.mark.parametrize("name", ["old-1", RUN], ids=["another run id", "the same run id"])
+def test_launch_refuses_while_a_run_is_not_known_to_be_done(run, state, name):
+    run.instance.add_run("old-0", ["done"])
+    run.instance.add_run(name, ["no such state" if state == "unreadable" else state])
+    assert run("launch") == 1
+    assert "launch" not in run.instance.kinds
+    assert run.instance.kinds == ["precheck", "status", "status"]
+    shown = "알 수 없음" if state == "unreadable" else state
+    assert f"{name}={shown}" in run.err and "새 run을 띄우지 않았다" in run.err
+    assert (SAME_ID in run.err) is (name == RUN)
+    session = run.session()
+    assert RUN not in session["runs"]
+    step = session["steps"][-1]
+    assert (step["step"], step["exit_code"]) == ("launch", 1)
+    assert step["found"]["run_states"] == {
+        "old-0": "done", name: None if state == "unreadable" else state,
+    }  # fmt: skip
+
+
+def test_launch_starts_when_every_run_has_ended(run):
+    run.instance.add_run("old-1", ["done"])
+    run.instance.add_run("old-2", ["done"], status="FAILED")
+    run.instance.next_run = {"states": ["done"]}
+    assert run("launch") == 0
+    assert run.instance.kinds == ["precheck", "status", "status", "launch"]
+    assert RUN in run.session()["runs"]
+
+
+def test_launch_does_not_start_when_the_runs_cannot_be_listed(run):
+    run.instance.fail = {"precheck"}
+    assert run("launch") == 1
+    assert run.instance.kinds == ["precheck"]
+    assert "[launch]" in run.err and run.steps()[-1] == ("launch", 1)
+
+
+def test_prepare_and_launch_read_with_the_same_function(run, monkeypatch):
+    real, seen = steps._survey, []
+
+    def counting(context):
+        seen.append(context.session.read()["steps"][-1:])
+        return real(context)
+
+    monkeypatch.setattr(steps, "_survey", counting)
+    assert run("prepare") == 0
+    run.instance.next_run = {"states": ["done"]}
+    assert run("launch") == 0
+    assert len(seen) == 2
+
+
+def test_a_run_that_started_before_launch_failed_is_followed_and_collected(run):
+    run.instance.lose_launch = True
+    run.instance.next_run = {"states": ["running"] * 3 + ["done"]}
+    assert run("launch") == 1
+    assert RUN not in run.session()["runs"]  # 띄운 기록이 없다.
+    run.instance.lose_launch = False
+    run.err = ""
+    assert run("launch", run_id="n2-r2") == 1  # 다른 run id로 다시 띄우지 않는다.
+    assert f"{RUN}=running" in run.err and SAME_ID not in run.err
+    run.err = ""
+    assert run("launch") == 1
+    assert SAME_ID in run.err
+    assert run.instance.kinds.count("launch") == 1
+    assert run("watch", "--interval-s", "10") == 0
+    assert run("collect") == 0
+    assert run.markers() == [f"{RUN}.collected"]
+    assert run.session()["runs"][RUN]["copy_ok"] is True
 
 
 # --- collect ----------------------------------------------------------------------------
@@ -879,6 +1169,82 @@ def test_connection_values_never_appear(run, failing):
     assert "[가림]" in text
 
 
+def leaked_text(run) -> str:
+    key, known = (run.environ[f"FCL_REMOTE_{name}"] for name in ("KEY_FILE", "KNOWN_HOSTS"))
+    return f"{HOST} {USER} {key} {known} /root/{REMOTE_DIR}/runs"
+
+
+def assert_hidden(run, text: str) -> None:
+    for value in (*SECRETS, run.environ["FCL_REMOTE_KEY_FILE"],
+                  run.environ["FCL_REMOTE_KNOWN_HOSTS"]):  # fmt: skip
+        assert value not in text, value
+    assert "[가림]" in text
+
+
+@pytest.mark.parametrize("writer", ["say", "warn"])
+def test_the_writers_of_the_screen_hide_connection_values(run, writer):
+    context = bare_context(run)
+    getattr(context, writer)(leaked_text(run))
+    shown = context.stdout if writer == "say" else context.stderr
+    assert_hidden(run, shown.getvalue())
+
+
+SESSION_WRITES = {
+    "add_step": lambda s, x: s.add_step({"step": "x", "run_id": RUN, "found": {"a": [x]}}),
+    "set_probe value": lambda s, x: s.set_probe({"uname": x}, {}),
+    "set_probe error": lambda s, x: s.set_probe({"nproc": None}, {"nproc": x}),
+    "set_timings_method": lambda s, x: s.set_timings_method(x),
+    "set_code_commit": lambda s, x: s.set_code_commit(x),
+    "record_run": lambda s, x: s.record_run(RUN, problem=x, command=["y", x]),
+    "append_fetch": lambda s, x: s.append_fetch(RUN, {"problem": x, "nested": {"a": [x]}}),
+}
+
+
+@pytest.mark.parametrize("method", SESSION_WRITES)
+def test_every_write_of_the_session_hides_connection_values(run, method):
+    context = bare_context(run)
+    SESSION_WRITES[method](context.session, leaked_text(run))
+    assert_hidden(run, context.session.path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("step", ["prepare", "launch"])
+def test_a_runs_folder_that_cannot_be_read_stops_the_step(run, step):
+    run.instance.runs_unreadable = True
+    assert run(step) == 1
+    assert run.instance.kinds == ["precheck"]
+    assert "runs 폴더" in run.err and run.steps()[-1] == (step, 1)
+    assert run.session()["runs"] == {}
+
+
+def test_the_read_script_says_when_the_runs_folder_cannot_be_read(run, tmp_path):
+    precheck = steps.precheck_script(run.instance.connection())
+    runs = tmp_path / REMOTE_DIR / "runs"
+    (runs / "r1").mkdir(parents=True)
+    runs.chmod(0)
+    try:
+        assert local_shell(tmp_path, precheck) == ["work-dir-not-empty", "runs-unreadable", "end"]
+    finally:
+        runs.chmod(0o755)
+
+
+@pytest.mark.parametrize("state", ["lost", "invalid"])
+@pytest.mark.parametrize("status, code, marker", [
+    ("OK", 0, "collected"), ("FAILED", 3, "collected-not-ok"),
+])  # fmt: skip
+def test_a_complete_copy_of_a_run_that_cannot_be_settled_is_final(run, state, status, code,
+                                                                   marker):  # fmt: skip
+    launched(run, states=[state], status=status, copy_done=True)
+    assert run("watch") == 0
+    assert run.instance.kinds == ["status", "fetch"]
+    record = run.session()["runs"][RUN]
+    assert record["finished_in_watch"] is True
+    assert record["final_fetch"]["fetch_exit_code"] == code
+    run.instance.kinds.clear()
+    assert run("collect") == code
+    assert run.instance.kinds == []  # 확정된 사본은 다시 받지 않는다.
+    assert run.markers() == [f"{RUN}.{marker}"]
+
+
 # --- 소스와 도움말 ----------------------------------------------------------------------
 
 
@@ -907,6 +1273,26 @@ def test_the_help_says_how_to_release_a_dead_lock(capsys):
         command.main(["--help"])
     text = capsys.readouterr().out
     assert "prepare.lock" in text and "PID" in text and "지운다" in text
+
+
+LAUNCH_SENTENCES = (
+    "launch(또는 all의 launch 단계)가 0이 아닌 코드로 끝났으면 원격 작업이 이미 떴을 수 있다.",
+    "다른 run id로 다시 띄우지 말고 같은 run id로 watch를 부른다.",
+    "watch가 5로 끝나고 상태가 missing이면 그 run은 뜨지 않은 것이다.",
+)
+
+
+@pytest.mark.parametrize("arguments", [["--help"], ["launch", "--help"], ["all", "--help"]])
+def test_the_help_says_what_to_do_when_launch_fails(arguments, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "40")  # 좁은 화면에서도 문장 안에서 줄이 나뉘지 않는다.
+    with pytest.raises(SystemExit) as stopped:
+        command.main(arguments)
+    assert stopped.value.code == 0
+    out = capsys.readouterr().out
+    joined = re.sub(r"\s+", " ", out)
+    for sentence in LAUNCH_SENTENCES:
+        assert joined.count(sentence) == 1, sentence
+    assert any("같은 run id로 watch를 부른다" in line for line in out.split("\n"))
 
 
 # --- session.json과 M07의 tables --------------------------------------------------------

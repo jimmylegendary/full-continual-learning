@@ -276,19 +276,29 @@ class ToolResult:
         return "\n".join(line for _, line in self.lines)
 
 
-def call_tool(context: Context, command: list[str], *, echo: bool = False) -> ToolResult:
-    """`fcl.runtime.remote`의 명령 하나. `echo`면 표준 출력의 줄도 가려서 내보낸다."""
+def call_tool(
+    context: Context, command: list[str], *, echo: bool = False, hold_errors: bool = False
+) -> ToolResult:
+    """`fcl.runtime.remote`의 명령 하나. `echo`면 표준 출력의 줄도 가려서 내보낸다.
+
+    `hold_errors`면 표준 오류의 줄을 바로 내보내지 않는다. 부른 쪽이 `errors`에서 골라
+    내보낸다. 호출이 SIGTERM으로 끝나면 붙잡은 줄을 여기서 모두 내보낸다.
+    """
     if context.accept_new_host_key:
         command = [command[0], "--accept-new-host-key", *command[1:]]
     # 결과 폴더는 이 러너가 인자로 정한다. 환경 변수의 값이 끼어들지 않게 뺀다.
     environ = {k: v for k, v in context.environ.items() if k != ENV_PREFIX + "RESULTS_DIR"}
     out = _LineRelay(context.stdout if echo else None, context.redact, context.clock)
-    err = _LineRelay(context.stderr, context.redact, context.clock)
+    err = _LineRelay(None if hold_errors else context.stderr, context.redact, context.clock)
     with redirect_stdout(out), redirect_stderr(err):
         try:
             code = remote_cli.main(command, environ=environ, runner=context._tool_runner)
         except SystemExit as stop:
             if stop.code == 143:  # SIGTERM. 삼키지 않는다.
+                if hold_errors:  # 붙잡은 줄을 잃지 않는다.
+                    err.finish()
+                    for _, line in err.lines:
+                        context.warn(line)
                 raise
             code = stop.code if isinstance(stop.code, int) else FAILED
         except Exception:
