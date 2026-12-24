@@ -249,6 +249,98 @@ def test_the_end_mark_lists_every_file(tmp_path):
     assert (compared["missing"], compared["mismatched"]) == ([], [])
 
 
+LISTED = [
+    "events.jsonl", "manifest.json", "metrics.jsonl", "outputs/calls.jsonl",
+    "outputs/predictions.jsonl", "outputs/reasks.jsonl", "totals.json",
+]  # fmt: skip
+
+
+def test_the_list_does_not_depend_on_the_kind_the_folder_gives(tmp_path, monkeypatch):
+    """`os.scandir`이 준 `outputs` 항목은 폴더인지를 말하지 못한다. 목록은 그것을 묻지 않는다."""
+    with asked(tmp_path, "close") as run:
+        fault = doubles.fault_on_kind(monkeypatch, run / "outputs", None)
+    seen = fault.met
+    with pytest.raises(OSError):  # 물었으면 실패했다
+        [entry.is_dir() for entry in os.scandir(run)]
+    monkeypatch.undo()
+    end = done(tmp_path)
+    assert (end["status"], list(end["outputs"]), seen) == ("OK", LISTED, 0)
+    doubles.ended_ok(tmp_path)
+
+
+def test_no_run_is_ok_without_a_folder_that_could_not_be_asked_about(tmp_path, monkeypatch):
+    """shutdown이 `outputs`를 묻는 k번째만 실패한다. OK면 목록이 온전하다. `DONE`이 없을 수도 있다."""
+
+    def story(number):
+        root = tmp_path / str(number)
+        with running(config=world_config(1)) as client:
+            client.ok("session_start", start_payload(root))
+            client.feed(1)
+            client.ok("end_feed")
+            client.ask("i1")
+            with monkeypatch.context() as patch:
+                fault = doubles.fault_on_lstat(patch, root / "runs/r1/outputs", number)
+                error = client.send("shutdown").error
+        assert fault.failed == (number > 0)
+        if "DONE" not in doubles.tree(root / "runs/r1"):
+            assert error is not None and number > 0
+            return fault.met
+        end = done(root)
+        assert end["status"] == "INVALID" or list(end["outputs"]) == LISTED, number
+        assert number > 0 or end["status"] == "OK"
+        return fault.met
+
+    doubles.every_time(story)
+
+
+@pytest.fixture
+def nested(tmp_path):
+    """폴더가 두 겹인 나무. 셀 수 없는 것과 빈 폴더도 있다."""
+    root = tmp_path / "results"
+    (root / "sub/deep/empty").mkdir(parents=True)
+    (root / "back\\slash").mkdir()
+    for name in ("z.txt", "sub/b.txt", "sub/deep/c.txt", "back\\slash/d.txt"):
+        (root / name).write_text(name[-5])
+    (root / "sub/a-link").symlink_to("deep", target_is_directory=True)
+    (root / "sub/no-target").symlink_to("nowhere")
+    os.mkfifo(root / "pipe")
+    return root
+
+
+HASHES = {
+    "sub/b.txt": sha256_hex(b"b"), "sub/deep/c.txt": sha256_hex(b"c"), "z.txt": sha256_hex(b"z")
+}  # fmt: skip
+UNCOUNTED = [
+    {"path": "pipe", "kind": "special"},
+    {"path": "sub/a-link", "kind": "link"},
+    {"path": "sub/no-target", "kind": "link"},
+    {"path": None, "kind": "bad-name"},
+]
+
+
+def test_what_the_list_of_a_folder_has(nested, monkeypatch):
+    for given in (nested, str(nested)):
+        outputs, irregular = records.hash_outputs(given)
+        assert list(outputs.items()) == list(HASHES.items()) and irregular == UNCOUNTED
+    monkeypatch.chdir(nested)
+    assert records.hash_outputs(".") == (HASHES, UNCOUNTED)
+
+
+@pytest.mark.parametrize("broken", [doubles.fault_on_lstat, doubles.fault_on_open])
+@pytest.mark.parametrize("name", ["sub", "sub/deep"])
+def test_a_folder_that_cannot_be_counted_is_in_the_list(nested, monkeypatch, broken, name):
+    """묻지 못했거나 열지 못했다. 그 아래의 것은 목록에 없고, 그 폴더가 셀 수 없는 항목이다."""
+    fault, told = broken(monkeypatch, nested / name, None), []
+    outputs, irregular = records.hash_outputs(nested, lambda *what: told.append(what))
+    assert fault.failed > 0
+    under = [e for e in UNCOUNTED if not (name == "sub" and (e["path"] or "").startswith("sub/"))]
+    assert irregular == sorted(
+        [*under, {"path": name, "kind": "unreadable"}], key=lambda e: (e["path"] is None, e["path"])
+    )
+    assert outputs == {k: v for k, v in HASHES.items() if not k.startswith(f"{name}/")}
+    assert [(path, error.errno) for path, error in told] == [(name, errno.EIO)]
+
+
 # --- 코드 상태 ----------------------------------------------------------------------------------
 
 
@@ -290,6 +382,57 @@ def test_the_state_of_a_git_folder(repository, monkeypatch):
         hashes.add(found["diff_sha256"])
     assert len(hashes) == 3
     assert (repository / ".git/index").read_bytes() == index  # 읽기만 한다
+
+
+def test_a_folder_git_cannot_open_leaves_the_state_unknown(repository):
+    """추적하지 않는 폴더다. git은 경고만 하고 0으로 끝난다."""
+    folder = repository / "fcl/new"
+    folder.mkdir(parents=True)
+    (folder / "b.py").write_text("y = 1\n")
+    assert read_code_state(repository)["dirty"] is True
+    folder.chmod(0)
+    try:
+        assert not os.access(folder, os.R_OK)
+        with pytest.raises(ContractError) as caught:
+            read_code_state(repository)
+    finally:
+        folder.chmod(0o755)
+    assert caught.value.code == INTERNAL
+    assert caught.value.message == "git status failed; the code state is unknown"
+
+
+@pytest.mark.parametrize("command", ["rev-parse", "status", "diff", "ls-files"])
+def test_a_warning_of_git_leaves_the_state_unknown(repository, monkeypatch, command):
+    """그 명령만 할 일을 다 하고, 0으로 끝나면서 표준 오류에 한 byte를 쓴다."""
+    run = subprocess.run
+
+    def warned(given, **kwargs):
+        found = run(given, **kwargs)
+        assert (found.returncode, found.stderr) == (0, b"")
+        return replace_error(found) if command in given else found
+
+    def replace_error(found):
+        return subprocess.CompletedProcess(found.args, 0, found.stdout, b"?")
+
+    (repository / "b.py").write_text("y = 1\n")
+    monkeypatch.setattr(code_state.subprocess, "run", warned)
+    with pytest.raises(ContractError) as caught:
+        read_code_state(repository)
+    assert caught.value.code == INTERNAL
+    assert caught.value.message == f"git {command} failed; the code state is unknown"
+
+
+def test_a_code_folder_that_cannot_be_resolved(tmp_path, monkeypatch):
+    package = Path(code_state.fcl.__file__)
+    fault = doubles.fault_on_lstat(monkeypatch, package.parent, None)
+    with pytest.raises(ContractError) as caught:
+        code_root()
+    assert caught.value.code == INTERNAL and str(package.parent) not in caught.value.message
+    with running(config=world_config(1)) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+    assert fault.failed >= 2 and doubles.tree(tmp_path) == {}
+    monkeypatch.undo()
+    assert os.path.samefile(code_root() / "fcl/__init__.py", package)
 
 
 def test_the_state_of_a_synchronized_folder(tmp_path):
@@ -1145,6 +1288,68 @@ def test_nothing_is_written_outside_the_results_folder(tmp_path, monkeypatch, na
     assert [path.name for path in tmp_path.iterdir()] == ["results"]
 
 
+@pytest.fixture
+def linked(tmp_path, monkeypatch):
+    """결과 폴더. 그 안의 `out`은 밖의 폴더를, `in`은 안의 폴더 `real`을 가리키는 link다."""
+    results = tmp_path / "results"
+    for folder in (results / "real", tmp_path / "outside"):
+        folder.mkdir(parents=True)
+    (results / "out").symlink_to(tmp_path / "outside", target_is_directory=True)
+    (results / "in").symlink_to("real", target_is_directory=True)
+    monkeypatch.setenv(RESULTS_DIR_ENV, str(results))
+    return results
+
+
+@pytest.mark.parametrize("number", [0, 1, None], ids=["no failure", "once", "always"])
+@pytest.mark.parametrize("name", ["run_dir", "state_dir"])
+def test_a_link_out_of_the_results_folder_is_never_taken(linked, monkeypatch, name, number):
+    """그 link를 묻는 일이 실패해도 결과 폴더 안의 폴더로 읽지 않는다."""
+    root = linked.parent
+    before = doubles.tree(root)
+    fault = doubles.fault_on_lstat(monkeypatch, linked / "out", number)
+    payload = {**start_payload(linked), name: str(linked / "out/r1")}
+    with running(config=world_config(1)) as client:
+        error = client.send("session_start", payload).error
+        assert (error and error.code) == BAD_REQUEST
+        assert client.ok("status")["state"] == "before_session"
+    assert fault.met > 0 and fault.failed == (0 if number == 0 else 1)
+    assert doubles.tree(root) == before and before["outside"] is None
+
+
+def test_a_link_inside_the_results_folder_is_resolved_or_refused(tmp_path, monkeypatch, linked):
+    """두 폴더가 모두 `in`을 지난다. 그것을 묻는 k번째만 실패한다."""
+    before = doubles.tree(tmp_path)
+    payload = {
+        **start_payload(linked),
+        "run_dir": str(linked / "in/runs/r1"), "state_dir": str(linked / "in/state/r1"),
+    }  # fmt: skip
+
+    def story(number):
+        with running(config=world_config(1)) as client:
+            with monkeypatch.context() as patch:
+                fault = doubles.fault_on_lstat(patch, linked / "in", number)
+                error = client.send("session_start", payload).error
+            assert fault.failed == (number > 0)
+            if number:
+                assert (error and error.code) == BAD_REQUEST, number
+                assert doubles.tree(tmp_path) == before
+                return fault.met
+            client.feed(1)
+            client.ok("end_feed")
+            client.ask("i1")
+            client.ok("shutdown")
+        doubles.ended_ok(linked / "real")
+        assert (linked / "real/state/r1/source_ledger.jsonl").is_file()
+        assert list((tmp_path / "outside").iterdir()) == []
+        for name in ("runs", "state"):  # 다음 이야기가 같은 자리에서 시작한다
+            shutil.rmtree(linked / "real" / name)
+        (linked / "real/ledger.tsv").unlink()
+        assert doubles.tree(tmp_path) == before
+        return fault.met
+
+    doubles.every_time(story)
+
+
 def test_a_session_adds_no_file_to_the_code_folder(tmp_path):
     def tree():
         found = []
@@ -1220,6 +1425,42 @@ def has_no_line(ledger, run):
     assert refused.value.code == LEDGER_MISMATCH
     assert (ledger.read_bytes() if ledger.exists() else None) == before
     return refused.value.message
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_a_run_folder_that_cannot_be_asked_about_has_no_line(tmp_path, monkeypatch, failed):
+    """run 폴더를 묻는 k번째만 실패한다. `failed`는 `DONE`을 남기지 못한 run이다."""
+    run = ended(tmp_path)
+    if failed:
+        (run / "DONE").unlink()
+
+    def story(number):
+        ledger = tmp_path / f"{number}.tsv"
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_lstat(patch, run, number)
+            if number:
+                with pytest.raises(ContractError) as refused:
+                    append_run_line(ledger, run, phase="P0-1", failed=failed)
+                assert (refused.value.code, fault.failed) == (LEDGER_MISMATCH, 1)
+                assert str(tmp_path) not in refused.value.message
+            else:
+                row = append_run_line(ledger, run, phase="P0-1", failed=failed)
+                assert row["status"] == ("FAILED" if failed else "OK")
+        assert ledger.exists() == (number == 0)
+        return fault.met
+
+    doubles.every_time(story)
+
+
+def test_the_run_folder_goes_by_its_own_name(tmp_path, monkeypatch):
+    """작업 폴더로 부르면 그 폴더의 이름이고, 다른 이름의 link로 부르면 그 run의 폴더가 아니다."""
+    ledger, run = tmp_path / "ledger.tsv", ended(tmp_path)
+    (run.parent / "r2").symlink_to(run, target_is_directory=True)
+    has_no_line(ledger, run.parent / "r2")
+    assert not ledger.exists()
+    monkeypatch.chdir(run)
+    row = append_run_line(ledger, ".", phase="P0-1")
+    assert (row["run_id"], row["status"]) == ("r1", "OK")
 
 
 def sealed_sha256(run):

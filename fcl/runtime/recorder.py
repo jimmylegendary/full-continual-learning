@@ -103,6 +103,7 @@ from fcl.contracts.errors import (
 from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig, flag_arguments
 from fcl.runtime.facts import collect_facts, host_state
+from fcl.runtime.paths import real_path
 
 METRICS_NAME = "metrics.jsonl"
 TOTALS_NAME = "totals.json"
@@ -747,7 +748,11 @@ def append_run_line(
     if manifest_sha256 != _sealed_manifest(run_dir):
         raise ContractError(LEDGER_MISMATCH, "manifest.json is not known to be the sealed one")
     manifest = records.read_manifest(run_dir, manifest_sha256)
-    if not run_dir.resolve().name == done.get("run_id", manifest["run_id"]) == manifest["run_id"]:
+    try:
+        name = real_path(run_dir).name
+    except (OSError, ValueError):
+        raise ContractError(LEDGER_MISMATCH, "the run folder cannot be resolved") from None
+    if not name == done.get("run_id", manifest["run_id"]) == manifest["run_id"]:
         raise ContractError(LEDGER_MISMATCH, "the folder, DONE and manifest.json name other runs")
     data, model, execution = manifest["data"], manifest["model"], manifest["execution"]
     if data["world_sha256"] is None:

@@ -671,8 +671,51 @@ def fault_on_read(monkeypatch, path, number) -> Fault:
 
 
 def fault_on_lstat(monkeypatch, path, number) -> Fault:
-    """그 이름이 있는지 묻는 일(`os.lstat`). 열 때 경로를 푸는 `realpath`의 것도 든다."""
+    """그 이름이 있는지 묻는 일(`os.lstat`). 열 때 경로를 푸는 `real_path`의 것도 든다."""
     return _fault(monkeypatch, path, number, os, "lstat")
+
+
+def fault_on_readlink(monkeypatch, path, number) -> Fault:
+    """그 link가 가리키는 것을 읽는 일."""
+    return _fault(monkeypatch, path, number, os, "readlink")
+
+
+class _Entry:
+    """`os.DirEntry`의 자리. 종류를 묻는 일만 `fault`가 센다."""
+
+    def __init__(self, entry, fault):
+        self._entry, self._fault = entry, fault
+
+    def __getattr__(self, name):
+        if name in ("is_dir", "is_file", "is_symlink"):
+            self._fault.meet(self._entry.path)
+        return getattr(self._entry, name)
+
+
+class _Entries:
+    """`os.scandir`이 준 것의 자리."""
+
+    def __init__(self, entries, fault):
+        self._entries, self._fault = entries, fault
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        self._entries.close()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return _Entry(next(self._entries), self._fault)
+
+
+def fault_on_kind(monkeypatch, path, number) -> Fault:
+    """`os.scandir`이 준 그 항목에 종류를 묻는 일. 폴더를 읽을 때 종류를 주지 않는 파일 시스템의 실패다."""
+    fault, scandir = Fault(path, number), os.scandir
+    monkeypatch.setattr(os, "scandir", lambda folder=".": _Entries(scandir(folder), fault))
+    return fault
 
 
 def every_time(story) -> None:

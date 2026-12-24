@@ -1200,12 +1200,10 @@ def hash_outputs(
     outputs: dict[str, str] = {}
     irregular: list[dict] = []
 
-    def relative(path: str | os.PathLike | None) -> str | None:
-        if path is None:
-            return None
+    def relative(path: Path) -> str | None:
         try:
-            return check_relpath(Path(path).relative_to(root).as_posix())
-        except ValueError:  # 결과 폴더 밖, 결과 폴더 자체, 나쁜 이름(ManifestError)
+            return check_relpath(path.relative_to(root).as_posix())
+        except ManifestError:  # 결과 폴더 자체, 나쁜 이름
             return None
 
     def note(path: str | None, kind: str, error: OSError | None = None) -> None:
@@ -1213,19 +1211,24 @@ def hash_outputs(
         if error is not None and on_error is not None:
             on_error(path, error)
 
-    def walk_failed(error: OSError) -> None:
-        note(relative(error.filename), "unreadable", error)
-
     def walk() -> None:
-        for directory, subdirectories, files in os.walk(root, onerror=walk_failed):
-            for name in sorted(subdirectories + files):
-                path = Path(directory) / name
+        # 종류는 아래의 lstat에만 묻는다: `os.walk`는 묻지 못한 폴더를 폴더가 아닌 것으로 읽고 지나간다
+        folders = [root]
+        for folder in folders:
+            try:
+                with os.scandir(folder) as entries:
+                    names = sorted(entry.name for entry in entries)
+            except OSError as error:
+                note(relative(folder), "unreadable", error)
+                continue
+            for name in names:
+                path = folder / name
                 shown = relative(path)
                 try:
                     mode = os.lstat(path).st_mode
                     if stat.S_ISDIR(mode):
-                        continue
-                    if shown is None:
+                        folders.append(path)
+                    elif shown is None:
                         note(None, "bad-name")
                     elif stat.S_ISLNK(mode):
                         note(shown, "link")

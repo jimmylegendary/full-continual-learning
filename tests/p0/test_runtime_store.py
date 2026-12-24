@@ -1982,7 +1982,10 @@ def test_a_start_that_fails_after_the_seal_leaves_nothing(tmp_path, monkeypatch,
 
 
 def leave_while_opening(monkeypatch, run, mine):
-    """군이 여는 중에 run 폴더를 만들고 `mine`을 둔다(값이 None이면 폴더다). 그런 군이다."""
+    """군이 여는 중에 run 폴더를 만들고 `mine`을 둔다(값이 None이면 폴더다). 그런 군이다.
+
+    파일은 다른 이름으로 쓰고 옮긴다: 묻지 못하는 이름은 정답 폴더의 장치가 열어 주지 않는다.
+    """
 
     def leave(adapter):
         run.mkdir(parents=True)
@@ -1990,7 +1993,8 @@ def leave_while_opening(monkeypatch, run, mine):
             if data is None:
                 (run / name).mkdir()
             else:
-                (run / name).write_bytes(data)
+                (run / "written").write_bytes(data)
+                (run / "written").rename(run / name)
 
     monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", "open_session")
     monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", leave)
