@@ -559,6 +559,21 @@ def test_nearest_of_an_asked_context():
     assert replay.nearest("u2", event, state) == Nearest("context", "Vell", "glowed")
 
 
+def test_the_source_of_the_nearest_value(worlds):
+    """nearest의 지금 값을 정한 문장(고친 문장이면 그것). 값은 문서의 nearest를 따른다."""
+    expected = {
+        "F1-q5": ("rang", {"S05"}),  # Vell의 (courier, zorp)를 보인 사례
+        "F1-q6": ("froze", {"S16"}),  # Vell의 (keeper, blenk)를 고친 문장
+        "F2-q6": ("violet", STATEMENTS["F2-q3"][0]),  # Pelun의 badge의 근거와 같다
+        "F2-q5": (None, set()),  # 가장 가까운 것이 없다
+    }
+    for item, (value, stmts) in expected.items():
+        world, subtype, slots = QUESTIONS[item]
+        state = WorldState.replay(_stream(worlds, world, "obs"))
+        found = replay.nearest_source(subtype, slots, state, DOMAIN.get(item))
+        assert (found.value, set(found.evidence)) == (value, stmts), item
+
+
 def test_an_event_with_two_outcomes_is_ambiguous():
     revised = [
         *_hall_statements(),

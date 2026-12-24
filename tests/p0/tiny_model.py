@@ -14,8 +14,8 @@
 
     python -m tests.p0.tiny_model --out <폴더> --seed 0 [--corpus <글 파일> | --world-names]
 
-`--world-names`는 합성 세계를 만들 때 쓰는 짝이다: 말뭉치에 생성기의 세 분할 음절을 더하고 어휘를
-4,096으로 키운다. 기본 어휘로는 세계 하나의 사람 이름이 token 수 검사에 걸려 모자란다. 실제
+`--world-names`는 합성 세계를 만들 때 쓰는 짝이다: 말뭉치에 생성기의 세 분할 음절과 값 어휘를
+더하고 어휘를 4,096으로 키운다. 기본 어휘로는 세계 하나의 사람 이름이 token 수 검사에 걸려 모자란다. 실제
 tokenizer에서 이름이 통과한다는 뜻은 아니다.
 """
 
@@ -39,6 +39,7 @@ from transformers import (
 )
 
 from fcl.bench.data.names import INVENTORY
+from fcl.contracts import vocab
 
 MARKER_NAME = "RANDOM_INIT.json"
 MARKER_NOTE = "무작위 초기화 소형 모델, 종료 gate의 근거 아님"
@@ -109,7 +110,13 @@ def default_corpus() -> list[str]:
 
 
 def world_corpus() -> list[str]:
-    """기본 말뭉치에 세 분할의 음절을 더한 것. 두 음절 이름이 2~4 token이 되게 한다."""
+    """기본 말뭉치에 세 분할의 음절과 닫힌 값 어휘(직책, 결과, 색)를 더한 것.
+
+    음절은 두 음절 이름이 2~4 token이 되게 한다. 값 어휘는 실제 tokenizer에서처럼 값들의 token
+    수가 서로 비슷하게 한다: 빼면 직책 여섯이 1~5 token으로 갈려, token 수 차가 1 이하인 선택지
+    넷이 하나도 없다. 음절을 여덟 번 되풀이하는 것은 값 어휘가 더해져도 음절의 조각이 어휘에 남게
+    하려는 것이다: 네 번이면 sealed의 이름이 세계 하나에 약 250명에서 멈춘다.
+    """
     generator = random.Random(1)
     every = [
         onset + vowel + coda
@@ -120,9 +127,11 @@ def world_corpus() -> list[str]:
     ]
     lines = [
         f"{syllable.capitalize()} met {generator.choice(every)} near the {syllable} mill."
-        for _ in range(4)
+        for _ in range(8)
         for syllable in every
     ]
+    values = [*vocab.ROLES, *vocab.OUTCOMES, *vocab.OUTCOMES.values(), *vocab.COLORS]
+    lines += [f"The {value} note says {value}." for _ in range(20) for value in values]
     return default_corpus() + lines
 
 

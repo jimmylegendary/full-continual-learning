@@ -121,6 +121,10 @@ class WorldState:
         fact = self.facts.get(key)
         return None if fact is None else fact.value
 
+    def in_order(self, stmts: Iterable[str]) -> tuple[str, ...]:
+        """문장 id들을 처음 나온 순서로, 겹치지 않게."""
+        return tuple(sorted(set(stmts), key=self.order.__getitem__))
+
     def places_of(self, person: str) -> tuple[str, ...]:
         """그 사람이 직책을 가진 장소들(정상인 세계에서는 하나다)."""
         return tuple(key[1] for key in self.facts if key[0] == "role" and key[2] == person)
@@ -403,11 +407,7 @@ def resolve(
     for form in question_forms(subtype, slots, value_domain):
         value, evidence, superseded = _resolve_form(subtype, form, slots, state)
         if value is not None:
-
-            def ordered(stmts: Iterable[str]) -> tuple[str, ...]:
-                return tuple(sorted(set(stmts), key=state.order.__getitem__))
-
-            return Resolution(value, ordered(evidence), ordered(superseded))
+            return Resolution(value, state.in_order(evidence), state.in_order(superseded))
     return _UNKNOWN
 
 
@@ -534,13 +534,32 @@ def nearest(
     다른 장소(여럿이면 먼저 드러난 곳)다. slot만으로 값 영역이 정해지지 않으면 답이 있는 쪽을
     먼저 쓴다.
     """
+    found = _find_nearest(subtype, slots, state, value_domain)
+    return None if found is None else found[0]
+
+
+def nearest_source(
+    subtype: str, slots: Mapping[str, str], state: WorldState, value_domain: str | None = None
+) -> Resolution:
+    """`nearest`의 지금 값의 풀이. nearest가 없거나 그 값이 정해지지 않았으면 비어 있다."""
+    found = _find_nearest(subtype, slots, state, value_domain)
+    if found is None or found[0].current_value is None:
+        return _UNKNOWN
+    value, evidence, superseded = found[1]
+    return Resolution(value, state.in_order(evidence), state.in_order(superseded))
+
+
+def _find_nearest(
+    subtype: str, slots: Mapping[str, str], state: WorldState, value_domain: str | None
+) -> tuple[Nearest, _Found] | None:
     found = []
     for form in question_forms(subtype, slots, value_domain):
         kind, name, asked = _nearest_question(subtype, form, slots, state)
         if kind is not None:
-            value = _resolve_form("u1-near", form, asked, state)[0]
-            found.append(Nearest(kind, name, value, _former_values(form, asked, state)))
-    return next((item for item in found if item.current_value), found[0] if found else None)
+            source = _resolve_form("u1-near", form, asked, state)
+            stale = _former_values(form, asked, state)
+            found.append((Nearest(kind, name, source[0], stale), source))
+    return next((pair for pair in found if pair[0].current_value), found[0] if found else None)
 
 
 def _nearest_question(
