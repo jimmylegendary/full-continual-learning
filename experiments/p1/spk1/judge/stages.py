@@ -44,6 +44,9 @@
 - 한 단계의 예비 성공 칸은 그 단계에서 돌아야 하는 칸의 판정이 모두 나온 뒤에 한 번에 되풀이한다.
 - 되풀이는 판정과 같은 칸, 같은 설정(`runs.IDENTITY`)이고 그 단계의 되풀이 세계 셋으로 돈 것만 판정과
   합친다. 판정의 세계는 판정 세계 셋이다. 견줄 값이 없어도 멈춘다.
+- 결과 파일들의 칸은 선택 칸과 되풀이까지 등록 문서와 일반 글이 모두 같고, 한 기반의 칸은 기반의
+  revision과 파일이 같아야 한다. 코드 경로의 내용 hash는 칸마다 달라도 되고 `codes`에 hash마다의 칸을
+  적는다(판정은 `judged`, 되풀이는 `repeated`).
 - dev 되풀이의 대상에는 자리 변형의 확인된 성공 칸도 든다(5.3절은 자리를 가르지 않는다).
 """
 
@@ -331,20 +334,30 @@ def _of(*stages: int) -> list[Cell]:
     return [cell for cell, place in REQUIRED_CELLS.items() if place.stage in stages]
 
 
-def _unjudged(found: Mapping[Cell, Found], cells: Iterable[Cell]) -> bool:
-    return any(found[cell].judged in (NOT_RUN, INVALID, UNMEASURED) for cell in cells)
+def _unjudged(found: Mapping[Cell, Found], cells: Iterable[Cell]) -> str:
+    """판정이 끝나지 않은 칸들의 이름과 판정. 없으면 빈 글이다."""
+    waited = [found[cell] for cell in cells]
+    return ", ".join(
+        f"{overall.name(one.cell)} {one.judged}"
+        for one in waited
+        if one.judged in (NOT_RUN, INVALID, UNMEASURED)
+    )
 
 
-def _repeating(found: Mapping[Cell, Found], cells: Iterable[Cell]) -> bool:
-    return any(found[cell].repeat_left for cell in cells)
+def _repeating(found: Mapping[Cell, Found], cells: Iterable[Cell]) -> str:
+    """되풀이가 끝나지 않은 칸들의 이름과 최종 상태. 없으면 빈 글이다."""
+    waited = [found[cell] for cell in cells]
+    return ", ".join(
+        f"{overall.name(one.cell)} {one.state.text}" for one in waited if one.repeat_left
+    )
 
 
 def _start_rank_and_site(found: Mapping[Cell, Found]) -> Step:
     first = _of(1)
-    if _unjudged(found, first):
-        return Step(WAIT, "단계 1의 판정 세계가 끝나지 않았다")
-    if _repeating(found, first):
-        return Step(WAIT, "단계 1의 예비 성공의 되풀이가 끝나지 않았다")
+    if cells := _unjudged(found, first):
+        return Step(WAIT, f"단계 1의 판정 세계가 끝나지 않았다: {cells}")
+    if cells := _repeating(found, first):
+        return Step(WAIT, f"단계 1의 예비 성공의 되풀이가 끝나지 않았다: {cells}")
     if overall.confirmed_through(found, 1):
         return Step(NEED_NOT, "단계 1에 확인된 성공이 있다")
     return Step(RUN, "단계 1에 확인된 성공이 없다")
@@ -355,10 +368,10 @@ def _start_later(found: Mapping[Cell, Found], stage: int, *, measured: bool) -> 
     until = f"단계 {stage - 1}까지 전 층 자리의 필수 칸에 확인된 성공이"
     if overall.confirmed_through(found, stage - 1):
         return Step(SKIP, f"{until} 있다")
-    if _unjudged(found, before):
-        return Step(WAIT, f"단계 {stage - 1}까지의 판정 세계가 끝나지 않았다")
-    if _repeating(found, filter(overall.is_full, before)):
-        return Step(WAIT, f"단계 {stage - 1}까지의 전 층 칸의 되풀이가 끝나지 않았다")
+    if cells := _unjudged(found, before):
+        return Step(WAIT, f"단계 {stage - 1}까지의 판정 세계가 끝나지 않았다: {cells}")
+    if cells := _repeating(found, filter(overall.is_full, before)):
+        return Step(WAIT, f"단계 {stage - 1}까지의 전 층 칸의 되풀이가 끝나지 않았다: {cells}")
     if not measured and any(overall.gate_passed(found, base) for base in ids.BASES):
         return Step(WAIT, "OL-1의 메모리·처리량 측정이 끝나지 않았다")
     return Step(RUN, f"{until} 없다")
@@ -378,8 +391,8 @@ def _start(found: Mapping[Cell, Found], starts: Mapping[int, Step], cell: Cell) 
     stage = REQUIRED_CELLS[cell].stage
     if stage == 1:
         return Step(RUN, "보정 단계의 관문을 통과했다")
-    if _unjudged(found, [Cell(cell.base, k) for k in STEPS]):
-        return Step(WAIT, "그 기반의 단계 1의 판정 세계가 끝나지 않았다")
+    if cells := _unjudged(found, [Cell(cell.base, k) for k in STEPS]):
+        return Step(WAIT, f"그 기반의 단계 1의 판정 세계가 끝나지 않았다: {cells}")
     if stage == 2 and not overall.is_rank_or_site(cell):
         return Step(RUN, "단계 1의 결과와 상관없이 돈다")
     return starts[stage]
@@ -522,8 +535,8 @@ class _State:
             for cell in _of(stage)
             if overall.is_due(self.found, cell) or self.found[cell].judged != NOT_RUN
         ]
-        if _unjudged(self.found, due):
-            return Step(WAIT, f"단계 {stage}의 예비 성공을 한 번에 되풀이한다")
+        if cells := _unjudged(self.found, due):
+            return Step(WAIT, f"단계 {stage}의 예비 성공을 한 번에 되풀이한다: {cells}")
         return Step(REPEAT, f"되풀이 세계 {', '.join(map(str, REPEAT_SEEDS[stage]))}")
 
     def measurement(self) -> Step:
@@ -711,8 +724,68 @@ def gates_of(results: Mapping[Cell, Mapping]) -> dict[str, list[str] | None]:
     return gates
 
 
+# 칸들 사이에서 견주는 식별 값(5.3절). 앞의 둘은 모든 칸이, 뒤의 둘은 한 기반의 칸들이 같아야 한다.
+SHARED_BY_ALL = ("documents", "general_text_sha256")
+SHARED_BY_BASE = ("base_revision", "base_files")
+
+
+def _from_worlds(results: Mapping[Cell, Mapping]) -> dict[Cell, Mapping]:
+    """세계를 돌려 낸 판정인 칸만."""
+    unrun = (NOT_RUN, *overall.RULED)
+    return {cell: one for cell, one in results.items() if one["judgement"] not in unrun}
+
+
+def _differing(key: str, identities: Sequence[tuple[str, Mapping]]) -> Iterator[str]:
+    """(칸의 이름, 식별 값)들에서 `key`의 값이 갈린 것. 사전이면 이름마다 견준다."""
+    given = [(name, identity[key]) for name, identity in identities]
+    parts = [(name, dict(v) if isinstance(v, Mapping) else {None: v}) for name, v in given]
+    for part in dict.fromkeys(part for _, values in parts for part in values):
+        cells: dict[str, list[str]] = {}
+        for name, values in parts:
+            shown = json.dumps(values[part], sort_keys=True) if part in values else "없음"
+            cells.setdefault(shown, []).append(name)
+        if len(cells) > 1:
+            what = runs.IDENTITY[key] + ("" if part is None else f"({part})")
+            listed = " / ".join(f"{value}: {', '.join(names)}" for value, names in cells.items())
+            yield f"칸들의 {what}이(가) 서로 다르다: {listed}"
+
+
+def _across_problems(found: Files) -> list[str]:
+    """판정에 넣는 칸들(선택 칸과 되풀이 포함)이 같은 등록과 같은 기반으로 돈 것인가.
+
+    `plan`과 `_check`를 지난 결과만 받는다. 그래서 식별 값이 모두 있다.
+    """
+    cells = [(cell, overall.name(cell), one) for cell, one in _from_worlds(found.results).items()]
+    cells += [
+        (cell, f"{overall.name(cell)}(되풀이)", one)
+        for cell, one in _from_worlds(found.repeats).items()
+    ]
+    problems = []
+    for key in SHARED_BY_ALL:
+        problems += _differing(key, [(name, one["identity"]) for _, name, one in cells])
+    for base in ids.BASES:
+        mine = [(name, one["identity"]) for cell, name, one in cells if cell.base == base]
+        for key in SHARED_BY_BASE:
+            problems += _differing(key, mine)
+    return problems
+
+
+def _codes(found: Files) -> list[dict]:
+    """서로 다른 코드 경로의 내용 hash와 그 코드로 나온 칸들. 칸마다 달라도 된다(5.3절)."""
+    codes: dict[str, dict] = {}
+    for part, results in (("judged", found.results), ("repeated", found.repeats)):
+        for cell, one in _from_worlds(results).items():
+            digest = one["identity"]["code_sha256"]
+            entry = {"code_sha256": digest, "judged": [], "repeated": []}
+            codes.setdefault(json.dumps(digest), entry)[part].append(overall.name(cell))
+    return list(codes.values())
+
+
 def plan_files(found: Files, *, measured: bool) -> tuple[Plan, list[Found]]:
-    """(결과 파일들에서 낸 `plan`, 선택 칸의 결과). 선택 칸은 전체 판정에 넣지 않고 함께 적기만 한다."""
+    """(결과 파일들에서 낸 `plan`, 선택 칸의 결과). 선택 칸은 전체 판정에 넣지 않고 함께 적기만 한다.
+
+    칸들 사이의 대조(`_across_problems`)는 칸마다의 검사와 `plan`에서 멈추지 않았을 때 본다.
+    """
 
     def of(results: Mapping[Cell, Mapping], *, optional: bool) -> dict[Cell, Mapping]:
         return {c: one for c, one in results.items() if overall.is_optional(c) == optional}
@@ -729,7 +802,10 @@ def plan_files(found: Files, *, measured: bool) -> tuple[Plan, list[Found]]:
     except Unwritten as error:
         return Plan(stop=str(error)), []
     results, repeats = of(found.results, optional=False), of(found.repeats, optional=False)
-    return plan(gates, results, repeats, measured=measured), extra
+    planned = plan(gates, results, repeats, measured=measured)
+    if planned.stop is None and (problems := _across_problems(found)):
+        return Plan(stop="; ".join(problems)), []
+    return planned, extra
 
 
 # --- 명령줄 --------------------------------------------------------------------------------------
@@ -846,6 +922,7 @@ def report_files(
         "finished": planned.finished,
         "measurement": vars(planned.measurement),
         "steps": {overall.name(cell): vars(step) for cell, step in planned.steps.items()},
+        "codes": _codes(found),
         # 견주지 않고 함께 적기만 하는 것: 라이브러리 판본, GPU, 보조 생성의 묶음 크기
         "environments": [
             {

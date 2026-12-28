@@ -75,6 +75,77 @@ def test_the_result_of_a_cell_that_need_not_run_is_taken():
     assert found.steps[rank_site(3)].action == "돌리지 않아도 됨"
 
 
+def named(cell: Cell, state: str) -> str:
+    return f"{overall.name(cell)} {state}"
+
+
+def test_a_wait_and_a_stop_name_the_cells_that_they_wait_for():
+    """360M의 k = 1은 INVALID, k = 3은 순서 9다. 그 기반의 OL-1 칸에 판정이 있다."""
+    invalid, unmeasured = named(FIRST_360, INVALID), named(Cell("s360", 3), NINE)
+    results = first_stage(s360=(1, 9, 8))
+    steps = go(results, measured=False).steps
+    waits = f"그 기반의 단계 1의 판정 세계가 끝나지 않았다: {invalid}, {unmeasured}"
+    assert steps[ol1(1)].action == "돈다"
+    assert steps[R4] == stages.Step(
+        "기다림", f"단계 1의 판정 세계가 끝나지 않았다: {invalid}, {unmeasured}"
+    )
+    found = plan_of({**results, ol1(1, "s360"): result(8, rho=F(0))}, measured=True)
+    assert found.action == "멈추고 보고" and not found.steps
+    assert found.stop == (
+        f"{overall.name(ol1(1, 's360'))}: 시작 조건이 차지 않은 칸에 판정이 있다({waits})"
+    )
+
+
+def test_a_cell_that_did_not_run_is_named_with_its_state():
+    results = first_stage()
+    del results[ONE]
+    steps = go(results, measured=False).steps
+    unrun = named(ONE, NONE)
+    assert steps[R4_360].why == f"단계 1의 판정 세계가 끝나지 않았다: {unrun}"
+    # 같은 기반의 뒤 칸은 base와 ctx의 조건을 먼저 기다린다. 그 까닭에는 k가 적혀 있다.
+    for cell in (ol1(1), R4, later(1)):
+        assert steps[cell].why.endswith("단계 1의 판정 세계를 돈 뒤에 본다(k = 1)")
+
+
+def test_the_later_stages_name_the_cells_of_the_stages_before():
+    results = {**first_stage(), **second_stage(), SEVEN: result(9), R4: result(1)}
+    steps = go(results).steps
+    for number in (3, 4):
+        cell = later(1, augmentation="b" if number == 3 else "c")
+        why = steps[cell].why
+        assert why.startswith(f"단계 {number - 1}까지의 판정 세계가 끝나지 않았다: ")
+        assert named(R4, INVALID) in why and named(SEVEN, NINE) in why
+        assert (named(later(1), NONE) in why) is (number == 4)
+
+
+def test_the_cells_whose_repeat_is_left_are_named():
+    """되풀이를 돌지 않은 칸과, 되풀이의 판정이 순서 9인 칸."""
+    results = {**first_stage(s135=(10, 10, 8)), **TRAINED}
+    steps = go(results, {ONE: result(9)}).steps
+    waiting = named(THREE, "판정 불가(되풀이 대기)")
+    again = named(ONE, "판정 불가(되풀이: 원능력 측정 없음)")
+    assert steps[R4].why == f"단계 1의 예비 성공의 되풀이가 끝나지 않았다: {again}, {waiting}"
+    results = {**first_stage(), **second_stage(), R4: result(10), SEVEN: result(10)}
+    steps = go(results).steps
+    # 자리 변형 칸의 되풀이는 단계 3이 기다리지 않으므로 적지 않는다.
+    waiting = named(R4, "판정 불가(되풀이 대기)")
+    assert steps[later(1)].why == f"단계 2까지의 전 층 칸의 되풀이가 끝나지 않았다: {waiting}"
+
+
+def test_a_success_that_waits_for_its_stage_names_the_cells():
+    steps = go(first_stage(s135=(10, 9, 8), s360=(1, 8, 8))).steps
+    assert steps[ONE] == stages.Step(
+        "기다림",
+        "단계 1의 예비 성공을 한 번에 되풀이한다: "
+        f"{named(THREE, NINE)}, {named(FIRST_360, INVALID)}",
+    )
+
+
+def test_the_wait_for_the_measurement_names_no_cell():
+    steps = go({**first_stage(), **second_stage()}, measured=False).steps
+    assert steps[later(1)].why == "OL-1의 메모리·처리량 측정이 끝나지 않았다"
+
+
 # --- 순서 9: 다시 측정 -------------------------------------------------------------------------------
 
 
@@ -105,13 +176,15 @@ def test_an_unmeasured_cell_of_stage_2_holds_stage_3_and_the_end(cell):
     assert {found.steps[c].action for c in later_cells} == {"기다림"}
 
 
-def test_the_last_unmeasured_cell_is_not_the_end_but_the_text_of_the_whole_stays():
-    """다른 할 일이 하나도 없어도 끝난 것이 아니다. 「진행 중」은 NOT RUN과 되풀이 대기만 본다."""
+def test_the_last_unmeasured_cell_is_not_the_end_and_the_whole_is_in_progress():
+    """다른 할 일이 하나도 없어도 끝난 것이 아니다. 행은 최종 상태만 보고 「진행 중」이 붙는다(5.3절)."""
     last = later(10, augmentation="c")
     found = go({**every(), last: result(9)})
     assert not found.finished and found.steps[last].action == "다시 측정"
     whole = overall.whole(found.records, measured=True)
-    assert (whole["row"], whole["text"], whole["in_progress"]) == (5, "판정 불가", False)
+    assert (whole["row"], whole["text"], whole["in_progress"]) == (5, "판정 불가, 진행 중", True)
+    assert whole["states"][overall.name(last)] == NINE
+    assert whole["left"] == {"cells": [], "ol1_measurement": False}
     for base in BASES:
         assert hand(found, base)["result"] == STAGES_LEFT
     assert go(every()).finished

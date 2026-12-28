@@ -22,7 +22,9 @@ from tests.p1.test_overall_common import (
 
 ONE, THREE = Cell("s135", 1), Cell("s135", 3)
 MARK = "리허설(근거 아님)"
+NOT_YET = ("--base", "s135", "--ol1-measured", "no")
 NEITHER = ("whole", "hand_over", "dev_repeats")
+NINE = "판정 불가(원능력 측정 없음)"
 
 
 def refused(code: int, found: dict, *words: str) -> None:
@@ -168,6 +170,164 @@ def test_the_environment_is_written_and_not_compared(tmp_path, capsys):
             "repeated": {"gpu": "two", "auxiliary_batch": 8},
         }
     ]
+
+
+# --- 칸들 사이의 동일성 -----------------------------------------------------------------------------
+
+BIG = Cell("s360", 1)
+ACROSS = {  # 값 -> (다른 값, 까닭에 적히는 이름)
+    "documents": (OTHER_SETUP["documents"][0], "등록 문서의 sha256(toy_world_spec.md)"),
+    "general_text_sha256": ("9" * 64, "일반 글의 sha256"),
+    "base_revision": ("another", "기반의 revision"),
+    "base_files": (OTHER_SETUP["base_files"][0], "기반의 파일(model.safetensors)"),
+}
+
+
+def by_base(results) -> list[bytes]:
+    """기반마다의 결과 파일 하나."""
+    return [file_of({c: r for c, r in results.items() if c.base == base}) for base in PASSED]
+
+
+def with_identity(results, cells, **changes) -> dict:
+    """`cells`의 식별 값만 바꾼 결과."""
+    changed = {c: {**results[c], "identity": identity(c, **changes)} for c in cells}
+    return {**results, **changed}
+
+
+@pytest.mark.parametrize("key", ACROSS)
+def test_the_cells_of_one_judgement_share_their_setup(key, tmp_path, capsys):
+    """기반 하나에 결과 파일 하나다. 360M의 칸 하나만 다르다."""
+    results = first_stage()
+    assert command(tmp_path, capsys, by_base(results), *NOT_YET)[0] == 0
+    value, name = ACROSS[key]
+    files = by_base(with_identity(results, [BIG], **{key: value}))
+    code, found, _ = command(tmp_path, capsys, files, *NOT_YET)
+    refused(code, found, f"{name}이(가) 서로 다르다", overall.name(BIG), overall.name(Cell("s360", 3)))
+    assert "codes" not in found and "steps" not in found
+    # 등록 문서와 일반 글은 모든 칸, 기반의 것은 그 기반의 칸끼리만 견준다.
+    whole = key in ("documents", "general_text_sha256")
+    assert (overall.name(ONE) in found["stop"]) is whole
+
+
+@pytest.mark.parametrize("key", ["documents", "general_text_sha256"])
+def test_two_bases_judged_with_two_setups_are_not_one_judgement(key, tmp_path, capsys):
+    results = first_stage()
+    mine = [c for c in results if c.base == "s360"]
+    value, name = ACROSS[key]
+    files = by_base(with_identity(results, mine, **{key: value}))
+    refused(*command(tmp_path, capsys, files, *NOT_YET)[:2], name, *map(overall.name, results))
+
+
+def test_the_two_bases_have_their_own_revision_and_files(tmp_path, capsys):
+    results = first_stage()
+    mine = [c for c in results if c.base == "s360"]
+    changes = {key: ACROSS[key][0] for key in ("base_revision", "base_files")}
+    files = by_base(with_identity(results, mine, **changes))
+    assert command(tmp_path, capsys, files, *NOT_YET)[0] == 0
+
+
+def test_a_document_that_only_some_cells_have_is_a_difference(tmp_path, capsys):
+    documents = {**identity(BIG)["documents"], "another.md": "9" * 64}
+    results = with_identity(first_stage(), [BIG], documents=documents)
+    code, found, _ = command(tmp_path, capsys, by_base(results), *NOT_YET)
+    refused(code, found, "등록 문서의 sha256(another.md)", overall.name(BIG))
+    results = with_identity(first_stage(), [BIG], documents="9" * 64)
+    refused(*command(tmp_path, capsys, by_base(results), *NOT_YET)[:2], overall.name(BIG))
+
+
+def test_the_values_that_may_differ_between_cells(tmp_path, capsys):
+    """코드, 보정 결과, η, 쓰기 설정은 칸마다 달라도 된다. 코드는 hash마다 칸을 적는다."""
+    results = first_stage()
+    same = command(tmp_path, capsys, by_base(results), *NOT_YET)[1]
+    assert same["codes"] == [
+        {"code_sha256": "c" * 64, "judged": list(map(overall.name, results)), "repeated": []}
+    ]
+    mine = [c for c in results if c.base == "s360"]
+    changes = {
+        key: OTHER_SETUP[key][0]
+        for key in ("code_sha256", "calibration_sha256", "eta", "write_settings")
+    }
+    files = by_base(with_identity(results, mine, **changes))
+    code, found, _ = command(tmp_path, capsys, files, *NOT_YET)
+    assert code == 0 and found["stop"] is None and found["whole"] == same["whole"]
+    assert found["codes"] == [
+        {
+            "code_sha256": digest,
+            "judged": [overall.name(c) for c in results if c.base == base],
+            "repeated": [],
+        }
+        for base, digest in (("s135", "c" * 64), ("s360", "9" * 64))
+    ]
+
+
+def test_an_optional_cell_is_compared_too(tmp_path, capsys):
+    ten = ol1(10)
+    for key, (value, name) in ACROSS.items():
+        extra = with_identity({ten: result(10, rho=F(1))}, [ten], **{key: value})
+        files = [*files_of(every()), file_of(extra)]
+        refused(*command(tmp_path, capsys, files)[:2], name, overall.name(ten))
+    extra = with_identity({ten: result(10, rho=F(1))}, [ten], code_sha256="9" * 64)
+    code, found, _ = command(tmp_path, capsys, [*files_of(every()), file_of(extra)])
+    assert code == 0 and found["codes"][1] == {
+        "code_sha256": "9" * 64, "judged": [overall.name(ten)], "repeated": [],
+    }  # fmt: skip
+
+
+def test_the_repeats_are_compared_after_their_own_judgement(tmp_path, capsys):
+    """되풀이만 다르면 「같은 설정」의 까닭이 먼저다. 판정과 되풀이가 함께 다르면 칸들 사이의 까닭이다."""
+    results, repeats = confirmed()
+    code, found, _ = command(tmp_path, capsys, files_of(results, repeats))
+    names = list(map(overall.name, results))
+    assert code == 0
+    assert sorted(found["codes"][0]["judged"]) == sorted(names)
+    assert found["codes"][0]["repeated"] == [overall.name(ONE)] and len(found["codes"]) == 1
+    for key, (value, name) in ACROSS.items():
+        again = with_identity(repeats, [ONE], **{key: value})
+        code, found, _ = command(tmp_path, capsys, files_of(results, again))
+        refused(code, found, "되풀이의 설정이 판정과 다르다")
+        assert "서로 다르다" not in found["stop"]
+        first = with_identity(results, [ONE], **{key: value})
+        code, found, _ = command(tmp_path, capsys, files_of(first, again))
+        refused(code, found, name, f"{overall.name(ONE)}, {overall.name(ONE)}(되풀이)")
+
+
+def test_the_cells_that_no_world_judged_are_not_compared(tmp_path, capsys):
+    """돌리지 않은 칸과 돌리지 않고 적은 판정 불가에는 견줄 값이 없어도 된다."""
+    stopped = {
+        Cell("s135", k): {
+            "judgement": CALIBRATION, "calibration": ["바닥이 높다"], "flags": [],
+            "identity": identity(Cell("s135", k), documents={"criteria.md": "9" * 64}),
+        }
+        for k in (1, 3, 10)
+    }  # fmt: skip
+    results = {c: r for c, r in first_stage().items() if c.base == "s360"} | stopped
+    ten = Cell("s360", 10)
+    other = identity(ten, general_text_sha256="9" * 64)
+    unrun = {"judgement": NONE, "flags": [], "identity": other}
+    code, found, _ = command(tmp_path, capsys, files_of({**results, ten: unrun}), *NOT_YET)
+    assert code == 0
+    assert found["codes"] == [
+        {
+            "code_sha256": "c" * 64,
+            "judged": [overall.name(Cell("s360", k)) for k in (1, 3)],
+            "repeated": [],
+        }
+    ]
+    code, found, _ = command(tmp_path, capsys, files_of({ten: unrun}), *NOT_YET)
+    assert code == 0 and found["codes"] == []
+
+
+@pytest.mark.parametrize("value", [None, "없음", [], {}])
+def test_a_result_without_its_identity_stops_as_before(value, tmp_path, capsys):
+    """칸들 사이의 대조가 이런 입력에서 예외(종료 코드 2)로 끝나지 않는다."""
+    for cell in (BIG, ol1(10)):
+        payload = json.loads(file_of({**every(), ol1(10): result(8, rho=F(0))}))
+        for one in payload["cells"]:
+            if one["cell"] == vars(cell):
+                one["identity"] = value
+        code, found, _ = command(tmp_path, capsys, [change(payload)])
+        refused(code, found, "견줄 값", overall.name(cell))
+        assert "서로 다르다" not in found["stop"]
 
 
 # --- 출처 -----------------------------------------------------------------------------------------
@@ -410,6 +570,35 @@ def test_a_diverged_cell_that_is_refuted_or_in_the_middle_is_no_conflict(tmp_pat
     given = {}
     for code, found in both(tmp_path, capsys, results, None, given, default=R, flags={ONE: ["발산"]}):
         assert code == 0 and found["whole"]["flagged"]["발산"] == 1
+
+
+@pytest.mark.parametrize(
+    ("changed", "repeated", "given", "text"),
+    [
+        ({}, NONE, {}, "판정 불가, 진행 중"),
+        ({THREE: result(11)}, NONE, {THREE: "중간"}, "중간, 진행 중"),
+        ({}, NINE, {}, "판정 불가, 진행 중"),
+    ],
+)
+def test_the_last_cell_to_be_measured_again_keeps_the_whole_in_progress(
+    changed, repeated, given, text, tmp_path, capsys
+):
+    """단계 4의 칸 하나의 판정이나 그 되풀이의 판정이 순서 9다. 두 길이 같은 글을 낸다."""
+    last = later(10, augmentation="c")
+    again = {last: result(9)} if repeated == NINE else None
+    results = {**every(), **changed, last: result(10 if again else 9)}
+    given = {**given, last: (S, NINE) if again else NINE}
+    found = [one for one in both(tmp_path, capsys, results, again, given, default=R)]
+    assert [code for code, _ in found] == [0, 0]
+    assert [one["whole"]["text"] for _, one in found] == [text] * 2
+    # 칸의 이름만 다르다(단계 3·4의 OL-1 칸의 미분 방식은 결과 파일에만 있다).
+    for name in found[0][1]["whole"].keys() - {"states"}:
+        assert found[0][1]["whole"][name] == found[1][1]["whole"][name], name
+    assert found[0][1]["finished"] is False
+    assert found[0][1]["steps"][overall.name(last)]["action"] == "다시 측정"
+    state = "판정 불가(되풀이: 원능력 측정 없음)" if again else NINE
+    assert found[0][1]["whole"]["states"][overall.name(last)] == state
+    assert found[0][1]["hand_over"]["result"] == found[1][1]["hand_over"]["result"]
 
 
 def test_a_stage_that_could_not_start_has_no_judgement(tmp_path, capsys):

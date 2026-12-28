@@ -16,11 +16,12 @@ NOT RUN으로 적어 넣는다. 상태들이 서로 모순되지 않는지는 �
   실제로 돈 칸은 `Found.cell`에 남는다.
 - 판정 세계의 INVALID는 NOT RUN으로 센다(5.3절의 표). 다시 돌 것인지는 `stages.py`가 본다.
 - 「진행 중」: 행 1은 돌아야 하는 단계 2의 칸이나 OL-1 측정이 남았을 때, 다른 행은 NOT RUN이나 되풀이
-  대기인 칸이 남았을 때 붙는다(5.3절). OL-1 측정이 남았으면 행 3에도 붙는다(5.2절의 「예산」).
+  대기인 칸이 남았을 때 붙는다(5.3절). OL-1 측정이 남았으면 행 3에도 붙는다(5.2절의 「예산」). 다시 잴
+  필수 칸(`Found.unmeasured`)이 있으면 어느 행이든 붙는다.
 - 「발산」과 「발산 미확인」은 판정 세계의 판정에 붙은 것만 센다.
-- 순서 9(원능력 측정 없음)는 끝난 판정이 아니다. 최종 상태와 「진행 중」은 5.3절의 글자대로 판정
-  불가이지만, 다시 잴 때까지 그 칸의 일이 남은 것으로 본다(`Found.unmeasured`, `remaining`). 되풀이의
-  판정이 순서 9여도 같고 그동안 되풀이가 끝난 것으로 세지 않는다.
+- 순서 9(원능력 측정 없음)는 끝난 판정이 아니다. 최종 상태는 5.3절의 표대로 판정 불가이지만, 다시 잴
+  때까지 그 칸의 일이 남은 것으로 본다(`Found.unmeasured`, `remaining`). 되풀이의 판정이 순서 9여도
+  같고 그동안 되풀이가 끝난 것으로 세지 않는다. `left`에는 넣지 않는다.
 - 넘길 칸이 보여도 그 기반의 같은 단계나 앞 단계의 전 층 칸에 되풀이가 남아 있으면 기다린다
   (toy_world_spec.md 9.2절의 「되풀이가 끝나기 전에는 넘기지 않는다」). 고르는 순서가 앞선 전 층 칸이
   닫히지 않았을 때도 넘기지 않는다: 돌아야 하는데 NOT RUN, 고치지 못한 INVALID, 다시 측정.
@@ -289,7 +290,8 @@ def is_due(found: Mapping[Cell, Found], cell: Cell) -> bool:
 def left(found: Mapping[Cell, Found], *, measured: bool) -> tuple[list[Cell], bool]:
     """5.2절에서 돌아야 하는데 끝나지 않은 (칸들, OL-1의 메모리·처리량 측정).
 
-    「진행 중」의 글자가 이것을 따른다(5.3절). 돌리지 않고 판정 불가로 적는 칸은 남은 것이 아니다.
+    「진행 중」이 이것과 다시 잴 칸(`Found.unmeasured`)을 따른다(5.3절). 다시 잴 칸은 여기에 없다.
+    돌리지 않고 판정 불가로 적는 칸은 남은 것이 아니다.
     """
     cells = [cell for cell in REQUIRED_CELLS if is_due(found, cell) and found[cell].state.open]
     passed = any(gate_passed(found, base) for base in ids.BASES)
@@ -383,7 +385,8 @@ def whole(records: Iterable[Found], *, measured: bool, optional: Iterable[Found]
     row = row_of(found)
     cells, measurement = left(found, measured=measured)
     waiting = [c for c in cells if REQUIRED_CELLS[c].stage == 2] if row == 1 else cells
-    in_progress = bool(waiting) or measurement
+    unmeasured = any(record.unmeasured for record in found.values())
+    in_progress = bool(waiting) or measurement or unmeasured
     successes = [
         record.cell
         for cell, record in found.items()

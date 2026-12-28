@@ -36,6 +36,15 @@ SAID = [
     (CRITERIA, "그 단계에서 돌아야 하는 칸의 판정이 모두 나온 뒤에 한 번에 한다"),
     (CRITERIA, "라이브러리 판본, GPU, 보조 생성의 묶음 크기는 견주지 않고 함께 적는다"),
     (CRITERIA, "OL-1의 메모리·처리량 측정이 남아 있으면 어느 행이든(행 3도) 「진행 중」을 붙인다"),
+    (
+        CRITERIA,
+        "판정 세계의 판정이 순서 9이거나 예비 성공인데 되풀이의 판정이 순서 9인 필수 칸이 남아 있으면 어느 "
+        "행이든 「진행 중」을 붙인다",
+    ),
+    (CRITERIA, "순서 9인 필수 칸이 남아 있으면 전체 판정에 「진행 중」을 붙인다(5.3절)"),
+    (CRITERIA, "한 기반의 칸들은 기반의 revision과 파일이 같아야 한다"),
+    (CRITERIA, "서로 다른 코드 hash와 그 칸들을 함께 적는다"),
+    (CRITERIA, "이 NOT RUN은 순서 1보다 먼저 본다"),
     (CRITERIA, "자리 변형 칸(매 5층, 7행렬)의 확인된 성공 칸도 이 대상에 든다"),
     (CRITERIA, "아래 가운데 하나라도 있으면 전체 판정과 넘기는 칸을 내지 않고 멈춰 보고한다"),
     (CRITERIA, "손으로 적은 상태로 낸 것은 언제나 리허설이다"),
@@ -60,5 +69,6 @@ def test_the_replaced_sentences_are_gone():
     assert "이름 없는 바닥 1/n" not in CRITERIA + PLAN
     assert "dev 되풀이는 확인된 성공 칸에만" not in CRITERIA
     assert "측정.** 단계 1의 결과와 상관없이" not in CRITERIA
+    assert "순서 9만으로는 붙이지 않는다" not in CRITERIA
     lines = PLAN.splitlines()
     assert not [line for line in lines if "sources/sync에" in line and "아직 없다" in line]

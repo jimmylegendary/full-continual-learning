@@ -166,6 +166,38 @@ def test_one_cell_not_run_is_row_5_and_in_progress():
         assert found["left"]["cells"] == ["단계 4, 135M, 전 층 r8, 학습 없는 쓰기, 증강 (다), k = 3"]
 
 
+NINE = "판정 불가(원능력 측정 없음)"
+LAST = later(10, augmentation="c")
+
+
+@pytest.mark.parametrize(
+    ("given", "row", "text"),
+    [
+        ({LAST: NINE}, 5, "판정 불가"),  # 57칸은 반증
+        ({LAST: NINE, Cell("s360", 3): M}, 4, "중간"),  # 56칸은 반증
+        ({LAST: NINE, SEVEN: (S, S)}, 2, "자리 변형에서만 성공(장난감 세계, 일차 확인)"),
+        ({LAST: NINE, later(1): (S, S)}, 1, "성공(장난감 세계, 일차 확인)"),
+        ({LAST: (S, NINE)}, 5, "판정 불가"),
+        ({LAST: (S, NINE), Cell("s360", 3): M}, 4, "중간"),
+    ],
+)
+def test_a_cell_that_must_be_measured_again_keeps_the_whole_in_progress(given, row, text):
+    """행은 최종 상태만으로 정하고 「진행 중」만 붙는다(5.3절). 다시 잰 뒤에는 붙지 않는다."""
+    found = whole(given)
+    assert (found["row"], found["judgement"]) == (row, text)
+    assert (found["in_progress"], found["text"]) == (True, f"{text}, 진행 중")
+    state = NINE if given[LAST] == NINE else "판정 불가(되풀이: 원능력 측정 없음)"
+    assert found["states"][overall.name(LAST)] == state
+    assert found["left"] == {"cells": [], "ol1_measurement": False}
+    measured = whole({**given, LAST: U})
+    assert (measured["row"], measured["text"]) == (row, text) and not measured["in_progress"]
+
+
+def test_a_repeat_of_a_cell_that_did_not_succeed_is_not_measured_again():
+    """판정이 성공이 아닌 칸의 되풀이는 최종 상태에 들지 않는다."""
+    assert whole({LAST: (R, NINE)})["text"] == "반증(장난감 세계)"
+
+
 def test_one_success_of_a_full_site_is_row_1():
     found = whole({Cell("s360", 3): (S, S)})
     assert (found["row"], found["text"]) == (1, "성공(장난감 세계, 일차 확인)")
