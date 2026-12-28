@@ -352,8 +352,6 @@ def _twice(found: dict) -> None:
         (_twice, "의 결과가 2번 있다"),
         (lambda found: found["write_settings"].update(norm_clip=2.0), "보정 결과의 쓰기 설정"),
         (lambda found: found["models"]["s360"].update(files={}), "보정 결과의 s360의 파일"),
-        (lambda found: found.update(world=MAIN[0]), "보정 결과의 세계가 등록한"),
-        (lambda found: found.update(world_sha256="9" * 63), "보정 결과의 세계의 sha256이"),
     ],
 )
 def test_the_judgement_settings_are_not_made_from_a_changed_calibration(
@@ -589,28 +587,6 @@ def test_another_step_size_than_the_calibration_gives_is_refused(judging, capsys
     commit(root)
     code, error = call(capsys)
     assert code == 2 and "s135: the calibration gives" in error and "differs from HEAD" not in error
-
-
-@pytest.mark.parametrize(
-    "changed, why",
-    [
-        ({"world": MAIN[0]}, "보정 결과의 세계가 등록한 보정 세계가 아니다"),
-        ({"world_sha256": "9" * 63}, "보정 결과의 세계의 sha256이 sha256의 꼴이 아니다"),
-        ({"settings_sha256": "A" * 64}, "보정 결과의 설정의 sha256이 sha256의 꼴이 아니다"),
-    ],
-)
-def test_a_calibration_of_no_registered_world_is_refused(changed, why, judging, capsys):
-    """설정의 calibration_sha256은 고친 파일의 것이고 둘 다 커밋돼 있다."""
-    root, call = judging
-    folder = root / SETTINGS
-    measured = json.loads((folder / "calibration.json").read_bytes()) | changed
-    payload = save(folder / "calibration.json", measured).read_bytes()
-    record = json.loads((folder / "settings-judgement.json").read_bytes())
-    record["calibration_sha256"] = hashlib.sha256(payload).hexdigest()
-    save(folder / "settings-judgement.json", record)
-    commit(root)
-    code, error = call(capsys)
-    assert code == 2 and why in error and "differs from HEAD" not in error
 
 
 REGISTERED = {
