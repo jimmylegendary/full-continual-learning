@@ -16,7 +16,8 @@
   설정의 기반마다 한 번씩 주어야 하고, 보정 단계에서 걸린 기반도 마찬가지다. 하나라도 없으면 판정하지
   않는다. 리허설에서는 주지 않아도 된다. 그때는 shard가 적재할 때 기록한 sha256만 견주고, 기반마다
   어느 쪽이었는지를 result.json에 적는다.
-- `eta`: 보정 단계의 shard에서 다음에 돌릴 η나 고른 값을 표준 출력에 JSON으로 쓴다. 다 돌았으면
+- `eta`: 보정 단계의 shard에서 다음에 돌릴 η나 고른 값을 표준 출력에 JSON으로 쓴다. 준 세계 폴더와
+  일반 글 파일이 shard가 쓴 것이 아니면 고르지 않고 멈춘다(설정의 값이 null이어도 본다). 다 돌았으면
   커밋할 보정 결과를 `--out`에 쓴다. 표준 출력의 JSON에는 설정이 리허설인지에 따른 `mark`와
   `counts_as_evidence`가 언제나 있다.
 
@@ -134,11 +135,12 @@ def choose_eta(options) -> int:
     (world,) = runs.load_worlds(chosen.record["worlds"], options.worlds_dir).values()
     marks = runs.evidence_mark(chosen.record["rehearsal"])
     if not problems:
+        given = runs.given_sources(world, options.worlds_dir, options.general_text)
         try:
-            bases = runs.calibrate(chosen, world, found)
+            bases = runs.calibrate(chosen, world, found, given)
             shown, complete = _eta_state(bases)
             if complete:
-                record = runs.calibration_file(chosen, world, found, bases)
+                record = runs.calibration_file(chosen, world, found, bases, given)
         except eta.MeasurementError as error:
             problems = [str(error)]
     if problems:

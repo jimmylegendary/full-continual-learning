@@ -640,6 +640,41 @@ ANOTHER = {
 }  # fmt: skip
 
 
+WORLD_WHY = "보정 결과의 세계가 등록한 보정 세계가 아니다"
+SHAPELESS = {
+    "a judgement world": (_set("world", value="toy1-main-2000"), WORLD_WHY),
+    "no world": (_set("world"), WORLD_WHY),
+    "a list of worlds": (_set("world", value=[CAL]), WORLD_WHY),
+    "63 characters of the world": (
+        _set("world_sha256", value="9" * 63), "보정 결과의 세계의 sha256이 sha256의 꼴이 아니다",
+    ),
+    "no hash of the world": (
+        _set("world_sha256"), "보정 결과의 세계의 sha256이 sha256의 꼴이 아니다",
+    ),
+    "a hash of the settings in capitals": (
+        _set("settings_sha256", value="A" * 64), "보정 결과의 설정의 sha256이 sha256의 꼴이 아니다",
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("rehearsal", [False, True])
+@pytest.mark.parametrize("name", SHAPELESS)
+def test_a_calibration_has_a_registered_world_and_real_hashes(name, rehearsal, pair):
+    record, found = pair
+    if rehearsal:
+        record["rehearsal"] = True
+        for one in record["bases"].values():
+            one.update(model_id="random-init-tiny", revision="0" * 40)
+        record["eta"]["s360"] = record["eta"]["s135"]
+        passed = found["bases"]["s135"]
+        found = calibration_file(record, {"s135": passed, "s360": passed})
+    assert compare(record, found) == []
+    change, why = SHAPELESS[name]
+    change(found)
+    (problem,) = compare(record, found)
+    assert why in problem
+
+
 @pytest.mark.parametrize("name", ANOTHER)
 def test_a_calibration_of_another_run_is_refused(name, pair):
     record, found = pair

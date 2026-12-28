@@ -213,6 +213,7 @@ class Maker:
     def shard(self, root: Path, base: str, world: str | None, *, k=None, eta=None, **options):
         """shard 하나. `options`: counts, ratio, function, config, metas, nonfinite, invalid, rewrite.
 
+        `metas`가 발산했다고 적은 조각의 가지는 답이 모두 「생성하지 않음」이고 일반 글 행이 없다.
         `ratio`는 수이거나, 조각마다의 수를 주는 함수다. `rewrite`는 답 행의 목록을 받아 고친 목록을 준다.
         """
         kind = "general-text" if world is None else "control" if k is None else "write"
@@ -245,6 +246,8 @@ class Maker:
         oracle = {row["question_id"]: row for row in records["oracle.jsonl"]}
         asked = main_questions(records)
         half = len(records["plan.json"]["wrong_context"]) // 2
+        # 실행기는 쓰기가 발산한 가지로 묻지도 일반 글을 재지도 않는다.
+        dead = {piece for piece in asked if metas and metas(piece).get("diverged") is True}
         rows = []
         for piece, questions in asked.items():
             context, number = ids.parse_piece_id(piece)
@@ -261,7 +264,16 @@ class Maker:
                 if k is not None:
                     where = context if condition == "write" else twin
                     branch = self.branch(base, k, eta, where, f"solo-p{number}")
+                read_from = ids.piece_id(where, number) if k is not None else None
                 for n, question in enumerate(questions):
+                    if read_from in dead:
+                        rows.append(
+                            formats.skipped_answer_row(
+                                question_id=question, reading="solo", condition=condition,
+                                branch_id=branch,
+                            )
+                        )  # fmt: skip
+                        continue
                     row = oracle[question]
                     text = {"rival": row["rival"], "other": "nothing to say"}[miss[place]]
                     finite = (question, condition) not in nonfinite
@@ -287,7 +299,7 @@ class Maker:
             folder = results / "branches" / branch
             folder.mkdir(parents=True)
             save(folder / "meta.json", self.meta(base, branch, eta, **changes))
-            if piece in records["plan.json"]["general_text_pieces"]:
+            if piece in records["plan.json"]["general_text_pieces"] and piece not in dead:
                 one = ratio(piece) if callable(ratio) else ratio
                 texts += text_rows(branch, total_for(one))
         formats.write_rows(results / "general_text.jsonl", "general_text", texts)

@@ -22,6 +22,7 @@ from experiments.p1.spk1.judge import __main__ as command
 from experiments.p1.spk1.judge import runs as run_folders
 from experiments.p1.spk1.judge import settings, stages
 from experiments.p1.spk1.judge.cell import Cell
+from experiments.p1.spk1.toy_world import files
 from tests.p1.test_judge_files import (
     CAL,
     FACTS,
@@ -38,6 +39,7 @@ from tests.p1.test_judge_settings import (
     ANOTHER,
     ONE_STOPPED,
     REFUSED,
+    SHAPELESS,
     _calibrated,
     calibration_file,
     one_stopped,
@@ -479,6 +481,57 @@ def test_the_command_does_not_import_torch(stage, tmp_path):
     assert json.loads((tmp_path / "out/result.json").read_bytes())["cells"][0]["order"] == 10
 
 
+# --- 쓰기를 시작하지 않은 칸 ------------------------------------------------------------------
+
+
+def test_another_text_is_order_1_only_where_a_write_was_started(stage, tmp_path):
+    """NOT RUN을 순서 1보다 먼저 본다. 어긋남은 결과의 problems에 언제나 적힌다."""
+    text = tmp_path / "another.jsonl"
+    text.write_text("another text\n")
+    why = "일반 글이(가) 설정에 등록한 것과 다르다"
+    for name, runs, first in (
+        ("started", stage.runs(s135="good"), "INVALID"),
+        ("not started", [stage.controls["s135"]], "NOT RUN"),
+    ):
+        argv = stage.argv(tmp_path / name, runs)
+        argv[argv.index(str(stage.text))] = str(text)
+        assert command.main(argv) == 0
+        record = json.loads((tmp_path / name / "result.json").read_bytes())
+        assert [cell["judgement"] for cell in record["cells"]] == [first, *["NOT RUN"] * 5]
+        assert record["problems"] == [why]
+    record = json.loads((tmp_path / "started/result.json").read_bytes())
+    assert record["cells"][0]["order"] == 1 and why in record["cells"][0]["problems"]
+
+
+def test_an_invalid_control_of_a_base_without_a_write_is_only_unfinished(stage, tmp_path):
+    broken = tmp_path / "broken"
+    done = Maker(stage.settings).shard(broken, "s360", MAIN[0], invalid="it failed")
+    others = [stage.controls["s135"], broken]
+    record, _ = stage.judge(tmp_path / "out", others)
+    assert [cell["judgement"] for cell in record["cells"]] == ["NOT RUN"] * 6
+    assert record["problems"] == []
+    assert done.shard_id in json.dumps(record["unfinished"], ensure_ascii=False)
+    # 그 기반에서 쓰기를 시작한 칸에만 순서 1로 보인다.
+    record, _ = stage.judge(tmp_path / "started", [*others, stage.run("good", "s360", 1)])
+    assert [cell["judgement"] for cell in record["cells"]] == [
+        *["NOT RUN"] * 3, "INVALID", "NOT RUN", "NOT RUN",
+    ]  # fmt: skip
+    assert any(done.shard_id in problem for problem in record["cells"][3]["problems"])
+    assert done.shard_id in json.dumps(record["unfinished"], ensure_ascii=False)
+
+
+def test_other_weights_of_a_base_without_a_write_are_not_seen(stage, tmp_path):
+    """한계다. 쓰기를 시작한 칸이 없는 기반에서는 모델 폴더의 어긋남이 결과 어디에도 없다."""
+    folder = tmp_path / "model"
+    shutil.copytree(stage.folders["s360"], folder)
+    given = {**stage.folders, "s360": folder}
+    same, _ = stage.judge(tmp_path / "same", stage.runs(s135="good"), weights=given)
+    (folder / "model.safetensors").write_text("other weights")
+    other, _ = stage.judge(tmp_path / "other", stage.runs(s135="good"), weights=given)
+    assert same == other and other["problems"] == []
+    assert [cell["judgement"] for cell in other["cells"][3:]] == ["NOT RUN"] * 3
+
+
 # --- 거부하는 것 ---------------------------------------------------------------------------
 
 
@@ -546,6 +599,16 @@ def test_a_calibration_of_another_run_is_not_judged(name, stage, tmp_path, capsy
     change, what = ANOTHER[name]
     assert command.main(_spoiled(stage, tmp_path, lambda _, found: change(found))) == 2
     assert f"보정 결과의 {what}이(가)" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("name", SHAPELESS)
+def test_a_calibration_of_no_registered_world_or_without_real_hashes_is_not_judged(
+    name, stage, tmp_path, capsys
+):
+    change, why = SHAPELESS[name]
+    assert command.main(_spoiled(stage, tmp_path, lambda _, found: change(found))) == 2
+    assert why in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
 
 
@@ -804,6 +867,7 @@ class Measured:
             record["general_text"] = {**record["general_text"], "sha256": None}
         path = save(root / "settings.json", record)
         self.record, self.maker, self.runs = record, Maker(path), root / "runs"
+        self.worlds, self.general_text_file, self.registered = worlds, text, registered
         self.out = root / "calibration.json"
         self.argv = [
             "eta", "--settings", str(path), "--worlds-dir", str(worlds), "--general-text",
@@ -825,6 +889,11 @@ class Measured:
         capsys.readouterr()
         code = command.main(self.argv)
         return code, json.loads(capsys.readouterr().out)
+
+
+    def given(self, old: Path, new: Path) -> None:
+        """인자로 주는 세계 폴더나 일반 글 파일을 바꾼다. shard와 설정은 그대로다."""
+        self.argv[self.argv.index(str(old))] = str(new)
 
 
 @pytest.fixture(params=[True, False], ids=["registered", "null"])
@@ -912,6 +981,55 @@ def test_a_shard_without_a_real_hash_is_not_calibrated(
     assert code == 1 and shown["state"] == "stopped" and not measured.out.exists()
     (problem,) = shown["problems"]
     assert f"{what}의 sha256이 없는 shard: spk1_s135_" in problem
+
+
+@pytest.mark.parametrize("more", [False, True], ids=["chosen", "more"])
+@pytest.mark.parametrize("changed", ["world.json", "checks.json", "the general text"])
+def test_the_given_world_and_text_are_those_of_the_shards(
+    changed, more, measured, tmp_path, capsys
+):
+    """보정을 마칠 때 준 세계 폴더와 일반 글 파일이 shard가 쓴 것인가. η가 남아 있어도 본다."""
+    for base in BASES:
+        measured.controls(base)
+        measured.general_text(base)
+    if more:  # s135는 관문을 통과해 돌릴 η가 남는다
+        shutil.rmtree(measured.runs / ids.shard_id("s135", CAL, kind="control"))
+        measured.maker.shard(measured.runs, "s135", CAL, config={"world_sha256": measured.world})
+        measured.write("s135")
+    code, shown = measured.call(capsys)
+    assert (code, shown["state"]) == ((3, "more") if more else (0, "chosen"))
+    assert measured.out.exists() is not more
+    measured.out.unlink(missing_ok=True)
+
+    if changed == "the general text":
+        what, name, old = "일반 글", "일반 글", measured.text
+        path = tmp_path / "another.jsonl"
+        path.write_text("another text\n")
+        measured.given(measured.general_text_file, path)
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+        using = [ids.shard_id(base, None, kind="general-text") for base in BASES]
+    else:
+        what, name, old = "세계", f"세계 {CAL}", measured.world
+        folder = tmp_path / "another"
+        shutil.copytree(measured.worlds, folder)
+        with open(folder / CAL / changed, "a", encoding="utf-8") as handle:
+            handle.write("\n")
+        measured.given(measured.worlds, folder)
+        actual = files.world_sha256(folder / CAL)
+        using = [ids.shard_id(base, CAL, kind="control") for base in BASES]
+    if more:
+        using.append(ids.shard_id("s135", CAL, kind="write", k=1, eta=0.1))
+    code, shown = measured.call(capsys)
+    assert (code, shown["state"]) == (1, "stopped") and "bases" not in shown
+    assert not measured.out.exists()
+    (problem,) = shown["problems"]
+    if measured.registered:  # 설정과의 대조가 먼저 멈춘다
+        assert problem == f"{name}이(가) 설정에 등록한 것과 다르다"
+    else:
+        assert problem == (
+            f"준 {what}의 sha256이 shard가 적은 것과 다르다: 준 것 {actual}, "
+            f"{old}: {', '.join(sorted(using))}"
+        )
 
 
 def test_a_null_text_hash_of_a_real_shard_is_not_calibrated(measured, capsys):

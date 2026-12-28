@@ -35,8 +35,10 @@ null일 수 있다. 판정 단계에서는 어느 것도 null일 수 없다.
     write_settings     쓰기 설정에서 eta를 뺀 일곱 키
     bases              기반 -> {gate, k}. 값의 검사는 `eta.py`에 있다
 
-판정 설정과 코드, 일반 글, 기반의 revision과 files, 쓰기 설정이 같은 보정 결과만 쓴다. 두 파일 모두
-NaN, Infinity와 float64에서 넘치는 수를 거부한다.
+판정 설정과 코드, 일반 글, 기반의 revision과 files, 쓰기 설정이 같은 보정 결과만 쓴다. `world`는 등록한
+보정 세계(`CAL_WORLDS`)이고 `world_sha256`과 `settings_sha256`은 sha256의 꼴이어야 한다. 그 두 값이 실제
+세계와 설정의 것인지는 보정 결과를 만들 때 견주고 여기서는 다시 견주지 않는다. 두 파일 모두 NaN,
+Infinity와 float64에서 넘치는 수를 거부한다.
 
 문서가 비워 둔 것과 여기서 정한 것:
 
@@ -452,9 +454,20 @@ def _origin_problems(settings: Mapping, record: Mapping) -> list[str]:
     return [text for what, *pair in pairs for text in differs(f"보정 결과의 {what}", *pair)]
 
 
+def _measured_problems(record: Mapping) -> list[str]:
+    """보정 결과에 적힌 세계가 등록한 것이고 세계와 설정의 sha256이 sha256의 꼴인가."""
+    problems = []
+    if record.get("world") not in CAL_WORLDS:
+        problems.append(f"보정 결과의 세계가 등록한 보정 세계가 아니다: {record.get('world')!r}")
+    for name, what in (("world_sha256", "세계"), ("settings_sha256", "설정")):
+        if not is_sha256(record.get(name)):
+            problems.append(f"보정 결과의 {what}의 sha256이 sha256의 꼴이 아니다: {record.get(name)!r}")
+    return problems
+
+
 def calibration_problems(settings: Mapping, payload: bytes) -> list[str]:
-    """보정 결과 파일의 bytes가 설정의 sha256과 같고, 그 보정이 이 설정과 같은 조건에서 돈 것이며,
-    거기서 다시 셈한 η가 설정의 η와 같은가."""
+    """보정 결과 파일의 bytes가 설정의 sha256과 같고, 그 보정이 등록한 보정 세계에서 이 설정과 같은
+    조건으로 돈 것이며, 거기서 다시 셈한 η가 설정의 η와 같은가."""
     digest = hashlib.sha256(payload).hexdigest()
     if digest != settings["calibration_sha256"]:
         return ["the calibration file is not the one in the settings"]
@@ -464,7 +477,7 @@ def calibration_problems(settings: Mapping, payload: bytes) -> list[str]:
         return [str(error)]
     if record.get("rehearsal") is not settings["rehearsal"]:
         return ["a rehearsal and a registered run do not share a calibration"]
-    problems = _origin_problems(settings, record)
+    problems = [*_measured_problems(record), *_origin_problems(settings, record)]
     for base, written in settings["eta"].items():
         if base not in record["bases"]:
             problems.append(f"{base}: no calibration")

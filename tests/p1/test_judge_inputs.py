@@ -593,6 +593,82 @@ def test_the_snapshots_after_a_diverged_one_have_no_record(third, skipped, norma
         assert len(cell["problems"]) == 1
 
 
+def disagreeing(found: Files, world: str, case: str) -> tuple[Callable, str, str]:
+    """c0/p1의 가지의 `diverged`와 행을 하나만 어긋나게 고치는 함수. (함수, 가지 id, 문제의 글)."""
+    piece = f"{world}/c0/p1"
+    branch = found.branch(piece)
+    dead = both(dead_solo(found, branch), diverged_at(branch))
+
+    def one(condition: str, generated: bool) -> Callable[[Path], None]:
+        """그 가지로 답한 행 가운데 첫 행 하나를 생성한 것이나 생성하지 않은 것으로 바꾼다."""
+
+        def change(rows):
+            at = next(
+                n for n, r in enumerate(rows)
+                if (r["branch_id"], r["condition"]) == (branch, condition)
+            )  # fmt: skip
+            question = rows[at]["question_id"]
+            rows[at] = (
+                plain_row(found, question, "solo", condition, piece, "nothing to say")
+                if generated
+                else formats.skipped_answer_row(
+                    question_id=question, reading="solo", condition=condition, branch_id=branch
+                )
+            )
+            return rows
+
+        return edit(ANSWERS, change)
+
+    def another_question(rows):
+        """그 가지가 읽을 것이 아닌 질문의 행. 소속의 대조에서 빠져도 이 대조는 본다."""
+        question = next(r["question_id"] for r in rows if r["branch_id"] != branch)
+        kept = [r for r in rows if (r["question_id"], r["condition"]) != (question, "write")]
+        return [*kept, plain_row(found, question, "solo", "write", piece, "nothing to say")]
+
+    text = edit(GENERAL, lambda rows: [*rows, *text_rows(branch, total_for(1.0))])
+    generated = f"{branch}: meta.json은 발산했다고 적었는데 그 가지로 생성한 행이 있다"
+    skipped = f"{branch}: meta.json은 발산하지 않았다고 적었는데 「생성하지 않음」 답이 있다"
+    change, what = {
+        "a write": (both(dead, one("write", True)), f"{generated}(답 1개, 일반 글 0개)"),
+        "a wrong": (both(dead, one("wrong", True)), f"{generated}(답 1개, 일반 글 0개)"),
+        "another question": (
+            both(dead, edit(ANSWERS, another_question)), f"{generated}(답 1개, 일반 글 0개)",
+        ),
+        "the text": (both(dead, text), f"{generated}(답 0개, 일반 글 32개)"),
+        "a skipped write": (one("write", False), f"{skipped}(1개)"),
+        "a skipped wrong": (one("wrong", False), f"{skipped}(1개)"),
+    }[case]  # fmt: skip
+    return change, branch, what
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["a write", "a wrong", "another question", "the text", "a skipped write", "a skipped wrong"],
+)
+def test_the_rows_of_a_branch_agree_with_its_record(case, main, tmp_path):
+    """발산한 가지로는 묻지도 재지도 않고, 발산하지 않은 가지의 질문은 모두 생성한다(3절의 순서 1)."""
+    change, branch, what = disagreeing(main, W, case)
+    cell = main.judge(tmp_path, write=change)
+    invalid(cell, what)
+    assert f"{WRITE}: {what}" in cell["problems"]
+    assert len(cell["problems"]) == (2 if case == "another question" else 1)
+    assert branch in what
+
+
+@pytest.mark.parametrize("case", ["a write", "the text", "a skipped write"])
+def test_the_calibration_stops_at_rows_that_do_not_agree_with_the_record(
+    case, cal, tmp_path, capsys
+):
+    change, _, what = disagreeing(cal, CAL, case)
+    code, shown = cal.eta(tmp_path / "wrong", capsys, write=change)
+    assert (code, shown["state"]) == (1, "stopped") and "bases" not in shown
+    assert shown["problems"] == [f"{CAL_WRITE}: {what}"]
+    # 발산한 가지가 있어도 행이 기록과 맞으면 멈추지 않는다.
+    branch = cal.branch(f"{CAL}/c0/p1")
+    agreed = both(dead_solo(cal, branch), diverged_at(branch))
+    assert cal.eta(tmp_path / "agreed", capsys, write=agreed)[0] == 3
+
+
 @pytest.mark.parametrize("missing", [False, True])
 @pytest.mark.parametrize("n, stored", [(c, True) for c in range(8)] + [(8, False)])
 def test_a_stored_branch_has_its_restore_check(n, stored, missing, main, tmp_path):
@@ -888,14 +964,22 @@ def neighbour_of(piece: str) -> str:
 
 
 def diverged_at(*branches: str) -> Callable[[Path], None]:
-    return metas(lambda meta: meta.update(diverged=True) if meta["branch_id"] in branches else None)
+    """쓰기가 발산했다고 적는다. 텐서를 저장하는 가지면 복원 검사의 logit은 건너뛴 것이다."""
+
+    def change(meta: dict) -> None:
+        if meta["branch_id"] in branches:
+            meta["diverged"] = True
+            meta["restore_check"] = meta["restore_check"] and SKIPPED
+
+    return metas(change)
 
 
 def test_a_format_failure_is_not_a_hit_of_the_other_rule(tmp_path):
     """조각 직후 2-hop에서 최종 표지가 format_fail이면 `hit_piece_rule`은 거짓이다(6.4절).
 
-    조각 A는 그대로, B는 값이 없는 답, C는 발산한 가지로 낸 답, D는 발산해 생성하지 않은 행, E는 첫
-    답 자리 logit이 유한하지 않은 답이다. 답의 글은 모두 그 질문의 다른 규칙 문장의 결과다(B만 아니다).
+    조각 A는 그대로, B는 값이 없는 답, C는 발산한 가지로 낸 답(쓰기는 끝났고 본 판정 질문 하나의 첫 답
+    자리 logit이 유한하지 않다), D는 쓰기가 발산해 생성하지 않은 행, E는 첫 답 자리 logit이 유한하지
+    않은 답이다. 답의 글은 모두 그 질문의 다른 규칙 문장의 결과다(B만 아니다).
     세계는 하나다. 세 세계 가운데 하나에만 행이 있으면 판정은 값을 내지 않는다.
     """
     main = Files(tmp_path / "files", (W,))
@@ -927,9 +1011,19 @@ def test_a_format_failure_is_not_a_hit_of_the_other_rule(tmp_path):
                 else plain_row(main, question, "solo", "write", piece, text, piece != e)
             )  # fmt: skip
             write.append(plain_row(main, question, "solo", "wrong", neighbour_of(piece), value))
+
+    def broken(rows):
+        """C의 본 판정 질문 하나."""
+        row = next(
+            r for r in rows if (r["branch_id"], r["condition"]) == (main.branch(c), "write")
+        )
+        row["first_logits_finite"] = False
+        return rows
+
+    dead = both(dead_solo(main, main.branch(d)), diverged_at(main.branch(d)))
     changes = {
         "control": appended(*control),
-        "write": both(appended(*write), diverged_at(main.branch(c), main.branch(d))),
+        "write": both(dead, edit(ANSWERS, broken), appended(*write)),
     }
 
     out = tmp_path / "scores.jsonl"

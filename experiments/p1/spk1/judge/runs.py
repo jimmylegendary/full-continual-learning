@@ -27,14 +27,17 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
       있다. 행이 있는 가지에 32구간이 한 번씩 있지 않다. 일반 글 shard에 빈 가지의 행이 없다
     - meta.json의 기반 가중치가 등록한 `.safetensors` 파일 전부의 이름과 sha256이 아니다. 기반의
       revision, 쓰기 설정, 코드가 설정과 다르다. `diverged`가 참도 거짓도 아니다
+    - `diverged`가 참인데 그 가지로 생성한 답이나 일반 글 행이 있다. 거짓인데 그 가지의 답에
+      「생성하지 않음」이 있다
     - 복원 검사가 실패했다(발산한 가지의 「건너뜀(발산)」은 실패가 아니다). meta.json에
       `restore_check`가 없거나, 텐서를 저장하는 가지인데 null이다(저장하지 않는 가지는 null이다)
     - 답이나 일반 글 행이 있는 가지에 meta.json이 없다. 같은 context의 앞 snapshot이 발산해 만들지
       않은 누적 가지에 「생성하지 않음」 행만 있는 것은 정상이다
 
 보정(`calibrate`)은 같은 shard의 문제를 `MeasurementError`로 낸다. shard들이 적은 세계나 일반 글의
-sha256이 없거나 null이거나 서로 다를 때도 그렇다. 보정 결과 파일에는 그렇게 읽은 값을 적는다. 세계
-폴더의 조각과 질문의 수가 등록한 것과 다르면 읽지 않는다(`load_worlds`의 `RunError`).
+sha256이 없거나 null이거나 서로 다르거나, 준 세계 폴더와 일반 글 파일의 실제 sha256과 다를 때도
+그렇다. 보정 결과 파일에는 그렇게 읽은 값을 적는다. 세계 폴더의 조각과 질문의 수가 등록한 것과 다르면
+읽지 않는다(`load_worlds`의 `RunError`).
 
 끝나지 않은 그 밖의 shard는 출력이 없는 것이다(유효하지 않은 조각, 보지 못한 가지). 쓴 가지에 일반 글
 행이 하나도 없으면 재지 않은 것이다(순서 9). 어느 세계의 write shard도 시작한 적이 없는 칸은
@@ -255,6 +258,34 @@ def _meta_problems(
     return problems
 
 
+def _divergence_problems(
+    metas: Mapping, answers: Iterable[Mapping], general_text: Iterable[Mapping]
+) -> list[str]:
+    """meta.json의 `diverged`와 그 가지의 id가 적힌 행이 맞는가.
+
+    발산한 가지로는 생성하지도 일반 글을 재지도 않고, 발산하지 않은 가지의 질문은 모두 생성한다. 다른
+    대조에서 뺀 행까지 모두 받는다. 참도 거짓도 아닌 값은 `_meta_problems`가 문제로 낸다.
+    """
+    made, skipped = Counter(), Counter()
+    for row in answers:
+        (made if row["not_generated"] is None else skipped)[row["branch_id"]] += 1
+    texts = Counter(row["branch_id"] for row in general_text)
+    problems = []
+    for branch, meta in metas.items():
+        diverged = meta.get("diverged")
+        if diverged is True and (made[branch] or texts[branch]):
+            problems.append(
+                f"{branch}: meta.json은 발산했다고 적었는데 그 가지로 생성한 행이 있다"
+                f"(답 {made[branch]}개, 일반 글 {texts[branch]}개)"
+            )
+        if diverged is False and skipped[branch]:
+            problems.append(
+                f"{branch}: meta.json은 발산하지 않았다고 적었는데 「생성하지 않음」 답이 있다"
+                f"({skipped[branch]}개)"
+            )
+    return problems
+
+
 def _stored(world: World, own: Mapping[tuple[str, str], str]) -> set[str]:
     """텐서를 저장하는 가지: 판정 세계의 누적 전부와, 일반 글을 재는 조각 직후 가지."""
     if ids.parse_world_id(world.id).split != "main":
@@ -371,10 +402,12 @@ def read_shard(
         own = _own_branches(world, key, write_hash)
         data.metas = _metas(results)
         data.recall = _rows(results, "recall.jsonl", "recall")
-        data.answers, wrong = _own_answers(world, own, WRITE_CONDITIONS, _answers(results))
+        answers = _answers(results)
+        data.answers, wrong = _own_answers(world, own, WRITE_CONDITIONS, answers)
         data.general_text, wrong_text = _own_text(own.values(), text_rows)
         problems += [
             *_meta_problems(settings, key.base, write_hash, data.metas, _stored(world, own)),
+            *_divergence_problems(data.metas, answers, text_rows),
             *wrong,
             *wrong_text,
             *_unrecorded(own, data.metas, data.answers, data.general_text),
@@ -636,12 +669,22 @@ def score_rows(worlds: Mapping[str, World], runs: Runs) -> Iterator[dict]:
 # --- 보정 ----------------------------------------------------------------------------
 
 
-def measured_sources(settings: Settings, world: World, runs: Runs) -> dict[str, str]:
+def given_sources(world: World, worlds_dir: str | Path, general_text: str | Path) -> dict[str, str]:
+    """명령에 준 세계 폴더와 일반 글 파일의 실제 sha256. 이름은 `measured_sources`와 같다."""
+    return {
+        "world_sha256": files.world_sha256(Path(worlds_dir) / world.id),
+        "general_text_sha256": runtime.sha256_file(general_text),
+    }
+
+
+def measured_sources(
+    settings: Settings, world: World, runs: Runs, given: Mapping[str, str]
+) -> dict[str, str]:
     """보정이 실제로 쓴 세계와 일반 글의 sha256(`world_sha256`, `general_text_sha256`).
 
     세계는 control과 write shard의 config.json에서, 일반 글은 write와 일반 글 shard의 것에서 읽는다.
-    실제 sha256이 아니거나 서로 다르면 `MeasurementError`다. 설정에 등록한 값이 있으면 그것도
-    견준다. 적은 shard가 아직 없는 이름은 빠진다.
+    실제 sha256이 아니거나 서로 다르거나 `given`(`given_sources`)과 다르면 `MeasurementError`다. 설정에
+    등록한 값이 있으면 그것도 견준다. 적은 shard가 아직 없는 이름은 빠진다.
     """
     record = settings.record
     names = {"world_sha256": "세계", "general_text_sha256": "일반 글"}
@@ -673,15 +716,21 @@ def measured_sources(settings: Settings, world: World, runs: Runs) -> dict[str, 
             listed = " / ".join(f"{one}: {', '.join(where)}" for one, where in shards.items())
             raise eta_rules.MeasurementError(f"{what}의 sha256이 서로 다르다: {listed}")
         (sources[name],) = shards
+        if sources[name] != given[name]:
+            raise eta_rules.MeasurementError(
+                f"준 {what}의 sha256이 shard가 적은 것과 다르다: 준 것 {given[name]}, "
+                f"{sources[name]}: {', '.join(shards[sources[name]])}"
+            )
     return sources
 
 
-def calibrate(settings: Settings, world: World, runs: Runs) -> dict:
+def calibrate(settings: Settings, world: World, runs: Runs, given: Mapping[str, str]) -> dict:
     """보정 세계의 shard에서 기반마다의 관문과 η의 상태를 낸다(`eta.calibration_record`의 꼴).
 
-    `base`와 `ctx`의 shard가 없는 기반은 None이다. 재는 쪽의 오류가 있으면 `MeasurementError`다.
+    `given`은 준 세계와 일반 글의 sha256이다(`given_sources`). `base`와 `ctx`의 shard가 없는 기반은
+    None이다. 재는 쪽의 오류가 있으면 `MeasurementError`다.
     """
-    measured_sources(settings, world, runs)
+    measured_sources(settings, world, runs, given)
     found = {}
     for base in settings.record["bases"]:
         control_key = shard.Key(base, world.id, "control", None, None)
@@ -742,12 +791,14 @@ def calibrate(settings: Settings, world: World, runs: Runs) -> dict:
     return found
 
 
-def calibration_file(settings: Settings, world: World, runs: Runs, bases: Mapping) -> dict:
+def calibration_file(
+    settings: Settings, world: World, runs: Runs, bases: Mapping, given: Mapping[str, str]
+) -> dict:
     """커밋할 보정 결과 파일의 내용(형식은 settings.py). 시각이나 폴더의 이름을 넣지 않는다.
 
     세계나 일반 글의 sha256을 적은 shard가 하나도 없으면 `MeasurementError`다.
     """
-    record, sources = settings.record, measured_sources(settings, world, runs)
+    record, sources = settings.record, measured_sources(settings, world, runs, given)
     if missing := {"world_sha256", "general_text_sha256"} - set(sources):
         raise eta_rules.MeasurementError(f"{sorted(missing)}을(를) 적은 shard가 없다")
     return {
