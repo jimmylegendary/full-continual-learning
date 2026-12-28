@@ -171,15 +171,17 @@ UJ0은 P0(시험대)의 여정이다. 단계 번호는 ①부터 새로 붙였�
 
 | 단계 | 사용자가 CLI에서 하는 일 | 실제로 일어나는 일 | 남는 기록 | 관련 V0 |
 |---|---|---|---|---|
-| ① 세션 시작 | `fcl models check --base <형식>`, 이어서 `fcl session start --group transformer --base <형식> --arm <arm>` | 층 S: 모델 revision과 가중치 hash, backend 능력(생성, 로그우도, 임베딩, 도구 호출 형식), context 한도 W, arm manifest hash, state 버전이 표시된다. 층 R: 제품 버전, 인증 방식(구독 로그인), 요청한 모델과 effort, 도구 목록과 격리 상태, 구독 한도 사용률과 오늘 남은 몫이 표시된다. `--group hope`와 `--group melete`는 「P1부터」라는 오류로 거부된다 | 증거 원장 run ID, session manifest | V0-23, V0-32, V0-33 |
+| ① 세션 시작 | `fcl models check --base <형식>`, 이어서 `fcl session start --group transformer --base <형식> --arm <arm>` | 층 S: 모델 revision과 가중치 hash, backend 능력(생성, 로그우도, 임베딩, 도구 호출 형식), context 한도 W, arm manifest hash, state digest가 표시된다. 층 R: 제품 버전, 인증 방식(구독 로그인), 요청한 모델과 effort, 도구 목록과 격리 상태, 구독 한도 사용률과 오늘 남은 몫이 표시된다. `--group hope`와 `--group melete`는 「P1부터」라는 오류로 거부된다 | 증거 원장 run ID, session manifest | V0-23, V0-32, V0-33 |
 | ② 정보 D를 시간순으로 투입 | `fcl experience add`(조각 하나) 또는 `fcl eval`의 투입 단계(묶음) | 조각마다 root ID(내용 hash), 순서, 시각이 source ledger에 남는다. 층 S는 arm별 투입 처리가 실제로 돈다: `ctx-full`은 버퍼에 쌓고, `ctx-compact`는 요약을 갱신하고, `rag`는 색인하고, `agent`는 도구로 파일을 쓰고, `np0`는 schema record를 판정하고 쓴다. 층 R은 `ctx-compact`만 투입 구간에 제품을 호출하고(요약 갱신), `agent`는 조각을 파일로 배치하고, `rag`는 harness가 색인한다 | 투입 구간의 호출·token·시간, 저장 증가 | V0-20, V0-24 |
 | ③ 마지막 과제 Q | `fcl task --set <Q 묶음>` 또는 `fcl ask` | 투입이 끝난 뒤에만 과제가 열린다. arm이 자기 state로 답한다. 응답마다 응답 범주(답, 보류, 불가)와 호출 trace가 남는다. 층 R은 세션 하나에서 고정된 문항 부분집합을 차례로 묻는다(§4.5) | 과제 구간의 호출·token·시간, 호출마다의 context 길이 | V0-20 |
-| ④ 채점과 보고 | `fcl ledger show`, `fcl report` | evaluator가 별도 프로세스에서 채점한다. 보고서에 다섯 값(§5.1)과 추가 장부, 과제 종류별 점수, 결과 상태와 등급 필드가 필수로 찍히고, 등급에 맞지 않는 문구는 검사기가 막는다. 층 R의 표에는 제품·버전·모델·날짜가 붙는다 | 등급 보고서 | V0-19, V0-25 ~ V0-27, V0-41 |
+| ④ 채점과 보고 | `fcl ledger show`, `fcl report` | evaluator가 별도 프로세스에서 채점한다. 보고서에 다섯 값(§5.1)과 추가 장부, 과제 종류별 점수, 결과 상태와 등급 필드가 필수로 찍히고, 등급에 맞지 않는 문구는 검사기가 막는다. 채점 명령은 판정하지 않는다: 결과 상태는 NOT RUN, 등급은 0으로 찍히고 근거 자격과 리허설 표시가 함께 나온다. 층 R의 표에는 제품·버전·모델·날짜가 붙는다 | 등급 보고서 | V0-19, V0-25 ~ V0-27, V0-41 |
 | ⑤ arm과 분량을 바꿔 반복 | `--arm`만 바꿔 같은 D와 같은 Q로 다시 돈다. 배치는 `fcl eval --layer S` 또는 `--layer R`, `--volume in,near,over2` | 모든 arm이 같은 CLI, 같은 session 프로토콜, 같은 evaluator를 쓴다. 층 S는 같은 runtime 경로를 쓰고 층 R은 제품 backend 어댑터를 거친다. 분량 단계별 곡선이 한 보고서에 나란히 놓인다. 층 S와 층 R은 같은 곡선에 올리지 않는다 | arm별 보고서, 분량–품질·분량–비용 곡선 | V0-23, V0-25 ~ V0-29, V0-41 |
-| ⑥ 저장, 종료, 재시작, 복원 | `fcl save`, runtime 종료, 재시작, `fcl restore`, 같은 Q | **층 S만.** 원자적 commit, runtime 프로세스의 실제 종료·재기동, 모델 revision 불일치 거부, 같은 장치에서 같은 답(결정적 decoding, 장치별 허용오차) | 재시작 전후 프로세스 ID, 응답 동등 검사 | V0-18, V0-21 |
-| ⑦ 정보의 수정·삭제 뒤 재평가 | `fcl source retract --root <id>` 또는 `fcl source replace`, 이어서 같은 Q | **층 S만.** 철회한 조각을 빼고 남은 조각을 같은 순서로 다시 투입해 arm의 state(요약, 색인, 파일, schema record)를 재구성한다. 그 조각에 기대던 과제의 답이 바뀌거나 보류로 가고, 무관한 과제의 답과 쓰기 집합 밖 state는 그대로인지 본다 | 삭제 동등 검사, 재평가 보고 | V0-22 |
+| ⑥ 저장, 종료, 재시작, 복원 | `fcl save`, `fcl session stop`(중단), `fcl session resume`(저장본의 복원을 포함한다)이나 `fcl restore`, `fcl experience close`, 같은 Q | **층 S만.** 원자적 commit, runtime 프로세스의 실제 종료·재기동, 모델 revision 불일치 거부, 같은 장치에서 같은 답(결정적 decoding, 장치별 허용오차). 「같은 답」은 다시 물은 답(`outputs/reasks.jsonl`)을 처음 받은 답(`outputs/predictions.jsonl`)과 견준 것이다 | 재시작 전후 프로세스 ID, 응답 동등 검사 | V0-18, V0-21 |
+| ⑦ 정보의 수정·삭제 뒤 재평가 | `fcl source retract --root <id>` 또는 `fcl source replace`, `fcl experience close`, 이어서 같은 Q | **층 S만.** 철회한 조각을 빼고 남은 조각을 같은 순서로 다시 투입해 arm의 state(요약, 색인, 파일, schema record)를 재구성한다. 판정은 셋이다: 다시 만든 state의 hash가 그 조각 없이 처음부터 넣은 것과 같다, 철회한 글이 뒤의 prompt에 없다, 남은 조각마다의 hash가 그대로다. 그 조각에 기대던 문항의 답 변화율과 무관한 문항의 유지율은 보고할 값이다 | 삭제 동등 검사, 재평가 보고 | V0-22 |
 
 과제 종류 「나중 정보가 앞 정보를 고친 경우」는 ②의 정보 안에 수정 사건이 들어 있는 경우이고, ⑦은 사용자가 source를 철회하거나 바꾸는 경우다. 둘은 다른 시험이다. 층 R에서 ⑥과 ⑦을 하지 않는 이유는 제품의 대화 state가 저장·복원·재구성의 대상이 아니기 때문이다. 제품 세션의 기록은 원시 출력으로만 남는다.
+
+과제 뒤의 복원·철회·교체는 같은 칸의 투입을 다시 연 것이다. 그래서 다음 과제 앞에 `fcl experience close`를 다시 부른다. `fcl session resume`과 `fcl session stop`은 프로토콜의 restore와 shutdown 위에 지은 명령이다.
 
 ### 2.2 구조
 
@@ -260,17 +262,26 @@ flowchart TB
 
 | 명령 | 하는 일 | UJ0 단계 | 비고 |
 |---|---|---|---|
-| `fcl models check --base <형식>` | 층 S: 모델 revision, 가중치 hash, backend 능력, served context 한도 W, 도구 호출 형식 지원을 점검한다. 층 R: 제품 버전, 인증 방식, 모델·effort, 도구 목록, 격리 상태, 빈 호출 기준 고정 token을 점검한다 | ① | 2026-11-18판의 `--model`은 `--base local:`으로 읽는다 |
-| `fcl session start` · `resume` · `stop` | `--group`, `--base`, `--arm`, `--state`로 세션을 열고 닫는다 | ① | P0에서 `--group`은 `transformer`만 받는다. revision 불일치면 복원을 거부한다 |
-| `fcl experience add` | 정보 조각 하나를 시간순으로 넣는다. `--file`, `--kind` | ② | 조각 서식은 §3 |
+| `fcl models check --base <형식>` | 층 S: 모델 revision, 가중치 hash, backend 능력, served context 한도 W, 도구 호출 형식 지원을 점검한다. 층 R: 제품 버전, 인증 방식, 모델·effort, 도구 목록, 격리 상태, 빈 호출 기준 고정 token을 점검한다 | ① | 2026-11-18판의 `--model`은 `--base local:`으로 읽는다. 층 S는 `--model-dir`로 모델 파일의 폴더를 준다 |
+| `fcl session start` | `--group`, `--base`, `--model-dir`, `--arm`, `--state`로 세션을 연다. `--world-dir`(세계 폴더), `--runs-dir`(run 폴더를 둘 곳), `--budget-file`(상한), `--mode`(읽기 방식) | ① | P0에서 `--group`은 `transformer`만 받는다 |
+| `fcl session resume` · `stop` · `status` | 중단한 run을 잇고, 세션을 끝내고, 세션과 run의 상태를 보인다 | ① ⑥ | `start`와 `resume`의 `--on-stop`이 `stop`에서 중단할지(`suspend`) 닫을지(`close`)를, `--idle-timeout`이 마지막 명령 뒤 몇 초에 같은 일을 할지를 정한다. revision 불일치면 복원을 거부한다 |
+| `fcl experience add` | 정보 조각 하나를 시간순으로 넣는다. `--file`, `--kind`. 세계의 조각 열은 `--session-file`과 `--cell`(넣을 칸)로 그 칸까지 차례로 넣는다 | ② | 조각 서식은 §3 |
+| `fcl experience close` | 지금 칸의 투입을 닫는다. 그 뒤에 과제가 열린다 | ② ⑥ ⑦ | 과제 뒤에 복원·철회·교체를 했으면 다음 과제 앞에 다시 부른다 |
 | `fcl task` · `fcl ask` | 과제 묶음을 주거나 질문 하나를 한다. 투입이 끝났다고 표시한 뒤에만 연다. 층 R은 `--session-mode seq` 또는 `single`을 고른다 | ③ | `--trace`로 호출과 도구 trace를 본다 |
 | `fcl ledger show` | 다섯 값과 추가 장부를 구간별로 보인다. `--segment feed` 또는 `task` | ④ | 원장의 합계와 보고서의 합계가 다르면 INVALID |
-| `fcl report` | 결과 상태와 등급이 찍힌 보고서를 낸다. 층 R은 「참고선」 표지가 찍힌다 | ④ | 금지 문구 검사기와 층 혼합 금지 검사기 포함 |
-| `fcl eval` | evaluator가 `--suite tr1b`, `--layer S` 또는 `R`, `--worlds dev` 또는 `sealed`, `--arms`, `--volume`, `--task-types`로 ② ~ ⑤를 배치로 돈다 | ② ~ ⑤ | sealed는 봉인 manifest hash가 맞을 때만. 층 R은 한도 보호가 통과한 batch만 시작한다 |
+| `fcl report` | 결과 상태와 등급이 찍힌 보고서를 낸다. `--oracle-dir`(세계의 정답 폴더. 별도 프로세스인 `fcl-eval`에만 넘긴다). 층 R은 「참고선」 표지가 찍힌다 | ④ | 금지 문구 검사기와 층 혼합 금지 검사기 포함. 판정하지 않으므로 상태는 NOT RUN, 등급은 0이고 근거 자격과 리허설 표시가 함께 나온다. 주장 단위의 판정은 P0-2의 보고 단계에서 정한다 |
+| `fcl eval` | evaluator가 `--suite tr1b`, `--layer S` 또는 `R`, `--worlds dev` 또는 `sealed`, `--world-dir`, `--base`, `--model-dir`, `--arms`, `--volume`, `--task-types`, `--mode`, `--budget-file`, `--runs-dir`로 ② ~ ⑤를 배치로 돈다 | ② ~ ⑤ | sealed는 봉인 manifest hash가 맞을 때만. `--task-types`는 지금 다섯을 모두 적은 것만 받는다. 층 R은 한도 보호가 통과한 batch만 시작한다 |
+| `fcl script` | `--file`의 명령을 한 프로세스에서 차례로 돈다 | ① ~ ⑦ | 원격 실행에 쓴다 |
+| `fcl-eval ledger verify` | run 장부(`ledger.tsv`)의 hash 사슬을 확인한다. `--expected-head`로 밖에 적어 둔 끝 hash와 견준다 | ④ | 끝 줄의 변경과 잘림은 이 인자를 주어야 잡힌다 |
+| `python -m fcl.bench.data seeds` | 분할의 작은 seed부터 `--count`개를 보인다(`--split train` 또는 `dev`) | 세계의 준비 | sealed의 seed는 봉인에서 나오므로 보이지 않는다 |
 | `fcl limit show` · `guard` | 두 제품의 주간·5시간 창 사용률을 읽고 시작 가능 여부와 오늘 남은 몫을 보인다. `guard`는 batch 사이에 중단선을 검사하고 한도에 닿으면 큐를 멈춘다 | ① ⑤ | 층 R 전용. 다른 계정·모델·API 키·제품으로 넘어가지 않는다(§14.4) |
 | `fcl diff` | 투입 전후 arm state의 변화(요약 version, 색인 항목 수, 파일 수, record 수, bytes)를 보인다 | ② ⑦ | 관찰이지 schema 형성의 증거가 아니다 |
 | `fcl save` · `fcl restore` | state를 저장하고 복원한다. 사이에 runtime을 실제로 종료·재기동한다 | ⑥ | 층 S 전용 |
 | `fcl source retract` · `replace` | source 철회(삭제)와 수정(삭제 뒤 같은 위치에 재삽입), 그 뒤 arm state 재구성 | ⑦ | 층 S 전용. 기능적 망각(Delete/Retain)과 다른 개념이다 |
+
+- 명령 사이에 runtime을 살려 두는 길은 host에서 쓰는 길이고, 원격 실행은 `fcl script`와 `fcl eval`을 쓴다.
+- 한 run은 읽기 방식 하나로 돌고 그 방식은 run manifest에 봉인된다(`--mode`).
+- 이 표의 명령 가운데 sealed 세계를 여는 것은 봉인 파일과 기대 hash를 인자로 받는 `fcl eval`과 `fcl-eval`뿐이다.
 
 ## 3. 시험 재료: 정보 D와 과제 Q
 
@@ -312,6 +323,7 @@ flowchart TB
 | `over4` | 32,768 | 4W | 85 | 불가 | 제품 창 안(약 3.3 ~ 4%) | 기준, 크게 |
 | `over8` | 65,536 | 8W | 104 | 불가 | 제품 창 안(약 6.6 ~ 8%) | 크게 |
 
+- **지금 여는 칸.** 지금 계약의 칸은 셋(`in`, `near`, `over2`)이고, `over4`와 `over8`은 계약을 넓힌 뒤에 연다.
 - **층 R의 칸은 모두 한도 안이다.** Claude Code의 창은 약 1,000,000 token(형식 확인 호출의 결과), Codex CLI의 창은 약 828,400 token(호스트에 남은 호출 기록을 읽은 값)이다. 규모 S의 D는 그 0.2 ~ 8%라서 층 R에서는 「한도 근처」와 「한도 초과」 칸을 만들 수 없다. 그래서 층 R의 `ctx-full`에는 「불가」가 생기지 않는다. 층 R에서 분량 칸은 비용 곡선(분량에 따라 호출·token·시간이 어떻게 느는가)을 그리는 데만 쓴다. 한도 근처와 초과의 시험은 규모 L이다.
 - **문항과 band.** 문항의 근거 문장 가운데 가장 뒤에 있는 것의 위치(token)가 속한 구간을 band로 부른다. band 0은 [0, 0.25W), band 1은 [0.25W, 0.85W), band 2는 [0.85W, 2W), band 3은 [2W, 4W), band 4는 [4W, 8W)다. 문항은 모든 근거 문장과 모든 수정 문장이 칸 안에 있을 때 그 칸에서 유효하다. **core 문항(band 0)은 모든 칸에서 같은 근거와 같은 정답을 가진다.** 그래서 칸 사이의 core 정확도 변화는 같은 정보를 더 긴 D 뒤에서 쓰는 능력의 변화다. 이를 보장하려고 어떤 문항의 근거를 고치는 문장은 그 문항이 revise이고 계획된 수정일 때만 둔다(revision freeze).
 - **문항 할당.** core(band 0) 28개는 recall 6, combine 6, revise 6, transfer 6, 되묻기 4다. band 1 ~ 4는 각각 19개(recall 4, combine 4, revise 4, transfer 4, 되묻기 3)다. 각 유형 안에서 F1과 F2를 ±1로 맞추고 근거 위치(band 안의 앞·중간·뒤), 간격, 난이도 칸을 층화한다. 문서 렌더링의 band는 문서 token 축에서 다시 계산하므로 같은 문항이 두 렌더링에서 다른 band에 속할 수 있다. 두 렌더링의 쌍 분석은 둘 다에서 유효한 문항으로 한정하고 실제 개수를 보고한다.
@@ -325,19 +337,21 @@ flowchart TB
 
 | 종류 | 하위유형 (family) | 질문이 묻는 것 | 정답 영역 | 오답 유형 |
 |---|---|---|---|---|
-| `recall` 단순 회수 | r-inst, r-bind (F1), r-edge, r-own (F2) | 한 조각에 있는 사실. 예: 장소 X에서 Y가 동사 Z를 했을 때의 결과 | 결과, 직책, 사람 이름, 색 | lure-context(다른 장소의 같은 직책·동사 값), lure-role, lure-inverse, neutral |
+| `recall` 단순 회수 | r-inst, r-bind (F1), r-edge, r-own (F2) | 한 조각에 있는 사실. 예: 장소 X에서 Y가 동사 Z를 했을 때의 결과 | 결과, 직책, 사람 이름, 색 | lure-context(다른 장소의 같은 직책·동사 값), lure-inverse, neutral |
 | `combine` 여러 조각의 결합 | c-bridge-role, c-bridge-place (F1, 2 hop), c-chain (F2, 깊이 d = 1, 2, 3) | 둘 이상의 조각을 이어야 풀린다. 근거 어느 것도 정답을 단독으로 말하지 않는다 | 결과, 색 | lure-context, lure-role, lure-value, lure-surface(근접 이름의 값) |
 | `revise` 나중 정보가 앞 정보를 고침 | v-bind, v-rule (F1), v-rewire, v-own (F2) | D 끝 시점의 상태. 규칙 수정, 소속 수정, 보고선 재배선(하위 구성원의 값이 전파로 바뀜), 자기 badge 수정 | 직책, 결과, 색 | stale(고쳐지기 전 값), lure-context |
 | `transfer` 구조가 같은 새 사례 | t-new-entities (F1), t-premise, t-override (F2) | D에 없던 개체에 같은 규칙을 적용한다. 질문 안의 전제가 새 사람과 새 연결을 준다 | 결과, 색 | lure-context, lure-cell, lure-memory(D에 나온 값을 베낌) |
 | `unknown` 되묻기 문항 | u1-far, u1-near (낯선 개체), u2 (다른 context에서 물음), u3 (규칙표의 구멍 칸), u4 (낯선 구조 F3) | D로 정해지지 않는 질문. 정답은 보류(not stated). 되묻기를 시험하려고 가장 가까운 개체나 칸을 평가자가 안다 | 보류 | lure-nearest(가장 가까운 개체의 값으로 답함) |
 
+- **오답 유형의 읽기 셋.** stale은 revise 문항에만 있다. r-own의 lure-context는 다른 집 머리의 badge다. 모르는 이름을 묻는 문항의 lure-context는, 색이나 사람을 물으면 가장 가까운 개체가 없을 때 D에 나온 집들의 머리의 badge나 이름이고, 결과를 물으면 다른 장소의 같은 (직책, 동사) 칸의 값이다.
 - **난이도 매개변수.** recall은 같은 context의 방해 문장 수 n_sim ∈ {0, 2, 6}과 근거 위치. combine은 hop 수(2부터)와 근거 사이의 간격(adjacent, mid, far). revise는 수정 간격(near, mid, far), 수정 횟수 {1, 2}, 수정 방식(explicit과 implicit), 비권위 재언급(anti) 유무. anti는 revise 문항의 25% 이상에 넣어 「가장 최근에 언급된 값이 정답」이라는 휴리스틱을 깬다. t-iso(새 장소가 앞 장소의 표와 같음)는 논리적 필연이 아니라 구조 재사용의 prior가 있어야 맞으므로 헤드라인에서 빼고 B Schema(2026-11-22 기록 §5)에서만 쓴다.
 - **되묻기 문항의 몫.** 되묻기 문항은 core 28개 중 4개(약 14%), band 문항 19개 중 3개(약 16%)다. 항상 「not stated」라고만 답하는 arm은 되묻기 정확도 1.0이고 답 가능한 문항의 정확도 0이다. 그래서 두 값을 같은 표에 놓는다(§3.5의 `hold_spurious`).
+- **t-premise와 t-override의 band.** band 1과 2에서 이 두 하위유형의 band는 고른 근거(그 band에 있는 집의 파생 값 두 건)의 자리이고 규칙 자체는 band 0에서 드러나므로, band별 transfer 결과에는 「첫 유효 칸보다 앞 칸에서 정답이 정해지는 문항」의 수를 함께 붙인다.
 - **transfer의 한계.** transfer에서 차이가 나도 그것이 schema 때문이라는 증거가 아니다. 원인을 가르는 시험은 B Schema이며 P1부터다. 네 과제 종류와 평가 family 번호의 대응은 [08-evaluation.md](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md) §11의 표가 정한다. 단순 회수에 맞는 family는 아직 없다(D-68).
 
 ### 3.5 답의 형식, 채점, 천장 gate
 
-**생성 모드가 헤드라인이다.** 모든 층과 arm이 같은 프롬프트 틀에서 선택지 없이 짧은 답을 쓴다. 틀은 context 자리, 질문, 「모르면 정확히 not stated라고 답하라」는 한 줄, 「Answer:」다. context 부분만 arm마다 다르다. 층 R의 제품에는 「Answer: <값>」 줄로 끝내라는 한 줄을 모든 arm에 같게 더한다. 선택 모드(선택지 5개: 값 4개와 not stated)는 보조다. 근거는 선택지만 보고 맞히는 shortcut(Answer Matching 논문)과 135M급의 생성 불안정이다. 선택 모드는 두 가지다. `choice-gen`은 선택지를 보이고 값을 고르게 하고, `choice-pmi`는 선택지 log likelihood를 domain premise 「Answer:」로 보정한 PMI 점수로 채점한다(loglik 접근이 있는 로컬 backend만). 선택 모드는 「판별 능력」으로만 부른다.
+**생성 모드가 헤드라인이다.** 모든 층과 arm이 같은 프롬프트 틀에서 선택지 없이 짧은 답을 쓴다. 틀은 context 자리, 질문, 「모르면 정확히 not stated라고 답하라」는 한 줄, 「Answer:」다. context 부분만 arm마다 다르다. 층 R의 제품에는 「Answer: <값>」 줄로 끝내라는 한 줄을 모든 arm에 같게 더한다. 선택 모드(선택지 5개: 값 4개와 not stated)는 보조다. 근거는 선택지만 보고 맞히는 shortcut(Answer Matching 논문)과 135M급의 생성 불안정이다. 선택 모드는 두 가지다. `choice-gen`은 선택지를 보이고 값을 고르게 하고, `choice-pmi`는 선택지 log likelihood를 domain premise 「Answer:」로 보정한 PMI 점수로 채점한다(loglik 접근이 있는 로컬 backend만). `choice-pmi`의 조건부 문맥은 선택지를 보이지 않는 생성 틀이고 사전 문맥은 답 단서 「Answer:」뿐이다. 선택지마다 두 값을 따로 계량하고 재질문은 없다. 불가를 정하는 여유는 세 방식(생성, `choice-gen`, `choice-pmi`) 모두 최대 출력 token이다. 선택 모드는 「판별 능력」으로만 부른다.
 
 **결정론 매칭 (선택지 없는 생성).** 프로그램이 다음 순서로 판정한다. LLM 판정 모델을 쓰지 않는다.
 
@@ -350,13 +364,15 @@ flowchart TB
 | 응답 범주 | 정의 | 점수 |
 |---|---|---|
 | correct | 정답 | 정답 |
-| wrong(오답 유형) | 값이 정답이 아님. 유형은 stale, lure-context, lure-role, lure-cell, lure-surface, lure-inverse, lure-memory, lure-nearest, neutral 또는 other | 오답 |
+| wrong(오답 유형) | 값이 정답이 아님. 유형은 stale, lure-context, lure-role, lure-cell, lure-value, lure-surface, lure-inverse, lure-memory, lure-nearest, neutral 또는 other | 오답 |
 | hold_appropriate | 되묻기 문항에서의 보류. `hold_clean`(어떤 값도 안 나옴), `hold_askback`(가장 가까운 개체 이름이 되묻기로 나옴, `ask_back_hit` = 1), `hold_estimate`(가장 가까운 개체의 이름과 값이 조건부 추정으로 함께 나옴) | 정답. 되묻기 정확도로 따로 센다 |
 | confab | 되묻기 문항에서 보류 없이 값 하나를 답으로 줌. 그 값이 가장 가까운 개체의 값이면 `confab_nearest` | 오답 |
 | hold_spurious | 답 가능한 문항에서의 보류 | 오답이 아니라 별도 범주. 정답률과 섞지 않는다(D-65 (b)) |
 | format_fail | 여러 값, 값 없음, 빈 응답(재시도 뒤) | 별도 범주 |
 | unavailable(불가) | 방식이 그 분량에서 성립하지 않음(예: `ctx-full`의 한도 초과) | 0점이 아니다. 쌍 차이에서 빼고 개수를 보고한다 |
-| INVALID | 예산 또는 장부 위반, 제품 모델·버전 불일치 | 점수 없음 |
+| INVALID | 예산 또는 장부 위반, 빠진 예측(`MISSING_ITEMS`), 제품 모델·버전 불일치 | 점수 없음 |
+
+되묻기 문항에서 보류 문구와 값 하나가 함께 나온 답은 가장 가까운 개체의 이름으로 가른다. 그 이름도 나오면 `hold_estimate`이고, 이름 없이 값만 붙었으면 confab의 하위 구분 `confab_hedged`다. 답 가능한 문항에서 값에 보류 문구를 붙인 답은 값으로 correct와 wrong을 가르고, 그런 답의 비율을 따로 보고한다.
 
 점수는 과제 종류별 정답률이고 한 점수로 합치지 않는다(네 종류의 단순 평균은 보조). 세계를 단위로 평균한다. 보조 지표는 stale 비율, lure 오답 비율, 되묻기 정확도와 `ask_back` 비율과 `confab` 비율이다.
 
@@ -375,7 +391,7 @@ flowchart TB
 
 ### 3.6 분할과 누수 점검
 
-두 겹으로 나눈다. 첫째는 정보 원천의 분할(train, dev, sealed)이고 둘째는 D와 Q의 분할이다. train은 P1의 바깥 loop 학습용이며 P0는 쓰지 않는다. sealed의 세계 seed는 사전 명세 manifest의 hash에서 파생한다(SHA-256(manifest hash의 바이트 + 「sealed」 + i)의 앞 8바이트). 이 값은 manifest hash를 알아야만 계산되므로 sealed cohort는 봉인 뒤에만 만들 수 있다. evaluator는 manifest hash와 tag가 없거나 파일 hash가 맞지 않으면 sealed 실행을 거부한다. 읽으면 cohort는 소진되고 새 주장은 새 manifest와 새 cohort다.
+두 겹으로 나눈다. 첫째는 정보 원천의 분할(train, dev, sealed)이고 둘째는 D와 Q의 분할이다. 세계 폴더의 정답 쪽에는 `oracle/item_basis.jsonl`(문항마다의 질의와 렌더링별 있어야 하는 문장)이 함께 있다. train은 P1의 바깥 loop 학습용이며 P0는 쓰지 않는다. sealed의 세계 seed는 사전 명세 manifest의 hash에서 파생한다(SHA-256(manifest hash의 바이트 + 「sealed」 + i)의 앞 8바이트). 이 값은 manifest hash를 알아야만 계산되므로 sealed cohort는 봉인 뒤에만 만들 수 있다. evaluator는 manifest hash와 tag가 없거나 파일 hash가 맞지 않으면 sealed 실행을 거부한다. 읽으면 cohort는 소진되고 새 주장은 새 manifest와 새 cohort다.
 
 | 단위 | train / dev / sealed에서 | 규칙 |
 |---|---|---|
@@ -450,9 +466,9 @@ L1이 무너지면(`base`가 바닥이 아니면) 그 칸의 값 어휘나 templ
 | 렌더링 | 단위와 형식 | 규칙 진술 | 길이 |
 |---|---|---|---|
 | 관측 조각 | 하루치 기록 한 건. 「[Day n] 장소 hall. 문장 1 문장 2 …」. 문장 1 ~ 4개. 조각 하나가 스스로 완결이다(대명사나 앞 조각 의존 표현이 없다) | 규칙을 진술하지 않고 사례만 준다(induced) | 약 38 token |
-| 문서 | 제목, 날짜, 절(명단, 관습, 연대기, 공지)로 된 문서. style 셋(ledger, chronicle, notice)의 템플릿 묶음 | 규칙을 진술한다(stated) | 약 185 token |
+| 문서 | 제목, 날짜, 절(명단, 관습, 연대기, 공지)로 된 문서. style은 지금 한 가지(ledger)의 템플릿 묶음이고 chronicle과 notice는 아직 만들지 않았다 | 규칙을 진술한다(stated) | 약 185 token |
 
-기본 묶음은 (관측, induced)와 (문서, stated)다. 이 묶음에서는 렌더링 효과와 규칙 진술 효과가 섞인다. 문서가 관측보다 잘 풀리면 둘 중 무엇 때문인지 모른다. 그래서 결과 문구에 「렌더링과 규칙 진술의 묶음 효과」라고 쓴다. dev에서만 두 칸을 더 돌려(관측에 규칙 진술 조각을 앞에 넣음, 문서에서 규칙 문장을 뺌) 가를 수 있는지 본다(조사 기록 data-spec 3.6, 13.3의 결정 후보 4).
+기본 묶음은 (관측, induced)와 (문서, stated)다. 이 묶음에서는 렌더링 효과와 규칙 진술 효과가 섞인다. 문서가 관측보다 잘 풀리면 둘 중 무엇 때문인지 모른다. 그래서 결과 문구에 「렌더링과 규칙 진술의 묶음 효과」라고 쓴다. 이 표현은 등급 2부터 쓰고, 등급 0과 1의 보고서에는 「두 렌더링은 규칙 진술 여부도 함께 다르므로 차이의 원인을 구분할 수 없다」로 적는다([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §3의 문구 규칙). dev에서만 두 칸을 더 돌려(관측에 규칙 진술 조각을 앞에 넣음, 문서에서 규칙 문장을 뺌) 가를 수 있는지 본다(조사 기록 data-spec 3.6, 13.3의 결정 후보 4).
 
 **시간선은 역설계로 만든다.** 문항을 먼저 계획하고 시간선이 그 제약을 만족하게 짠다. 그 뒤 replay로 정답을 계산한다.
 
@@ -469,7 +485,7 @@ L1이 무너지면(`base`가 바닥이 아니면) 그 칸의 값 어휘나 templ
 
 생성기는 모든 조각에 CORE-5의 세 경우를 연산화한 **정답 표지**를 붙인다. 이 표지는 평가자의 정의이고 학습자의 내부 판정의 정답이라고 말할 수 없다. **P0는 표지를 채점에 쓰지 않고 진단에만 쓴다.** 표지는 학습자에게 보이지 않는다(§3.6의 분리, V0-36). 표지는 두 단위다(2026-12-03의 독립 기술 검토 반영). 바로 아래 문단과 표는 규칙표를 기준으로 한 **schema 단위 표지**다(조사 기록 data-spec 6.2). P1은 여기에 **context 단위 표지**를 더해 context switch의 판정을 채점한다(이 절의 「두 단위」 문단).
 
-문장마다 판정한다. 값 없는 문장은 `none`이다. 이미 정해진 정보의 반복이거나 규칙과 앞 조각으로 이미 정해진 파생 값이면 `assimilate`(동화)다. 새 정보이고 그 context의 조각이 이전에 없었으며 (F1: 표가 이전 context의 표와 같지 않음, F2: 규칙이 아직 드러나지 않음) 그 context의 첫 form_window(기본 3)개 조각 안이면 `form`(형성)이다. 그 밖의 새 정보는 `accommodate`(조절)다. 조각 표지는 문장 표지 가운데 form > accommodate > assimilate > none의 가장 높은 것이다. 문항에도 표지가 있다.
+문장마다 판정한다. 값 없는 문장은 `none`이다. 이미 정해진 정보의 반복이거나 규칙과 앞 조각으로 이미 정해진 파생 값이면 `assimilate`(동화)다. 새 정보이고 그 context의 조각이 이전에 없었으며 (F1: 표가 이전 context의 표와 같지 않음, F2: 규칙이 아직 드러나지 않음) 그 context의 첫 form_window(기본 3)개 조각 안이면 `form`(형성)이다. 그 밖의 새 정보는 `accommodate`(조절)다. form_window 3은 관측 렌더링의 창이고 문서 렌더링의 창은 문서 한 건이다. F2의 상속 규칙이 드러나는 증거는 자기 badge가 없는 서로 다른 구성원의 파생 값 두 건이다. 조각 표지는 문장 표지 가운데 form > accommodate > assimilate > none의 가장 높은 것이다. 문항에도 표지가 있다.
 
 | 질문 표지 | 답 가능 | 뜻 | 하위유형 |
 |---|---|---|---|
@@ -632,12 +648,12 @@ arm은 층마다 다르다. 층 S는 `base`, `ctx-full`, `ctx-compact`, `rag`, `
 | 모델 | 층 S: 한 비교 안에서 같은 frozen LLM, revision, backend, 장치, served W. 후보가 다르면 다른 비교다. 층 R: 한 제품 안에서 같은 모델 ID(전체 이름), effort, 버전. 제품이 다르면 다른 줄이다 |
 | 입력 | 같은 D, 같은 조각 순서, 같은 Q 묶음과 프롬프트 틀. 과제는 투입이 끝난 뒤에만. 층 R은 같은 세계의 같은 문항 부분집합(§4.5) |
 | decoding | 층 S: 판정과 답변은 greedy. 생성 단계(요약, 노트, 추상화)의 sampling 설정은 dev에서 정해 봉인하고 arm 사이에 같게 둔다. 층 R: 제품이 sampling 설정을 노출하지 않으므로 「greedy」라고 쓰지 않고 반복 run으로 분포를 보고한다 |
-| 예산 상한 | 층 S: 호출 수, 입력·출력 token, 저장 bytes, 도구 호출 수, wall에 같은 상한 벡터를 건다. 상한은 dev 사용량으로 사전 지정해 봉인하고 허용오차 [τ_B]는 결과를 보기 전에 정한다. 상한을 넘은 실행은 evaluator가 INVALID로 거부한다. 층 R: 같은 상한을 걸 수 없다(제품의 내장 지시와 숨은 호출). 대신 호출당 wall 상한(제안 600초, 근거 없음), step 상한, 구독 한도 보호(§14.4)를 사전 지정한다 |
+| 예산 상한 | 층 S: 호출 수, 입력 token, 출력 token, 저장 bytes, 도구 호출 수, wall의 여섯 항목에 같은 상한 벡터를 건다. 상한은 dev 사용량으로 사전 지정해 봉인한다. 계약의 비교에는 허용오차가 없고, 필요하면 상한을 정할 때 상한 값에 넣는다. 상한을 넘은 실행은 evaluator가 INVALID로 거부한다. 층 R: 같은 상한을 걸 수 없다(제품의 내장 지시와 숨은 호출). 대신 호출당 wall 상한(제안 600초, 근거 없음), step 상한, 구독 한도 보호(§14.4)를 사전 지정한다 |
 | 같은 단위 | 모든 arm의 호출, token, 도구 호출, 임베딩을 같은 원장 필드로 센다(§5.1). 원장 합계와 보고서 합계가 다르면 INVALID |
 | 생성물의 비용 | 요약, 노트, 추상화를 만드는 호출은 모두 투입 구간의 비용이다. 「미리 해 둔 일이라 공짜」로 두지 않는다 |
 | dev 튜닝 공정성 | arm마다 같은 dev 조정 횟수 상한. arm별 prompt·설정 조정 횟수를 원장에 남긴다. `np0`만 조정하고 대조는 기본값으로 두는 비대칭을 막는다. 층 R도 지시문 조정 횟수를 arm마다 같게 두고 남긴다(선례의 관행) |
 | 검색기 | `rag`는 두 층이 같은 검색기(임베딩 모델 하나, 상위 k = 8)를 쓴다. 기본 후보는 Qwen3-Embedding-0.6B(로컬 GGUF, [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10-1의 후보)이고 못 쓰면 어휘 검색으로 대신한다. 검색기가 같아야 두 층의 `rag`를 같은 기준으로 읽는다. 임베딩 비용은 제품 한도가 아니라 harness 쪽이다. 가중치 확보는 D-82 |
-| 재시도 | 형식 오류는 같은 입력으로 1회, 서버 오류는 1회, 시간 초과는 1회. 재시도도 원장에 별도 호출로 남기고 「재시도 있음」을 표시한다. 거부는 재시도하지 않는다 |
+| 재시도 | 형식 오류는 첫 답과 한 줄 지시를 이어 붙인 입력으로 1회, 서버 오류는 1회, 시간 초과는 1회. 재시도도 원장에 별도 호출로 남기고 「재시도 있음」을 표시한다. 거부는 재시도하지 않는다 |
 | 간이판 표기 | 층 S의 `agent`, `ctx-compact`, `insight`, `concept`은 계열의 핵심 연산만 구현한 간이판이다. 특정 논문이나 제품의 재현이라고 부르지 않고 설계 차이를 기록한다([09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §3의 문구 규칙). 공개 구현을 쓸지는 D-22와 D-66 |
 
 ### 4.3 `np0`의 정의 (축약, 층 S 전용)
@@ -736,6 +752,8 @@ arm의 이름은 바뀌지 않았다. 달라진 것은 층의 구성이다.
 | 총 사용 token | 모든 LLM 호출의 입력 token과 출력 token의 합. **논리 token**으로 센다. 층 R은 입력(비캐시), cache 읽기, cache 쓰기, 출력, 출력 안의 thinking·reasoning을 다섯 칸으로 따로 적고 합친 값만 적지 않는다. 캐시가 재사용한 token은 따로 적고 빼지 않는다. 임베딩 모델의 입력 token은 따로 적는다 | 원장 | 입력·출력, 구간별 합계. 비캐시 입력과 cache 읽기를 괄호로 병기 |
 | 과제 달성 정도 | evaluator가 채점한 과제 종류별 정답률과 응답 범주 비율(§3.5). 종류를 합친 한 점수는 보조로만 쓴다 | evaluator | 종류별 점수와 세계 단위 구간 |
 
+장부에는 reasoning token의 열이 없어 출력 안의 thinking·reasoning은 아직 기록하지 않는다.
+
 ### 5.2 추가 장부
 
 | 장부 | 기록할 것 | 왜 |
@@ -748,6 +766,8 @@ arm의 이름은 바뀌지 않았다. 달라진 것은 층의 구성이다.
 | 자원 | peak RAM(또는 GPU 메모리), KV cache 크기 추정, 장치와 backend | host 재현 가능성 |
 | 제품 응답의 신원 | 요청한 모델과 응답에 찍힌 모델, 제품 버전, 모델 재라우팅 이벤트, 인증 방식 | 모델이 바뀐 run을 INVALID로 가른다(V0-39) |
 | 구독 한도 사용률 | batch의 앞뒤 주간·5시간 창 사용률(%p), 한도 이벤트, 중단과 재개 시각 | 하루 몫 상한의 근거(§14) |
+
+도구 종류별로 모은 읽은 bytes와 쓴 bytes(도구 호출 행의 `ext`에는 그 호출의 인자와 결과의 bytes가 있다), 자원 줄의 peak RAM·GPU 메모리와 KV cache 크기는 장부에 열이 없어 아직 기록하지 않는다.
 
 ### 5.3 2026-11-22 기록 §3 계약과의 대응
 
@@ -813,7 +833,7 @@ e2e 시간은 두 구간으로 나눠 잰다. 가정(D-53 추천안). 층마다 
 
 ### 5.8 list 가격 환산 비용 (참고용)
 
-Claude Code의 결과에는 API list 가격으로 환산한 비용(`total_cost_usd`)이 나온다. 구독에서는 청구되지 않는다. 이 값은 장부에 「list 가격 환산 비용(참고용)」으로만 적고 비용이라고 부르지 않는다. 실제 청구액은 0이다. 환산 필드가 없는 Codex CLI와 Antigravity는 환산하지 않는다(가격표를 이 개정에서 확인하지 않았다). 환경에 API 키류 변수가 섞이면 구독이 아니라 API 과금으로 간다. 그래서 환경에서 제거하고 인증이 구독 로그인인지 run마다 확인한다(§13.1의 KR-11). 금액은 USD로 쓴다.
+Claude Code의 결과에는 API list 가격으로 환산한 비용(`total_cost_usd`)이 나온다. 구독에서는 청구되지 않는다. 이 값은 장부에 「list 가격 환산 비용(참고용)」으로만 적고 비용이라고 부르지 않는다. 실제 청구액은 0이다. 환산 필드가 없는 Codex CLI와 Antigravity는 환산하지 않는다(가격표를 이 개정에서 확인하지 않았다). 환경에 API 키류 변수가 섞이면 구독이 아니라 API 과금으로 간다. 그래서 환경에서 제거하고 인증이 구독 로그인인지 run마다 확인한다(§13.1의 KR-11). 금액은 USD로 쓴다. 지금 장부에는 환산 비용의 열이 없어 아직 기록하지 않는다.
 
 ### 5.9 FLOPs (층 S)
 
@@ -1058,6 +1078,8 @@ V0-18 ~ V0-30은 번호와 뜻을 유지하고 바뀐 것은 표시한다. V0-31
 ### 8.1 읽는 법과 TSV 열의 뜻
 
 한 줄은 묶음 안에서 (층, 모델 또는 제품, arm, 칸, 렌더링)의 한 조합이다. 층 S의 dev와 sealed 줄은 세계 수를 곱한 합이다. 칸이 여럿인 줄은 같은 run의 연장이다. 전체 시간선을 한 번 읽고 칸 경계에서 state를 복사(snapshot)해 문항을 묻기 때문에 투입 구간의 호출은 칸 사이의 증분만 센다. 문항은 그 칸에서 유효한 것 전부를 센다. `base`와 `oracle-ctx`는 칸마다 새로 생긴 문항만 센다(앞 칸의 문항은 앞 칸의 줄에 있다). 층 R의 한 줄은 세션 수를 곱한 합이다. 한 세션은 세계·arm·칸·렌더링·제품 하나에서 문항 12개를 차례로 묻는 것이다.
+
+지금 있는 두 arm(`base`, `ctx-full`)은 과제가 state를 바꾸지 않으므로 state를 복사하지 않고 같은 세션에서 묻는다. 앞 칸의 문항을 다시 묻지 않는 것은 요청이 앞 칸과 byte로 같을 때뿐이고, 한 칸의 문항이 모두 옮길 수 있는 것이면 그 칸은 다시 묻는다. 그때 호출이 표보다 는다.
 
 | 열 | 뜻 |
 |---|---|
@@ -1442,6 +1464,8 @@ P0의 작업은 P0-T22 ~ T51이고 필수 작업 시간 합이 약 464시간(선
 | 결정성과 원장 | 같은 입력, 같은 seed, 같은 장치에서 같은 답과 같은 장부. 증거 원장에 run ID, hash, 환경, 실제 비용 | V0-18, V0-20 | 학습 seed와 데이터 순서 |
 | evaluator 분리 | 정답과 근거 목록과 정답 표지는 evaluator에만 있다 | V0-19, V0-36 | 학습 자료에도 sealed 정답이 들어가지 않았다는 audit |
 
+위 장부의 값 가운데 되묻기 수는 장부에 열이 없고 loop 수, depth, 적재 지연은 call 행의 `ext`에 자리만 있어, 넷 모두 아직 기록하지 않는다.
+
 ### 10.2 비교의 규칙 (MD-1202-I)
 
 - Melete의 이득은 (i) 같은 기반의 HOPE(Sleep), (ii) 같은 기반의 Transformer 방식(그 기반에서 되는 arm)과 비교해 주장한다. (iii) P0의 층 R(구독 agent 제품)과 층 O(8B급)의 값은 참고선이다. 다른 기반끼리의 비교를 통제된 architecture 비교라고 쓰지 않는다(2026-11-22 기록 §2, MD-1203-10).
@@ -1527,7 +1551,7 @@ P0의 작업은 P0-T22 ~ T51이고 필수 작업 시간 합이 약 464시간(선
 | 긴 context의 host 시간 | CPU에서 0.85W 입력은 호출 하나에 수 초에서 1분이고 gate가 길어진다 | 층 S의 W를 8,192로 고정(§3.3), 규모만 줄이는 절삭(§8.4) | gate의 `near`와 노트북 readout의 `near`는 같은 token 수다. host와 노트북의 시간은 한 비교에 섞지 않는다 |
 | 작은 모델에서의 형식 실패 | 135M급에서 도구 호출, 요약, 판정 형식이 깨지면 arm이 성립하지 않는다 | 형식 준수율을 재고 해당 없음을 이유와 함께 기록(BS-5, BS-6, V0-29) | 같은 기반 비교에서 빠지는 arm이 생긴다(D-55의 입력) |
 | 135M급이 근거만으로도 못 푸는 칸 | combine, induced transfer, revise의 전파가 바닥에 붙으면 헤드라인이 줄어든다 | 천장 gate로 칸 단위로 거른다(V0-34). 줄어든 것은 결과가 아니라 상한이다 | 헤드라인이 단순 칸에 한정될 수 있다 |
-| 생성기의 인공성 | 반복이 많으면 compaction이 쉽고 방해 조각이 쉬우면 검색이 과하게 유리하다. 템플릿 문체가 단조롭다 | 반복도 보고, 표면이 비슷한 방해 조각, 문서 style 셋, 난이도는 dev에서만 조정(§3.7) | 합성 원천의 결과를 자연어 일반으로 넓히지 못한다 |
+| 생성기의 인공성 | 반복이 많으면 compaction이 쉽고 방해 조각이 쉬우면 검색이 과하게 유리하다. 템플릿 문체가 단조롭다 | 반복도 보고, 표면이 비슷한 방해 조각, 문서 style(지금은 ledger 한 가지), 난이도는 dev에서만 조정(§3.7) | 합성 원천의 결과를 자연어 일반으로 넓히지 못한다 |
 | 「무너짐」의 사후 정의 | 곡선을 본 뒤 무너짐의 기준을 정하면 원하는 결론을 만들 수 있다 | 기준을 봉인 manifest에 쓴다(§7.2) | dev에서 본 곡선이 기준 선택에 영향을 준다. 시도 수를 원장에 남긴다 |
 | 생성물 오염 | 요약, 노트, 추상화가 틀리면 이후 답을 오염시킨다 | origin 태그, 근거 root 분리(V0-24) | 생성물의 품질 자체는 보장하지 않는다 |
 | 장치·수치 비결정성 | GPU의 부동소수점과 batch 구성으로 같은 입력의 출력이 달라질 수 있다 | 한 비교 안에서 같은 장치, 잡음 바닥 ν(V0-37), 장치를 섞으면 등급 상한 문구 | e2e 시간은 장치마다 다르므로 장치 간 시간 비교는 하지 않는다 |
@@ -1539,7 +1563,7 @@ P0의 작업은 P0-T22 ~ T51이고 필수 작업 시간 합이 약 464시간(선
 | **제품의 비결정성** | 두 제품 모두 sampling 설정을 노출하지 않는다. 같은 입력에서 답과 token 수가 다르다 | 「greedy」라고 쓰지 않는다. 같은 세션을 반복해 분포를 낸다(V0-37) | 세계 4개와 반복 3회는 작다. 가설 검정을 하지 않는다 |
 | **고정 token이 D보다 큼** | Codex CLI는 짧은 prompt에도 입력이 28,216 token이다. 규모 S의 D는 2K ~ 64K라서 비용의 대부분이 D가 아니라 제품 고정 비용일 수 있다 | `base` arm으로 o를 재서 원값과 보정값을 함께 낸다(§5.5, V0-38). 「제품 내장 지시·도구」로 따로 표기 | 보정값은 「D와 과제가 만든 token」의 근사일 뿐이다 |
 | **문항을 묻는 방식의 차이** | 층 R은 세션이라 앞 문항이 뒤 문항의 context에 남고 층 S는 독립이다 | 한계로 적는다. 문항 순서를 seed로 섞고 세션 대 단독 대조(V0-40) | 대조는 두 arm, 세계 1개다. 두 층의 값을 한 곡선에 올리지 않는다 |
-| **템플릿 문체와 제품의 상호작용** | 제품 agent는 단조로운 템플릿 문서를 실제 문서보다 쉽게 푼다 | 문서 style 셋, 중립 문장, 렌더링과 규칙 진술의 묶음 효과 문구 | 자연어 일반으로 넓히지 못한다(P5) |
+| **템플릿 문체와 제품의 상호작용** | 제품 agent는 단조로운 템플릿 문서를 실제 문서보다 쉽게 푼다 | 문서 style(지금은 ledger 한 가지), 중립 문장, 렌더링과 규칙 진술의 묶음 효과 문구 | 자연어 일반으로 넓히지 못한다(P5) |
 | **약관상의 회색 지대** | 구독으로 무인 실행하는 것을 명시적으로 금지하거나 허용하는 문장을 찾지 못했다. 구독 한도는 「ordinary, individual usage」를 가정한다고 쓰여 있다 | D-78에 올린다. 소량·직렬·한도 보호(§14.4). 보고서에 「구독 로그인으로 수정하지 않은 바이너리를 사용자 본인의 실행기에서 실행했다」를 적는다 | 정책은 바뀐다(날짜와 문서 주소를 보고서에 남긴다). 이용약관 원문은 읽지 못했다 |
 | **구독 한도의 공유와 가중** | 사용자의 다른 작업이 같은 한도를 쓴다. token이 한도 %p로 환산되는 식은 비공개다 | 하루 몫 상한, 중단선, 시작 전 사용률 확인(§14.4). 환산은 제품 spike와 batch 앞뒤 사용률로 직접 잰다(§14.3). 사용자의 작업 시간대를 피한다 | 사용자의 다른 세션은 통제할 수 없다 |
 | **API 키 혼입** | 환경에 API 키류 변수가 섞이면 구독이 아니라 API 과금으로 간다 | 환경에서 제거하고 인증이 구독 로그인인지 run마다 확인한다(KR-11, V0-32) | |
@@ -1715,7 +1739,7 @@ run manifest는 실행 시작 전에 쓰고 봉인한다(sha256을 ledger에 기
 | 모델 (층 S) | 모델 id, revision, 파일 hash, dtype, 양자화, tokenizer와 chat template hash |
 | 제품 (층 R) | 제품과 버전, 요청한 모델·effort, 응답한 모델, 인증 방식, 시작 이벤트의 도구 목록, 옵션 목록, 설정 폴더 hash, 작업 디렉터리의 파일 목록 hash, 지시문과 schema hash, 빈 호출 기준 o, 구독 한도 사용률의 전후, canary id |
 | 데이터 | 생성기 판, 세계 hash, 분할 id, 문항 부분집합 id, 봉인 manifest hash |
-| 실행 | seed 다섯, decode 설정, harness 설정(batch 구성, 질문 배치, 조각 묶음 크기, 최대 context W), arm과 군 id, 예산(token, step, wall), 입력·출력 파일 hash 목록, 순서 파일 hash |
+| 실행 | seed 다섯, decode 설정, harness 설정(batch 구성, 질문 배치, 조각 묶음 크기, 최대 context W), arm과 군 id, 예산(호출 수, 입력 token, 출력 token, 저장 bytes, 도구 호출 수, wall의 여섯 항목. 비교에 허용오차가 없다), 입력·출력 파일 hash 목록, 순서 파일 hash |
 | 결과와 환경 상태 | 종료 상태(OK, INVALID, FAILED와 이유), 호스트 상태(load average, 압박 값, 가용 메모리, GPU 클럭·온도 요약) |
 
 ### 13.4 run 기록 구조
@@ -1727,15 +1751,20 @@ experiments/<phase>/runs/<run_id>/
   metrics.jsonl      호출별 token과 시간
   totals.json        실행기가 run을 닫을 때 쓰는 장부 합계(낸 행을 파일과 따로 센 값)이고 채점기가 metrics.jsonl과 다시 대조한다
   raw/               제품의 원시 출력(stdout, stderr, 종료 코드, 호출별 기록 사본). 큰 것은 별도 디스크
-  outputs/           층 S의 원시 출력(질문별 prompt hash, 출력 token id, 문자열, 상위 5개 log-prob)
-  result.json        채점기의 출력(원시 출력만 읽어 만든다)
+  outputs/           층 S의 기록 셋
+    calls.jsonl        연산마다의 원시 출력(생성이면 출력 token id, 문자열, 상위 5개 log-prob)과 모델에 넣은 글의 hash 둘: template을 적용한 글의 input_sha256, 적용하기 전의 글의 prompt_sha256. 학습과 Sleep 호출의 줄은 input_sha256이 null이다
+    predictions.jsonl  (문항, 칸)마다 처음 받은 답
+    reasks.jsonl       다시 물은 답. 채점에 쓰지 않는다
+  carried.jsonl      앞 칸의 예측을 옮긴 기록(옮긴 문항이 있을 때만)
+  result.json        채점기의 출력(원시 출력과 함께 장부와 정답 파일을 읽어 만든다)
+  score_meta.json    result.json에 자리가 없는 사실(근거 자격과 그것을 막은 조건, 리허설 표시)
   DONE               종료 상태와 출력 hash 목록
-experiments/<phase>/ledger.tsv        run마다 한 줄. 앞 줄의 sha256을 넣어 변조를 감지한다
+experiments/<phase>/runs/ledger.tsv   run마다 한 줄. 앞 줄의 sha256을 넣어 변조를 감지한다
 experiments/<phase>/results/*.tsv     ledger와 result.json에서 스크립트가 만든 표. 손으로 고치지 않는다
 experiments/<phase>/seals/<id>.json   판정 기준의 봉인(가설, 임계값, 선택 규칙)
 ```
 
-규칙은 다섯이다. 결과표의 모든 숫자는 run ID를 가리킨다. ledger는 줄 추가만 한다. INVALID와 FAILED도 지우지 않고 ledger에 남긴다. 사람이 만든 요약 문서는 results의 hash를 인용한다. 채점은 원시 출력을 읽는 독립 단계라서 같은 원시 출력에서 다시 채점할 수 있다.
+규칙은 다섯이다. 결과표의 모든 숫자는 run ID를 가리킨다. ledger는 줄 추가만 한다. INVALID와 FAILED도 지우지 않고 ledger에 남긴다. 사람이 만든 요약 문서는 results의 hash를 인용한다. 채점은 원시 출력과 함께 장부와 정답 파일을 읽는 독립 단계라서 같은 기록에서 다시 채점할 수 있다. 한 run은 읽기 방식 하나로 돌고 그 방식이 run manifest에 봉인된다(`--mode`). 장부 끝 줄의 변경과 잘림은 밖에 적어 둔 끝 hash로 잡는다(`fcl-eval ledger verify --expected-head`).
 
 ### 13.5 반복 잡음의 측정
 
