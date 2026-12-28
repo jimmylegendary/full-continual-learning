@@ -186,14 +186,10 @@ def test_the_recorded_flags_are_the_ones_given(first, bench, f1, tmp_path):
     flags = read(first.folder("base") / "manifest.json")["environment"]["flags"]
     assert flags["--arms"] == "base,ctx-full"
     assert set(flags) <= set(records.VALUE_FLAG_ALLOWLIST) | set(records.BOOL_FLAG_ALLOWLIST)
-    # 허용 목록에 있는 나머지 인자도 남는다
-    listed = {"--volume": "in", "--rendering": "doc", "--arms": "base", "--mode": "gen"}
-    given = [word for pair in listed.items() for word in pair]
-    data = batch(bench, f1, tmp_path / "runs", *given)
+    data = batch(bench, f1, tmp_path / "runs", *BASE, "--volume", "in", "--mode", "gen")
     flags = read(tmp_path / "runs" / data["runs"][0]["run_id"] / "manifest.json")["environment"]["flags"]
-    for name, value in listed.items():
-        if name in records.VALUE_FLAG_ALLOWLIST:
-            assert flags[name] == value, name
+    assert (flags["--arms"], flags["--volume"]) == ("base", "in")
+    assert (flags["--suite"], flags["--layer"], flags["--worlds"]) == ("tr1b", "S", "dev")
 
 
 def test_carried_items_are_not_asked_again(first):
