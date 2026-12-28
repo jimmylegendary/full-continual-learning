@@ -35,11 +35,13 @@ P_OWN_WITH_EDGE = 0.5
 
 @dataclass(frozen=True)
 class F2Params:
-    """data-spec §3.3의 기본값. 수는 값 하나나 [아래, 위] 범위로 준다."""
+    """data-spec §3.3의 기본값(p_own은 그 범위 안에서 0.2보다 올린 값이다). 수는 값 하나나
+    [아래, 위] 범위로 준다.
+    """
 
     n_member: Count = 6
     depth_max: int = 3
-    p_own: float = 0.2
+    p_own: float = 0.35  # 한 집에 색이 셋쯤 있어야 함께 나온 색만으로 정답이 정해지지 않는다
     p_rewire: float = 0.5
     p_ownrev: float = 0.2  # 자기 badge 하나마다
     p_derived: float = 0.4

@@ -28,7 +28,7 @@ from fcl.bench.data.tokens import TokenCounter
 from fcl.contracts import files, vocab
 from fcl.contracts.files import Question
 
-GENERATOR_VERSION = "fcl-world-1.0"
+GENERATOR_VERSION = "fcl-world-1.1"
 # schema 단위 표지의 목표 범위(docs/18 §3.9, 조각 기준)
 LABEL_TARGETS: Mapping[str, tuple[float, float]] = {
     "form": (0.10, 0.20),

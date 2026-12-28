@@ -48,6 +48,8 @@ from fcl.bench.data.replay import RULE_EXAMPLES, WorldState
 from fcl.contracts import vocab
 
 LAYOUTS = ("block", "interleaved")
+_ROLES_TO_REVISE = 3  # 직책의 수정을 묻기로 한 장소의 직책 수
+_COLORS_TO_REVISE = 3  # 수정을 묻기로 한 집에 있는 badge 색의 수의 하한
 _TRIES = 500  # 계획에 맞는 집이 나올 때까지 다시 뽑는 횟수
 
 
@@ -434,10 +436,14 @@ class Planner:
             hole = rng.choice(
                 [(e["slots"]["role"], e["slots"]["verb"]) for o in others for e in o.events]
             )
+        # 직책이 둘뿐인 장소에서는 지금 직책과 옛 직책만 나와, 함께 나온 값만 보아도 반은 맞는다
+        roles = any(ask.subtype == "v-bind" for ask in recipe.asks)
         latent = family_f1.sample_f1(
             rng, self.names, self.verbs, f"c{len(self.plans) + 1:02d}", others=others, hole=hole,
-            iso=False if isinstance(hole, tuple) else None,
-            params=dataclasses.replace(f1, p_cellrev=0, p_bindrev=0),
+            iso=False if roles or isinstance(hole, tuple) else None,
+            params=dataclasses.replace(
+                f1, p_cellrev=0, p_bindrev=0, n_role=_ROLES_TO_REVISE if roles else f1.n_role
+            ),
         )  # fmt: skip
         returns, has_late = self._returns(recipe)
         actors = [event["slots"]["person"] for event in latent.events]
@@ -531,6 +537,8 @@ class Planner:
             params=dataclasses.replace(f2, p_rewire=0, p_ownrev=0, p_derived=0),
         )  # fmt: skip
         lines = family_f2.lines_of(latent)
+        if recipe.asks and len(set(lines.badges().values())) < _COLORS_TO_REVISE:
+            raise _Redraw("too few badges to choose among")
         head, *members = latent.persons
         heirs = [person for person in members if lines.own[person] is None]
         returns, has_late = self._returns(recipe)

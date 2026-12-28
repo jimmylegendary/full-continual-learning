@@ -184,7 +184,7 @@ def test_both_layouts_come_from_the_seed_or_the_parameters():
 
 def test_a_core_that_does_not_fit_stops_with_the_numbers(counter):  # noqa: F811
     """돌아올 때까지의 간격을 40조각으로 하면 core가 첫 칸에 들지 않는다. 규칙을 풀지 않고 멈춘다."""
-    with pytest.raises(PlanError, match=r"in 12 attempts: .*would return after \d+ pieces"):
+    with pytest.raises(PlanError, match=r"in 40 attempts: .*would return after \d+ pieces"):
         params = WorldParams(return_gap=40)
         build_world(load_split("dev"), first_seeds("dev", 1)[0], counter, params=params)
 

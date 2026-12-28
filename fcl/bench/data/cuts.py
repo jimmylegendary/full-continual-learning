@@ -20,6 +20,7 @@
 - conflict, undetermined, mismatch: 근거만으로 답이 하나로 정해지지 않는다(`identify.py`)
 - rule-late: 상속 규칙이 드러나기 전의 문장이 근거에 있다
 - not-new, near-names: 새 개체의 이름이 투입에 있거나, 가까운 아는 이름의 수가 맞지 않는다
+- no-anchor: 되묻기 문항의 기댈 자리가 한 렌더링에는 있고 다른 렌더링에는 없다
 - no-nearest: 가장 가까운 것이 없거나 그 값이 정해지지 않는다
 - late-word: 되묻기 질문의 동사가 기댈 자리보다 뒤에 처음 나온다
 """
@@ -334,7 +335,9 @@ class Reader:
             revisions = [stmt for stmt in source.superseded if axis.is_revision(stmt)]
             needs[key] = axis.final.in_order({*anchors, *source.evidence, *revisions})
             verb = axis.mention.get(query.slots.get("verb"))
-            if verb and axis.first[verb] > max(axis.first[stmt] for stmt in needs[key]):
+            if verb and axis.first[verb] > max(
+                (axis.first[stmt] for stmt in needs[key]), default=-1
+            ):
                 raise Refused("late-word")
             if query.on(answer, axis.final) != vocab.HOLD_ANSWER:
                 raise Refused("stated")
@@ -342,6 +345,8 @@ class Reader:
             seen += [query.on(nearest, axis.states[tier]) for tier in tiers[key]]
         if any(near != seen[0] for near in seen):
             raise Refused("moves")
+        if len({bool(stmts) for stmts in needs.values()}) > 1:
+            raise Refused("no-anchor")
         return Checked(
             query=query, gold=vocab.HOLD_ANSWER, needs=needs, tiers=tiers, nearest=seen[0],
             evidence=dict.fromkeys(needs, ()), superseded=dict.fromkeys(needs, ()),

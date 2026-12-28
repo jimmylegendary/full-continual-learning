@@ -16,7 +16,8 @@
 **선택지.** 값 넷과 not stated다. 중립 선택지는 오답 유형 지도(`replay.lures`)에 없는 값이고, 관측
 투입 전체에서 나온 횟수가 정답의 ±1인 것을 쓴다. 그런 값이 없으면 `neutral_absent`를 단다. 되묻기
 문항에는 견줄 정답이 없어 가장 가까운 것의 값과 견주고 표지를 달지 않는다. 글자 수와 token 수의
-차(검사 6)를 맞추지 못한 질문은 버린다.
+차(검사 6)를 맞추지 못한 질문은 버린다. 답 가능한 문항에서는 정답만 질문의 개체와 같은 조각에 나오거나
+정답이 가장 자주 나온 값이 되지 않게 고른다(`surface.py`. 문항을 고를 때도 본다).
 
 **id.** 조각, 세션, 문항, 세계의 id는 HMAC(세계 seed, 쓰임새와 순번)의 앞 12 hex다. 문항은 id의
 순서로 놓아 계획한 순서가 드러나지 않는다.
@@ -45,11 +46,14 @@ from fcl.bench.data.planner import ItemSlot, PlanError, Planner, WorldParams, ch
 from fcl.bench.data.render import get_renderer, render_question, render_statement
 from fcl.bench.data.replay import lures, resolve
 from fcl.bench.data.splits import SplitMaterials
+from fcl.bench.data.surface import Balance, CellSurface, Surface
 from fcl.bench.data.timeline import Placed, Timeline, boundaries, draw_sessions, lay_out
 from fcl.contracts import vocab
 from fcl.contracts.files import ItemRecord, Piece
 
-ATTEMPTS = 12
+# 첫 집에 보고선의 수정(v-rewire)이 걸린 시도는 badge 색 셋의 조건(`planner`)에 거의 늘 걸려 버려진다.
+# 둘에 하나꼴이므로 넉넉히 둔다. 버린 이유는 감사 기록의 dropped에 남는다
+ATTEMPTS = 40
 ANTI_MIN = 0.25  # revise 문항 가운데 비권위 재언급이 있는 것의 하한(docs/18 §3.4)
 _NO_NAME = "?" * 20  # 새 이름을 넣을 자리표시. 어느 이름과도 편집 거리가 멀다
 _OPTION_POOL = 9  # 선택지로 견줘 볼 오답 후보와 중립 후보의 상한
@@ -538,6 +542,10 @@ class _Builder:
         self.obs_words = Counter(
             word for piece in pieces["obs"] for word in re.findall(r"[A-Za-z]+", piece.text)
         )
+        self.surface = Surface(
+            {key: [piece.text for piece in stream] for key, stream in pieces.items()},
+            {key: {tier: cut.pieces for tier, cut in found.items()} for key, found in cuts.items()},
+        )
         items = self._items(slots, pieces, record["world_id"])
         check_plan(self.split, [item.record for item in items])
         return World(
@@ -580,6 +588,7 @@ class _Builder:
         self._contexts: Counter[str | None] = Counter()
         self._bins: Counter[tuple[int, str | None]] = Counter()
         self._golds: Counter[tuple[str, str]] = Counter()
+        self.balance = Balance()
         chosen = {}
         # 후보가 적은 자리부터 고른다
         order = sorted(range(len(slots)), key=lambda i: (not slots[i].twice, not slots[i].anti))
@@ -712,6 +721,7 @@ class _Builder:
             + 2 * self._bins[slot.band, checked.position]
             + self._contexts[query.context]
             + 3 * self._golds[query.value_domain, checked.gold]
+            + round(4 * self._tilt(checked))
         )
 
     def _remember(self, checked: Checked) -> None:
@@ -722,6 +732,29 @@ class _Builder:
             self._golds[checked.query.value_domain, checked.gold] += 1
 
     # --- 선택지 ---------------------------------------------------------------------
+
+    def _seen_by(self, checked: Checked) -> list[CellSurface]:
+        """문항이 유효한 칸마다, 질문의 개체(사람, 장소, 사물)와 함께 나온 낱말."""
+        query = checked.query
+        entities = [
+            query.slots[slot] for slot, kind in query.form.slots.items()
+            if kind in ("person", "place", "thing")
+        ]  # fmt: skip
+        return self.surface.seen_by(entities, checked.tiers)
+
+    def _values(self, domain: str):
+        return {
+            "outcome": tuple(dict.fromkeys(vocab.OUTCOMES)), "color": vocab.COLORS,
+            "role": vocab.ROLES, "person": self.reader.obs.final.names["person"],
+        }[domain]  # fmt: skip
+
+    def _tilt(self, checked: Checked) -> float:
+        """어떤 선택지를 골라도 이 문항이 더하는, 표면만 보고 맞는 쪽의 치우침(`surface.Balance`)."""
+        query = checked.query
+        if query.type == "unknown":
+            return 0.0
+        values = self._values(query.value_domain)
+        return self.balance.floor(query.type, self._seen_by(checked), checked.gold, values)
 
     def _mentions(self, domain: str, value: str) -> int:
         """관측 투입의 글에 그 값이 나온 횟수(결과는 두 꼴을 함께 센다)."""
@@ -736,10 +769,7 @@ class _Builder:
         early = query.on(lures, axis.states[checked.tiers["obs"][0]])
         hidden = {*query.slots.values()} if domain == "person" else set()
         answerable = checked.gold != vocab.HOLD_ANSWER
-        values = {
-            "outcome": vocab.OUTCOMES, "color": vocab.COLORS, "role": vocab.ROLES,
-            "person": axis.final.names["person"],
-        }[domain]  # fmt: skip
+        values = self._values(domain)
         near = checked.nearest.current_value if checked.nearest else None
         if checked.nearest and domain == "person":
             hidden.add(checked.nearest.name)
@@ -758,19 +788,19 @@ class _Builder:
         plain.sort(key=lambda v: v not in matched)
         pool = [*_varied(typed, wrong)[:_OPTION_POOL], *plain[:_OPTION_POOL]]
         neutrals = 2 if query.type in ("recall", "unknown") and query.subtype != "r-edge" else 1
+        cells = self._seen_by(checked) if answerable else []
 
-        def merit(group: tuple[str, ...]) -> int:
+        def merit(group: tuple[str, ...]) -> tuple[int, float]:
             kinds = {wrong[value] for value in group if value in wrong}
             count = sum(value in matched for value in group)
-            return (
-                100 * ("stale" in kinds)
-                + 100 * (near in group)
-                + 40 * (count > 0)
+            return ("stale" in kinds) + (near in group), (
+                40 * (count > 0)
                 - 10 * abs(count - neutrals)
                 - 20 * sum(value not in wrong and value not in matched for value in group)
                 + 3 * len(kinds)
                 + sum(value in early for value in group)
                 + sum(value in even for value in group)
+                - 16 * self.balance.cost(query.type, cells, checked.gold, group)
             )
 
         size = vocab.OPTION_COUNT - 1 - answerable
@@ -779,6 +809,7 @@ class _Builder:
             if not check_options(chosen, self.short):
                 continue
             kinds = {checked.gold: "gold"} if answerable else {}
+            self.balance.add(query.type, cells, checked.gold, group)
             typed_options = [(v, kinds.get(v) or wrong.get(v, "neutral")) for v in chosen]
             return typed_options, answerable and not matched.intersection(group)
         return None

@@ -595,9 +595,13 @@ def _all_names(folder: Folder) -> dict[str, list[str]]:
 
 
 def test_the_names_of_five_worlds_do_not_run_out(worlds):
-    """다섯 세계 모두 다시 만든 적 없이 이름이 나왔다. 세계마다 사람 200명은 넘는다."""
+    """다섯 세계 모두 이름이 모자라지 않았다. 세계마다 사람 200명은 넘는다.
+
+    버린 시도가 있으면 까닭은 계획에 맞는 집을 뽑지 못한 것뿐이다. 이름이 모자란 시도는 없다.
+    """
     for folder in worlds.values():
-        assert folder.audit["dropped"]["worlds"] == []
+        for reason in folder.audit["dropped"]["worlds"]:
+            assert reason.startswith("no house fits Recipe("), reason
         assert len(files.world_names(folder.world)["person"]) > 200
 
 
