@@ -514,10 +514,21 @@ def test_a_run_the_runtime_refuses_to_start_is_listed(bench, f1, tmp_path):
 def test_a_run_over_its_budget_is_closed_and_scored_invalid(bench, f1, tmp_path):
     budget = tmp_path / "budget.json"
     budget.write_text('{"calls": 2}')
-    data = batch(bench, f1, tmp_path / "runs", *BASE, "--budget-file", budget, code=3)
+    runs = tmp_path / "runs"
+    data = batch(bench, f1, runs, *BASE, "--budget-file", budget, code=3)
     (row,) = data["runs"]
-    assert row["ledger"] == "INVALID" and row["reason"]
-    assert records.read_done(tmp_path / "runs" / row["run_id"])["status"] == "INVALID"
+    assert (row["did"], row["ledger"]) == ("ran", "INVALID") and row["reason"]
+    run = runs / row["run_id"]
+    assert records.read_done(run)["status"] == "INVALID"
+
+    # (ㄱ) DONE이 INVALID이고 결과와 장부 줄이 있는 run: 건너뛰어도 목록에 남고 종료 코드는 0이 아니다
+    assert all((run / name).exists() for name in SCORING) and len(ledger_rows(runs)) == 1
+    before = doubles.tree(run)
+    again = batch(bench, f1, runs, *BASE, "--budget-file", budget, code=3)
+    (skipped,) = again["runs"]
+    assert (skipped["run_id"], skipped["did"], skipped["ledger"]) == (run.name, "skipped", "INVALID")
+    assert again["ledger_head"] == data["ledger_head"] and doubles.tree(run) == before
+    assert [(r["run_id"], r["status"]) for r in ledger_rows(runs)] == [(run.name, "INVALID")]
 
 
 def test_the_run_id_is_made_from_the_request(closed, f1, twice, monkeypatch):
