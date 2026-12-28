@@ -24,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from fcl.cli import output, parser
+from fcl.cli import eval_cmd, output, parser
 from fcl.cli.commands import CommandError, Context, session_stop
 from fcl.cli.transport import PipeLink
 from fcl.cli.world import refuse_sealed
@@ -155,16 +155,22 @@ class Runner:
         return options.name, *_attempt(parser.ENTRIES[options.name].run, options, context)
 
     def _run_outside(self, argv: Sequence[str]) -> ContractError | None:
-        """등록표의 명령. 종료 코드만 돌려주므로 stdout은 결과 줄과 섞이지 않게 stderr로 보낸다."""
+        """parser 밖의 명령. 종료 코드만 돌려주므로 stdout은 결과 줄과 섞이지 않게 stderr로 보낸다."""
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 if argv[0] in self._registered.get(parser.PROGRAM, {}):
                     main = registry.load_command(parser.PROGRAM, argv[0], self._registered)
                     code = main(argv[1:])
+                elif argv[0] == eval_cmd.NAME:
+                    code = eval_cmd.main(argv[1:], environ=self._environ, link=self._link)
                 else:
                     code = self._later(argv[0])
         except ContractError as error:
             return error
+        except OSError as error:
+            return ContractError(INTERNAL, f"a file cannot be read or written: {error}")
+        except SystemExit as stop:  # parser의 오류(글은 stderr에 있다)와 --help
+            code = stop.code
         if code == output.EXIT_DONE:
             return None
         known = {output.EXIT_REFUSED: BAD_REQUEST, output.EXIT_INVALID: LEDGER_MISMATCH}

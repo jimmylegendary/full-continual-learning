@@ -1,9 +1,9 @@
 """`fcl` console script의 진입점(CLI).
 
-하위 명령은 `parser.ENTRIES`의 것, `script`, 그리고 등록표(`registry.COMMANDS["fcl"]`)의 것이다. 등록표의
+하위 명령은 `parser.ENTRIES`의 것, `script`, `eval`, 그리고 등록표(`registry.COMMANDS["fcl"]`)의 것이다. 등록표의
 명령은 이름 뒤의 인자를 그대로 받고 종료 코드를 돌려주는 함수이고, 도움말을 낼 때는 import하지 않는다.
 
-runtime은 다른 프로세스다. 낱 명령은 통신 폴더의 FIFO로, `fcl script`는 자식의 pipe로 말한다
+runtime은 다른 프로세스다. 낱 명령은 통신 폴더의 FIFO로, `fcl script`와 `fcl eval`은 자식의 pipe로 말한다
 (`fcl.cli.transport`). 결과는 stdout, 오류는 stderr이고 종료 코드는 `fcl.cli.output`에 있다.
 """
 
@@ -13,23 +13,20 @@ import os
 import sys
 from collections.abc import Mapping, Sequence
 
-from fcl.cli import output, parser, script
+from fcl.cli import eval_cmd, output, parser, script
 from fcl.cli.commands import CommandError, Context
 from fcl.cli.transport import FifoLink, Link
 from fcl.contracts import registry
 from fcl.contracts.errors import INTERNAL, UNSUPPORTED_OP, ContractError
 
 PROGRAM = parser.PROGRAM
-_LATER = {
-    "eval": "묶음 실행. 아직 없다",
-    "limit": "구독 한도의 보호. P0-3부터",
-}
+_LATER = {"limit": "구독 한도의 보호. P0-3부터"}
 
 
 def outside(table: Mapping[str, Mapping[str, registry.Command]]) -> dict[str, str]:
     """`parser.ENTRIES` 밖의 명령과 도움말."""
     registered = {name: command.help for name, command in table.get(PROGRAM, {}).items()}
-    own = {script.NAME: script.HELP, **_LATER}
+    own = {script.NAME: script.HELP, eval_cmd.NAME: eval_cmd.HELP, **_LATER}
     taken = {name.partition(" ")[0] for name in parser.ENTRIES} | set(own)
     if both := sorted(taken & set(registered)):
         raise ContractError(INTERNAL, f"two commands have the same name: {both[0]}")
@@ -37,10 +34,7 @@ def outside(table: Mapping[str, Mapping[str, registry.Command]]) -> dict[str, st
 
 
 def run_later(name: str) -> int:
-    if name == "limit":
-        raise ContractError(UNSUPPORTED_OP, "fcl limit: P0-3부터")
-    print("fcl eval: 아직 구현되지 않았다 (not implemented yet).", file=sys.stderr)
-    return output.EXIT_REFUSED
+    raise ContractError(UNSUPPORTED_OP, f"{PROGRAM} {name}: P0-3부터")
 
 
 def main(
@@ -57,6 +51,8 @@ def main(
         word = argv[0] if argv else None
         if word == script.NAME:
             return script.main(argv[1:], environ=environ, commands=commands)
+        if word == eval_cmd.NAME:
+            return eval_cmd.main(argv[1:], environ=environ, link=link)
         if word in _LATER:
             return run_later(word)
         if word in names:
