@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -250,6 +251,91 @@ def test_a_path_that_cannot_be_resolved_is_not_opened(monkeypatch, around, name)
         with open(around / "plain/file.txt") as stream:  # 다음에는 열린다
             assert stream.read() == "plain"
     assert seen == []
+
+
+LISTINGS = {
+    "listdir": lambda path: sorted(os.listdir(path)),
+    "scandir": lambda path: sorted(entry.name for entry in os.scandir(path)),
+    "iterdir": lambda path: sorted(entry.name for entry in Path(path).iterdir()),
+}
+
+
+@pytest.mark.parametrize("listing", LISTINGS.values(), ids=LISTINGS)
+def test_a_folder_of_answers_is_not_listed(around, listing):
+    """정답 폴더, 그 아래 폴더, 이름이 다른 link로 가리킨 두 폴더, link에서 올라간 정답 폴더."""
+    seen = []
+    for number, name in enumerate(("oracle", "oracle/w1", "link", "l", "l/.."), 1):
+        with guard.watching(lambda: seen.append("blocked")):
+            with pytest.raises(PermissionError):
+                listing(f"{around}/{name}")
+        assert len(seen) == number, name
+    assert listing(around / "oracle") == ["items.jsonl", "w1"]  # 지켜보는 쪽이 없으면 그대로다
+    assert listing(around / "link/w1") == ["items.jsonl"] and len(seen) == 5
+
+
+@pytest.mark.parametrize("listing", LISTINGS.values(), ids=LISTINGS)
+def test_other_folders_are_listed(around, listing):
+    """이름이 비슷한 폴더, 정답 폴더가 든 폴더, 없는 폴더(그 오류 그대로다)."""
+    seen = []
+    with guard.watching(lambda: seen.append("blocked")):
+        assert listing(around / "oracle-notes") == ["items.jsonl"]
+        assert listing(f"{around}/oracle/../plain") == ["deep", "file.txt"]
+        assert "oracle" in listing(around)
+        with pytest.raises(FileNotFoundError):
+            listing(around / "none")
+    assert seen == []
+
+
+def test_the_current_folder_and_a_descriptor_are_listed(monkeypatch, around):
+    """경로를 주지 않았거나 file descriptor를 준 목록 보기는 막지 않는다."""
+    monkeypatch.chdir(around / "plain")
+    descriptor = os.open(around / "plain", os.O_RDONLY)
+    seen = []
+    try:
+        with guard.watching(lambda: seen.append("blocked")):
+            for given in ((), (None,), (descriptor,)):
+                assert sorted(os.listdir(*given)) == ["deep", "file.txt"]
+                with os.scandir(*given) as entries:
+                    assert sorted(entry.name for entry in entries) == ["deep", "file.txt"]
+    finally:
+        os.close(descriptor)
+    assert seen == []
+
+
+@pytest.mark.parametrize("listing", LISTINGS.values(), ids=LISTINGS)
+def test_a_folder_that_cannot_be_resolved_is_not_listed(monkeypatch, around, listing):
+    seen = []
+    with guard.watching(lambda: seen.append("blocked")):
+        fault = doubles.fault_on_lstat(monkeypatch, around / "plain", 1)
+        with pytest.raises(OSError) as caught:
+            listing(around / "plain")
+        assert (caught.value.errno, fault.failed) == (errno.EIO, 1)
+        assert listing(around / "plain") == ["deep", "file.txt"]
+    assert seen == []
+
+
+def test_a_listing_in_a_session_is_blocked_and_recorded(tmp_path, monkeypatch, answers):
+    """군이 세션 안에서 정답 폴더의 목록을 보려 한 것도 run의 이벤트로 남는다. 경로는 적지 않는다."""
+    caught = []
+
+    def peek(adapter):
+        for listing in LISTINGS.values():
+            try:
+                listing(answers / "oracle")
+            except PermissionError as error:
+                caught.append(str(error))
+
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", "open_session")
+    monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", peek)
+    with running(config=world_config(1), adapter=doubles.ReachingAdapterDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    blocked = events(tmp_path, "oracle-blocked")
+    assert len(caught) == len(blocked) == 3
+    assert str(answers) not in json.dumps(blocked) + "".join(caught)
 
 
 def test_the_guard_says_what_it_is():
