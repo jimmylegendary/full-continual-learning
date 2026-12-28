@@ -56,7 +56,7 @@ from fcl.contracts.protocol import State
 from fcl.runtime import manifest as records
 from fcl.runtime.guard import ORACLE_DIR
 from fcl.runtime.manifest import ManifestError
-from fcl.runtime.paths import check_under_results, runs_dir
+from fcl.runtime.paths import RESULTS_DIR_ENV, check_under_results, runs_dir
 from fcl.runtime.recorder import METRICS_NAME
 from fcl.runtime.source_ledger import SourceLedger
 
@@ -87,7 +87,11 @@ class Context:
 
 
 def _state(options: argparse.Namespace, context: Context) -> Path:
-    return check_under_results(options.state, context.environ)
+    """상태 폴더. 결과 폴더가 정해져 있으면 곁의 통신 폴더도 그 아래여야 한다."""
+    state = check_under_results(options.state, context.environ)
+    if RESULTS_DIR_ENV in context.environ:
+        check_under_results(comm_dir(state), context.environ)
+    return state
 
 
 @contextlib.contextmanager
@@ -201,7 +205,7 @@ def _model_dir(options: argparse.Namespace) -> str:
 
 def _check_places(*paths: str | os.PathLike) -> None:
     """runtime은 정답 폴더의 이름을 가진 폴더 아래의 파일을 열지 않는다. 띄우기 전에 알린다."""
-    if any(ORACLE_DIR in (*Path(path).parts, *Path(path).resolve().parts) for path in paths):
+    if any(ORACLE_DIR in (*Path(path).parts, *worlds.resolved(path).parts) for path in paths):
         raise FormatError(
             f"--state, the run folder and --model-dir cannot be under a folder named {ORACLE_DIR}: "
             "the runtime opens no file there"
@@ -219,9 +223,8 @@ def _model_notes(model: Mapping) -> list[str]:
 
 
 def _read_text(path: Path) -> str:
-    worlds.refuse_sealed(path)
     try:
-        text = path.read_bytes().decode("utf-8")
+        text = worlds.refuse_sealed(path).read_bytes().decode("utf-8")
     except OSError as error:
         raise FormatError(f"{path.name} cannot be read ({type(error).__name__})") from None
     except UnicodeDecodeError:
@@ -283,7 +286,9 @@ def session_start(options: argparse.Namespace, context: Context) -> dict:
     if records.may_exist(run_dir):
         raise FormatError(f"a run folder named {run_id} is already there")
     world, cells = _world_plan(options)
-    if world and any(path.is_relative_to(world.path.resolve()) for path in (state, run_dir)):
+    # 세계 폴더의 적힌 자리와 푼 자리. runtime의 환경에서도 뺀다
+    hidden = () if world is None else (world.path, worlds.resolved(world.path))
+    if any(path.is_relative_to(folder) for path in (state, run_dir) for folder in hidden):
         raise FormatError("--state and the run folder are outside the world folder")
     config = {
         "model_dir": _model_dir(options),
@@ -307,7 +312,6 @@ def session_start(options: argparse.Namespace, context: Context) -> dict:
         "budget": _budget(options.budget_file),
         **_placement(options),
     }
-    hidden = () if world is None else (world.path, world.path.resolve())
     settings = Settings(run_dir, config, options.idle_timeout)
     launch = Launch(config, runtime_environ(environ, hidden), options.idle_timeout)
     with _opening(link, state, launch) as channel:
@@ -684,17 +688,18 @@ def _mode(manifest: Mapping) -> str:
 
 
 def _read_questions(path: Path, mode: str) -> list[Question]:
-    worlds.refuse_sealed(path)
     kind = worlds.question_kind(mode)
     try:
-        return files.read_questions(path, kind)
+        place = worlds.refuse_sealed(path)
+        try:
+            return files.read_questions(place, kind)
+        except FormatError as error:
+            raise FormatError(
+                f"--set is not a {kind} question file, which the mode {mode} of this session reads: "
+                f"{error.message}"
+            ) from None
     except OSError as error:
         raise FormatError(f"--set cannot be read ({type(error).__name__})") from None
-    except FormatError as error:
-        raise FormatError(
-            f"--set is not a {kind} question file, which the mode {mode} of this session reads: "
-            f"{error.message}"
-        ) from None
 
 
 def _questions(options: argparse.Namespace, run: Run, manifest: Mapping) -> tuple[str, list]:
@@ -931,7 +936,7 @@ def report(options: argparse.Namespace, context: Context) -> dict:
         manifest, run_dir = run.manifest(), run.path
         out = options.out_dir or run_dir.with_name(f"{run_dir.name}.report")
         out = check_under_results(out, context.environ)
-        if out.is_relative_to(run_dir.resolve()):
+        if out.is_relative_to(worlds.resolved(run_dir)):
             raise FormatError("--out-dir is outside the run folder")
         if "rendering" not in manifest["data"]:
             raise FormatError("a run without a world has no gold answers to score with")

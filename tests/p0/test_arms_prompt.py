@@ -164,6 +164,21 @@ def test_the_table_gives_the_transformer_adapter():
 
 
 @pytest.mark.parametrize("arm", ARMS)
+def test_the_adapter_of_each_arm_tells_diff_and_reopen_only(tmp_path, arm, monkeypatch):
+    """어댑터 자신의 말이다. session_start의 응답은 runtime이 받지 않는 능력을 뺀 뒤의 것이다."""
+    told, real = [], TransformerAdapter.capabilities
+
+    def capabilities(self):
+        told.append((self._arm, real(self).names))
+        return real(self)
+
+    monkeypatch.setattr(TransformerAdapter, "capabilities", capabilities)
+    with session(tmp_path, arm, Opener()):
+        pass
+    assert set(told) == {(arm, ("diff", "reopen_feed"))}
+
+
+@pytest.mark.parametrize("arm", ARMS)
 def test_both_arms_open_with_diff_and_reopen_only(tmp_path, arm):
     with session(tmp_path, arm, Opener()) as client:
         assert client.started["capabilities"] == ["diff", "reopen_feed"]

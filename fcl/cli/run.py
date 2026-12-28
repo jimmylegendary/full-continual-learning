@@ -60,7 +60,7 @@ class Run:
             return records.read_done(self.path)
         except FileNotFoundError:
             return None
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             raise ContractError(INTERNAL, f"DONE cannot be read ({type(error).__name__})") from None
 
     def events(self) -> list[dict]:

@@ -27,6 +27,7 @@ from pathlib import Path
 from fcl.cli import output, parser
 from fcl.cli.commands import CommandError, Context, session_stop
 from fcl.cli.transport import PipeLink
+from fcl.cli.world import refuse_sealed
 from fcl.contracts import registry
 from fcl.contracts.canon import check_record, closed_object, compile_schema, parse_json
 from fcl.contracts.errors import (
@@ -63,7 +64,7 @@ class Line:
 def read_lines(path: Path) -> list[Line]:
     """파일을 모두 읽어 검사한다. 한 줄이라도 틀리면 아무 명령도 돌지 않는다."""
     try:
-        data = path.read_bytes()
+        data = refuse_sealed(path).read_bytes()
     except OSError as error:
         raise FormatError(f"--file cannot be read ({type(error).__name__})") from None
     found = []

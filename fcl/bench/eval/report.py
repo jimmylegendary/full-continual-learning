@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from fcl.bench.eval import integrity, wording
-from fcl.bench.eval.score import SCORE_META_FILE, read_meta
+from fcl.bench.eval.score import SCORE_META_FILE, read_meta, resolved
 from fcl.contracts import ledger, scoring, vocab
 from fcl.contracts.canon import json_bytes, sha256_file
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
@@ -41,10 +41,23 @@ _SEGMENT_FIELDS = (
 # --- run 하나의 값 ---------------------------------------------------------------------------
 
 
-def _rows(run: integrity.Run) -> list | None:
-    """비용을 계산할 장부. `DONE`이 적은 그 파일이 아니거나 끝난 run의 것이 아니면 None이다."""
+def _end_mark(run: integrity.Run, *, valid: bool) -> dict | None:
+    """`DONE`. 읽지 못하면 채점할 때 이미 무효인 run만 None이고, 유효하던 run은 LEDGER_MISMATCH다."""
     try:
-        listed = records.read_done(run.path)["outputs"].get(METRICS_NAME)
+        return records.read_done(run.path)
+    except (OSError, ValueError, RecursionError) as error:
+        if not valid:
+            return None
+        why = integrity.told(error)
+        raise ContractError(LEDGER_MISMATCH, f"DONE cannot be read ({why})") from None
+
+
+def _rows(run: integrity.Run, done: Mapping | None) -> list | None:
+    """비용을 계산할 장부. `DONE`이 적은 그 파일이 아니거나 끝난 run의 것이 아니면 None이다."""
+    if done is None:
+        return None
+    try:
+        listed = done["outputs"].get(METRICS_NAME)
         data = (run.path / METRICS_NAME).read_bytes()
         if sha256_file(run.path / METRICS_NAME) != listed:
             return None
@@ -140,11 +153,12 @@ def describe_run(run_dir: Path) -> dict:
     run = integrity.open_run(run_dir)
     result, meta = _read_scored(run)
     valid = not result["invalid_reasons"]
+    done = _end_mark(run, valid=valid)
     if valid:  # 채점한 뒤에 바뀐 파일의 값을 싣지 않는다
-        compared = records.verify_outputs(run.path, records.read_done(run.path))
+        compared = records.verify_outputs(run.path, done)
         if compared["missing"] or compared["mismatched"]:
             raise ContractError(LEDGER_MISMATCH, "report: the run changed after it was scored")
-    rows = _rows(run)
+    rows = _rows(run, done)
     costs, by_tier = (None, {}) if rows is None else _costs(rows, result["tiers"])
     model, execution = run.manifest["model"], run.execution
     moved = meta["carried_items"]  # None이면 옮긴 기록을 읽지 못해 수를 모른다
@@ -340,7 +354,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
     out = check_under_results(options.out_dir, environ)
-    if any(out.is_relative_to(run_dir.resolve()) for run_dir in options.run_dir):
+    if any(out.is_relative_to(resolved(run_dir)) for run_dir in options.run_dir):
         raise FormatError("--out-dir is outside the run folders")
     written = build(options.run_dir)
     out.mkdir(parents=True, exist_ok=True)

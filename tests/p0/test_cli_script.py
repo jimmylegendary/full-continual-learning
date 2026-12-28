@@ -21,13 +21,14 @@ from pathlib import Path
 import pytest
 
 from fcl.cli import main, output, script, transport
-from fcl.contracts import errors
+from fcl.contracts import errors, files
 from fcl.contracts.registry import Command
 from fcl.runtime import manifest as records
 from tests.p0 import clean_tree, runtime_doubles as doubles
 from tests.p0.test_cli_journey import (  # fixture도 함께 가져온다
-    PLACE, TINY, Cli, bench, check_journey, cli, entries, f1, journey, marked, opening, questions,
-    starting, stream, wait_until, worlds,
+    PLACE, TINY, Cli, bench, check_journey, cli, detour, entries, f1, journey, marked, opened_under,
+    opening, questions, sealed_world, starting, stream, turning, wait_until,
+    watch_opens, worlds,
 )  # fmt: skip
 
 __all__ = ["bench", "cli", "f1", "worlds"]
@@ -205,6 +206,51 @@ def test_a_script_without_a_command_or_a_file_is_refused(scripted, capsys):
         assert main.main(["script", "--file", str(given)]) == 2
         out, err = capsys.readouterr()
         assert out == "" and says in err
+
+
+def test_a_script_file_of_a_sealed_world_is_not_opened(scripted, f1, monkeypatch, capsys):
+    s = scripted
+    hidden = sealed_world(f1, s.root / "sealed")
+    outer = write(s.root / "commands.jsonl", ["schema"])
+    inner = hidden / "learner/commands.jsonl"  # sealed 세계 안의 link가 밖의 파일을 가리킨다
+    inner.symlink_to(outer)
+    before, seen = doubles.tree(s.root), watch_opens(monkeypatch)
+    for path in (questions(hidden), questions(detour(s.root, hidden)), inner):
+        assert main.main(["script", "--file", str(path)], environ=s.cli.environ) == 2
+        out, err = capsys.readouterr()
+        assert out == "" and err.startswith("fcl: SEAL_INVALID") and err.count("\n") == 1, path
+    assert opened_under(seen, hidden) == {os.path.realpath(hidden / files.WORLD_MANIFEST_NAME)}
+    assert str(outer) not in seen
+    after = doubles.tree(s.root)
+    assert {name: after[name] for name in before} == before
+    assert set(after) - set(before) == {"deep", "deep/l"}  # 이 시험이 만든 것뿐이다
+
+
+def test_the_script_file_that_was_checked_is_the_one_that_is_read(scripted, f1, monkeypatch, capsys):
+    s = scripted
+    hidden, link = sealed_world(f1, s.root / "sealed"), s.root / "lk"
+    link.symlink_to(write(s.root / "commands.jsonl", ["schema"]))
+    monkeypatch.setattr(script, "refuse_sealed", turning(script.refuse_sealed, link, questions(hidden)))
+    seen = watch_opens(monkeypatch)
+    assert main.main(["script", "--file", str(link)], environ=s.cli.environ, commands=COMMANDS) == 0
+    assert json.loads(capsys.readouterr().out)["command"] == "schema"
+    assert opened_under(seen, hidden) == set()
+
+
+def test_a_script_file_is_read_where_the_kernel_opens_it(scripted, capsys):
+    s = scripted
+    kept = s.root / "world/learner"
+    kept.mkdir(parents=True)
+    write(kept / "commands.jsonl", ["schema"])
+    path = detour(s.root, kept.parent) / "learner/commands.jsonl"
+    for given in (kept / "commands.jsonl", path):
+        assert main.main(["script", "--file", str(given)], environ=s.cli.environ, commands=COMMANDS) == 0
+        assert json.loads(capsys.readouterr().out)["command"] == "schema"
+    for given in (s.root / "gone/commands.jsonl", s.root / "gone/../world/learner/commands.jsonl"):
+        assert main.main(["script", "--file", str(given)], environ=s.cli.environ) == 2
+        assert capsys.readouterr().err == (
+            "fcl: BAD_REQUEST: --file cannot be read (FileNotFoundError)\n"
+        )
 
 
 def test_the_lines_are_read_by_the_parser_of_the_commands(scripted):

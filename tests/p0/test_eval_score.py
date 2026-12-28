@@ -23,7 +23,7 @@ import pytest
 
 from fcl.bench.arms import carry
 from fcl.bench.arms.adapter import TransformerAdapter
-from fcl.bench.eval import main
+from fcl.bench.eval import integrity, main
 from fcl.contracts import canon, files, ledger, registry, scoring
 from fcl.contracts.adapter import Generation, Score
 from fcl.contracts.askback import render_askback
@@ -362,6 +362,32 @@ def test_scoring_again_writes_the_same_bytes_and_leaves_the_run(tmp_path, f1, go
 
 def test_another_mode_than_the_sealed_one_writes_nothing(tmp_path, f1, good):
     refused(copy_run(good, tmp_path), f1, mode="choice-gen")
+
+
+@pytest.mark.parametrize("broken", [
+    ("stream_match",), ("question_match",), ("stream_match", "question_match"),
+])  # fmt: skip
+def test_a_comparison_that_breaks_says_so(tmp_path, f1, good, monkeypatch, capsys, broken):
+    """결과 파일에는 null만 남는다. 까닭은 stderr에 예외의 이름으로만 나온다."""
+    run = copy_run(good, tmp_path)
+    capsys.readouterr()
+    whole, facts = scored(run, f1)
+    assert capsys.readouterr().err == ""
+
+    def failing(*given):
+        raise RuntimeError(f"it broke in {run}")
+
+    for name, compare in (("stream_match", "compare_stream"), ("question_match", "compare_questions")):
+        if name in broken:
+            monkeypatch.setattr(integrity, compare, failing)
+    result, meta = scored(run, f1)
+    assert capsys.readouterr().err.splitlines() == [
+        f"fcl-eval: {name} was not compared (RuntimeError)" for name in broken
+    ]
+    assert result == whole
+    assert meta == {
+        **facts, **dict.fromkeys(broken), "evidence_eligible": False, "evidence_blockers": list(broken),
+    }  # fmt: skip
 
 
 def test_a_run_that_sealed_no_readout_mode_is_invalid(tmp_path, f1):
@@ -733,6 +759,87 @@ def test_an_interim_score_stays_out_of_the_run_and_the_world(tmp_path, f1, good)
     (run / "DONE").unlink()
     for folder in (run, f1):
         interim(run, f1, folder / "out.json", code=2)
+
+
+def at_each_failure(root, monkeypatch, capsys, link, argv, *, whole=2, broken=(2,)):
+    """`link`를 묻는 lstat이 k번째 한 번만, 또는 늘 실패해도 `root` 아래에 아무것도 만들지 않는다.
+
+    `whole`은 실패가 없을 때의 종료 코드이고 `broken`은 실패할 때의 것이다.
+    """
+    before = doubles.tree(root)
+
+    def story(number):
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_lstat(patch, link, number)
+            code = main.main(list(map(str, argv)))
+        out, err = capsys.readouterr()
+        assert code in ((whole,) if number == 0 else broken), (number, code, err)
+        assert out == "" and err.count("\n") == 1 and str(root) not in err
+        assert fault.failed == (fault.met if number is None else min(number, 1))
+        assert doubles.tree(root) == before
+        return fault.met
+
+    doubles.every_time(story)
+    assert story(None) > 0
+
+
+def test_a_link_that_cannot_be_asked_does_not_let_an_interim_score_in(
+    tmp_path, f1, good, monkeypatch, capsys
+):
+    run, link = copy_run(good, tmp_path), tmp_path / "lk"
+    (run / "DONE").unlink()
+    link.symlink_to(run)
+    argv = ("score", "--interim", "--mode", "gen", "--oracle-dir", f1 / "oracle", "--run-dir")
+    for given in ((link, "--out", run / "out.json"), (run, "--out", link / "out.json")):
+        at_each_failure(tmp_path, monkeypatch, capsys, link, (*argv, *given))
+    # 세계 폴더도 같다
+    shutil.copytree(f1, tmp_path / "f1")
+    world = tmp_path / "lw"
+    world.symlink_to(tmp_path / "f1")
+    argv = ("score", "--interim", "--mode", "gen", "--run-dir", run, "--oracle-dir", world / "oracle")
+    at_each_failure(
+        tmp_path, monkeypatch, capsys, world, (*argv, "--out", tmp_path / "f1/learner/out.json")
+    )
+
+
+def test_a_ledger_is_not_made_beside_a_link_that_cannot_be_asked(
+    tmp_path, f1, good, monkeypatch, capsys
+):
+    run, link = copy_run(good, tmp_path), tmp_path / "lk"
+    scored(run, f1)
+    link.symlink_to(run)
+    capsys.readouterr()
+    argv = ("ledger", "append", "--run-dir", link, "--oracle-dir", f1 / "oracle")
+    at_each_failure(tmp_path, monkeypatch, capsys, link, argv, whole=3, broken=(2, 3))
+    assert not (tmp_path / "ledger.tsv").exists() and not (run.parent / "ledger.tsv").exists()
+
+
+def test_a_ledger_is_beside_the_run_and_nowhere_else(tmp_path, f1, good, monkeypatch, capsys):
+    """`lk/../r1`의 상위는 커널이 여는 run의 곁이다. 그 자리를 모르면 다른 곳에 장부를 만들지 않는다."""
+    run, link = copy_run(good, tmp_path), tmp_path / "lk"
+    scored(run, f1)
+    (run.parent / "sub").mkdir()
+    link.symlink_to(run.parent / "sub")
+    around = link / ".." / run.name
+    book, before = run.parent / "ledger.tsv", doubles.tree(tmp_path)
+    argv = ("ledger", "append", "--run-dir", around, "--oracle-dir", f1 / "oracle")
+
+    def story(number):
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_lstat(patch, link, number)
+            code = main.main(list(map(str, argv)))
+        if number == 0:
+            assert code == 0 and len(rows_of(book)) == 1
+            book.unlink()
+        else:
+            # 장부의 자리를 정한 뒤의 실패는 run을 다시 채점하고 줄을 만드는 쪽이 3으로 끝낸다
+            assert code in ((2,) if number is None else (2, 3)), number
+            assert str(tmp_path) not in capsys.readouterr().err
+        assert doubles.tree(tmp_path) == before, number
+        return fault.met
+
+    doubles.every_time(story)
+    assert story(None) > 0
 
 
 # --- (8) 장부 줄 ----------------------------------------------------------------------------------

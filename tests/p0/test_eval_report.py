@@ -15,7 +15,9 @@ from fcl.contracts.errors import FormatError
 from tests.p0 import runtime_doubles as doubles
 from tests.p0.test_eval_carried import CARRIED
 from tests.p0.test_eval_score import (
+    END_MARKS,
     GIT,
+    at_each_failure,
     copy_run,
     edit_json,
     edit_lines,
@@ -199,6 +201,86 @@ def test_the_files_belong_to_one_scored_run(tmp_path, f1, good):
     scored(run, f1)
     edit_lines(run / "metrics.jsonl", lambda rows: rows[:-1])  # 채점한 뒤에 바뀌었다
     reported(tmp_path, run, code=3)
+
+
+def test_a_report_stays_out_of_a_run_folder_behind_a_link(tmp_path, f1, good, monkeypatch, capsys):
+    run, link = copy_run(good, tmp_path), tmp_path / "lk"
+    scored(run, f1)
+    link.symlink_to(run)
+    capsys.readouterr()
+    for given, out in ((run, link / "sub"), (link, run / "sub")):
+        argv = ("report", "--run-dir", given, "--out-dir", out)
+        at_each_failure(tmp_path, monkeypatch, capsys, link, argv)
+
+
+UNREAD = {
+    **END_MARKS,
+    "link": "link",
+    "missing": "missing",
+}
+
+
+def unread_report(run, others, out, capsys):
+    """유효하다고 채점한 뒤 `DONE`을 읽지 못하게 된 run이 든 보고서: 종료 코드 3이고 쓴 것이 없다."""
+    argv = [word for path in (*others, run) for word in ("--run-dir", str(path))]
+    capsys.readouterr()
+    assert main.main(["report", *argv, "--out-dir", str(out)]) == 3
+    shown, err = capsys.readouterr()
+    assert shown == "" and "Traceback" not in err and err.count("\n") == 1
+    assert err.startswith("fcl-eval: LEDGER_MISMATCH: DONE cannot be read (")
+    assert str(run) not in err
+
+
+@pytest.mark.parametrize("data", UNREAD.values(), ids=UNREAD)
+def test_a_valid_run_whose_end_mark_is_not_read_has_no_report(tmp_path, f1, good, data, capsys):
+    run = copy_run(good, tmp_path)
+    scored(run, f1)
+    end = run / "DONE"
+    kept = end.read_bytes()
+    end.unlink()
+    if data is None:
+        end.mkdir()
+    elif data == "link":
+        (tmp_path / "kept").write_bytes(kept)
+        end.symlink_to(tmp_path / "kept")
+    elif data != "missing":
+        end.write_bytes(data)
+    unread_report(run, (), tmp_path / "new", capsys)
+    assert not (tmp_path / "new").exists()
+    # 여러 run 가운데 하나만 그래도 같고, 있던 보고서는 그대로다
+    other = play(tmp_path / "second", f1, run_id="r2")
+    scored(other, f1)
+    reported(tmp_path, other)
+    before = doubles.tree(tmp_path / "report")
+    assert set(before) == {"report.json", "report.md"}
+    unread_report(run, (other,), tmp_path / "report", capsys)
+    assert doubles.tree(tmp_path / "report") == before
+
+
+def test_an_end_mark_that_fails_to_be_read_has_no_report(tmp_path, f1, good, monkeypatch, capsys):
+    """몇 번째로 읽을 때 실패하든 비용을 NOT RUN으로 적은 보고서를 내지 않는다."""
+    run = copy_run(good, tmp_path)
+    scored(run, f1)
+
+    def story(number):
+        out = tmp_path / f"report-{number}"
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_read(patch, run / "DONE", number)
+            if number == 0:
+                assert main.main(["report", "--run-dir", str(run), "--out-dir", str(out)]) == 0
+                (shown,) = json.loads((out / "report.json").read_bytes())["runs"]
+                assert shown["costs"]["model_ops"] == 12
+            else:
+                unread_report(run, (), out, capsys)
+                assert not out.exists() and fault.failed > 0
+        return fault.met
+
+    doubles.every_time(story)
+    story(None)
+    with monkeypatch.context() as patch:  # 무엇인지 묻지도 못한다
+        doubles.fault_on_lstat(patch, run / "DONE", None)
+        unread_report(run, (), tmp_path / "unasked", capsys)
+    assert not (tmp_path / "unasked").exists()
 
 
 # --- (10) 문구 ----------------------------------------------------------------------------------------

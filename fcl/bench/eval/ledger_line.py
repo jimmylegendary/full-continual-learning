@@ -69,7 +69,8 @@ def _print_head(data: bytes) -> None:
 def _append(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
     run_dir = options.run_dir
     records.read_manifest(run_dir)  # 읽히지 않으면 줄을 만들 수 없다(종료 코드 2)
-    path = check_under_results(options.ledger or run_dir.resolve().parent / LEDGER_FILE, environ)
+    path = options.ledger or score.resolved(run_dir).parent / LEDGER_FILE
+    path = check_under_results(path, environ)
     given: dict = {}
     if options.failed is not None:
         if not options.failed.strip():

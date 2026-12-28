@@ -7,7 +7,7 @@
 적힌 것이 아니라 계약의 함수로 다시 계산한 값이다. 분할이 sealed인 세계는 확인된 봉인(`verify_seal`이
 돌려준 것)을 줄 때만 열고, 낱 명령에는 봉인을 받는 인자가 없다(그것을 받는 명령은 `fcl eval`과
 `fcl-eval`뿐이다). 그래서 낱 명령은 사람이 준 파일을 읽기 앞에 그것이 sealed 세계 폴더의 것인지
-본다(`refuse_sealed`). 세계 폴더 밖에 옮겨 적은 사본은 알아보지 못한다(한계).
+보고, 본 그 자리를 연다(`refuse_sealed`). 세계 폴더 밖에 옮겨 적은 사본은 알아보지 못한다(한계).
 
 **칸.** 물을 문항은 `files.cell_item_ids`가 정하고, `learner/cuts.json`이 적은 것과 다르면 세계를 열지
 않는다. 문항이 없는 칸은 목록에서 빠진다. 뺀 칸의 조각은 다음 칸의 누적 조각 수에 든다.
@@ -29,6 +29,7 @@ from fcl.contracts.canon import hash_obj
 from fcl.contracts.errors import FormatError, SealError
 from fcl.contracts.files import Piece, Question
 from fcl.contracts.seal import Seal, check_world_seal
+from fcl.runtime.paths import real_path
 
 Request = tuple[str, dict]  # op와 payload
 
@@ -130,17 +131,27 @@ def _openable_manifest(folder: Path, seal: Seal | None) -> dict:
     return manifest
 
 
-def refuse_sealed(path: str | os.PathLike) -> None:
-    """`path`가 sealed 세계 폴더 안이면 SealError. 파일을 읽기 앞에 부른다.
-
-    적힌 자리와 link를 푼 자리를 모두 보고, 위쪽 폴더의 `world_manifest.json`으로 세계 폴더를 안다.
-    """
-    given = Path(os.path.abspath(path))
+def resolved(path: str | os.PathLike) -> Path:
+    """`real_path`의 값. 풀 수 없으면 FormatError다: 모르는 자리로 「그 안이 아니다」라고 하지 않는다."""
     try:
-        places = (given, given.resolve(strict=True))
-    except FileNotFoundError:
-        places = (given,)  # 없는 파일은 읽는 쪽이 알린다
-    except (OSError, RuntimeError) as error:  # 도는 link는 RuntimeError다
+        return real_path(path)
+    except (OSError, ValueError):
+        raise FormatError("a path cannot be resolved") from None
+
+
+def refuse_sealed(path: str | os.PathLike) -> Path:
+    """`path`의 실제 자리. sealed 세계 폴더 안이면 SealError다. 읽는 쪽은 받은 경로가 아니라 이 값을 연다.
+
+    적힌 자리(`..`를 글자로 지운 것)와 실제 자리를 모두 보고, 위쪽 폴더의 `world_manifest.json`으로 세계
+    폴더를 안다. 없는 이름 뒤에 `..`가 있는 경로는 커널도 열지 못한다: 적힌 자리만 보고
+    FileNotFoundError를 올린다. 실제 자리를 알 수 없으면 FormatError다.
+    """
+    given, missing = Path(os.path.abspath(path)), None
+    try:
+        places = (given, real_path(path))
+    except FileNotFoundError as error:
+        places, missing = (given,), error
+    except (OSError, ValueError) as error:
         raise FormatError(f"{given.name} cannot be read ({type(error).__name__})") from None
     for folder in dict.fromkeys(parent for place in places for parent in place.parents):
         try:
@@ -150,6 +161,9 @@ def refuse_sealed(path: str | os.PathLike) -> None:
         except OSError as error:
             raise FormatError(f"{given.name} cannot be read ({type(error).__name__})") from None
         _openable_manifest(folder, None)
+    if missing is not None:
+        raise missing
+    return places[-1]
 
 
 def parse_volume(volume: str | None) -> tuple[str, ...]:
@@ -170,8 +184,14 @@ def question_kind(mode: str) -> str:
 
 
 def world_of(path: str | os.PathLike) -> tuple[World, str] | None:
-    """learner 폴더의 stream이나 문항 파일이면 그 세계와 파일의 이름. 세계 밖의 파일이면 None."""
-    found = Path(os.path.abspath(path))
+    """learner 폴더의 stream이나 문항 파일이면 그 세계와 파일의 이름. 세계 밖의 파일이면 None.
+
+    세계는 파일의 실제 자리에서 찾는다. sealed 세계의 것은 `refuse_sealed`처럼 거부한다.
+    """
+    try:
+        found = refuse_sealed(path)
+    except FileNotFoundError:
+        return None
     folder = found.parent
     try:
         os.lstat(folder.parent / files.WORLD_MANIFEST_NAME)

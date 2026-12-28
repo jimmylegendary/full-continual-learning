@@ -139,16 +139,21 @@ class Cli:
         self.link = link(command=(*doubles.DOUBLE_RUNTIME, "--adapter", adapter), **options)
         (root / "model").mkdir(exist_ok=True)
 
-    def run(self, *argv, code=0) -> dict:
-        """결과 레코드. `code`가 0이 아니면 오류의 코드와 글도 `error`에 싣는다."""
+    def call(self, *argv) -> tuple[int, str, str]:
+        """종료 코드와 stdout, stderr."""
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            found = main.main([*map(str, argv), "--json"], environ=self.environ, link=self.link)
-        assert found == code, (out.getvalue(), err.getvalue())
-        data = json.loads(out.getvalue()) if out.getvalue() else {}
-        assert (err.getvalue() != "") == (code != 0)
+            code = main.main([*map(str, argv)], environ=self.environ, link=self.link)
+        return code, out.getvalue(), err.getvalue()
+
+    def run(self, *argv, code=0) -> dict:
+        """결과 레코드. `code`가 0이 아니면 오류의 코드와 글도 `error`에 싣는다."""
+        found, out, err = self.call(*argv, "--json")
+        assert found == code, (out, err)
+        data = json.loads(out) if out else {}
+        assert (err != "") == (code != 0)
         if code:
-            _, name, text = err.getvalue().split(": ", 2)
+            _, name, text = err.split(": ", 2)
             data["error"] = {"code": name, "message": text}
         return data
 
@@ -458,6 +463,85 @@ def test_a_run_is_not_kept_in_the_world_folder(closed, f1):
         refused(closed, *changed, says="outside the world folder")
 
 
+def at_each_failure(found: Cli, monkeypatch, link: Path, argv, codes, change=None) -> None:
+    """`link`를 묻는 lstat이 k번째 한 번만, 또는 늘 실패해도 그 명령은 거부되고 아무것도 만들지 않는다.
+
+    실패가 없을 때는 종료 코드 2다. `codes`는 실패할 때의 종료 코드다.
+    """
+    before = doubles.tree(found.root)
+
+    def story(number):
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_lstat(patch, link, number)
+            code, out, err = found.call(*argv)
+        assert code in ((2,) if number == 0 else codes) and out == "", (number, code, err)
+        assert err.count("\n") == 1 and err.startswith("fcl: ")
+        if code == 2:  # 풀지 못했다는 글에는 경로가 없다
+            assert str(found.root) not in err
+        assert fault.failed == (fault.met if number is None else min(number, 1))
+        assert doubles.tree(found.root) == before
+        return fault.met
+
+    doubles.every_time(story)
+    assert story(None) > 0
+
+
+@pytest.mark.parametrize("option", ["--state", "--runs-dir", "--model-dir"])
+def test_a_link_that_cannot_be_asked_does_not_hide_the_oracle_folder(closed, monkeypatch, option):
+    (closed.root / "oracle/model").mkdir(parents=True)
+    link = closed.root / "lk"
+    link.symlink_to(closed.root / "oracle")
+    argv = list(starting(closed))
+    argv[argv.index(option) + 1] = link / "model"
+    refused(closed, *argv, says="named oracle")
+    at_each_failure(closed, monkeypatch, link, argv, codes=(2,))
+
+
+@pytest.mark.parametrize("option", ["--state", "--runs-dir"])
+def test_a_link_that_cannot_be_asked_does_not_hide_the_world_folder(closed, f1, monkeypatch, option):
+    inside, link = closed.root / "f1", closed.root / "lk"
+    shutil.copytree(f1, inside)
+    link.symlink_to(inside)
+    argv = [*starting(closed), "--world-dir", link, "--rendering", "doc"]
+    for place in (inside, link):
+        argv[argv.index(option) + 1] = place / "learner/new"
+        refused(closed, *argv, says="outside the world folder")
+        # 세계의 파일을 읽는 자리의 실패는 1이다
+        at_each_failure(closed, monkeypatch, link, argv, codes=(1, 2))
+
+
+class Seen(NoRuntime):
+    """runtime에 넘기려던 환경만 받아 두고 거부한다."""
+
+    environ = None
+
+    def launch(self, state, launch):
+        self.environ = launch.environ
+        raise FormatError("enough")
+
+
+def test_the_real_place_of_the_world_is_hidden_or_nothing_is_launched(closed, f1, monkeypatch):
+    link = closed.root / "lk"
+    link.symlink_to(f1)
+    closed.environ |= {"TMPDIR": f"{f1}/oracle", "TZ": str(link)}
+    argv = [*starting(closed), "--world-dir", link, "--rendering", "doc"]
+
+    def story(number):
+        closed.link = Seen()
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_lstat(patch, link, number)
+            code, _, err = closed.call(*argv)
+        assert code in ((2,) if number == 0 else (1, 2)), err
+        given = closed.link.environ
+        assert (given is None) == (number != 0)
+        if given is not None:
+            assert "PATH" in given and not {"TMPDIR", "TZ"} & set(given)
+        return fault.met
+
+    doubles.every_time(story)
+    story(None)
+
+
 def test_a_world_that_breaks_the_contract_is_refused(closed, f1):
     broken = closed.root / "broken"
     shutil.copytree(f1, broken)
@@ -519,9 +603,18 @@ def test_a_sealed_stream_or_question_file_is_not_opened_either(cli, f1, monkeypa
     found.on("session", "stop")
 
 
+def detour(root: Path, world_dir: Path) -> Path:
+    """link 뒤의 `..`로 `world_dir`에 닿는 경로. `..`를 글자로 지우면 없는 폴더(`deep`의 안)가 된다."""
+    (root / "deep").mkdir()
+    (root / "deep/l").symlink_to(world_dir / "learner")
+    return root / "deep/l/.."
+
+
 def test_a_session_without_a_world_opens_no_file_of_a_sealed_one(cli, f1, monkeypatch):
     found = cli()
     hidden = sealed_world(f1, found.root / "sealed")
+    around = detour(found.root, hidden)
+    assert os.path.samefile(questions(around), questions(hidden))
     pointed = found.root / "questions.gen.jsonl"  # sealed 세계의 문항 파일을 가리키는 link
     pointed.symlink_to(questions(hidden))
     text = found.root / "one.txt"
@@ -529,9 +622,14 @@ def test_a_session_without_a_world_opens_no_file_of_a_sealed_one(cli, f1, monkey
     found.start("--on-stop", "close")
     row = found.on("experience", "add", "--file", text, "--kind", "obs")["pieces"][0]
     found.on("experience", "close")
-    seen = watch_opens(monkeypatch)
+    seen, before = watch_opens(monkeypatch), found.on("session", "status")
     for argv in (
         ("task", "--set", questions(hidden)),
+        ("task", "--set", questions(around)),
+        ("ask", "--set", questions(around), "--item", "F1-q1"),
+        ("experience", "add", "--file", around / "oracle/items.jsonl", "--kind", "doc"),
+        ("experience", "add", "--session-file", stream(around)),
+        ("source", "replace", "--root", row["root_id"], "--file", stream(around)),
         ("ask", "--set", questions(hidden), "--item", "F1-q1"),
         ("task", "--set", pointed),
         ("ask", "--set", pointed, "--item", "F1-q1"),
@@ -540,20 +638,178 @@ def test_a_session_without_a_world_opens_no_file_of_a_sealed_one(cli, f1, monkey
         ("experience", "add", "--file", hidden / "oracle/items.jsonl", "--kind", "doc"),
         ("source", "replace", "--root", row["root_id"], "--file", stream(hidden)),
     ):
-        assert found.on(*argv, code=2)["error"]["code"] == errors.SEAL_INVALID, argv
+        code, out, err = found.call(*argv, "--state", found.state())
+        assert (code, out) == (2, "") and err.startswith("fcl: SEAL_INVALID"), (argv, err)
+        assert found.on("session", "status") == before, argv
+        assert answers_of(found.run_dir(), "predictions") == [], argv
     assert opened_under(seen, hidden) == {os.path.realpath(hidden / files.WORLD_MANIFEST_NAME)}
-    assert answers_of(found.run_dir(), "predictions") == []
     # sealed가 아닌 세계의 문항 파일은 세계 없는 세션이 그대로 읽어 묻는다
     assert len(found.on("task", "--set", questions(f1))["answers"]) == len(ASKED["over2"])
     assert opened_under(seen, f1) >= {os.path.realpath(questions(f1))}
     assert found.on("session", "stop")["run_state"] == "OK"
 
 
+def test_a_link_in_a_sealed_world_is_not_followed_out_of_it(cli, f1, monkeypatch):
+    """적힌 자리가 sealed 세계의 안이면 실제 파일이 밖에 있어도 거부한다."""
+    found = cli()
+    hidden = sealed_world(f1, found.root / "sealed")
+    outer = {name: found.root / name for name in ("asked", "fed", "text", "budget")}
+    shutil.copyfile(questions(f1), outer["asked"])
+    shutil.copyfile(stream(f1), outer["fed"])
+    outer["text"].write_text("The mill opened in spring.")
+    outer["budget"].write_text("{}")
+    inner = {name: hidden / "learner" / name for name in outer}
+    for name, path in inner.items():
+        path.symlink_to(outer[name])
+    found.start("--on-stop", "close")
+    row = found.on("experience", "add", "--file", outer["text"], "--kind", "obs")["pieces"][0]
+    found.on("experience", "close")
+    seen = watch_opens(monkeypatch)
+    for argv in (
+        ("task", "--set", inner["asked"]),
+        ("ask", "--set", inner["asked"], "--item", "F1-q1"),
+        ("experience", "add", "--session-file", inner["fed"]),
+        ("experience", "add", "--file", inner["text"], "--kind", "doc"),
+        ("source", "replace", "--root", row["root_id"], "--file", inner["text"]),
+    ):
+        assert found.on(*argv, code=2)["error"]["code"] == errors.SEAL_INVALID, argv
+    late = starting(found, "--budget-file", inner["budget"], name="late", run_id="late")
+    assert found.run(*late, code=2)["error"]["code"] == errors.SEAL_INVALID
+    assert not {str(path) for path in outer.values()} & set(seen)
+    assert len(found.on("task", "--set", outer["asked"])["answers"]) == len(ASKED["over2"])
+    assert found.on("session", "stop")["run_state"] == "OK"
+
+
+def test_the_files_of_another_world_are_read_where_the_kernel_opens_them(cli, f1, monkeypatch):
+    found = cli()
+    around, pointed = detour(found.root, f1), found.root / "asked"
+    pointed.symlink_to(questions(f1))
+    text = found.root / "one.txt"
+    text.write_text("The mill opened in spring.")
+    found.start("--on-stop", "close")
+    found.on("experience", "add", "--file", text, "--kind", "obs")
+    found.on("experience", "close")
+    seen = watch_opens(monkeypatch)
+    assert len(found.on("task", "--set", questions(around))["answers"]) == len(ASKED["over2"])
+    assert opened_under(seen, f1) == {
+        os.path.realpath(path) for path in (f1 / files.WORLD_MANIFEST_NAME, questions(f1))
+    }
+    assert found.on("session", "stop")["run_state"] == "OK"
+    # 세계가 있는 세션도 그 파일의 실제 자리에서 세계를 찾는다
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in", name="w", run_id="w")
+    assert found.on("experience", "add", "--session-file", stream(around), name="w")["added"] == 1
+    found.on("experience", "close", name="w")
+    for path in (questions(around), pointed):
+        answers = found.on("task", "--set", path, name="w")["answers"]
+        assert [answer["item_id"] for answer in answers] == ASKED["in"]
+    found.on("session", "stop", name="w")
+
+
+def turning(look, link: Path, target: Path):
+    """`look`이 검사를 마친 바로 뒤에 `link`가 `target`을 가리키게 되는 것."""
+
+    def looked(path):
+        found = look(path)
+        link.unlink()
+        link.symlink_to(target)
+        return found
+
+    return looked
+
+
+def test_the_place_that_was_checked_is_the_one_that_is_read(cli, f1, monkeypatch):
+    """받은 경로를 다시 풀지 않는다: 검사 뒤에 link가 sealed 세계로 바뀌어도 검사한 파일을 읽는다."""
+    found = cli()
+    hidden = sealed_world(f1, found.root / "sealed")
+    link, text = found.root / "lk", found.root / "one.txt"
+    text.write_text("The mill opened in spring.")
+    budget = found.root / "budget.json"
+    budget.write_text('{"calls": 9}')
+    seen = watch_opens(monkeypatch)
+
+    def run(target, *argv):
+        link.unlink(missing_ok=True)
+        link.symlink_to(target)
+        with monkeypatch.context() as patch:
+            patch.setattr(world, "refuse_sealed", turning(world.refuse_sealed, link, stream(hidden)))
+            return found.run(*argv)
+
+    run(budget, *starting(found, *PLACE, "--on-stop", "close", "--budget-file", link))
+    assert found.manifest()["execution"]["session_budget"]["calls"] == 9
+    state = ("--state", found.state())
+    fed = run(text, "experience", "add", "--file", link, "--kind", "obs", *state)
+    assert fed["pieces"][0]["root_id"] == root_id(None, text.read_text())
+    found.on("experience", "close")
+    assert len(run(questions(f1), "task", "--set", link, *state)["answers"]) == len(ASKED["over2"])
+    found.on("session", "stop")
+    assert opened_under(seen, hidden) == set()
+
+
+def test_a_path_that_cannot_be_opened_is_told_like_a_missing_file(cli, f1, monkeypatch):
+    """없는 이름 뒤의 `..`는 커널이 열지 못한다. 글자로 지운 자리에 파일이 있어도 열지 않는다."""
+    found = cli()
+    hidden = sealed_world(f1, found.root / "sealed")
+    text = found.root / "one"
+    shutil.copyfile(questions(f1), text)
+    found.start()
+    found.on("experience", "add", "--file", text, "--kind", "obs")
+    found.on("experience", "close")
+    seen = watch_opens(monkeypatch)
+    missing, cut = found.root / "gone/one", found.root / "gone/../one"
+    for argv in (
+        ("task", "--set"),
+        ("ask", "--item", "F1-q1", "--set"),
+        ("experience", "add", "--kind", "obs", "--file"),
+        ("experience", "add", "--session-file"),
+        ("source", "replace", "--root", "r", "--file"),
+    ):
+        told = [found.on(*argv, path, code=2)["error"] for path in (missing, cut)]
+        assert told[0] == told[1] and told[0]["code"] == errors.BAD_REQUEST, argv
+        within = found.on(*argv, hidden / "gone/../learner/questions.gen.jsonl", code=2)["error"]
+        assert within["code"] == errors.SEAL_INVALID, argv
+    assert str(text) not in seen and str(cut) not in seen
+    assert opened_under(seen, hidden) == {os.path.realpath(hidden / files.WORLD_MANIFEST_NAME)}
+    found.on("session", "stop")
+
+
+def test_a_place_that_cannot_be_asked_is_never_opened(tmp_path, f1, monkeypatch):
+    around = detour(tmp_path, f1)
+    given, real = questions(around), Path(os.path.realpath(questions(f1)))
+    around_the_world = [tmp_path / "deep", tmp_path / "deep/l"]
+    for look, asked in (
+        (world.refuse_sealed, [*around_the_world, f1 / "learner", real]),
+        (lambda path: world.world_of(path)[0].path / "learner" / real.name, around_the_world),
+    ):
+        for name in asked:
+
+            def story(number, look=look, name=name):
+                with monkeypatch.context() as patch:
+                    fault = doubles.fault_on_lstat(patch, name, number)
+                    if number == 0:
+                        assert look(given) == real
+                    else:
+                        with pytest.raises(FormatError, match="cannot be read"):
+                            look(given)
+                        assert fault.failed == 1
+                return fault.met
+
+            doubles.every_time(story)
+    # 위쪽 폴더에 세계의 manifest가 있는지 물을 수 없어도 거부한다
+    for folder in (tmp_path / "deep", tmp_path, f1):
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_lstat(patch, folder / files.WORLD_MANIFEST_NAME, None)
+            with pytest.raises(FormatError, match="cannot be read"):
+                world.refuse_sealed(given)
+            assert fault.failed == 1
+
+
 def test_a_budget_file_of_a_sealed_world_is_not_opened(closed, f1, monkeypatch):
     hidden = sealed_world(f1, closed.root / "sealed")
+    around = detour(closed.root, hidden)
     seen = watch_opens(monkeypatch)
-    error = closed.run(*starting(closed, "--budget-file", stream(hidden)), code=2)["error"]
-    assert error["code"] == errors.SEAL_INVALID
+    for path in (stream(hidden), stream(around)):
+        error = closed.run(*starting(closed, "--budget-file", path), code=2)["error"]
+        assert error["code"] == errors.SEAL_INVALID, path
     assert opened_under(seen, hidden) == {os.path.realpath(hidden / files.WORLD_MANIFEST_NAME)}
 
 
@@ -576,12 +832,56 @@ def test_a_remote_job_writes_under_its_results_folder(cli):
     found.environ["FCL_RESULTS_DIR"] = str(results)
     argv = [str(word) for word in starting(found, *PLACE)]
     assert found.run(*argv, code=2)["error"]["message"].strip() == "a path outside FCL_RESULTS_DIR"
+    within = list(argv)
+    within[within.index("--runs-dir") + 1] = str(results / "runs")
+    refused(found, *within, says="outside FCL_RESULTS_DIR")  # --state만 밖이다
     argv[argv.index("--state") + 1] = str(results / "state")
     assert "outside" in found.run(*argv, code=2)["error"]["message"]  # --runs-dir이 밖이다
     del argv[argv.index("--runs-dir") : argv.index("--runs-dir") + 2]
     assert found.run(*argv)["run_dir"] == str(results / "runs/r1")
     found.run("session", "stop", "--state", results / "state")
     assert records.hash_outputs(results)[1] == []
+
+
+STATE_COMMANDS = {
+    name: [*name.split(), *given] for name, given in {
+        "session status": (), "session stop": (), "experience close": (), "save": (), "restore": (),
+        "diff": (), "ledger show": (), "report": ("--oracle-dir", "o"), "task": ("--set", "q"),
+        "ask": ("--question", "q"), "source retract": ("--root", "r"),
+        "experience add": ("--session-file", "f"),
+    }.items()
+}  # fmt: skip
+
+
+def test_the_folder_beside_the_state_folder_is_in_the_results_folder_too(cli):
+    """통신 폴더(`<상태 폴더>.cli`)도 산출물의 자리다."""
+    found = cli()
+    results = found.root / "results"
+    results.mkdir()
+    (found.root / "results.cli").mkdir()
+    resume_ = ("session", "resume", "--run", results / "runs/r1", "--model-dir", found.root / "model")
+    commands_ = [*STATE_COMMANDS.values(), resume_]
+    for folder, states in (
+        (results, (results, found.root / "s", results / "../s")),
+        # 상태 폴더는 밖인데 통신 폴더는 결과 폴더다
+        (found.root / "results.cli", (results,)),
+    ):
+        found.environ["FCL_RESULTS_DIR"] = str(folder)
+        for state in states:
+            argv = list(starting(found, *PLACE))
+            argv[argv.index("--state") + 1] = state
+            argv[argv.index("--runs-dir") + 1] = folder / "runs"
+            refused(found, *argv, says="outside FCL_RESULTS_DIR")
+            for command in commands_:
+                refused(found, *command, "--state", state, says="outside FCL_RESULTS_DIR")
+    assert os.listdir(results) == os.listdir(found.root / "results.cli") == []
+
+
+def test_without_a_results_folder_the_state_folder_is_anywhere(cli):
+    found = cli()
+    assert found.start()["state_dir"] == str(found.state())
+    assert (found.root / "state/s.cli/lock").exists()
+    found.on("session", "stop")
 
 
 # --- (6) 칸 --------------------------------------------------------------------------------------
@@ -932,6 +1232,21 @@ def test_the_world_and_gold_paths_reach_no_part_of_the_runtime(cli, f1, lines, m
         assert os.fsencode(f1) not in body and b"oracle" not in body, name
 
 
+def test_no_listed_variable_carries_the_world_folder_to_the_runtime(cli, f1):
+    """허용 목록의 이름이라도 값에 세계 폴더의 경로가 있으면 넘기지 않는다. 적힌 경로와 푼 경로 모두다."""
+    found = cli(link=transport.FifoLink)
+    link = found.root / "lw"
+    link.symlink_to(f1)
+    found.environ |= {"LANG": f"{f1}/oracle", "TMPDIR": str(link), "TZ": "UTC"}
+    found.start("--world-dir", link, "--rendering", "doc", "--volume", "in")
+    seen, _ = processes_of(found, "start")
+    for name in ("keeper", "runtime"):
+        given = dict(pair.split(b"=", 1) for pair in seen[f"start {name} environ"].split(b"\0") if pair)
+        assert given[b"TZ"] == b"UTC" and os.fsencode(found.mark) in given[b"PATH"]
+        assert not {b"LANG", b"TMPDIR"} & set(given)
+    found.on("session", "stop")
+
+
 # --- 끝난 모양과 이어받기 ----------------------------------------------------------------------------------
 
 
@@ -1277,6 +1592,47 @@ def test_the_ledger_is_shown_by_cell_and_segment(cli, f1):
     assert shown["run_state"] == "OK" and {row["segment"] for row in shown["rows"]} == {"task"}
     assert {row["cell"]: row["model_ops"] for row in shown["rows"]} == {"in": 1, "near": 4, "(run)": 5}
     assert found.on("ledger", "show", code=0)["run_state"] == "OK"
+
+
+def closed_run(found: Cli, f1: Path) -> Path:
+    """문항을 모두 물은 닫힌 run의 폴더. runtime은 대역이다."""
+    found.start("--world-dir", f1, "--rendering", "doc", "--volume", "in", "--on-stop", "close")
+    found.feed(f1)
+    found.on("task", "--set", questions(f1))
+    assert found.on("session", "stop")["run_state"] == "OK"
+    return found.run_dir()
+
+
+def test_a_report_stays_out_of_the_run_folder(cli, f1, monkeypatch):
+    found = cli()
+    run, link = closed_run(found, f1), found.root / "lk"
+    link.symlink_to(run)
+    report = ("report", "--oracle-dir", f1 / "oracle", "--run")
+    for argv in ((*report, run, "--out-dir", link / "sub"), (*report, link, "--out-dir", run / "sub")):
+        refused(found, *argv, says="outside the run folder")
+        at_each_failure(found, monkeypatch, link, argv, codes=(2,))
+    # 상태 폴더에서 안 run 폴더의 경로에 link가 있다: run 폴더들을 옮기고 그 자리에 link를 두었다
+    runs, moved = run.parent, found.root / "moved"
+    runs.rename(moved)
+    runs.symlink_to(moved)
+    argv = ("report", "--oracle-dir", f1 / "oracle", "--state", found.state(), "--out-dir",
+            moved / "r1/sub")  # fmt: skip
+    refused(found, *argv, says="outside the run folder")
+    at_each_failure(found, monkeypatch, runs, argv, codes=(2,))
+
+
+def test_an_end_mark_that_cannot_be_read_is_told_by_the_report(cli, f1):
+    found = cli()
+    run = closed_run(found, f1)
+    argv = ("report", "--oracle-dir", f1 / "oracle", "--run", run)
+    for data in (b"{", b"[]", b"[" * 100_000, None):
+        (run / "DONE").unlink()
+        (run / "DONE").mkdir() if data is None else (run / "DONE").write_bytes(data)
+        before = doubles.tree(found.root)
+        code, out, err = found.call(*argv)
+        assert (code, out, err.count("\n")) == (1, "", 1)
+        assert err.startswith("fcl: INTERNAL: DONE cannot be read")
+        assert doubles.tree(found.root) == before
 
 
 def test_a_busy_session_is_told_in_time(cli, monkeypatch):

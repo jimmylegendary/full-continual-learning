@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -50,7 +51,7 @@ from fcl.contracts.errors import ContractError, FormatError, SealError
 from fcl.contracts.scoring import Prediction, RunState
 from fcl.contracts.seal import check_world_seal, verify_seal
 from fcl.runtime import manifest as records
-from fcl.runtime.paths import check_under_results
+from fcl.runtime.paths import check_under_results, real_path
 
 SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v0"
 CODE_SOURCES = ("git", "bootstrap")  # 근거로 쓸 수 있는 코드의 출처. `test`는 시험이 준 값이다
@@ -355,10 +356,11 @@ def evaluate(
     stream = question = (None, None)
     reasked: list[str] = []
     if look:
-        stream = _compared(lambda: integrity.compare_stream(run, found, world))
+        stream = _compared("stream_match", lambda: integrity.compare_stream(run, found, world))
         if chat_template is not None and run.sealed_mode is not None:
             question = _compared(
-                lambda: integrity.compare_questions(run, found, world, own, chat_template)
+                "question_match",
+                lambda: integrity.compare_questions(run, found, world, own, chat_template),
             )
             try:
                 reasked = _reasked(run, world, moved, chat_template)
@@ -436,11 +438,15 @@ def _by_tier(moved: Sequence[Carried]) -> dict[str, list[str]]:
     return found
 
 
-def _compared(look: Callable[[], dict | None]) -> tuple[bool | None, dict | None]:
-    """(같은가, 처음 다른 자리). 견줄 파일이 읽히지 않거나 견주다가 끊기면 보지 못한 것이다."""
+def _compared(name: str, look: Callable[[], dict | None]) -> tuple[bool | None, dict | None]:
+    """(같은가, 처음 다른 자리). 견줄 파일이 읽히지 않거나 견주다가 끊기면 보지 못한 것이다.
+
+    끊긴 까닭은 결과 파일에 자리가 없어 stderr에만 쓴다. 예외의 글에는 경로가 들 수 있어 이름만이다.
+    """
     try:
         difference = look()
-    except Exception:  # 읽은 값의 모양은 확인하지 않았다. 어떤 예외를 내도 채점은 끝낸다
+    except Exception as error:  # 읽은 값의 모양은 확인하지 않았다. 어떤 예외를 내도 채점은 끝낸다
+        print(f"fcl-eval: {name} was not compared ({type(error).__name__})", file=sys.stderr)
         return None, None
     return difference is None, difference
 
@@ -466,11 +472,19 @@ def _check_regular(path: Path) -> None:
         raise FormatError(f"{path.name} is there and is not a regular file")
 
 
+def resolved(path: str | os.PathLike) -> Path:
+    """`real_path`의 값. 풀 수 없으면 FormatError다: 모르는 자리로 「그 안이 아니다」라고 하지 않는다."""
+    try:
+        return real_path(path)
+    except (OSError, ValueError):
+        raise FormatError("a path cannot be resolved") from None
+
+
 def _interim_paths(options: argparse.Namespace, environ: Mapping[str, str]) -> tuple[Path, Path]:
     out = check_under_results(options.out, environ)
     world = Path(os.path.abspath(options.oracle_dir)).parent
     for folder in (options.run_dir, world):
-        if out.is_relative_to(folder.resolve()):
+        if out.is_relative_to(resolved(folder)):
             raise FormatError("--out is outside the run folder and the world folder")
     return out, out.with_name(f"{out.stem}.{SCORE_META_FILE}")
 
