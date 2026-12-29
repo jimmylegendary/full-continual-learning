@@ -10,7 +10,7 @@
 - `plan`: 띄울 자식의 목록
 - `parent`, `child`: 부모(차례, 띄우고 기다리기)와 자식(재고 outcome 가르기)
 - `worlds`: 세계와 문항
-- `reading`: BS-1과 BS-2
+- `reading`: BS-1과 BS-2. `formats`: BS-5. `tools`: BS-6. `passkey`: BS-7. `training`: BS-3
 - `records`, `report`, `stats`: part의 꼴과 근거 표시, 합치기와 표, 비율의 합과 구간
 - `machine`: 환경 사실과 한도
 """

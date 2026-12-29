@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from experiments.p0.spike import formats, passkey, reading, tools
+from experiments.p0.spike import formats, passkey, reading, tools, training
 
 STAGES = ("quick", "long")
 
@@ -54,11 +54,17 @@ ITEMS: dict[str, Item] = {
         "읽기 한계: 긴 글에 넣은 열쇠를 읽는가", passkey.configs, passkey.counts,
         passkey.measure, passkey.summarize, passkey.render,
     ),
+    "BS-3": Item(
+        "학습 메모리: 학습 step 하나에 얼마가 드는가", training.configs, training.counts,
+        training.measure, training.summarize, training.render,
+    ),
 }  # fmt: skip
 
 # 결과를 정하는 고정 상수. run.json에 그대로 적는다. 항목을 더하는 쪽은 자기 seed를 여기에 넣는다.
 FIXED: dict[str, object] = {
     "BS-2 unrelated order": "sha256(item id, newline, piece id), ascending",
+    "BS-3 input seed": training.INPUT_SEED,
+    "BS-3 trained values seed": training.VALUE_SEED,
     "BS-5 frames sha256": formats.FRAMES_SHA256,
     "BS-6 seed": tools.SEED,
     "BS-6 tools sha256": tools.TOOLS_SHA256,
