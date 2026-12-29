@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from experiments.p1.spk1.common import codehash, ids
-from experiments.p1.spk1.judge import eta, limits, settings
+from experiments.p1.spk1.judge import eta, limits, settings, stages
 from experiments.p1.spk1.judge.settings import SettingsError
 from tests.p1.test_common_shard import _git, _repository
 from tests.p1.test_judge_files import CAL, MAIN, make_settings, save, sha, write_worlds
@@ -249,6 +249,12 @@ def repeating(record: dict, *cells: dict, **changes) -> dict:
 
 
 TWO = (one_cell("s135", 3), one_cell("s360", 1))
+
+
+def test_the_worlds_of_a_repeat_are_those_of_the_registered_table():
+    assert settings.REPEAT_WORLDS == REPEATED
+    seeds = stages.REPEAT_SEEDS[settings.REPEAT_STAGE]
+    assert settings.REPEAT_WORLDS == tuple(ids.world_id("main", seed) for seed in seeds)
 
 
 def test_the_settings_of_a_repeat_are_accepted(record):

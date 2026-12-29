@@ -91,6 +91,8 @@ DOCUMENTS = (CRITERIA, SPEC)
 STEPS = [1, 3, 10]
 CAL_WORLDS = (ids.world_id("cal", bank.CAL_SEED),)
 JUDGEMENT_WORLDS = tuple(ids.world_id("main", seed) for seed in bank.JUDGEMENT_SEEDS)
+# 단계 1의 되풀이 세계: 되풀이 세계 가운데 앞의 셋(criteria.md 5.3절)
+REPEAT_WORLDS = tuple(ids.world_id("main", seed) for seed in bank.REPEAT_SEEDS[:3])
 DECODE = {"strategy": "greedy", "temperature": 0, "max_new_tokens": rows.MAX_NEW_TOKENS}
 # README.md 7절 「일반 글」
 GENERAL_TEXT_SOURCES = [
@@ -182,13 +184,6 @@ def _check_bases(settings: Mapping) -> None:
         _sha(base["chat_template_sha256"], f"bases.{key}.chat_template_sha256")
 
 
-def repeat_worlds(stage: int) -> tuple[str, ...]:
-    """그 단계의 되풀이 세계(criteria.md 5.3절)."""
-    from experiments.p1.spk1.judge import stages  # 그 모듈이 이 모듈을 읽는다
-
-    return tuple(ids.world_id("main", seed) for seed in stages.REPEAT_SEEDS[stage])
-
-
 def ol1_measured(value: bool) -> dict:
     return {"note": GIVEN, "value": value}
 
@@ -257,10 +252,9 @@ def _check_worlds(settings: Mapping) -> None:
     worlds = settings["worlds"]
     if not isinstance(worlds, Mapping) or not worlds:
         raise SettingsError("worlds: world ids and their hashes")
-    if settings["phase"] == REPEAT:
-        registered = repeat_worlds(settings["repeat"]["stage"])
-    else:
-        registered = JUDGEMENT_WORLDS if settings["phase"] == JUDGEMENT else CAL_WORLDS
+    registered = {
+        CALIBRATION: CAL_WORLDS, JUDGEMENT: JUDGEMENT_WORLDS, REPEAT: REPEAT_WORLDS,
+    }[settings["phase"]]  # fmt: skip
     for name in worlds:
         try:
             world = ids.parse_world_id(name)
