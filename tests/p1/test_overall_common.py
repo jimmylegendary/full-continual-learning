@@ -13,8 +13,9 @@ from fractions import Fraction as F
 from experiments.p1.spk1.common import codehash
 from experiments.p1.spk1.judge import rules, stages, tables
 from experiments.p1.spk1.judge.cell import Cell
-from experiments.p1.spk1.judge.overall import REQUIRED_CELLS, Found, slot
+from experiments.p1.spk1.judge.overall import REQUIRED_CELLS, Found, stage_of
 from experiments.p1.spk1.judge.runs import CellOutcome, Runs
+from experiments.p1.spk1.judge.settings import Settings
 from tests.p1.test_judge_tables import settings_record
 
 SPK1 = codehash.REPO_ROOT / "experiments/p1/spk1"
@@ -33,6 +34,10 @@ JUDGED_SEEDS = (2000, 2001, 2002)
 REPEAT_SEEDS = {
     1: (2003, 2004, 2005), 2: (2006, 2007, 2008), 3: (2009, 2010, 2011), 4: (2012, 2013, 2014),
 }  # fmt: skip
+# 실행 설정 파일의 sha256. 판정의 것과 되풀이의 것은 언제나 다르고, 되풀이는 단계마다 설정 하나다.
+JUDGED_WITH = "5" * 64
+REPEATED_WITH = {n: str(n) * 64 for n in REPEAT_SEEDS}
+DIAGNOSTIC = "진단 실행: NOT RUN(증강 (나)의 절차가 등록되지 않음)"
 
 
 def stage(cell: Cell) -> int:
@@ -151,28 +156,56 @@ def every(first=None, *, method: str = "ol1-first") -> dict[Cell, dict]:
     return made
 
 
-def file_of(results=None, repeats=None, *, rehearsal: bool = False) -> bytes:
-    """judge 명령이 쓰는 result.json. `tables.result`가 내는 모양 그대로다."""
+def _file(settings: Settings, results, repeats) -> bytes:
+    """칸마다 `runs.origin`처럼 그 파일의 설정의 sha256을 적는다. 이미 적힌 `environment`는 그대로 둔다."""
 
     def outcomes(given, repeat):
+        environment = {"settings_sha256": settings.sha256}
         return [
-            CellOutcome(cell, one["identity"]["eta"], one, None, [])
+            CellOutcome(
+                cell, one["identity"]["eta"], {"environment": environment, **one}, None, []
+            )
             for cell, one in filled(given or {}, repeat=repeat).items()
         ]
 
-    settings = settings_record(rehearsal=rehearsal)
     record = tables.result(
         settings, outcomes(results, False), Runs({}, {}, {}), repeats=outcomes(repeats, True)
     )
     return json.dumps(record, ensure_ascii=False).encode("utf-8")
 
 
+def file_of(results=None, repeats=None, *, rehearsal: bool = False) -> bytes:
+    """judge 명령이 쓰는 result.json. `tables.result`가 내는 모양 그대로다."""
+    record = settings_record(rehearsal=rehearsal).record
+    return _file(Settings(record, JUDGED_WITH), results, repeats)
+
+
+def repeat_file(repeats, *, digest: str | None = None, rehearsal: bool = False) -> bytes:
+    """judge 명령이 되풀이 설정을 받아 쓰는 result.json. `cells`가 비고 `repeat_run`이 있다.
+
+    칸은 한 단계의 것이다. `digest`는 되풀이 설정의 sha256이다.
+    """
+    (number,) = {stage_of(cell) for cell in repeats}
+    repeat = {
+        "stage": number,
+        "cells": [vars(cell) for cell in repeats],
+        "judgement_settings_sha256": JUDGED_WITH,
+        "judgement_results_sha256": ["6" * 64],
+        "ol1_measured": {"note": "사람이 준 값", "value": False},
+        "without_success": {"note": None, "value": False},
+    }
+    record = settings_record(rehearsal=rehearsal).record | {"phase": "repeat", "repeat": repeat}
+    return _file(Settings(record, digest or REPEATED_WITH[number]), None, repeats)
+
+
 def files_of(results, repeats=None) -> list[bytes]:
-    """판정은 단계마다 파일 하나, 되풀이는 파일 하나."""
-    at = {cell: stage(slot(cell)) for cell in results}
-    numbers = sorted({*at.values()})
-    made = [file_of({c: one for c, one in results.items() if at[c] == n}) for n in numbers]
-    return [*made, file_of(repeats=repeats)] if repeats else made
+    """판정도 되풀이도 단계마다 파일 하나."""
+    made = []
+    for given, write in ((results, file_of), (repeats or {}, repeat_file)):
+        at = {cell: stage_of(cell) for cell in given}
+        for n in sorted({*at.values()}):
+            made.append(write({cell: one for cell, one in given.items() if at[cell] == n}))
+    return made
 
 
 def states(given=None, default=R, flags=None, **changed) -> dict:

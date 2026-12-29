@@ -48,6 +48,12 @@
 - 결과 파일들의 칸은 선택 칸과 되풀이까지 등록 문서와 일반 글이 모두 같고, 한 기반의 칸은 기반의
   revision과 파일이 같아야 한다. 코드 경로의 내용 hash는 칸마다 달라도 되고 `codes`에 hash마다의 칸을
   적는다(판정은 `judged`, 되풀이는 `repeated`).
+- 한 단계의 되풀이는 실행 설정 파일 하나로 돈 것이어야 한다. 되풀이의 칸마다 적힌 설정의 sha256이 그 칸이 든
+  결과 파일의 것과 같고, 한 단계의 칸들(선택 칸 포함)에서 모두 같아야 한다. 판정의 칸들 사이에서는 견주지
+  않는다.
+- `diagnostic_run`에 되풀이의 결과 파일마다 적힌 진단 실행의 글자를 그대로 싣는다. 확인된 성공인 필수 칸이
+  있으면 `EASY_UNKNOWN`을 함께 싣는다. 진단 실행이 돌았다는 기록의 형식은 아직 등록되지 않았으므로 어떤
+  글자도 그 기록으로 읽지 않는다. 전체 판정에는 닿지 않는다.
 - dev 되풀이의 대상에는 자리 변형의 확인된 성공 칸도 든다(5.3절은 자리를 가르지 않는다).
 """
 
@@ -678,6 +684,19 @@ class Files:
     repeats: Mapping[Cell, Mapping]
     rehearsal: bool  # 하나라도 근거로 세지 않는 파일이 있는가
     files: tuple[Mapping, ...]  # 파일마다의 sha256과 표시
+    repeat_settings: Mapping[Cell, object]  # 되풀이의 칸 -> 그 칸이 든 파일의 settings_sha256
+    diagnostics: tuple[Mapping, ...]  # 되풀이의 결과 파일마다 적힌 진단 실행의 글자
+
+
+NO_RECORD = "기록 없음"
+EASY_UNKNOWN = "세계가 쉬운지는 보지 않았다"
+
+
+def _diagnostic(record: Mapping) -> str:
+    """되풀이의 결과 파일이 적은 진단 실행의 글자."""
+    repeat = record.get("repeat_run")
+    text = repeat.get("diagnostic_run") if isinstance(repeat, Mapping) else None
+    return text if isinstance(text, str) else NO_RECORD
 
 
 def read_files(payloads: Iterable[bytes]) -> Files:
@@ -687,6 +706,7 @@ def read_files(payloads: Iterable[bytes]) -> Files:
     """
     found: dict[str, dict[Cell, Mapping]] = {"cells": {}, "repeats": {}}
     files, rehearsal = [], False
+    repeat_settings, diagnostics = {}, []
     for payload in payloads:
         record = settings.parse(payload)
         if not isinstance(record, dict) or record.get("format") != tables.RESULT_FORMAT:
@@ -702,10 +722,17 @@ def read_files(payloads: Iterable[bytes]) -> Files:
                 if cell in cells:
                     raise Unwritten(f"{part}: 한 칸의 결과가 둘이다: {cell}")
                 cells[cell] = tables.read_cell(one, first_part=part == "cells")
+                if part == "repeats":
+                    repeat_settings[cell] = record.get("settings_sha256")
         names = ("mark", "counts_as_evidence", "settings_sha256")
         digest = hashlib.sha256(payload).hexdigest()
         files.append({"sha256": digest, **{name: record.get(name) for name in names}})
-    return Files(found["cells"], found["repeats"], rehearsal, tuple(files))
+        if record["repeats"] or "repeat_run" in record:
+            diagnostics.append({"file_sha256": digest, "text": _diagnostic(record)})
+    return Files(
+        found["cells"], found["repeats"], rehearsal, tuple(files), repeat_settings,
+        tuple(diagnostics),
+    )  # fmt: skip
 
 
 def gates_of(results: Mapping[Cell, Mapping]) -> dict[str, list[str] | None]:
@@ -751,8 +778,27 @@ def _differing(key: str, identities: Sequence[tuple[str, Mapping]]) -> Iterator[
             yield f"칸들의 {what}이(가) 서로 다르다: {listed}"
 
 
+def _repeat_settings_problems(found: Files) -> Iterator[str]:
+    """한 단계의 되풀이 칸들(선택 칸 포함)이 실행 설정 하나에서 나왔는가(5.3절 「한 번에」)."""
+    stages: dict[int, dict[str, list[str]]] = {}
+    for cell, one in _from_worlds(found.repeats).items():
+        name, environment = overall.name(cell), one.get("environment")
+        own = environment.get("settings_sha256") if isinstance(environment, Mapping) else None
+        if not settings.is_sha256(own):
+            yield f"{name}: 되풀이의 실행 설정의 sha256이 없다: {own!r}"
+            continue
+        if own != (given := found.repeat_settings[cell]):
+            yield f"{name}: 되풀이의 실행 설정의 sha256 {own}이 그 결과 파일의 {given}과 다르다"
+        stages.setdefault(overall.stage_of(cell), {}).setdefault(own, []).append(name)
+    for stage, cells in sorted(stages.items()):
+        if len(cells) > 1:
+            listed = " / ".join(f"{digest}: {', '.join(names)}" for digest, names in cells.items())
+            yield f"단계 {stage}의 되풀이 칸들이 서로 다른 실행 설정에서 나왔다: {listed}"
+
+
 def _across_problems(found: Files) -> list[str]:
-    """판정에 넣는 칸들(선택 칸과 되풀이 포함)이 같은 등록과 같은 기반으로 돈 것인가.
+    """판정에 넣는 칸들(선택 칸과 되풀이 포함)이 같은 등록과 같은 기반으로, 한 단계의 되풀이는 설정 하나로
+    돈 것인가.
 
     `plan`과 `_check`를 지난 결과만 받는다. 그래서 식별 값이 모두 있다.
     """
@@ -768,6 +814,7 @@ def _across_problems(found: Files) -> list[str]:
         mine = [(name, one["identity"]) for cell, name, one in cells if cell.base == base]
         for key in SHARED_BY_BASE:
             problems += _differing(key, mine)
+    problems += _repeat_settings_problems(found)
     return problems
 
 
@@ -953,6 +1000,10 @@ def report_files(
         "measurement": vars(planned.measurement),
         "steps": {overall.name(cell): vars(step) for cell, step in planned.steps.items()},
         "codes": _codes(found),
+        "diagnostic_run": {
+            "records": found.diagnostics,
+            "note": EASY_UNKNOWN if any(one.confirmed for one in planned.records) else None,
+        },
         # 견주지 않고 함께 적기만 하는 것: 라이브러리 판본, GPU, 보조 생성의 묶음 크기
         "environments": [
             {

@@ -15,9 +15,9 @@ from experiments.p1.spk1.judge import overall, runs, stages, tables
 from experiments.p1.spk1.judge.cell import Cell
 from experiments.p1.spk1.judge.overall import REQUIRED_CELLS
 from tests.p1.test_overall_common import (
-    CALIBRATION, NONE, PASSED, R, S, command, command_of_states, every, file_of, files_of,
-    first_stage, identity, later, ol1, plan_of, rank_site, records, result, second_stage, stage,
-    states, worlds,
+    CALIBRATION, JUDGED_WITH, NONE, PASSED, R, REPEATED_WITH, S, command, command_of_states, every,
+    file_of, files_of, first_stage, identity, later, ol1, plan_of, rank_site, records, result,
+    second_stage, stage, states, worlds,
 )  # fmt: skip
 
 ONE, THREE = Cell("s135", 1), Cell("s135", 3)
@@ -160,15 +160,13 @@ def test_the_step_sizes_of_ol1_are_compared_by_their_checkpoint():
 
 def test_the_environment_is_written_and_not_compared(tmp_path, capsys):
     results, repeats = confirmed()
-    results[ONE] = {**results[ONE], "environment": {"gpu": "one", "auxiliary_batch": 1}}
-    repeats[ONE] = {**repeats[ONE], "environment": {"gpu": "two", "auxiliary_batch": 8}}
+    first = {"settings_sha256": JUDGED_WITH, "gpu": "one", "auxiliary_batch": 1}
+    again = {"settings_sha256": REPEATED_WITH[1], "gpu": "two", "auxiliary_batch": 8}
+    results[ONE] = {**results[ONE], "environment": first}
+    repeats[ONE] = {**repeats[ONE], "environment": again}
     code, found, _ = command(tmp_path, capsys, files_of(results, repeats))
     assert code == 0 and found["environments"] == [
-        {
-            "cell": overall.name(ONE),
-            "judged": {"gpu": "one", "auxiliary_batch": 1},
-            "repeated": {"gpu": "two", "auxiliary_batch": 8},
-        }
+        {"cell": overall.name(ONE), "judged": first, "repeated": again}
     ]
 
 
