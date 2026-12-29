@@ -1,20 +1,25 @@
-"""인스턴스의 폴더 배치에서 RUNBOOK의 (b) ~ (g)를 소형 모델로 처음부터 끝까지 돈다.
+"""인스턴스의 폴더 배치에서 RUNBOOK의 (b) ~ (j)를 소형 모델로 처음부터 끝까지 돈다.
 
 host 리허설은 언제나 `.git`이 있는 저장소에서 `--out`을 주고 돈다. 인스턴스에서는 코드 폴더에 `.git`이
 없고, 명령은 감싸개가 띄우고, 결과는 `FCL_RESULTS_DIR`에 쓰이고, 모델과 앞 run의 결과는 상대 경로다.
 
-- 명령은 RUNBOOK의 글에서 줄마다 읽는다. 바꾼 것은 `EDITS`와 `VALUES`가 전부다.
+- 명령은 RUNBOOK의 글에서 줄마다 읽는다. 바꾼 것은 `EDITS`와 `VALUES`가 전부다. (c)의 일반 글 파일은
+  시험용 문장으로 대신하고, 파일의 sha256을 찍기만 하는 (c)와 (h)의 줄은 돌지 않는다.
 - 원격 러너(`experiments.p1.remote`)와 원격 도구(`fcl.runtime.remote`)는 진짜다. 원격 도구가 만든
   script를 임시 폴더에서 `sh -c`로 돌리므로, 폴더의 배치, 동기화 기록, `current`, 성공 표지, 감싸개의
   환경 변수와 현재 폴더가 모두 그 script에서 나온다.
 - 가짜는 `Instance`에 있는 것뿐이다: 접속, 파일 전송(rsync 대신 복사), uv와 의존 설치, 환경 사실,
   모델 받기.
 
+소형 모델에는 예비 성공이 없다. 그래서 (j)는 성공이 아닌 칸을 되풀이하고, 세계를 줄였으므로 (i)와 (j)의
+`judge.stages`는 세계의 까닭으로 멈춘다. 예비 성공 뒤의 되풀이를 모으는 정상 경로는 여기서 돌지 않는다.
+
 무작위 초기화 소형 모델과 CPU의 배선 확인이다. 근거가 아니고, 실제 인스턴스에서 돈 것도 아니다.
 """
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import hashlib
 import io
@@ -36,6 +41,7 @@ from experiments.p1.remote import __main__ as remote
 from experiments.p1.spk1 import rehearse
 from experiments.p1.spk1.common import codehash, shard
 from experiments.p1.spk1.judge import settings as formats
+from experiments.p1.spk1.runner import __main__ as runner
 from experiments.p1.spk1.runner import stages
 from fcl.runtime import manifest
 from fcl.runtime.remote import job, models
@@ -48,11 +54,12 @@ from tests.p1.test_runbook import sections, text
 BOTH_BASES = "--base-dir s135=<s135-model> --base-dir s360=<s360-model>"
 TINY_BASE = "--rehearsal --base-dir tiny=<s135-model>"
 SPEED = "--procs <p> --threads <t>"
-# (이 글이 있는 줄에서, 이 글을, 이렇게). 그 줄에 바꿀 글이 꼭 한 번 있어야 한다.
+# (이 글이 있는 줄에서, 이 글을, 이렇게). 그 줄에 바꿀 글이 꼭 한 번 있어야 한다. 앞의 것은 판정과
+# 되풀이의 같은 명령을 가르는 글이다.
 EDITS = (
     # 규모: 판정 세계 하나, k 하나, 누적 판독 없음, 프로세스 하나. 보정의 보조 생성도 여덟씩 묶는다
-    ("toy_world generate", "--seeds 2000 2001 2002", "--seeds 2000"),
-    ("toy_world generate", "--expect worlds/toy1-main-2002/", "--expect worlds/toy1-main-2000/"),
+    ("--run-id <world-id>", "--seeds 2000 2001 2002", "--seeds 2000"),
+    ("--run-id <world-id>", "--expect worlds/toy1-main-2002/", "--expect worlds/toy1-main-2000/"),
     ("runner settings --phase judgement", "--world-seeds 2000 2001 2002", "--world-seeds 2000"),
     ("runner calibrate", SPEED, "--procs 1 --threads 2"),
     ("runner judge", SPEED, "--procs 1 --threads 2 --skip-optional 3"),
@@ -61,11 +68,22 @@ EDITS = (
     ("runner calibrate", BOTH_BASES, TINY_BASE),
     ("runner settings --phase judgement", "--phase judgement", "--phase judgement --rehearsal"),
     ("runner judge", BOTH_BASES, TINY_BASE),
-    ("judge judge", " --weights s360=<s360-folder>", ""),
+    ("--out <results>/rejudge", " --weights s360=<s360-folder>", ""),
+    # 되풀이의 규모: 세계 2003 하나, 프로세스 하나. 만들지 않은 두 세계의 점검 줄은 2003을 본다
+    ("--repeat-worlds", "--seeds 2003 2004 2005", "--seeds 2003"),
+    ("worlds/toy1-main-2004", "toy1-main-2004", "toy1-main-2003"),
+    ("worlds/toy1-main-2005", "toy1-main-2005", "toy1-main-2003"),
+    ("runner settings --phase repeat", "--phase repeat", "--phase repeat --world-seeds 2003"),
+    ("runner repeat", SPEED, "--procs 1 --threads 2"),
+    # 되풀이의 소형 모델: 기반 `tiny` 하나, 예비 성공이 없어 성공이 아닌 칸을 되풀이한다
+    ("runner settings --phase repeat", BOTH_BASES, f"{TINY_BASE} --repeat-without-success"),
+    ("runner repeat", BOTH_BASES, TINY_BASE),
+    ("--out <results>/repeat-rejudge", " --weights s360=<s360-folder>", ""),
     # host의 Python
     (".venv/bin/python", ".venv/bin/python", shlex.quote(sys.executable)),
 )
-# 자리표시의 값. 결과 폴더, 모델 폴더(`<s135-model>`은 RUNBOOK의 표기에 적힌 값)는 실행 때 더한다.
+# 자리표시의 값. 결과 폴더, 모델 폴더(`<s135-model>`은 RUNBOOK의 표기에 적힌 값), (g)에서 같다고 본
+# 판정 결과(`<judge-result>`)는 실행 때 더한다.
 VALUES = {
     "prepare-id": "prepare-1",
     "world-id": "world",
@@ -76,11 +94,22 @@ VALUES = {
     "앞 judge-id": "judge-1",
     "general-text-file": "rehearsal.jsonl",
     "1|8": "8",
+    "s135|s360|undecided": "undecided",
+    "yes|no": "no",
+    "prepare-copy-id": "prepare-3",
+    "repeat-world-id": "repeat-world",
+    "repeat-settings-id": "repeat-settings",
+    "prepare-repeat-id": "prepare-4",
+    "repeat-id": "repeat-1",
+    "앞 repeat-id": "repeat-1",
 }
 
 SETTINGS = "experiments/p1/spk1/settings"
 PAIR = [f"{SETTINGS}/settings-judgement.json", f"{SETTINGS}/calibration.json"]
+JUDGED = f"{SETTINGS}/result-judgement.json"
+REPEATED = f"{SETTINGS}/settings-repeat.json"
 OK_RUNS = ("world", "cal-settings", "cal", "judge-2")
+OK_REPEAT_RUNS = ("repeat-world", "repeat-settings", "repeat-2")
 CONNECTION = {"HOST": "instance.invalid", "PORT": "22", "USER": "nobody"}
 WAIT_SECONDS = 600
 
@@ -89,6 +118,12 @@ def lines(section: str) -> list[str]:
     """절의 명령 상자의 줄."""
     blocks = re.findall(r"```bash\n(.*?)```", section, flags=re.DOTALL)
     return [line for block in blocks for line in block.splitlines() if line.strip()]
+
+
+def parts(section: str) -> dict[str, list[str]]:
+    """절 안의 `### (가)` 꼴의 부분마다 명령 상자의 줄. 명령이 없는 부분은 빠진다."""
+    found = re.split(r"^### \((\w)\)", section, flags=re.MULTILINE)
+    return {name: listed for name, body in zip(found[1::2], found[2::2]) if (listed := lines(body))}
 
 
 def edited(line: str, values: dict[str, str]) -> list[str]:
@@ -119,7 +154,7 @@ class Instance:
     def __init__(self, home: Path, model: Path) -> None:
         self.home, self.model, self.root = home, model, home / "fcl-remote"
         tools = home / "tools"  # 준비 script가 있는지만 본다. 불리면 실패한다.
-        tools.mkdir(parents=True)
+        tools.mkdir(parents=True, exist_ok=True)
         for name in ("rsync", "curl", "ssh", "sudo", "apt-get"):
             (tools / name).write_text("#!/bin/sh\nexit 99\n")
             (tools / name).chmod(0o755)
@@ -194,9 +229,13 @@ class Instance:
 class Bench:
     """host 쪽(보내는 저장소, 결과 폴더)과 인스턴스. RUNBOOK의 줄을 받아 돈다."""
 
-    def __init__(self, folder: Path) -> None:
-        self.model = folder / "model"
-        tiny_model.build(self.model)
+    def __init__(self, folder: Path, source: Bench | None = None) -> None:
+        """`source`를 주면 그것이 끝난 자리에서 시작하는 사본이다. `source`의 폴더와 값은 바뀌지 않는다."""
+        self.folder, self.model = folder, folder / "model"
+        if source is None:
+            tiny_model.build(self.model)
+        else:
+            shutil.copytree(source.folder, folder, symlinks=True, dirs_exist_ok=True)
         self.instance = Instance(folder / "instance", self.model)
         self.results = folder / "results"
         self.repo = folder / "repository"
@@ -212,7 +251,13 @@ class Bench:
         self.values |= re.findall(r"`<(s\d+-model)>` = `([^`]+)`", text())
         self.commits: dict[str, str] = {}  # run id -> 띄울 때 저장소의 HEAD
         self.expected: dict[str, list[str]] = {}  # run id -> `--expect`로 준 파일
-        self._make_repository(folder)
+        self.commands: dict[str, list[str]] = {}  # run id -> 인스턴스에서 돈 명령
+        if source is None:
+            self._make_repository(folder)
+        else:  # `current`는 절대 경로를 가리키는 link다. 사본의 코드 폴더로 다시 건다.
+            current = self.instance.root / "current"
+            current.unlink()
+            current.symlink_to(self.instance.root / "code" / source.code.name)
 
     def _make_repository(self, folder: Path) -> None:
         """지금 작업 트리의 파일과 (c)의 일반 글 파일(여기서는 시험용 문장)을 커밋한 저장소."""
@@ -264,9 +309,11 @@ class Bench:
     def launch(self, line: str, *more: str) -> str:
         """`launch` 줄로 run을 띄운다. run id를 돌려준다."""
         words = [*edited(line, self.values), *more]
-        options = remote.parser().parse_args(words[3 : words.index("--")])
+        at = words.index("--")
+        options = remote.parser().parse_args(words[3:at])
         assert options.command == "launch"
         self.commits[options.run_id], self.expected[options.run_id] = self.head(), options.expect
+        self.commands[options.run_id] = words[at + 1 :]
         self.remote(words)
         return options.run_id
 
@@ -333,6 +380,43 @@ def bench(tmp_path_factory) -> Bench:
         (resume,) = set(re.findall(r"`(--resume-run <앞 judge-id>)`", step["f"]))
         found.values["judge-id"] = "judge-2"
         found.finish(found.launch(judge, *edited(resume, found.values)))
+        yield found
+    finally:
+        found.stop()
+
+
+@pytest.fixture(scope="module")
+def repeated(bench, tmp_path_factory) -> Bench:
+    """(i)와 (j). 되풀이 run(`repeat-1`)은 끊고 새 run(`repeat-2`)으로 이었다. `bench`의 사본에서 돈다."""
+    found, step = Bench(tmp_path_factory.mktemp("repeated"), bench), sections()
+    found.values |= {
+        "judge-id": "judge-2", "judge-result": f"{found.results}/judge-2/results/judge/result.json",
+    }  # fmt: skip
+    try:
+        (next_step,), part = lines(step["i"]), parts(step["j"])
+        assert list(part) == list("다라마바사아자차")
+        found.after_judgement = found.line(next_step, code=1).stdout
+
+        for line in part["다"]:  # 판정 결과의 사본을 커밋하고 다시 준비한다
+            found.line(line)
+        generate, *checks = part["라"]
+        found.finish(found.launch(generate))
+        for line in checks:
+            found.line(line)
+        settings, *commit = part["마"]
+        found.finish(found.launch(settings))
+        for line in commit:  # 되풀이 설정을 커밋하고 다시 준비한다
+            found.line(line)
+
+        (plan, repeat), (remaining,) = part["바"], part["사"]
+        found.planned = json.loads(found.line(plan).stdout)["repeat"]["shards"]
+        first = found.launch(repeat)
+        found.cut(first)
+        found.finish(first, code=3)
+        found.left = found.line(remaining).stdout.split()
+        (resume,) = set(re.findall(r"`(--resume-run <앞 repeat-id>)`", step["j"]))
+        found.values["repeat-id"] = "repeat-2"
+        found.finish(found.launch(repeat, *edited(resume, found.values)))
         yield found
     finally:
         found.stop()
@@ -419,6 +503,126 @@ def test_the_collected_run_is_scored_and_judged_again(bench):
     assert set(found["checked_rows"]) == {"base", "ctx", "write", "wrong"}
 
 
+# --- (i) 다음에 돌 것, (j) 단계 1의 되풀이 ------------------------------------------------------
+
+
+def load(path: Path) -> dict:
+    return json.loads(path.read_bytes())
+
+
+def read_from(bench: Bench, run_id: str) -> tuple[Path, argparse.Namespace]:
+    """(그 run의 현재 폴더였던 코드 폴더, 그 run의 `runner` 명령의 인자)."""
+    words = bench.commands[run_id]
+    assert words[:3] == ["python", "-m", "experiments.p1.spk1.runner"]
+    code = bench.instance.root / "code" / bench.commits[run_id]
+    return code, runner.parser().parse_args(words[3:])
+
+
+def test_every_run_of_the_repeat_is_ok_and_has_its_expected_file(repeated):
+    session = load(repeated.results / "session.json")
+    assert set(repeated.expected) == {*OK_REPEAT_RUNS, "repeat-1"}
+    assert len({repeated.commits[name] for name in OK_REPEAT_RUNS}) == 2  # 설정을 커밋한 앞과 뒤
+    for run_id in OK_REPEAT_RUNS:
+        done = manifest.read_done(repeated.run_folder(run_id))
+        assert (done["status"], done["exit_code"]) == ("OK", 0), run_id
+        (expected,) = repeated.expected[run_id]
+        assert expected in done["outputs"]
+        assert (repeated.results / run_id / "results" / expected).is_file()
+        assert session["runs"][run_id]["code_commit"] == repeated.commits[run_id]
+
+
+def test_the_repeat_settings_are_made_on_the_instance_from_the_committed_files(repeated):
+    code, options = read_from(repeated, "repeat-settings")
+    assert [options.settings, options.calibration] == PAIR and options.results == [JUDGED]
+    assert (code / JUDGED).read_bytes() == Path(repeated.values["judge-result"]).read_bytes()
+
+    made = repeated.run_folder("repeat-settings") / "results/settings-repeat.json"
+    settings = load(made)
+    assert settings["phase"] == "repeat" and settings["rehearsal"] is True
+    assert settings["calibration_sha256"] == sha256(code / PAIR[1])
+    assert settings["repeat"]["judgement_settings_sha256"] == sha256(code / PAIR[0])
+    assert settings["repeat"]["judgement_results_sha256"] == [sha256(code / JUDGED)]
+    worlds = repeated.run_folder("repeat-world") / "results/worlds"
+    assert list(settings["worlds"]) == [path.name for path in worlds.iterdir()] == [
+        "toy1-main-2003"
+    ]
+
+
+def test_the_repeat_reads_the_settings_that_were_committed_and_sent_again(repeated):
+    code, options = read_from(repeated, "repeat-2")
+    assert options.settings == REPEATED and code == repeated.code
+    made = repeated.run_folder("repeat-settings") / "results/settings-repeat.json"
+    assert (code / REPEATED).read_bytes() == made.read_bytes()
+    before = repeated.instance.root / "code" / repeated.commits["repeat-settings"]
+    assert not (before / REPEATED).exists()  # 다시 보내기 전의 코드 폴더에는 없다
+
+    out = repeated.run_folder("repeat-2") / "results"
+    stage, result = load(out / "stage.json"), load(out / "judge/result.json")
+    assert stage["settings_sha256"] == result["settings_sha256"] == sha256(code / REPEATED)
+    assert stage["scored"] is True and stage["failed"] == stage["remaining"] == []
+
+
+def test_the_result_of_the_repeat_has_the_cells_of_the_settings_and_the_mark(repeated):
+    cells = load(repeated.code / REPEATED)["repeat"]["cells"]
+    # 판정은 소형 모델이 든 자리의 k 하나였다
+    assert [(cell["base"], cell["k"]) for cell in cells] == [("s135", 1)]
+    result = load(repeated.run_folder("repeat-2") / "results/judge/result.json")
+    assert [one["cell"] for one in result["repeats"]] == cells and result["cells"] == []
+    assert [set(one["by_world"]) for one in result["repeats"]] == [{"toy1-main-2003"}]
+    assert result["counts_as_evidence"] is False and result["mark"] == "리허설(근거 아님)"
+    without = "리허설이라 성공이 아닌 칸도 되풀이한다"
+    assert result["repeat_run"]["without_success"] == without
+
+
+def test_a_cut_repeat_is_continued_by_a_new_run(repeated):
+    first, last = (repeated.run_folder(name) / "results" for name in ("repeat-1", "repeat-2"))
+    done = manifest.read_done(first.parent)
+    assert (done["status"], done["exit_code"]) == ("FAILED", -signal.SIGKILL)
+    assert not (first / "judge").exists()
+
+    log = (last.parent / "log.txt").read_text("utf-8").splitlines()
+    (copied,) = [json.loads(line)["copied"] for line in log if '"copied"' in line]
+    ended = [one.name for one in rehearse.shard_folders(first) if not shard.shard_problems(one)]
+    everything = {one.name for one in rehearse.shard_folders(last)}
+    assert everything == set(repeated.planned)
+    assert copied == ended and set(repeated.left) == everything - set(ended) != set()
+    for name in ended:  # 끝난 시각이 든 DONE까지 같다: 다시 돌지 않았다
+        assert hashes(first / name) == hashes(last / name)
+    answers = [first / name / "results/answers" / f"{name}.jsonl" for name in ended]
+    assert any(path.is_file() for path in answers)
+    assert (last / "judge/result.json").is_file() and (last / "judge/tables.md").is_file()
+
+
+def test_the_collected_repeat_is_scored_judged_and_joined_again(repeated):
+    part = parts(sections()["j"])
+    score, judge, *compare, wiring = part["아"]
+    for line in (score, judge, *compare):  # `cmp`와 `diff`의 종료 코드 0: 인스턴스의 것과 같은 bytes다
+        repeated.line(line)
+    assert [line.split()[0] for line in compare] == ["cmp", "diff"]
+    on_instance = repeated.run_folder("repeat-2") / "results/judge"
+    assert hashes(repeated.results / "repeat-rejudge") == hashes(on_instance)
+    assert set(hashes(on_instance)) == {"result.json", "tables.md"}
+    found = json.loads(repeated.line(wiring).stdout)
+    assert found["misrouted"] == 0 and found["shards_not_checked"] == []
+    assert set(found["checked_rows"]) == {"base", "ctx", "write", "wrong"}
+
+    (join,), (listed,) = part["자"], part["차"]
+    joined = json.loads(repeated.line(join, code=1).stdout)
+    given = [Path(repeated.values["judge-result"]), on_instance / "result.json"]
+    assert [one["sha256"] for one in joined["files"]] == list(map(sha256, given))
+    before = json.loads(repeated.after_judgement)
+    assert [one["sha256"] for one in before["files"]] == [sha256(given[0])]
+    # 줄인 규모의 까닭 하나뿐이다: 판정 세계가 2000 하나다(등록한 것은 criteria.md 5.3절의 셋이다)
+    why = (
+        "결과가 쓴 세계가 ['toy1-main-2000', 'toy1-main-2001', 'toy1-main-2002']이 아니다: "
+        "['toy1-main-2000']"
+    )
+    for shown in (before, joined):
+        assert shown["stop"].startswith("판정 세계: ") and shown["stop"].endswith(why)
+        assert "; " not in shown["stop"] and "whole" not in shown
+    assert len(repeated.line(listed).stdout.splitlines()) == 6
+
+
 # --- 리허설이 아닌 실행의 시작 전 대조: `.git`이 없는 폴더 -----------------------------------------
 
 
@@ -449,3 +653,16 @@ def test_the_settings_are_compared_with_the_synced_commit(bench, tmp_path):
     (code / "SYNC.json").unlink()
     (problem,) = formats.committed_problems(PAIR, code)
     assert problem.startswith("no .git and")
+
+
+def test_the_repeat_settings_are_compared_with_the_synced_commit(repeated, tmp_path):
+    """되풀이의 시작 전 대조(`stages.prepare`)가 넘기는 짝: 되풀이 설정과 그 옆의 보정 결과."""
+    pair = [REPEATED, PAIR[1]]
+    assert not (repeated.code / ".git").exists() and stages.tree_problems(repeated.code) == []
+    assert formats.committed_problems([REPEATED], repeated.code) == []
+    assert formats.committed_problems([repeated.code / one for one in pair], repeated.code) == []
+    code = shutil.copytree(repeated.code, tmp_path / "code")
+    change_one_byte(code / REPEATED)
+    assert formats.committed_problems(pair, code) == [f"{REPEATED} differs from the synced commit"]
+    (problem,) = stages.tree_problems(code)
+    assert f"changed file: '{REPEATED}'" in problem
