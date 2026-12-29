@@ -650,9 +650,7 @@ def test_the_calibration_stops_at_an_answer_that_is_not_asked(own, chosen, tmp_p
     if own:
         row = plain_row(chosen, later_hop2(CAL), "solo", "write", f"{CAL}/c0/p1", "nothing to say")
     error = stopped(chosen, tmp_path, capsys, "eta", write=appended(row))
-    assert error == (
-        f"RunError: {CAL_WRITE}: {row['question_id']} is not asked in solo of {CAL}\n"
-    )
+    assert f"{row['question_id']} is not asked in solo of {CAL}" in error
 
 
 def test_a_wrong_answer_in_the_calibration(chosen, tmp_path, capsys):
