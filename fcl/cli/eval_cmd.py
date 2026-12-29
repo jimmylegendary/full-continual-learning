@@ -10,25 +10,35 @@
 **자리.** run 폴더들의 폴더에 `ledger.tsv`, `<run id>/`, `<run id>.state`(상태 폴더)와 그 통신 폴더,
 `eval-<hash>.report/`가 생긴다. run id에는 점이 없어 곁의 폴더와 섞이지 않는다.
 
-**run id**는 요청(`_request`의 항목 전부)에서 정해진다. 코드의 commit과 모델 파일의 hash는 들지 않는다: 코드를
-고친 뒤에 새로 재려면 다른 `--runs-dir`을 준다.
+**run id**는 요청(`_request`의 항목 전부)에서 정해진다. 세계의 것은 내용의 hash, 분할, 봉인의 hash, 생성기의
+판, 기준 tokenizer의 hash, seed가 모두 든다: 내용이 같아도 하나라도 다르면 다른 run이다. 코드의 commit과 모델
+파일의 hash는 들지 않는다: 코드를 고친 뒤에 새로 재려면 다른 `--runs-dir`을 준다. 세계의 항목이 내용의 hash와
+seed뿐이던 때의 폴더에서 다시 부르면 이름이 모두 달라 처음부터 돈다. 앞의 run 폴더와 줄은 그대로 남는다.
 
 **다시 부르기.** 이미 있는 run 폴더는 다음 가운데 하나다(`_Batch.one`).
 
 | 있는 것 | 하는 일 |
 |---|---|
-| `DONE`, 결과, 장부의 줄 | 건너뛴다 |
+| `DONE`, 결과, 장부의 줄 | 셋과 run 폴더의 기록이 서로 맞으면 건너뛴다. 어긋나면 거부한다 |
 | `DONE`만, 또는 줄 없는 결과 | 다시 돌리지 않고 채점해 줄을 붙인다. 옮긴 기록이 없으면 먼저 쓴다 |
-| 봉인된 manifest만(runtime이 죽었다) | FAILED 줄을 한 번 붙이고 번호를 붙인 새 run id로 돈다 |
+| 다른 프로세스가 돌고 있는 run, 중단된 run | 「시작 실패」에 적고 건드리지 않는다 |
+| `DONE`은 없는데 장부에 채점한 줄(OK, INVALID)이 있다 | 「시작 실패」에 적고 다시 돌리지 않는다 |
 | 봉인을 확인할 수 없는 manifest | 「시작 실패」에 적고 번호를 붙인 새 run id로 돈다 |
-| 중단된 run, 다른 프로세스가 돌고 있는 run | 「시작 실패」에 적고 건드리지 않는다 |
+| 봉인된 manifest만(runtime이 죽었다) | FAILED 줄을 한 번 붙이고 번호를 붙인 새 run id로 돈다 |
 | manifest가 없다 | 그 run id로 시작한다 |
+
+`DONE`이 없는 run은 위의 차례로 가른다. manifest가 이 요청의 것이 아닌 run은 `DONE`이 있든 없든 거부하고
+(LEDGER_MISMATCH) 줄도 붙이지 않고 그 요청을 다시 돌지 않는다: 이름이 같은 다른 run의 자리다. 도는 run인지는
+통신 폴더, 상태 폴더, run 폴더의 잠금으로 안다(`_is_going_on`). run 폴더의 것은 다른 상태 폴더로 도는 run도
+알려 준다. 잠금은 같은 host의 프로세스 사이에서만 뜻이 있다.
 
 **오류로 끝난 요청.** 이어 묻지 않는다. 예산을 넘긴 run은 닫는다: 장부가 온전하므로 채점이 INVALID로 적는다.
 다른 오류면 닫지 않고 runtime을 끝내며, 그 run은 FAILED다.
 
-끝의 종료 코드가 0인 것은 이 요청의 run이 모두 온전할 때뿐이다. 새 run이 대신한 앞의 FAILED run은 `replaced`에
-보이고 종료 코드에는 들지 않는다.
+**끝의 종료 코드.** 0인 것은 이 요청의 run이 모두 온전하고 보고서가 나왔을 때뿐이다. INVALID인 run이나 어긋난
+기록이 하나라도 있으면 3, 그렇지 않고 끝까지 돌지 못했거나 시작하지 못한 run이나 나오지 못한 보고서가 있으면
+1이다. 2는 아무것도 돌리기 앞의 거부다. 새 run이 대신한 앞의 FAILED run은 `replaced`에 보이고 종료 코드에는
+들지 않는다.
 """
 
 from __future__ import annotations
@@ -43,8 +53,9 @@ from functools import cached_property
 from pathlib import Path
 
 from fcl.bench.arms.carry import CARRIED_FILE, CarryPlan, Cell, plan_carry, write_carried
+from fcl.bench.eval.integrity import open_run
 from fcl.bench.eval.ledger_line import LEDGER_FILE
-from fcl.bench.eval.score import SCORE_META_FILE, read_meta
+from fcl.bench.eval.score import SCORE_META_FILE, check_ledger_line, check_scored, read_meta
 from fcl.cli import commands, output, parser
 from fcl.cli import world as worlds
 from fcl.cli.commands import CommandError, Context
@@ -66,6 +77,7 @@ from fcl.contracts.seal import verify_seal
 from fcl.runtime import manifest as records
 from fcl.runtime.args import StrictParser
 from fcl.runtime.paths import DEFAULT_RUNS_DIR, RESULTS_DIR_ENV, check_under_results, runs_dir
+from fcl.runtime.recorder import is_running
 
 NAME = "eval"
 HELP = "묶음 실행: (세계, arm, 렌더링)마다 run 하나를 돌고 채점해 장부와 한 보고서로 묶는다"
@@ -73,6 +85,7 @@ STATE_SUFFIX = ".state"
 SUSPENDED_RUN = "중단된 run"
 UNSEALED_RUN = "봉인을 확인할 수 없는 run"
 LIVE_RUN = "다른 프로세스가 돌고 있는 run"
+UNMARKED_RUN = "채점된 run의 DONE이 없다"
 # 이 run을 띄운 명령이 죽으면 runtime은 하던 연산을 마치고 스스로 끝난다. 그때까지 기다리는 시간(초)
 _ORPHAN_LIMIT = 30.0
 
@@ -115,6 +128,7 @@ class Job:
     arm: str
     rendering: str
     cells: tuple[worlds.Cell, ...]
+    revision: str | None  # 요청의 revision. 생략한 것은 고정 표의 것이고 무작위 초기화면 null이다
     config: Mapping  # 실행 설정
     payload: Mapping  # session_start의 요청에서 두 폴더를 뺀 것
 
@@ -205,10 +219,10 @@ def _revision(base: str) -> str | None:
     return commands._revision(given or None)
 
 
-def _request(world: worlds.World, job: Mapping, config: Mapping, revision: str | None) -> dict:
+def _request(job: Mapping, config: Mapping, revision: str | None) -> dict:
     """run id가 되는 것. 하나라도 다르면 다른 run이다."""
     return {
-        "world_sha256": world.sha256,
+        "world": config["world"],
         "group": job["group"],
         "arm": job["arm"],
         "rendering": config["rendering"],
@@ -278,9 +292,9 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
                 },
                 "budget": budget,
             }
-            digest = hash_obj(_request(world, payload, config, revision))[:16]
+            digest = hash_obj(_request(payload, config, revision))[:16]
             name = f"{re.sub(r'[^a-z0-9-]', '-', arm)}-{rendering}-{digest}"
-            jobs.append(Job(name, arm, rendering, cells[rendering], config, payload))
+            jobs.append(Job(name, arm, rendering, cells[rendering], revision, config, payload))
     if out is None:
         out = runs / f"eval-{hash_obj([job.name for job in jobs])[:16]}.report"
     return Plan(world, seal, options.mode, runs, out, tuple(jobs), environ)
@@ -388,12 +402,19 @@ class _Batch:
         if events and events[-1].get("event") == "suspend":
             self._not_started(attempt, SUSPENDED_RUN, BAD_REQUEST)
             return False
+        line = self._line(attempt.run_id)
+        if line is not None and line["status"] != "FAILED":
+            self._not_started(attempt, UNMARKED_RUN, LEDGER_MISMATCH)
+            return False
         first = events[0] if events else {}
         sealed = first.get("manifest_sha256") if first.get("event") == "start" else None
         if sealed != sha256_file(attempt.folder / records.MANIFEST_NAME):
-            self._not_started(attempt, UNSEALED_RUN, LEDGER_MISMATCH)
+            # 봉인한 값이 없으면 첫 이벤트를 쓰기 앞에 죽은 것이고, 있는데 다르면 어긋난 기록이다
+            self._not_started(attempt, UNSEALED_RUN, INTERNAL if sealed is None else LEDGER_MISMATCH)
             return True
-        if (line := self._line(attempt.run_id)) is None:
+        if not own:
+            self._check(attempt, run.manifest())
+        if line is None:
             self._evaluate("ledger", "append", "--run-dir", attempt.folder, "--ledger", self.plan.ledger,
                            "--failed", reason)  # fmt: skip
             line = self._line(attempt.run_id)
@@ -467,11 +488,14 @@ class _Batch:
         허용 목록의 인자(flags)는 여기서 견주지 않는다: `--arms`처럼 run id를 바꾸지 않는 것이 앞의 부름과
         다를 수 있다.
         """
-        payload = attempt.payload
+        payload, data = attempt.payload, manifest["data"]
         config = {**attempt.job.config, "flags": manifest["environment"]["flags"]}
         commands._check_sealed(manifest, payload, config)
         sealed = commands._payload_of(manifest, attempt.state, attempt.folder)
         different = [name for name in payload if name != "base" and sealed[name] != payload[name]]
+        different += [name for name, value in config["world"].items() if data.get(name) != value]
+        if commands._revision(manifest["model"]["revision"]) != attempt.job.revision:
+            different.append("revision")  # 위의 대조는 요청이 revision을 생략하면 보지 않는다
         if different:
             raise ContractError(
                 LEDGER_MISMATCH, f"the run manifest has another {', '.join(different)} than asked for"
@@ -483,14 +507,20 @@ class _Batch:
         return commands._evaluate(arguments, self.context)
 
     def _settle(self, attempt: Attempt, *, ran: bool = False) -> None:
-        """채점하고 장부에 한 번 붙인다. 이미 다 된 것은 건너뛴다."""
+        """채점하고 장부에 한 번 붙인다. 이미 다 된 것은 건너뛴다.
+
+        건너뛰기 앞에 채점한 것이 지금의 run 폴더의 것인지 보고, 장부의 줄은 어느 길로 왔든 지금의 파일과
+        견준다. 어긋나면 LEDGER_MISMATCH가 올라가고 보고서에 들지 않는다.
+        """
         folder, line = attempt.folder, self._line(attempt.run_id)
         manifest = Run(folder).manifest()
         self._check(attempt, manifest)
         result = folder / scoring.RESULT_FILE
         scored = all(records.may_exist(folder / name) for name in (scoring.RESULT_FILE, SCORE_META_FILE))
         did, refusal = "ran" if ran else "scored", None
+        run = open_run(folder)
         if line is not None and scored:
+            check_scored(run)
             did = "skipped"
         else:
             if not records.may_exist(folder / CARRIED_FILE):
@@ -503,8 +533,8 @@ class _Batch:
                 except ContractError as error:
                     refusal = _told(error)
                 line = self._line(attempt.run_id)
-        if line is not None and line["result_sha256"] != sha256_file(result):
-            refusal = "LEDGER_MISMATCH: the ledger line is of another result"
+        if line is not None:
+            check_ledger_line(run, line)
         record, meta = scoring.read_result(result), read_meta(folder / SCORE_META_FILE)
         if line is not None and refusal is None:
             self.reported.append(folder)
@@ -520,12 +550,22 @@ class _Batch:
 
 
 def _is_going_on(attempt: Attempt) -> bool:
-    """그 run의 runtime이 아직 있는가. 띄운 명령은 통신 폴더의, runtime은 상태 폴더의 잠금을 쥔다."""
+    """그 run의 runtime이 아직 있는가.
+
+    띄운 명령은 통신 폴더의, runtime은 상태 폴더와 run 폴더의 잠금을 쥔다. 죽는 프로세스의 잠금은 차례로
+    풀리므로, 상태 폴더의 것이 풀리기를 기다렸으면 run 폴더의 것도 같은 시한까지 기다린다. 기다린 적이 없으면
+    한 번만 본다: 그때 쥐고 있는 것은 다른 상태 폴더로 도는 세션이다.
+    """
     if is_held(comm_dir(attempt.state)):
         return True
-    until = time.monotonic() + _ORPHAN_LIMIT
+    until, waited = time.monotonic() + _ORPHAN_LIMIT, False
     while is_held(attempt.state):
         if time.monotonic() >= until:
+            return True
+        waited = True
+        time.sleep(0.1)
+    while is_running(attempt.folder):
+        if not waited or time.monotonic() >= until:
             return True
         time.sleep(0.1)
     return False
@@ -543,6 +583,19 @@ def _is_whole(row: Mapping) -> bool:
     """그 run을 온전하다고 할 수 있는가. 견주지 못한 대조(null)도, 줄은 OK인데 걸린 것이 있어도 아니다."""
     matched = row["stream_match"] is row["question_match"] is True
     return row["ledger"] == "OK" and matched and row["reason"] is None
+
+
+def _row_code(row: Mapping) -> int:
+    """run 하나의 종료 코드. 끝까지 돌지 못한 것(FAILED 줄)은 오류이고, 온전하지 않은 나머지는 어긋난 기록이다."""
+    if _is_whole(row):
+        return output.EXIT_DONE
+    mismatched = row["did"] == "refused" and row["reason"].startswith(LEDGER_MISMATCH)
+    return output.EXIT_ERROR if row["ledger"] == "FAILED" and not mismatched else output.EXIT_INVALID
+
+
+def _failure_code(code: str) -> int:
+    """시작하지 못한 run이나 나오지 못한 보고서의 종료 코드. 요청의 거부여도 이미 돈 것이 있어 오류다."""
+    return output.EXIT_INVALID if code == LEDGER_MISMATCH else output.EXIT_ERROR
 
 
 def evaluate(options: argparse.Namespace, context: Context) -> dict:
@@ -579,18 +632,23 @@ def evaluate(options: argparse.Namespace, context: Context) -> dict:
             "ledger_head를 장부 밖에 적어 둔다: 끝 줄을 고치거나 잘라 낸 것은 그 값으로만 드러난다",
         ],
     }
-    if trouble is not None:
-        raise CommandError(trouble.code, trouble.message, data)
-    broken = [row for row in batch.runs if not _is_whole(row)]
-    if broken or batch.start_failures:
-        # 끝까지 돌지 못한 것뿐이면 오류(1), 기록이 무효이거나 어긋난 것이 있으면 3이다
-        crashed = all(row["ledger"] == "FAILED" for row in broken)
-        named = [row["run_id"] for row in (*broken, *batch.start_failures)]
+    code = output.worst_exit_code([
+        *map(_row_code, batch.runs),
+        *(_failure_code(failure["code"]) for failure in batch.start_failures),
+        *([_failure_code(trouble.code)] if trouble else []),
+    ])  # fmt: skip
+    if code != output.EXIT_DONE:
+        broken, told = [row for row in batch.runs if not _is_whole(row)], []
+        if broken or batch.start_failures:
+            named = [row["run_id"] for row in (*broken, *batch.start_failures)]
+            told.append(
+                f"{len(broken)} of the runs are not whole, {len(batch.start_failures)} did not start: "
+                f"{', '.join(dict.fromkeys(named))}"
+            )
+        if trouble:
+            told.append(f"no report: {trouble}")
         raise CommandError(
-            INTERNAL if crashed else LEDGER_MISMATCH,
-            f"{len(broken)} of the runs are not whole, {len(batch.start_failures)} did not start: "
-            f"{', '.join(dict.fromkeys(named))}",
-            data,
+            LEDGER_MISMATCH if code == output.EXIT_INVALID else INTERNAL, "; ".join(told), data
         )
     return data
 

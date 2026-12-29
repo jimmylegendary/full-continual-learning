@@ -8,8 +8,14 @@ runtime은 군이 무엇인지 모른다. 군의 어댑터에는 조각과 질�
 부르면(거부된 것을 군이 삼켜도) 세션을 열지 않는다. 모델 적재는 준비 구간의 시간이다. 봉인한
 뒤에는 준비 구간이 wall 상한을 이미 넘겼어도 세션을 열고 다음 요청에서 막는다: 그래야 그 run도
 닫혀서 `DONE`이 남는다. 봉인한 뒤라도 응답을 돌려주기 전에 실패하면 그 시작이 run 폴더와 상태 폴더에 만든
-것을 지우고 잠금을 푼다(`abandon`). 응답을 만드는 쪽(`server`)의 실패도 같다. 이은 run의 시작은 복원하기 앞에
-아무것도 쓰지 않으므로 잠금만 푼다.
+것을 지우고 두 폴더의 잠금을 푼다(`abandon`). 응답을 만드는 쪽(`server`)의 실패도 같다. 이은 run의 시작은
+복원하기 앞에 아무것도 쓰지 않으므로 잠금만 푼다.
+
+**잠금 둘.** 상태 폴더의 잠금은 가장 먼저 쥐고, run 폴더의 것(`recorder.RunLock`)은 manifest를 쓰기 앞이나
+(새 run) 중단 이벤트를 읽기 앞에(이은 run) 쥔다. 세션이 살아 있는 동안 둘 다 쥐고, 끝날 때는 run 폴더의
+것부터 놓는다: 상태 폴더의 잠금이 풀린 것을 본 쪽은 정상으로 끝난 세션의 run 폴더도 풀린 것으로 본다. run
+폴더를 다른 세션이 쥐고 있으면 STATE_LOCKED이고 아무것도 바뀌지 않는다. 같은 host의 프로세스 사이에서만
+뜻이 있다.
 
 **칸.** 차례는 설정의 칸 목록이다. 지금까지 받은 서로 다른 조각의 수(철회해도 줄지 않는다)를 칸의
 누적 조각 수와 견주어 경계를 지킨다. 다음 칸은 과제 뒤의 `reopen: true`인 요청이 연다: 새 조각이 있으면
@@ -159,7 +165,7 @@ import os
 import secrets
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -183,6 +189,7 @@ from fcl.contracts.errors import (
     INTERNAL,
     LEDGER_MISMATCH,
     REVISION_MISMATCH,
+    STATE_LOCKED,
     STATE_MUTATED,
     UNSUPPORTED_OP,
     ContractError,
@@ -199,6 +206,7 @@ from fcl.runtime.manifest import is_run_id
 from fcl.runtime.meter import BudgetMeter
 from fcl.runtime.paths import check_under_results, runs_dir
 from fcl.runtime.recorder import (
+    RunLock,
     RunRecorder,
     Suspension,
     build_run_manifest,
@@ -350,8 +358,9 @@ class Session:
         self._time = _WorkTime(monotonic_ns, utc_now)
         self.recorder: RunRecorder | None = None
         self.store = StateStore(state_dir)  # 여기서 잠근다
+        self._run_lock = RunLock(run_dir)  # 새 run이면 봉인할 때 쥔다
         try:
-            resumed = None if _is_free(run_dir) else read_suspension(run_dir)
+            resumed = None if _is_free(run_dir) else self._read_suspension(run_dir)
             if resumed is not None:
                 self._waiting = self._suspended_bundle(resumed)
                 self._asks, self._saved = resumed.asks, dict(resumed.saved)
@@ -364,6 +373,13 @@ class Session:
             self.abandon()
             raise
 
+    def _read_suspension(self, run_dir: Path) -> Suspension:
+        """이을 run을 잠그고 읽는다. 폴더가 아닌 것은 잠그지 못하고, 읽는 쪽이 거부한다."""
+        with suppress(NotADirectoryError):
+            if not self._run_lock.take():
+                raise ContractError(STATE_LOCKED, "another session has this run folder open")
+        return read_suspension(run_dir)
+
     def abandon(self) -> None:
         """시작이 응답을 돌려주기 전에 실패했다. 그 시작이 만든 것만 지우고 잠금을 푼다.
 
@@ -371,6 +387,7 @@ class Session:
         """
         if self.recorder is not None:
             self.recorder.withdraw()
+        self._run_lock.release()
         self.store.abandon()
 
     def _suspended_bundle(self, resumed: Suspension) -> Bundle:
@@ -404,7 +421,9 @@ class Session:
             # 프로세스마다의 값이지만, 이은 run에서는 앞 시계와 다르다는 것이 장부의 전제다
             clock_id=secrets.token_hex(16) if resumed else None,
         )
-        self.recorder = RunRecorder(run_dir, utc_now=utc_now, resumed=resumed)
+        self.recorder = RunRecorder(
+            run_dir, lock=self._run_lock, utc_now=utc_now, resumed=resumed
+        )
         self.meter = BudgetMeter(
             self.clock,
             Budget.from_mapping(spec.budget),
@@ -594,7 +613,8 @@ class Session:
         return {"weights_sha256": now}
 
     def release(self) -> None:
-        """상태 폴더의 잠금을 푼다."""
+        """run 폴더의 잠금을 풀고 상태 폴더의 잠금을 푼다."""
+        self._run_lock.release()
         self.store.release()
 
     def _settle(self) -> dict | None:

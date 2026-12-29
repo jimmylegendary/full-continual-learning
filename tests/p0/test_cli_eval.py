@@ -20,11 +20,13 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from fcl.cli import commands, eval_cmd, transport
+from fcl.cli import commands, eval_cmd, output, transport
 from fcl.contracts import errors, files, ledger
+from fcl.contracts.canon import json_bytes, sha256_file
 from fcl.contracts.seal import derive_sealed_seed
 from fcl.runtime import manifest as records
 from tests.contract.test_seal import BODY, BODY_SHA256
@@ -48,6 +50,7 @@ CARRIED = [
     {"item_id": "F1-q5", "tier": "over2", "source_tier": "near"},
 ]
 SCORING = ("result.json", "score_meta.json")
+SEALED_DOUBLE = f"{DOUBLE}@{doubles.REVISION}"  # 대역이 여는 revision. 고정 표에 없어 적어 주어야 한다
 
 
 def asking(world: Path, model: Path, *extra, base=TINY, place=PLACE, split="dev", layer="S") -> tuple:
@@ -88,6 +91,30 @@ def calls_by_cell(run: Path) -> dict[str, list[str]]:
             assert row["segment"] == "task"
             found.setdefault(tiers[row["segment_seq"]], []).append(row["item_or_piece_id"])
     return found
+
+
+def rewrite_lines(path: Path, change) -> None:
+    """장부의 줄마다 `change`를 하고 다시 이은 장부. 사슬은 맞다."""
+    rows, data = ledger.verify_ledger(path.read_bytes()), b""
+    for row in rows:
+        del row["prev_row_sha256"]
+        change(row)
+        data = ledger.append_ledger(data, row)
+    path.write_bytes(data)
+
+
+def edit_manifest(run: Path, change) -> None:
+    """run manifest를 고치고 첫 이벤트와 `DONE`이 말하는 hash를 그것에 맞춘다."""
+    manifest = read(run / "manifest.json")
+    change(manifest)
+    old = sha256_file(run / "manifest.json")
+    os.chmod(run / "manifest.json", 0o600)
+    (run / "manifest.json").write_bytes(json_bytes(manifest) + b"\n")
+    new, events = sha256_file(run / "manifest.json"), run / "events.jsonl"
+    listed = sha256_file(events)
+    events.write_text(events.read_text().replace(old, new))
+    text = (run / "DONE").read_text().replace(old, new)
+    (run / "DONE").write_text(text.replace(listed, sha256_file(events)))
 
 
 def is_whole(row: dict) -> bool:
@@ -377,6 +404,73 @@ def test_a_line_of_another_result_is_told(first, again, bench, f1):
     assert len(ledger_rows(again)) == 4
 
 
+def watch_scorer(monkeypatch) -> list[str]:
+    """이 뒤로 부르는 `fcl-eval`의 하위 명령."""
+    calls, evaluate = [], commands._evaluate
+
+    def recorded(arguments, context):
+        calls.append(arguments[0])
+        return evaluate(arguments, context)
+
+    monkeypatch.setattr(commands, "_evaluate", recorded)
+    return calls
+
+
+def _lose_the_carried(run, book):
+    (run / "carried.jsonl").unlink()
+
+
+def _shorten_the_carried(run, book):
+    path = run / "carried.jsonl"
+    path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:-1]))
+
+
+def _take_another_line(*columns):
+    """다른 폴더의 같은 이름의 run의 줄. 결과의 hash는 같을 수 있다."""
+
+    def take(run, book):
+        rewrite_lines(book, lambda row: row["run_id"] == run.name and row.update(
+            dict.fromkeys(columns, "a" * 64)))  # fmt: skip
+
+    return take
+
+
+_another_line = _take_another_line("manifest_sha256", "metrics_sha256")
+
+
+@pytest.mark.parametrize(("damage", "says", "scored"), [
+    (_lose_the_carried, "carried.jsonl", True), (_shorten_the_carried, "carried.jsonl", True),
+    (_another_line, "manifest.json", True), (_take_another_line("manifest_sha256"), "manifest.json", True),
+    (_take_another_line("metrics_sha256"), "metrics.jsonl", True), (_another_line, "manifest.json", False),
+], ids=["no carried", "short carried", "another line", "another manifest", "another metrics",
+        "another line, scored again"])  # fmt: skip
+def test_a_scored_run_that_does_not_fit_its_records_is_not_skipped(
+    first, again, closed, bench, f1, monkeypatch, damage, says, scored
+):
+    """채점한 뒤에 바뀐 기록과, 이 폴더의 것이 아닌 장부의 줄. 다시 채점하는 길에서도 줄을 견준다."""
+    run, book = again / first.folder("base").name, again / "ledger.tsv"
+    damage(run, book)
+    if not scored:
+        for name in SCORING:
+            (run / name).unlink()
+    calls, before = watch_scorer(monkeypatch), book.read_bytes()
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
+    (row,) = data["runs"]
+    assert (row["run_id"], row["did"]) == (run.name, "refused")
+    assert row["reason"].startswith("LEDGER_MISMATCH") and says in row["reason"]
+    assert calls == ([] if scored else ["score"])  # 보고서에 들지 않는다
+    assert data["out_dir"] is None and book.read_bytes() == before
+
+
+def test_runs_that_were_not_touched_are_skipped_without_a_runtime_or_the_scorer(
+    again, closed, bench, f1, monkeypatch
+):
+    calls = watch_scorer(monkeypatch)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, "--arms", "base,ctx-full"))
+    assert [row["did"] for row in data["runs"]] == ["skipped"] * 4 and all(map(is_whole, data["runs"]))
+    assert calls == ["report"]
+
+
 @pytest.mark.parametrize("value", [False, None])
 @pytest.mark.parametrize("name", ["stream_match", "question_match"])
 def test_a_run_that_did_not_get_the_world_as_it_is_ends_the_command_in_error(
@@ -445,9 +539,16 @@ def test_a_run_whose_runtime_was_killed_is_replaced(bench, first, f1, tmp_path, 
     assert doubles.tree(runs / name) == kept  # 폴더는 그대로 둔다
 
 
-@pytest.mark.parametrize("kind", ["only the manifest", "another manifest"])
-def test_a_run_whose_seal_cannot_be_checked_waits_for_a_person(first, bench, f1, tmp_path, kind):
-    """(ㄷ) 봉인을 확인할 수 없는 run에는 줄이 없다. 사람이 치울 때까지 종료 코드가 0이 아니다."""
+@pytest.mark.parametrize(("kind", "code", "error"), [
+    ("only the manifest", 1, errors.INTERNAL), ("another manifest", 3, errors.LEDGER_MISMATCH),
+])  # fmt: skip
+def test_a_run_whose_seal_cannot_be_checked_waits_for_a_person(
+    first, bench, f1, tmp_path, kind, code, error
+):
+    """(ㄷ) 봉인을 확인할 수 없는 run에는 줄이 없다. 사람이 치울 때까지 종료 코드가 0이 아니다.
+
+    첫 이벤트를 쓰기 앞에 죽은 것은 오류이고, 봉인한 값과 다른 manifest는 어긋난 기록이다.
+    """
     source, runs = first.folder("base"), tmp_path / "runs"
     run = runs / source.name
     run.mkdir(parents=True)
@@ -460,9 +561,9 @@ def test_a_run_whose_seal_cannot_be_checked_waits_for_a_person(first, bench, f1,
             stream.write(b"\n")
     kept = doubles.tree(run)
     for did in ("ran", "skipped"):
-        data = batch(bench, f1, runs, *BASE, code=1)
+        data = batch(bench, f1, runs, *BASE, code=code)
         (failure,) = data["start_failures"]
-        assert (failure["run_id"], failure["reason"]) == (run.name, "봉인을 확인할 수 없는 run")
+        assert failure == {"run_id": run.name, "code": error, "reason": "봉인을 확인할 수 없는 run"}
         (row,) = data["runs"]
         assert (row["run_id"], row["did"]) == (f"{run.name}-2", did) and is_whole(row)
         assert [r["run_id"] for r in ledger_rows(runs)] == [f"{run.name}-2"]
@@ -497,6 +598,160 @@ def test_a_run_of_another_command_is_left_alone(first, again, bench, f1):
         data = batch(bench, f1, again, *BASE, code=1)
     assert [failure["run_id"] for failure in data["start_failures"]] == [run.name]
     assert (data["runs"], ledger_rows(again), doubles.tree(run)) == ([], [], kept)
+
+
+def test_a_run_alive_on_another_state_folder_is_left_alone(first, bench, f1, tmp_path):
+    """낱 명령의 세션이 같은 run id로 살아 있다. 상태 폴더는 묶음이 보는 자리에 없다."""
+    runs, name = tmp_path / "runs", first.folder("ctx-full").name
+    state = tmp_path / "elsewhere/state"
+    asked = ("--arms", "ctx-full", *DOC)
+    bench.ok("session", "start", "--group", "transformer", "--base", TINY, "--arm", "ctx-full", "--state",
+             state, "--model-dir", bench.model, *PLACE, "--runs-dir", runs, "--run-id", name,
+             "--world-dir", f1, *DOC, "--on-stop", "close")  # fmt: skip
+    kept = doubles.tree(runs)
+    data = batch(bench, f1, runs, *asked, code=1)
+    (failure,) = data["start_failures"]
+    assert (failure["run_id"], failure["reason"]) == (name, "다른 프로세스가 돌고 있는 run")
+    assert (data["runs"], data["replaced"], data["ledger_head"]) == ([], [], None)
+    assert doubles.tree(runs) == kept  # 장부도 둘째 run도 없다
+
+    for _ in ASKED:
+        bench.ok("experience", "add", "--session-file", f1 / "learner/stream.doc.jsonl", "--state", state)
+        bench.ok("experience", "close", "--state", state)
+        bench.ok("task", "--set", f1 / "learner/questions.gen.jsonl", "--state", state)
+    bench.ok("session", "stop", "--state", state)
+    (row,) = batch(bench, f1, runs, *asked)["runs"]
+    assert (row["run_id"], row["did"]) == (name, "scored") and is_whole(row)
+    assert [(r["run_id"], r["status"]) for r in ledger_rows(runs)] == [(name, "OK")]
+    assert not (runs / f"{name}-2").exists() and marked(bench.mark) == []
+
+
+@contextlib.contextmanager
+def locking(path: Path):
+    """그 파일이나 폴더의 잠금을 쥔 동안."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def test_how_long_the_batch_waits_for_a_run_that_is_ending(tmp_path, monkeypatch):
+    """죽은 runtime의 잠금은 차례로 풀린다: 상태 폴더의 것을 기다렸으면 run 폴더의 것도 기다린다."""
+    attempt = eval_cmd.Attempt(SimpleNamespace(name="r1"), tmp_path)
+    attempt.folder.mkdir()
+    attempt.state.mkdir()
+    (attempt.state / "lock").touch()
+    assert not eval_cmd._is_going_on(attempt)
+    held, slept = contextlib.ExitStack(), []
+    state = held.enter_context(contextlib.ExitStack())
+    state.enter_context(locking(attempt.state / "lock"))
+    held.enter_context(locking(attempt.folder))
+
+    def sleep(_):
+        slept.append(len(slept))
+        if len(slept) == 2:
+            state.close()
+        if len(slept) == 4:
+            held.close()
+
+    monkeypatch.setattr(eval_cmd.time, "sleep", sleep)
+    assert not eval_cmd._is_going_on(attempt)
+    assert len(slept) == 4
+
+    slept.clear()
+    with locking(attempt.folder):  # 기다린 적이 없으면 한 번만 본다
+        assert eval_cmd._is_going_on(attempt)
+    assert slept == []
+    monkeypatch.setattr(eval_cmd, "_ORPHAN_LIMIT", 0.0)
+    with locking(attempt.state / "lock"):
+        assert eval_cmd._is_going_on(attempt)
+
+
+def name_of(found: Cli, monkeypatch, *argv) -> str:
+    """그 요청의 run id. 아무것도 돌지 않는다."""
+    seen = []
+    with monkeypatch.context() as patch:
+        patch.setattr(eval_cmd._Batch, "one", lambda self, job: seen.append(job.name))
+        found.run(*argv)
+    (name,) = seen
+    return name
+
+
+@pytest.mark.parametrize("lined", [False, True], ids=["no line", "a FAILED line"])
+def test_a_dead_run_of_another_request_is_not_replaced(cli, f1, monkeypatch, lined):
+    """이 요청의 run id를 이름으로 쓰고 다른 arm으로 돌다 죽었다."""
+    found = cli()
+    asked = wanted(found, f1, *DOC, base=SEALED_DOUBLE)
+    name = name_of(found, monkeypatch, *asked)
+    found.start("--world-dir", f1, *DOC, arm="ctx-full", base=SEALED_DOUBLE, run_id=name)
+    os.kill(found.link.pid(found.state()), signal.SIGKILL)
+    found.link.end(found.state())
+    runs, run = found.root / "runs", found.run_dir(name)
+    if lined:  # 다른 요청이 붙인 줄이 있어도 어긋난 기록이다
+        append = ("ledger", "append", "--run-dir", run, "--ledger", runs / "ledger.tsv", "--failed", "x")
+        commands._evaluate(append, commands.Context(found.link, found.environ, ()))
+    kept = doubles.tree(runs)
+    for _ in range(2):
+        data = found.run(*asked, code=3)
+        (row,) = data["runs"]
+        assert (row["run_id"], row["did"]) == (name, "refused")
+        assert row["reason"].startswith("LEDGER_MISMATCH") and "another arm than" in row["reason"]
+        assert (data["replaced"], data["start_failures"]) == ([], [])
+        assert doubles.tree(runs) == kept
+    assert [r["status"] for r in ledger_rows(runs)] == ["FAILED"] * lined
+
+
+@pytest.mark.parametrize("status", ["OK", "INVALID"])
+def test_a_scored_run_that_lost_its_end_mark_is_not_replaced(first, again, closed, bench, f1, status):
+    """죽은 run이 아니다: 장부에 채점한 줄이 있다."""
+    run, book = again / first.folder("base").name, again / "ledger.tsv"
+    if status == "INVALID":
+        rewrite_lines(book, lambda row: row["run_id"] == run.name and row.update(
+            status="INVALID", task_score=None))  # fmt: skip
+    (run / "DONE").unlink()
+    kept = doubles.tree(again)
+    for _ in range(2):
+        data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
+        (failure,) = data["start_failures"]
+        assert failure == {
+            "run_id": run.name, "code": errors.LEDGER_MISMATCH, "reason": "채점된 run의 DONE이 없다"
+        }  # fmt: skip
+        assert (data["runs"], data["replaced"]) == ([], []) and doubles.tree(again) == kept
+
+
+@pytest.mark.parametrize("scored", [False, True], ids=["only DONE", "scored"])
+def test_an_end_mark_that_cannot_be_read_is_told_each_time(first, again, closed, bench, f1, scored):
+    run, book = again / first.folder("base").name, again / "ledger.tsv"
+    if not scored:
+        book.unlink()
+        for name in SCORING:
+            (run / name).unlink()
+    (run / "DONE").write_bytes(b"{")
+    before = book.read_bytes() if scored else None
+    for _ in range(2):
+        data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
+        (row,) = data["runs"]
+        assert row["run_id"] == run.name and "DONE cannot be read" in row["reason"]
+        assert (data["replaced"], data["start_failures"], data["out_dir"]) == ([], [], None)
+        assert (book.read_bytes() if book.exists() else None) == before
+
+
+def test_the_number_of_a_run_that_was_cleared_away_is_not_used_again(first, bench, f1, tmp_path):
+    """앞의 두 run의 폴더는 치웠고 장부의 줄만 있다."""
+    runs, name = tmp_path / "runs", first.folder("base").name
+    runs.mkdir()
+    (line,) = [row for row in ledger_rows(first.runs) if row["run_id"] == name]
+    del line["prev_row_sha256"]
+    died = {**line, "status": "FAILED", "task_score": None, "result_sha256": None}
+    book = ledger.append_ledger(ledger.append_ledger(b"", died), {**line, "run_id": f"{name}-2"})
+    (runs / "ledger.tsv").write_bytes(book)
+    (row,) = batch(bench, f1, runs, *BASE)["runs"]
+    assert (row["run_id"], row["did"]) == (f"{name}-3", "ran") and is_whole(row)
+    after = (runs / "ledger.tsv").read_bytes()
+    assert after.startswith(book) and len(ledger_rows(runs)) == 3
+    assert not (runs / name).exists() and not (runs / f"{name}-2").exists()
 
 
 def test_a_run_the_runtime_refuses_to_start_is_listed(bench, f1, tmp_path):
@@ -551,22 +806,38 @@ def test_the_run_id_is_made_from_the_request(closed, f1, twice, monkeypatch):
     def placed(at, value):
         return (*PLACE[:at], value, *PLACE[at + 1 :])
 
+    def like(folder, **changes) -> Path:
+        """내용은 `dated`와 같고 manifest의 그 항목만 다른 세계."""
+        world = Path(shutil.copytree(f1, closed.root / folder))
+        seed = derive_sealed_seed(BODY_SHA256, 3)  # 봉인한 세계의 seed는 봉인에서 나온다
+        rewrite_manifest(world, seed=seed, **{"tokenizer": {"id": "t", "sha256": "1" * 64}, **changes})
+        assert files.world_hash(world) == files.world_hash(f1)
+        return world
+
+    seal = closed.root / "seal.json"
+    write_seal(seal)
+    sealed = like("sealed", split="sealed", seal={"manifest_sha256": BODY_SHA256, "index": 3})
+    given = ("--seal-file", seal, "--expected-seal", BODY_SHA256)
     revision = f"{TINY}@{'c' * 40}"
     names = [
+        name(world=like("dated")), name(*given, world=sealed, split="sealed"),
+        name(world=like("train-tokenizer", tokenizer={"id": "t", "sha256": "2" * 64})),
+        name(world=like("generator", generator_version="another")),
         name(), name(world=twice), name(arms="ctx-full"), name(rendering="obs"), name(base=DOUBLE),
         name(base=revision), name("--volume", "in,near"), name("--mode", "choice-gen"),
         name("--harness-seed", "1"), name("--budget-file", budget), name(place=placed(1, "cuda")),
         name(place=placed(3, "bfloat16")), name(place=placed(5, "1024")),
     ]  # fmt: skip
     assert len(set(names)) == len(names)
-    assert name() == name(arms="base,ctx-full") == name("--volume", "over2,in,near") == names[0]
+    assert name(world=closed.root / "dated") == names[0]
+    assert name() == name(arms="base,ctx-full") == name("--volume", "over2,in,near") == names[4]
 
 
 # --- (4) 아무것도 만들기 앞의 거부 -------------------------------------------------------------------------
 
 
 def wanted(found: Cli, world: Path, *extra, **options) -> tuple:
-    given = {"base": DOUBLE, **options}
+    given = {"base": SEALED_DOUBLE, **options}
     arms = () if "--arms" in extra else ("--arms", "base")
     return asking(world, found.root / "model", "--runs-dir", found.root / "runs", *arms, *extra, **given)
 
@@ -616,13 +887,16 @@ def test_there_is_no_way_to_ask_a_part_of_the_items(capsys):
     assert "given more than once" in usage_error([*given, "--arms", "ctx-full"], capsys)
 
 
-@pytest.fixture
-def seal_file(tmp_path) -> Path:
+def write_seal(path: Path) -> Path:
     """시험용 봉인. 실제 봉인이 아니다."""
-    path = tmp_path / "seal.json"
     path.write_text(json.dumps({"schema_version": "fcl.seal-manifest/v0", "manifest": BODY,
                                 "manifest_sha256": BODY_SHA256, "tag": "p0-seal-1"}))  # fmt: skip
     return path
+
+
+@pytest.fixture
+def seal_file(tmp_path) -> Path:
+    return write_seal(tmp_path / "seal.json")
 
 
 def test_a_sealed_world_is_opened_only_with_its_seal(closed, f1, seal_file, tmp_path, monkeypatch):
@@ -666,6 +940,30 @@ def test_the_seal_is_passed_to_the_scorer_only(cli, f1, seal_file, tmp_path, mon
         at = words.index("--seal-file")
         assert words[at : at + 4] == given
     assert b"seal.json" not in b"".join(lines)
+
+
+@pytest.mark.parametrize("sealed_first", [False, True], ids=["dev first", "sealed first"])
+def test_a_dev_world_and_a_sealed_one_do_not_share_a_run(cli, f1, seal_file, tmp_path, sealed_first):
+    """내용과 seed가 같고 분할과 봉인만 다르다. runtime은 대역이라 채점은 INVALID다."""
+    sealed, dev = sealed_world(f1, tmp_path / "sealed"), Path(shutil.copytree(f1, tmp_path / "dev"))
+    rewrite_manifest(dev, seed=files.read_world_manifest(sealed)["seed"])
+    assert files.world_hash(dev) == files.world_hash(sealed)
+    found, place = cli(), (*DOC, "--volume", "in")
+    given = ("--seal-file", seal_file, "--expected-seal", BODY_SHA256)
+    asked = [
+        wanted(found, dev, *place, base=SEALED_DOUBLE),
+        wanted(found, sealed, *given, *place, base=SEALED_DOUBLE, split="sealed"),
+    ]
+    if sealed_first:
+        asked.reverse()
+    (one,) = found.run(*asked[0], code=3)["runs"]
+    kept = doubles.tree(found.run_dir(one["run_id"]))
+    (other,) = found.run(*asked[1], code=3)["runs"]
+    assert (one["did"], other["did"]) == ("ran", "ran") and one["run_id"] != other["run_id"]
+    splits = [found.manifest(row["run_id"])["data"]["split_id"] for row in (one, other)]
+    assert splits == (["sealed", "dev"] if sealed_first else ["dev", "sealed"])
+    assert doubles.tree(found.run_dir(one["run_id"])) == kept
+    assert [r["run_id"] for r in ledger_rows(found.root / "runs")] == [one["run_id"], other["run_id"]]
 
 
 def test_a_broken_world_folder_is_refused(closed, f1, tmp_path):
@@ -757,6 +1055,10 @@ def test_a_run_sealed_with_something_else_is_not_scored(cli, f1, monkeypatch, co
     ("data", "rendering", "obs", "rendering"),
     ("data", "tiers", ["in", "near"], "cells"),
     ("execution", "readout_mode", "choice-gen", "mode"),
+    ("data", "split_id", "train", "split_id"),
+    ("data", "generator_version", "another", "generator_version"),
+    ("data", "seal_manifest_sha256", "b" * 64, "seal_manifest_sha256"),
+    ("data", "reference_tokenizer_sha256", "b" * 64, "reference_tokenizer_sha256"),
 ])  # fmt: skip
 def test_a_closed_run_of_another_request_is_not_scored(
     first, again, closed, f1, bench, monkeypatch, part, name, value, says
@@ -766,16 +1068,75 @@ def test_a_closed_run_of_another_request_is_not_scored(
     (again / "ledger.tsv").unlink()
     for scoring_file in SCORING:
         (run / scoring_file).unlink()
-    manifest = read(run / "manifest.json")
-    manifest[part][name] = value
-    os.chmod(run / "manifest.json", 0o600)
-    (run / "manifest.json").write_text(json.dumps(manifest))
+    edit_manifest(run, lambda manifest: manifest[part].update({name: value}))
     monkeypatch.setattr(commands, "_evaluate", None)  # 채점했으면 부른다
     data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
     (row,) = data["runs"]
     assert row["run_id"] == run.name and row["did"] == "refused"
     assert row["reason"].startswith("LEDGER_MISMATCH") and f"another {says} than" in row["reason"]
     assert not (run / "result.json").exists() and ledger_rows(again) == []
+
+
+def test_a_revision_that_was_left_out_is_the_pinned_one(cli, f1, monkeypatch):
+    """`@revision`을 적지 않은 요청도 고정 표의 revision을 청한 것이다. runtime은 대역이라 INVALID다."""
+    from fcl.runtime.backend.loader import PINNED_MODELS
+
+    found, (model_id, pinned) = cli(), next(iter(PINNED_MODELS.items()))
+    asked = (*DOC, "--volume", "in")
+    opened = found.run(*wanted(found, f1, *asked, base=f"local:{model_id}@{pinned.revision}"), code=3)
+    (row,) = opened["runs"]
+    assert (row["did"], row["ledger"]) == ("ran", "INVALID")
+    short = wanted(found, f1, *asked, base=f"local:{model_id}")
+    (skipped,) = found.run(*short, code=3)["runs"]  # 같은 요청이다
+    assert (skipped["run_id"], skipped["did"]) == (row["run_id"], "skipped")
+
+    edit_manifest(found.run_dir(row["run_id"]), lambda manifest: manifest["model"].update(revision="e" * 40))
+    calls = watch_scorer(monkeypatch)
+    (row,) = found.run(*short, code=3)["runs"]
+    assert (row["run_id"], row["did"]) == (skipped["run_id"], "refused") and calls == []
+    assert row["reason"].startswith("LEDGER_MISMATCH") and "another revision than" in row["reason"]
+
+
+# --- 끝의 종료 코드 ----------------------------------------------------------------------------------------
+
+
+def test_the_worst_of_several_exit_codes():
+    """INVALID나 어긋난 기록, 오류, 거부, 0의 차례다."""
+    worst = output.worst_exit_code
+    assert worst([]) == worst([0, 0]) == 0
+    assert worst([0, 2]) == 2 and worst([2, 0, 1]) == worst([1, 2]) == 1
+    assert worst([1, 2, 3, 0]) == worst([3, 1]) == worst([2, 3]) == 3
+
+
+@pytest.mark.parametrize(("invalid", "refusal", "code"), [
+    (False, None, 0), (False, errors.BAD_REQUEST, 1), (False, errors.INTERNAL, 1),
+    (True, None, 3), (True, errors.BAD_REQUEST, 3), (True, errors.INTERNAL, 3),
+])  # fmt: skip
+def test_a_refused_report_does_not_hide_an_invalid_run(
+    first, again, closed, bench, f1, monkeypatch, invalid, refusal, code
+):
+    run = again / first.folder("base").name
+    if invalid:
+        (again / "ledger.tsv").unlink()
+        for name in SCORING:
+            (run / name).unlink()
+        _shorten_the_carried(run, None)
+    evaluate = commands._evaluate
+
+    def refusing(arguments, context):
+        if arguments[0] == "report" and refusal:
+            raise errors.ContractError(refusal, "no report today")
+        return evaluate(arguments, context)
+
+    monkeypatch.setattr(commands, "_evaluate", refusing)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=code)
+    (row,) = data["runs"]
+    assert row["ledger"] == ("INVALID" if invalid else "OK")
+    assert (data["out_dir"] is None) == (refusal is not None)
+    if refusal:
+        assert "no report today" in data["error"]["message"]
+    if invalid:
+        assert run.name in data["error"]["message"]
 
 
 # --- (6) 경로의 분리 -------------------------------------------------------------------------------------

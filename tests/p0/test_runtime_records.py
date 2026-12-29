@@ -1,4 +1,4 @@
-"""run 기록의 시험: 봉인의 차례, manifest, `DONE`의 목록, 원시 출력과 답, 자기 점검, 자리, 장부의 줄.
+"""run 기록의 시험: 봉인의 차례, manifest, `DONE`의 목록, 원시 출력과 답, 자기 점검, 자리, 장부의 줄, 잠금.
 
 모두 시험용 어댑터와 backend(이름에 Double)로 돈다. 모델이 없으므로 통과는 「arm이 돈다」는
 증거가 아니다. 코드 상태는 넘겨주거나 임시 git 저장소에서 읽는다: 지금 작업 폴더가 깨끗한지에
@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import json
 import os
 import shutil
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from fcl.contracts import ledger as run_ledger
 from fcl.contracts.adapter import Answer, arm_manifest_sha256
 from fcl.contracts.budget import budget_values
 from fcl.contracts.canon import hash_obj, json_bytes, parse_json, root_id, sha256_hex
@@ -27,6 +29,7 @@ from fcl.contracts.errors import (
     BUDGET_EXCEEDED,
     INTERNAL,
     LEDGER_MISMATCH,
+    STATE_LOCKED,
     ContractError,
 )
 from fcl.contracts.ledger import UNSCORED, check_report, parse_metrics, verify_ledger
@@ -39,6 +42,8 @@ from fcl.runtime.code_state import code_root, read_code_state
 from fcl.runtime.paths import RESULTS_DIR_ENV
 from fcl.runtime.recorder import append_run_line, contaminated, self_check
 from fcl.runtime.remote.codecheck import SYNC_JSON, content_sha256
+from fcl.runtime.session import Session
+from fcl.runtime.state_store import StateStore
 from tests.contract.test_run_ledger import World, score
 from tests.p0 import runtime_doubles as doubles
 from tests.p0.runtime_doubles import (
@@ -1614,3 +1619,300 @@ def test_a_run_that_does_not_fit_has_no_line(tmp_path, world):
     with pytest.raises(ContractError, match=BAD_REQUEST):  # 세계 없는 세션
         append_run_line(ledger, tmp_path / "runs/r2", phase="P0-1")
     assert not ledger.exists()
+
+
+# --- 도는 run의 잠금과 FAILED 줄 ------------------------------------------------------------------
+
+
+@contextmanager
+def holding(folder):
+    """다른 쪽이 그 run 폴더의 잠금을 쥔 동안. 이미 쥔 쪽이 있으면 BlockingIOError다."""
+    descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def is_locked(folder) -> bool:
+    try:
+        with holding(folder):
+            return False
+    except BlockingIOError:
+        return True
+
+
+def fail(ledger, run):
+    return append_run_line(ledger, run, phase="P0-1", failed=True)
+
+
+def not_failed(ledger, run, code, says) -> None:
+    """FAILED 줄을 붙이지 않는다. 장부는 bytes까지 그대로이고 없던 파일은 생기지 않는다."""
+    before = ledger.read_bytes() if ledger.exists() else None
+    with pytest.raises(ContractError, match=says) as refused:
+        fail(ledger, run)
+    assert refused.value.code == code
+    assert (ledger.read_bytes() if ledger.exists() else None) == before
+
+
+GOING_ON = "still running"
+
+
+def dead(root, run_id="r1", *, asked=True):
+    """투입을 끝내고(질문 하나에 답한 뒤) shutdown 없이 입력이 끊긴 run. 폴더를 돌려준다."""
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(root, run_id=run_id))
+        client.feed(1)
+        client.ok("end_feed")
+        if asked:
+            client.ask("i1")
+    assert client.exit_code == 1
+    return root / "runs" / run_id
+
+
+def test_a_run_that_is_going_on_has_no_failed_line(tmp_path):
+    ledger, run = tmp_path / "ledger.tsv", tmp_path / "runs/r1"
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        not_failed(ledger, run, BAD_REQUEST, GOING_ON)
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        not_failed(ledger, run, BAD_REQUEST, GOING_ON)
+        assert sorted(os.listdir(run)) == [
+            "events.jsonl", "manifest.json", "metrics.jsonl", "outputs"
+        ]  # fmt: skip
+        client.ok("shutdown")
+    assert append_run_line(ledger, run, phase="P0-1")["status"] == "OK"
+    # 잠금은 파일을 만들지 않는다: 폴더와 `DONE`의 목록이 잠금 없는 때와 같다
+    assert sorted(os.listdir(run)) == [
+        "DONE", "events.jsonl", "manifest.json", "metrics.jsonl", "outputs", "totals.json"
+    ]  # fmt: skip
+    assert sorted(done(tmp_path)["outputs"]) == LISTED
+
+
+def test_a_run_whose_input_was_cut_gets_a_failed_line(tmp_path):
+    """그 세션을 돌린 프로세스는 아직 살아 있다. 잠금은 세션이 끝날 때 풀린다."""
+    run = dead(tmp_path)
+    assert not is_locked(run)
+    assert fail(tmp_path / "ledger.tsv", run)["status"] == "FAILED"
+
+
+def test_a_run_whose_process_was_killed_gets_a_failed_line(tmp_path):
+    ledger, run = tmp_path / "ledger.tsv", tmp_path / "runs/r1"
+    argv = [*DOUBLE_RUNTIME, "--config", write_config(tmp_path, 1)]
+    with child(argv, tmp_path) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        not_failed(ledger, run, BAD_REQUEST, GOING_ON)
+        doubles.kill(client)
+        assert fail(ledger, run)["status"] == "FAILED"
+
+
+def test_the_lock_is_held_from_before_the_manifest_to_the_end(tmp_path, monkeypatch):
+    seen, run, ledger = [], tmp_path / "runs/r1", tmp_path / "ledger.tsv"
+    write_manifest, release = records.write_manifest, Session.release
+
+    def written(folder, manifest):
+        seen.append(("manifest", is_locked(run), sorted(os.listdir(run))))
+        return write_manifest(folder, manifest)
+
+    def released(session):
+        """`DONE`을 쓴 뒤이고 잠금을 놓기 앞이다. 채점한 쪽의 줄은 이때도 붙는다."""
+        seen.append(("DONE", is_locked(run), (run / "DONE").exists()))
+        assert append_run_line(ledger, run, phase="P0-1")["status"] == "OK"
+        release(session)
+        seen.append(("released", is_locked(run)))
+
+    monkeypatch.setattr(records, "write_manifest", written)
+    monkeypatch.setattr(Session, "release", released)
+    play(tmp_path)
+    assert seen == [("manifest", True, []), ("DONE", True, True), ("released", False)]
+
+
+@pytest.mark.parametrize("there", [False, True], ids=["new folder", "empty folder"])
+def test_a_start_that_fails_after_the_seal_lets_the_run_folder_go(tmp_path, monkeypatch, there):
+    """만든 것을 지운 다음에 잠금을 놓는다. 같은 두 폴더로 다시 시작할 수 있다."""
+    run, left = tmp_path / "runs/r1", []
+    if there:
+        run.mkdir(parents=True)
+    withdraw = recorder.RunRecorder.withdraw
+
+    def withdrawn(self):
+        withdraw(self)
+        left.append((run.exists(), run.exists() and is_locked(run)))
+
+    with running(config=world_config(1)) as client:
+        with monkeypatch.context() as patch:
+            doubles.unwritable(patch, "start")
+            patch.setattr(recorder.RunRecorder, "withdraw", withdrawn)
+            assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert left == [(there, there)]
+        assert run.exists() == there and not (there and (is_locked(run) or os.listdir(run)))
+        client.ok("session_start", start_payload(tmp_path))
+        assert is_locked(run)
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    assert done(tmp_path)["status"] == "OK"
+
+
+@pytest.mark.parametrize("started", [True, False], ids=["ended", "failed start"])
+def test_the_run_folder_is_let_go_before_the_state_folder(tmp_path, monkeypatch, started):
+    """상태 폴더의 잠금이 풀린 것을 보고 온 쪽이 run 폴더의 잠금에 걸리지 않는다."""
+    run, seen = tmp_path / "runs/r1", []
+    run.mkdir(parents=True)
+
+    def watched(let_go):
+        def called(store):
+            seen.append(is_locked(run))
+            let_go(store)
+
+        return called
+
+    for name in ("release", "abandon"):
+        monkeypatch.setattr(StateStore, name, watched(getattr(StateStore, name)))
+    with running(config=world_config(1)) as client:
+        if started:
+            client.ok("session_start", start_payload(tmp_path))
+            assert is_locked(run) and seen == []
+        else:
+            doubles.unwritable(monkeypatch, "start")
+            assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+    assert seen and not any(seen)
+
+
+def test_a_new_start_on_a_folder_that_is_held_writes_nothing(tmp_path):
+    """다른 시작이 폴더를 만들고 아직 봉인하지 않았다. 그 폴더는 비어 있어도 지우지 않는다."""
+    run = tmp_path / "runs/r1"
+    run.mkdir(parents=True)
+    with running(config=world_config(1)) as client:
+        with holding(run):
+            assert client.refused("session_start", start_payload(tmp_path)) == STATE_LOCKED
+            assert run.is_dir() and os.listdir(run) == []
+        client.ok("session_start", start_payload(tmp_path))
+
+
+def test_a_failed_line_is_written_under_the_lock(tmp_path, monkeypatch):
+    """`DONE`이 있는지 보는 때부터 장부에 붙이는 때까지다."""
+    run, ledger, seen = dead(tmp_path), tmp_path / "ledger.tsv", []
+    may_exist, append = records.may_exist, run_ledger.append_ledger_file
+
+    def asked_for(path):
+        seen.append((Path(path).name, is_locked(run)))
+        return may_exist(path)
+
+    def appended(path, row):
+        seen.append(("line", is_locked(run)))
+        append(path, row)
+
+    monkeypatch.setattr(records, "may_exist", asked_for)
+    monkeypatch.setattr(run_ledger, "append_ledger_file", appended)
+    fail(ledger, run)
+    assert seen == [("DONE", True), ("line", True)]
+    assert not is_locked(run) and len(verify_ledger(ledger.read_bytes())) == 1
+
+
+# 줄에서 `metrics.jsonl`로 계산하는 열
+COMPUTED = (
+    "tiers",
+    *(f"{segment}_{name}" for segment in ("prep", "feed", "sleep", "task") for name in (
+        "calls", "embed_calls", "tool_calls", "context_max", "tokens_in", "tokens_out",
+        "embed_tokens_in", "wall_ms")),
+    "task_answer_requests", "state_bytes_end", "state_bytes_max", "tflop_total",
+)  # fmt: skip
+
+
+def test_the_failed_line_of_a_run_that_died(tmp_path):
+    run = dead(tmp_path, asked=False)
+    fail(tmp_path / "ledger.tsv", run)
+    (row,) = verify_ledger((tmp_path / "ledger.tsv").read_bytes())
+    assert (row["run_id"], row["status"]) == ("r1", "FAILED")
+    assert (row["task_score"], row["result_sha256"]) == (None, None)
+    assert row["metrics_sha256"] == sha256_hex((run / "metrics.jsonl").read_bytes())
+    # 끝난 구간의 비용은 있다. 묻는 도중에 죽었으면 장부에 그 구간의 행이 없어 계산 열이 모두 빈다
+    assert row["feed_calls"] == 0 and row["tiers"] is None
+
+
+@pytest.mark.parametrize("damage", ["gone", "torn"])
+def test_the_failed_line_of_a_run_without_a_whole_ledger(tmp_path, damage):
+    run = dead(tmp_path)
+    path = run / "metrics.jsonl"
+    torn = path.read_bytes()[:-9]
+    path.unlink()
+    if damage == "torn":
+        path.write_bytes(torn)
+    fail(tmp_path / "ledger.tsv", run)
+    (row,) = verify_ledger((tmp_path / "ledger.tsv").read_bytes())
+    assert (row["run_id"], row["status"]) == ("r1", "FAILED")
+    assert {name: row[name] for name in COMPUTED} == dict.fromkeys(COMPUTED)
+    assert (row["task_score"], row["result_sha256"]) == (None, None)
+    assert row["metrics_sha256"] == (sha256_hex(torn) if damage == "torn" else None)
+
+
+def test_a_suspended_run_has_no_failed_line(tmp_path):
+    with asked(tmp_path, "suspend") as run:
+        pass
+    assert events(tmp_path)[-1]["event"] == "suspend" and not is_locked(run)
+    not_failed(tmp_path / "ledger.tsv", run, BAD_REQUEST, "suspended")
+
+
+def test_a_run_has_one_failed_line(tmp_path):
+    ledger, run = tmp_path / "ledger.tsv", dead(tmp_path)
+    fail(ledger, run)
+    not_failed(ledger, run, LEDGER_MISMATCH, "already in the ledger")
+
+
+# --- run 폴더 자체 --------------------------------------------------------------------------------
+
+
+def test_a_dead_run_under_the_name_of_a_link_has_no_line(tmp_path):
+    """link로 부르면 그 run의 폴더가 아니다. 제 이름으로 부르면 줄이 붙는다."""
+    ledger, run = tmp_path / "ledger.tsv", dead(tmp_path)
+    for name in ("r2", "elsewhere/r1"):  # 이름이 같은 link도 그 폴더가 아니다
+        link = run.parent / name
+        link.parent.mkdir(exist_ok=True)
+        link.symlink_to(run, target_is_directory=True)
+        not_failed(ledger, link, LEDGER_MISMATCH, "not a folder")
+    assert not ledger.exists()
+    assert fail(ledger, run)["status"] == "FAILED"
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("kind", ["loop", "file", "under a loop", "under a file"])
+def test_what_is_not_a_run_folder_has_no_line(tmp_path, kind, failed):
+    ledger, loop, plain = tmp_path / "ledger.tsv", tmp_path / "loop", tmp_path / "file"
+    loop.symlink_to(loop)
+    plain.write_bytes(b"")
+    place = {"loop": loop, "file": plain, "under a loop": loop / "r1", "under a file": plain / "r1"}
+    with pytest.raises(ContractError) as refused:
+        append_run_line(ledger, place[kind], phase="P0-1", failed=failed)
+    assert refused.value.code == LEDGER_MISMATCH and not ledger.exists()
+    assert str(tmp_path) not in refused.value.message
+    with pytest.raises(FileNotFoundError):  # 없는 폴더는 다른 오류다
+        append_run_line(ledger, tmp_path / "none", phase="P0-1", failed=failed)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_the_folder_that_was_looked_at_is_the_one_that_is_read(tmp_path, monkeypatch, failed):
+    """위쪽 폴더의 link는 푼다. 그 뒤로 읽는 것은 모두 푼 자리의 것이다."""
+    run, seen = (dead if failed else ended)(tmp_path), []
+    (tmp_path / "alias").symlink_to(run.parent, target_is_directory=True)
+    read_manifest = records.read_manifest
+
+    def read(folder, *sha256):
+        seen.append(folder)
+        return read_manifest(folder, *sha256)
+
+    monkeypatch.setattr(records, "read_manifest", read)
+    row = append_run_line(tmp_path / "ledger.tsv", tmp_path / "alias/r1", phase="P0-1", failed=failed)
+    assert row["status"] == ("FAILED" if failed else "OK")
+    assert seen and set(seen) == {run.resolve()}
+
+
+def test_a_dead_run_goes_by_its_own_name_in_the_working_folder(tmp_path, monkeypatch):
+    run = dead(tmp_path)
+    monkeypatch.chdir(run)
+    assert fail(tmp_path / "ledger.tsv", ".")["run_id"] == "r1"

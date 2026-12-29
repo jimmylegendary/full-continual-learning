@@ -70,16 +70,26 @@ run은 다시 이을 수 있다.
 hash), 이을 때 쓰지 않는 값(시각, host 상태)을 고친 줄, 값이 같고 글이 다른 줄(빈칸)은 견줄 것이 없어 잡지
 못한다.
 
+**run 폴더의 잠금.** 세션은 run 폴더 자체에 연 descriptor의 flock을 쥔다(`RunLock`). 새 run은 `seal`이
+폴더를 만든 바로 뒤, 있는 항목을 보고 manifest를 쓰기 앞에 쥐고, 이은 run은 세션이 중단 이벤트를 읽기 앞에
+쥔다. 세션이 끝날 때 상태 폴더의 잠금보다 먼저 놓고, 프로세스가 죽으면 커널이 푼다. 파일을 만들지 않고
+기다리지 않는다. 상태 폴더의 잠금은 그 폴더를 아는 쪽만 볼 수 있지만 이것은 run 폴더만 알면 볼 수 있다: 쥘 수
+없으면 그 run은 돌고 있다. 끝난 run의 줄을 붙이는 쪽은 `DONE`을 보므로 이 잠금을 보지 않는다.
+**한계:** 같은 host의 프로세스 사이에서만 뜻이 있다. 여러 host가 함께 쓰는 폴더에서는 다른 host의 세션이
+보이지 않을 수 있다. 그 폴더에 flock을 할 수 없는 파일 체계에서는 세션을 열지 못한다.
+
 **`ledger.tsv`의 줄.** runtime이 붙이지 않는다. 채점한 쪽이 `append_run_line`을 부른다. 줄은 그 run 자신의
 것이어야 하므로 폴더의 이름, `DONE`, manifest의 run_id가 같은지와, manifest가 첫 이벤트 `start`에 적힌 봉인한
-것인지를 먼저 본다. INVALID인 run도 줄을 남기지만, 봉인한 manifest를 잃은 run(다른 run의 것으로 바뀌었거나
-없어졌다)과 봉인을 확인할 수 없는 run은 줄을 만들 수 없다. 그 실패를 말하는 것은 부른 쪽이 받는
-오류와 그 run의 `DONE`이다.
+것인지를 먼저 본다. run 폴더 자체가 link이거나 폴더가 아니면 어느 줄도 붙이지 않고, 그 뒤로는 푼 자리만
+연다. FAILED 줄은 도는 run에 붙이지 않는다: 그 run의 잠금을 쥐고 나서 살펴보고, 붙일 때까지 쥔다. INVALID인
+run도 줄을 남기지만, 봉인한 manifest를 잃은 run(다른 run의 것으로 바뀌었거나 없어졌다)과 봉인을 확인할 수
+없는 run은 줄을 만들 수 없다. 그 실패를 말하는 것은 부른 쪽이 받는 오류와 그 run의 `DONE`이다.
 """
 
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import operator
 import os
@@ -97,6 +107,7 @@ from fcl.contracts.canon import json_bytes, parse_json, sha256_file, sha256_hex
 from fcl.contracts.errors import (
     LEDGER_MISMATCH,
     REVISION_MISMATCH,
+    STATE_LOCKED,
     ContractError,
     FormatError,
 )
@@ -345,19 +356,69 @@ def read_suspension(run_dir: Path) -> Suspension:
     )
 
 
+# --- 잠금 ----------------------------------------------------------------------------
+
+
+class RunLock:
+    """run 폴더의 잠금. 폴더 자체에 읽기로만 연 descriptor의 flock이고 자식 프로세스에 넘어가지 않는다."""
+
+    def __init__(self, run_dir: str | os.PathLike):
+        self._run_dir = run_dir
+        self._fd: int | None = None
+
+    def take(self) -> bool:
+        """쥐었는가. 다른 쪽이 쥐고 있으면 기다리지 않고 거짓이다. 폴더를 열지 못하면 OSError다."""
+        fd = os.open(self._run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # 여는 사이에 놓은 쪽이 폴더를 지웠으면 쥔 것은 그 이름의 폴더가 아니다
+            if os.path.samestat(os.fstat(fd), os.stat(self._run_dir)):
+                self._fd, fd = fd, None
+        except (BlockingIOError, FileNotFoundError):
+            pass
+        finally:
+            if fd is not None:
+                os.close(fd)
+        return self._fd is not None
+
+    def release(self) -> None:
+        """쥐지 않았으면 아무것도 하지 않는다."""
+        if self._fd is not None:
+            fd, self._fd = self._fd, None
+            os.close(fd)
+
+
+def is_running(run_dir: str | os.PathLike) -> bool:
+    """그 run 폴더의 잠금을 다른 쪽이 쥐고 있는가. 폴더가 없으면 아니다."""
+    lock = RunLock(run_dir)
+    try:
+        return not lock.take()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    finally:
+        lock.release()
+
+
 # --- 기록 ----------------------------------------------------------------------------
 
 
 class RunRecorder:
     """run 폴더 하나에 쓰는 유일한 쪽. `seal` 앞에는 아무것도 쓰지 않는다.
 
-    `resumed`를 주면 그 run을 잇는다. 그때는 `release`를 부를 때까지 쓸 것을 모아만 둔다.
+    `resumed`를 주면 그 run을 잇는다. 그때는 `release`를 부를 때까지 쓸 것을 모아만 둔다. `lock`은 이 run
+    폴더의 잠금이다. 새 run이면 `seal`이 쥐고, 놓는 것은 준 쪽이다. 이은 run이면 이미 쥔 것이다.
     """
 
     def __init__(
-        self, run_dir: Path, *, utc_now: Callable[[], str], resumed: Suspension | None = None
+        self,
+        run_dir: Path,
+        *,
+        lock: RunLock,
+        utc_now: Callable[[], str],
+        resumed: Suspension | None = None,
     ):
         self.run_dir = run_dir
+        self._lock = lock
         self.faults: list[str] = []  # 쓰지 못한 기록. 있으면 DONE이 INVALID다
         self._unsuspended: list[str] = []  # 중단 앞의 점검이 찾은 까닭. `finish`가 이유에 더한다
         self._started: list[str] = []  # 이 시작이 run 폴더에 만드는 것. 봉인한 다음에만 있다
@@ -375,14 +436,18 @@ class RunRecorder:
         }
 
     def seal(self, manifest: Mapping, *, host: Mapping, **fields) -> None:
-        """`manifest.json`을 쓰고 봉인한 다음 첫 이벤트와 빈 파일들을 만든다.
+        """폴더를 잠그고, `manifest.json`을 쓰고 봉인한 다음 첫 이벤트와 빈 파일들을 만든다.
 
         `host`는 모델을 올리기 전에 잰 상태이고 `fields`는 첫 이벤트에 더 적을 것이다. 이미
-        `manifest.json`이나 `events.jsonl`이 있는 폴더면 BAD_REQUEST이고 아무것도 남기지 않는다.
+        `manifest.json`이나 `events.jsonl`이 있는 폴더면 BAD_REQUEST이고 아무것도 남기지 않는다. 다른 쪽이
+        잠근 폴더면 STATE_LOCKED다. 봉인하지 못했으면 잠금도 놓는다.
         """
         existed = self.run_dir.exists()
         self.run_dir.mkdir(parents=True, exist_ok=True)
         try:
+            if not self._lock.take():
+                existed = True  # 다른 쪽이 쓰는 폴더다. 비어 있어도 지우지 않는다
+                raise ContractError(STATE_LOCKED, "another session has this run folder open")
             there = set(os.listdir(self.run_dir))  # 봉인하기 앞부터 있던 항목
             if records.EVENTS_NAME in there:  # 덧붙이면 남의 파일이 바뀐다
                 raise FormatError("the run folder already has an events file")
@@ -391,6 +456,7 @@ class RunRecorder:
             if not existed:
                 with contextlib.suppress(OSError):
                     self.run_dir.rmdir()
+            self._lock.release()
             if isinstance(error, FileExistsError):
                 raise FormatError("the run folder already has a manifest") from None
             raise
@@ -710,6 +776,26 @@ def _without_end_mark(run_dir: Path, *scored: object) -> dict:
     return {"status": "FAILED"}
 
 
+def _run_folder(run_dir: str | os.PathLike) -> Path:
+    """줄을 붙일 run 폴더의 푼 자리. 폴더가 없으면 FileNotFoundError다.
+
+    폴더 자체를 link를 따라가지 않고 묻는다: 다른 이름의 link로 부른 줄은 그 이름의 run의 것이 아니다.
+    """
+    unknown = "the run folder cannot be resolved"
+    try:
+        mode = os.lstat(run_dir).st_mode
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError):  # 오류의 글에 경로가 있다
+        raise ContractError(LEDGER_MISMATCH, unknown) from None
+    if not stat.S_ISDIR(mode):
+        raise ContractError(LEDGER_MISMATCH, "the run folder is a link or not a folder")
+    try:
+        return real_path(run_dir)
+    except (OSError, ValueError):
+        raise ContractError(LEDGER_MISMATCH, unknown) from None
+
+
 def append_run_line(
     ledger_path: str | os.PathLike,
     run_dir: str | os.PathLike,
@@ -728,12 +814,42 @@ def append_run_line(
 
     다른 run의 신원으로 줄을 만들지 않는다. manifest가 봉인할 때의 것이 아니거나, 봉인한 값을 읽을 수
     없거나, 폴더의 이름과 `DONE`과 manifest의 run_id가 다르면 LEDGER_MISMATCH이고 `ledger.tsv`는 그대로다.
+    run 폴더 자체가 link이거나 폴더가 아니거나 풀 수 없을 때도 그렇다.
 
-    `failed`는 `DONE`을 남기지 못한 run의 FAILED 줄이다. 부르는 쪽이 그 run이 죽었다고 말하는 것이고,
-    `DONE`이 있거나 중단된(마지막 이벤트가 `suspend`인) run이면 거부한다. 채점하지 않으므로 점수 칸은
-    비고, 장부가 없거나 깨졌으면 계산 열도 빈다. 신원의 대조는 `DONE`의 것만 빼고 같다.
+    `failed`는 `DONE`을 남기지 못한 run의 FAILED 줄이다. 아직 돌고 있거나(잠금을 쥘 수 없다), `DONE`이
+    있거나, 중단된(마지막 이벤트가 `suspend`인) run이면 BAD_REQUEST다. 살펴보는 때부터 붙일 때까지 그 run의
+    잠금을 쥔다. 채점하지 않으므로 점수 칸은 비고, 장부가 없거나 깨졌으면 계산 열도 빈다. 신원의 대조는
+    `DONE`의 것만 빼고 같다.
     """
-    run_dir = Path(run_dir)
+    given = {"phase": phase, "layer": layer, "result_file": result_file, "carried": carried}
+    place = _run_folder(run_dir)
+    if not failed:
+        return _append_line(ledger_path, place, failed=False, **given)
+    lock = RunLock(place)
+    try:
+        taken = lock.take()
+    except OSError as error:
+        message = f"the run folder cannot be locked ({type(error).__name__})"
+        raise ContractError(LEDGER_MISMATCH, message) from None
+    if not taken:
+        raise FormatError("the run is still running, not ended")
+    try:
+        return _append_line(ledger_path, place, failed=True, **given)
+    finally:
+        lock.release()
+
+
+def _append_line(
+    ledger_path: str | os.PathLike,
+    run_dir: Path,
+    *,
+    phase: str,
+    layer: str,
+    result_file: str | os.PathLike | None,
+    carried: Mapping[str, Collection[str]] | None,
+    failed: bool,
+) -> dict:
+    """`run_dir`은 푼 자리다."""
     if failed:
         done = _without_end_mark(run_dir, result_file, carried)
     else:
@@ -748,11 +864,7 @@ def append_run_line(
     if manifest_sha256 != _sealed_manifest(run_dir):
         raise ContractError(LEDGER_MISMATCH, "manifest.json is not known to be the sealed one")
     manifest = records.read_manifest(run_dir, manifest_sha256)
-    try:
-        name = real_path(run_dir).name
-    except (OSError, ValueError):
-        raise ContractError(LEDGER_MISMATCH, "the run folder cannot be resolved") from None
-    if not name == done.get("run_id", manifest["run_id"]) == manifest["run_id"]:
+    if not run_dir.name == done.get("run_id", manifest["run_id"]) == manifest["run_id"]:
         raise ContractError(LEDGER_MISMATCH, "the folder, DONE and manifest.json name other runs")
     data, model, execution = manifest["data"], manifest["model"], manifest["execution"]
     if data["world_sha256"] is None:

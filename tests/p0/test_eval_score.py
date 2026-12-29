@@ -1127,6 +1127,21 @@ def test_only_a_run_that_died_is_a_failed_one(tmp_path, f1, good, book):
     assert book.read_bytes() == before
 
 
+def test_a_live_run_and_a_link_to_a_run_have_no_failed_line(tmp_path, f1, book, capsys):
+    before, failed = book.read_bytes(), ("--failed", "killed")
+    harness = Harness(tmp_path / "live", f1)
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        append(harness.run, None, book, code=2, extra=failed)
+        assert "still running" in capsys.readouterr().err
+    link = tmp_path / "r1"
+    link.symlink_to(harness.run)
+    append(link, None, book, code=3, extra=failed)
+    assert "LEDGER_MISMATCH" in capsys.readouterr().err and book.read_bytes() == before
+    append(harness.run, None, book, extra=failed)
+    assert rows_of(book)[1]["status"] == "FAILED"
+
+
 def test_a_failed_line_needs_the_identity_of_the_run(tmp_path, f1, book, capsys):
     before = book.read_bytes()
     failed = ("--failed", "killed")

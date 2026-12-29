@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from fcl.contracts import errors
@@ -25,6 +25,8 @@ _EXIT_CODES = {
         EXIT_REFUSED,
     ),
 }  # fmt: skip
+# 여럿을 하나로 합칠 때 앞의 것이 남는다: 무효인 기록을 오류나 거부가 가리지 않는다
+_WORST_FIRST = (EXIT_INVALID, EXIT_ERROR, EXIT_REFUSED, EXIT_DONE)
 
 # 표에 다 싣지 않는 목록과 그 열. 나머지는 --json에 있다
 _COLUMNS = {
@@ -35,6 +37,11 @@ _COLUMNS = {
 
 def exit_code(error: ContractError | None) -> int:
     return EXIT_DONE if error is None else _EXIT_CODES.get(error.code, EXIT_ERROR)
+
+
+def worst_exit_code(codes: Iterable[int]) -> int:
+    """한 명령이 한 여러 일의 종료 코드를 합친 것. 한 일이 없으면 0이다."""
+    return min(codes, key=_WORST_FIRST.index, default=EXIT_DONE)
 
 
 def as_json(record: Mapping) -> str:
