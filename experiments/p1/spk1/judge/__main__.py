@@ -9,13 +9,16 @@
 
 - `score`: 답마다의 표지를 한 줄씩 적는다. 답 행이 그 shard의 것이 아니면 적지 않고 끝낸다. 줄마다
   `mark`(리허설 shard면 「리허설(근거 아님)」, 아니면 null)와 `counts_as_evidence`가 있다.
-- `judge`: 판정 단계의 shard를 모아 result.json과 tables.md를 만든다. 인스턴스가 바뀌었으면 run
+- `judge`: 판정이나 되풀이의 shard를 모아 result.json과 tables.md를 만든다. 인스턴스가 바뀌었으면 run
   폴더를 모두 준다. `--calibration`의 보정 결과가 설정과 맞는지 보고, 관문에 걸린 조건과 그 파일의
   sha256을 결과에 적는다. 없으면 판정하지 않는다. 리허설에서는 주지 않아도 되고, 그때는 결과에
   「보정 대조 없음」을 적는다. `--weights`는 그 폴더의 파일의 sha256을 설정과 견준다(올리지 않는다).
   설정의 기반마다 한 번씩 주어야 하고, 보정 단계에서 걸린 기반도 마찬가지다. 하나라도 없으면 판정하지
   않는다. 리허설에서는 주지 않아도 된다. 그때는 shard가 적재할 때 기록한 sha256만 견주고, 기반마다
   어느 쪽이었는지를 result.json에 적는다.
+  되풀이 설정(`phase`가 `repeat`)을 주면 설정에 적힌 칸만 설정의 세계로 판정해 `repeats`와 표 D에 적는다.
+  판정 세계의 칸과 묶음은 비운다. 칸이 없는 기반의 `--weights`도 있어야 하고, 그 폴더가 설정과 다르면 적을
+  칸이 없으므로 판정하지 않는다.
 - `eta`: 보정 단계의 shard에서 다음에 돌릴 η나 고른 값을 표준 출력에 JSON으로 쓴다. 준 세계 폴더와
   일반 글 파일이 shard가 쓴 것이 아니면 고르지 않고 멈춘다(설정의 값이 null이어도 본다). 다 돌았으면
   커밋할 보정 결과를 `--out`에 쓴다. 표준 출력의 JSON에는 설정이 리허설인지에 따른 `mark`와
@@ -83,8 +86,9 @@ def _weights(chosen: settings.Settings, given: list[str]) -> dict[str, list[str]
 def judge(options) -> int:
     out = check_output_root(options.out)
     chosen = settings.load(options.settings)
-    if chosen.record["phase"] != settings.JUDGEMENT:
-        raise settings.SettingsError("the settings are not of the judgement phase")
+    repeating = chosen.record["phase"] == settings.REPEAT
+    if chosen.record["phase"] != settings.JUDGEMENT and not repeating:
+        raise settings.SettingsError("the settings are not of the judgement phase or of a repeat")
     calibration = compared = None
     if options.calibration is not None:
         payload = Path(options.calibration).read_bytes()
@@ -98,9 +102,20 @@ def judge(options) -> int:
     found = runs.collect(options.run)
     worlds = runs.load_worlds(chosen.record["worlds"], options.worlds_dir)
     weights = _weights(chosen, options.weights)
+    if repeating:
+        repeated = {cell.base for cell in runs.planned_cells(chosen.record)}
+        apart = [one for base, listed in weights.items() if base not in repeated for one in listed]
+        if apart:
+            raise settings.SettingsError("; ".join(apart))
     outcomes = runs.judge(chosen, worlds, found, problems, calibration, weights)
     record = tables.result(
-        chosen, outcomes, found, problems=problems, weights=weights, calibration=compared
+        chosen,
+        [] if repeating else outcomes,
+        found,
+        problems=problems,
+        repeats=outcomes if repeating else (),
+        weights=weights,
+        calibration=compared,
     )
     out.mkdir(parents=True, exist_ok=True)
     rows.create_once(out / "result.json", json_bytes(record, indent=1))

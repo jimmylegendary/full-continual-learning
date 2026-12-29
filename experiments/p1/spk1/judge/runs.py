@@ -39,6 +39,12 @@ sha256이 없거나 null이거나 서로 다르거나, 준 세계 폴더와 일�
 그렇다. 보정 결과 파일에는 그렇게 읽은 값을 적는다. 세계 폴더의 조각과 질문의 수가 등록한 것과 다르면
 읽지 않는다(`load_worlds`의 `RunError`).
 
+되풀이의 shard인지는 설정의 단계에서 안다. 되풀이는 본 판정 질문만 묻고 누적 가지를 만들지 않는다. 그래서
+2-hop, 같은 표면, 누적 판독이 없는 것은 문제가 아니고, 다음이 더 순서 1로 간다. 나머지는 판정과 같다.
+
+    - 본 판정 질문이 아닌 답 행이 있다
+    - branches/에 이 칸의 조각 직후 가지가 아닌 것의 파일이 있다
+
 끝나지 않은 그 밖의 shard는 출력이 없는 것이다(유효하지 않은 조각, 보지 못한 가지). 쓴 가지에 일반 글
 행이 하나도 없으면 재지 않은 것이다(순서 9). 어느 세계의 write shard도 시작한 적이 없는 칸은
 NOT RUN이다.
@@ -54,6 +60,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
+from itertools import groupby
 from pathlib import Path
 
 from experiments.p1.spk1.common import ids, rows, shard
@@ -297,12 +304,23 @@ def _stored(world: World, own: Mapping[tuple[str, str], str]) -> set[str]:
 
 
 def _own_answers(
-    world: World, own: Mapping, conditions: tuple[str, ...], answers: Iterable[Mapping]
+    world: World,
+    own: Mapping,
+    conditions: tuple[str, ...],
+    answers: Iterable[Mapping],
+    *,
+    main_only: bool = False,
 ) -> tuple[list[dict], list[str]]:
-    """(이 shard의 답 행, 아닌 행의 까닭). `own`은 (context id, 가지의 판독) -> 가지 id다."""
+    """(이 shard의 답 행, 아닌 행의 까닭). `own`은 (context id, 가지의 판독) -> 가지 id다.
+
+    `main_only`(되풀이)이면 본 판정 질문의 답만 이 shard의 것이다.
+    """
     kept, wrong = [], Counter()
     for row in answers:
         question, reading, condition = row["question_id"], row["reading"], row["condition"]
+        if main_only and (place := (reading, question.rpartition("/")[2])) != score.MAIN:
+            wrong[f"되풀이에서 묻지 않는 판독({place[0]}의 {place[1]})의 {condition} 답"] += 1
+            continue
         if condition not in conditions:
             wrong[f"이 shard의 조건이 아닌 {condition} 답"] += 1
             continue
@@ -334,6 +352,19 @@ def _own_text(
         if sorted(row["window"] for row in listed) != list(range(limits.WINDOWS)):
             problems.append(f"일반 글: {name}에 {limits.WINDOWS}구간이 한 번씩 있지 않다")
     return kept, problems
+
+
+def _unplanned(results: Path, own: Mapping) -> list[str]:
+    """되풀이의 shard에서 `own`이 아닌 가지의 파일(누적 가지의 meta.json이나 텐서)."""
+    folder = results / "branches"
+    found = Counter(
+        path.parent.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()
+    )
+    return [
+        f"되풀이에서 만들지 않는 가지 {branch}의 파일이 {count}개다"
+        for branch, count in sorted(found.items())
+        if branch not in own.values()
+    ]
 
 
 def _unrecorded(own: Mapping, metas: Mapping, answers: Iterable, general_text: Iterable):
@@ -370,6 +401,7 @@ def read_shard(
     """
     results, config = record.path / shard.RESULTS_NAME, record.config
     registered = settings.record
+    main_only = registered["phase"] == formats.REPEAT
     problems = formats.shard_problems(settings, key.base, config, record.manifest)
     # 보정 단계의 설정에서 null인 hash는 견줄 것이 없다.
     text = registered["general_text"]["sha256"]
@@ -393,17 +425,24 @@ def read_shard(
     else:
         problems += _plan_problems(world)
     if key.kind == "control":
-        data.answers, wrong = _own_answers(world, {}, CONTROL_CONDITIONS, _answers(results))
+        data.answers, wrong = _own_answers(
+            world, {}, CONTROL_CONDITIONS, _answers(results), main_only=main_only
+        )
         problems += wrong
     if key.kind == "write":
         write = {**registered["write_settings"], "eta": float(eta)}
         write_hash = ids.write_settings_hash(write)
         problems += formats.differs("쓰기 설정", write, config.get("write_settings"))
         own = _own_branches(world, key, write_hash)
+        if main_only:
+            own = {place: branch for place, branch in own.items() if place[1].startswith("solo-")}
+            problems += _unplanned(results, own)
         data.metas = _metas(results)
         data.recall = _rows(results, "recall.jsonl", "recall")
         answers = _answers(results)
-        data.answers, wrong = _own_answers(world, own, WRITE_CONDITIONS, answers)
+        data.answers, wrong = _own_answers(
+            world, own, WRITE_CONDITIONS, answers, main_only=main_only
+        )
         data.general_text, wrong_text = _own_text(own.values(), text_rows)
         problems += [
             *_meta_problems(settings, key.base, write_hash, data.metas, _stored(world, own)),
@@ -556,13 +595,20 @@ def _cell(settings, worlds, runs, read, problems, base: str, k: int, eta: str) -
         cell,
         eta,
         rules.judge_cell(observed),
-        readings.readings(observed),
+        readings.readings(observed, main_only=settings.record["phase"] == formats.REPEAT),
         [data.record.shard_id for data in found.values()],
     )
 
 
 def shard_name(key: shard.Key) -> str:
     return ids.shard_id(key.base, key.world, kind=key.kind, k=key.k, eta=key.eta)
+
+
+def planned_cells(record: Mapping) -> list[Cell]:
+    """설정의 칸. 되풀이는 설정에 적힌 칸만이고, 판정은 기반과 k의 곱이다."""
+    if record["phase"] == formats.REPEAT:
+        return [Cell(**one) for one in record["repeat"]["cells"]]
+    return [Cell(base, k) for base in record["bases"] for k in record["k"]]
 
 
 def judge(
@@ -573,7 +619,7 @@ def judge(
     calibration: Mapping | None = None,
     base_problems: Mapping[str, Iterable[str]] | None = None,
 ) -> list[CellOutcome]:
-    """설정의 칸마다의 판정.
+    """설정의 칸(`planned_cells`)마다의 판정. 읽는 세계는 설정의 세계다.
 
     `problems`는 모든 칸을, `base_problems`(기반 -> 목록)는 그 기반의 칸만 INVALID로 만드는
     것(실제 파일과의 대조)이다.
@@ -590,10 +636,10 @@ def judge(
         return data
 
     outcomes = []
-    for base in record["bases"]:
+    for base, cells in groupby(planned_cells(record), key=lambda cell: cell.base):
         known = [*problems, *(base_problems or {}).get(base, ())]
-        for k in record["k"]:
-            steps = record["eta"][base]
+        steps = record["eta"][base]
+        for k in (cell.k for cell in cells):
             if steps == eta_rules.STOPPED_AT_GATE:
                 found = None
                 if calibration is not None:  # 적힌 글자가 아니라 개수에서 다시 낸 조건이다
@@ -635,6 +681,7 @@ def score_rows(worlds: Mapping[str, World], runs: Runs) -> Iterator[dict]:
             _own_branches(world, key, write_hash) if writing else {},
             WRITE_CONDITIONS if writing else CONTROL_CONDITIONS,
             _answers(results),
+            main_only=record.config.get("phase") == formats.REPEAT,
         )
         if wrong:
             raise RunError(f"{record.shard_id}: {'; '.join(wrong)}")

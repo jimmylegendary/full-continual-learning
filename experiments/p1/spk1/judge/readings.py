@@ -10,6 +10,8 @@ NOT RUN이 된다. 일부 세계만 잰 조건의 값도 None이고 표에서는
   행(형식 실패)만 있어도 그렇다.
 - 일부 세계에만 행이 있는 조건은 돈 조건이 아니라서 모집단을 줄이지 않고, 값이 없다. 행이 있는 세계는
   `partial_worlds`(조건 -> 세계 id들)에 적는다. 첫 token 후보 순위도 이 규칙을 따른다.
+- 되풀이(`main_only`)는 본 판정 질문만 묻는다. 채점은 `base`의 답을 본문이 같은 보조 질문에도 다시 쓰지만,
+  되풀이에서는 보조 판독을 재지 않은 것이라 네 조건이 모두 돌지 않은 조건이다.
 - 조각의 재현은 쓰기 전과 후의 행이 둘 다 있고 손실이 둘 다 유한한 조각의 평균이다. 유한하지
   않은 조각의 수를 따로 적는다.
 - 첫 token 후보 순위에서 발산한 가지와 유한하지 않은 자리의 질문은 틀린 것으로 센다.
@@ -22,6 +24,7 @@ from __future__ import annotations
 import math
 from collections import Counter
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from fractions import Fraction
 
 from experiments.p1.spk1.common import ids
@@ -275,5 +278,14 @@ READINGS: dict[str, Callable[[Observed], dict | None]] = {
 }
 
 
-def readings(observed: Observed) -> dict:
+def _main_only(world: ObservedWorld) -> ObservedWorld:
+    """본 판정 질문의 답만 남긴 것."""
+    main = {question for questions in world.world.main.values() for question in questions}
+    kept = {key: g for key, g in world.grades.items() if key[1] == MAIN[0] and key[0] in main}
+    return replace(world, grades=kept)
+
+
+def readings(observed: Observed, *, main_only: bool = False) -> dict:
+    if main_only:
+        observed = replace(observed, worlds=[_main_only(world) for world in observed.worlds])
     return {name: read(observed) for name, read in READINGS.items()}

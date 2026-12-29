@@ -182,6 +182,26 @@ def test_six_equal_cells_do_not_decide_the_whole(kind, judgement, order, stage, 
     assert not [word for word in SHUNNED if word in text + json.dumps(record, ensure_ascii=False)]
 
 
+def test_the_shape_of_a_judgement_has_nothing_of_a_repeat(stage, tmp_path):
+    """key와 표의 제목을 글자로 적었다. 되풀이의 결과에만 더 적는 것이 여기 없다."""
+    record, text = stage.judge(tmp_path / "out", stage.runs(s135="good"))
+    assert set(record) == {
+        "format", "counts_as_evidence", "mark", "settings_sha256", "documents", "code_sha256",
+        "calibration_sha256", "compared_calibration_sha256", "auxiliary_batch",
+        "auxiliary_equivalence", "problems", "weights_compared", "cells", "groups", "whole",
+        "repeats", "unfinished", "runs",
+    }  # fmt: skip
+    assert record["repeats"] == [] and len(record["cells"]) == 6
+    assert [line for line in text.splitlines() if line.startswith("**표 ")] == [
+        "**표 A. 주 판정(조각 직후, 다른 표면)**",
+        "**표 B. 세계별 값**",
+        "**표 C. 진단과 보조 판독**",
+        "**표 D. 되풀이(단계 1의 되풀이 세계 2003 ~ 2005. 조각 직후, 다른 표면)**",
+        "**표 E. 묶은 결과**",
+    ]
+    assert "되풀이의 결과 파일" not in text and "진단 실행" not in text
+
+
 def test_the_result_file_gives_the_plan_of_the_cells_in_memory(stage, tmp_path, capsys):
     """실제 모양의 결과: 칸마다의 식별 값과, 파일에서 되읽어 낸 다음 일이 메모리의 것과 같은가."""
     folders = stage.runs(s135="good low low", s360="low low low")

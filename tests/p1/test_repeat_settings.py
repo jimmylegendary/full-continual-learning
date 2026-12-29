@@ -493,19 +493,17 @@ def test_every_reason_is_given_at_once(call, judged, tmp_path):
 # --- 다른 단계의 명령 --------------------------------------------------------------------------
 
 
-def test_the_settings_of_a_repeat_are_not_run_or_judged_yet(call, judged, tmp_path):
+def test_the_commands_of_the_other_phases_refuse_the_settings_of_a_repeat(call, judged, tmp_path):
     call.made(call.results())
     path = call.out / "settings-repeat.json"
     given = ["--settings", str(path), "--worlds-dir", str(judged.worlds),
              "--general-text", str(judged.text)]  # fmt: skip
     bases = [f"--base-dir={base}={folder}" for base, folder in judged.folders.items()]
-    weights = [f"--weights={base}={folder}" for base, folder in judged.folders.items()]
     run, out = tmp_path / "run", tmp_path / "out"
     run.mkdir()
     for main, name, more in (
         (command.main, "judge", [*bases, "--calibration", str(call.calibration)]),
         (command.main, "calibrate", bases),
-        (judge_command.main, "judge", [*weights, f"--calibration={call.calibration}", str(run)]),
         (judge_command.main, "eta", [str(run)]),
     ):
         call.capsys.readouterr()

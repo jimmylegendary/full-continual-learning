@@ -9,6 +9,8 @@
 - 실행마다 달라지는 것(run 폴더의 이름, manifest의 sha256)은 `runs` 아래에만 있다.
 - 재지 않은 칸은 NOT RUN, 재었지만 정의되지 않는 값은 「정의되지 않음」이다. 보조 판독에서 일부 세계에만
   행이 있는 조건의 값은 「일부 세계만 잼」이고 그 세계는 result.json의 `partial_worlds`에 있다.
+- 되풀이 설정의 결과에만 key `repeat_run`(`repeat_record`)이 더 있다. 칸은 `repeats`에 있고 `cells`와 `groups`는
+  비어 있으며 표 A ~ C는 NOT RUN이다.
 - 「SPK-1 전체」는 언제나 NOT RUN이다. 다른 값을 넣는 인자가 없다(criteria.md 5.1절).
 """
 
@@ -31,6 +33,8 @@ UNDEFINED = "정의되지 않음"
 PARTIAL = "일부 세계만 잼"
 NO_CALIBRATION = "보정 대조 없음"
 WHOLE_WHY = "첫 부분만으로 채우지 않는다"
+DIAGNOSTIC_NOT_RUN = "진단 실행: NOT RUN(증강 (나)의 절차가 등록되지 않음)"
+REPEAT_FILE = "되풀이의 결과 파일이라 이 표는 NOT RUN이다. 판정 세계의 칸은 판정의 결과 파일에 있다."
 BASE_NAMES = {"s135": "135M", "s360": "360M"}
 
 _VALUES = (
@@ -171,6 +175,22 @@ def groups(outcomes: Sequence[CellOutcome]) -> dict:
     }
 
 
+def repeat_record(settings: Settings, repeats: Sequence[CellOutcome]) -> dict:
+    """되풀이의 결과에만 적는 것. `repeated_cells`는 세계를 돌려 낸 칸(NOT RUN이 아닌 것)의 수다."""
+    repeat = settings.record["repeat"]
+    judged = [one.result["judgement"] for one in repeats]
+    return {
+        "stage": repeat["stage"],
+        "judgement_settings_sha256": repeat["judgement_settings_sha256"],
+        "judgement_results_sha256": list(repeat["judgement_results_sha256"]),
+        "planned_cells": len(judged),
+        "repeated_cells": sum(one != NOT_RUN for one in judged),
+        "succeeded_again": judged.count(rules.SUCCESS),
+        "diagnostic_run": DIAGNOSTIC_NOT_RUN,
+        "without_success": repeat["without_success"]["note"],
+    }
+
+
 def _run_records(runs: Iterable[Runs]) -> dict:
     """실행마다 달라지는 것."""
     return {
@@ -204,7 +224,8 @@ def result(
     적힌 값이고, 견준 파일의 것은 `compared_calibration_sha256`이다.
     """
     record = settings.record
-    rehearsal = record["rehearsal"]
+    rehearsal, repeats = record["rehearsal"], list(repeats)
+    repeating = record.get("phase") == formats.REPEAT
     return {
         "format": RESULT_FORMAT,
         **evidence_mark(rehearsal),
@@ -228,6 +249,7 @@ def result(
             _name(key): why for key, why in {**runs.unfinished, **runs.invalid}.items()
         },
         "runs": _run_records([runs]),
+        **({"repeat_run": repeat_record(settings, repeats)} if repeating else {}),
     }
 
 
@@ -454,13 +476,28 @@ def table_rows(record: Mapping) -> dict[str, list[list[str]]]:
     """표 이름 -> 행. 열은 `HEADERS`다."""
     mark, cells, repeats = record["mark"], record["cells"], record["repeats"]
     equivalence = record["auxiliary_equivalence"]
-    return {
+    found = {
         "A": _judged_rows(cells, mark, first_part=True),
         "B": _world_rows(cells),
         "C": [[*_first(c), *_diagnosis(c, equivalence), _runs(c)] for c in cells],
-        "D": _judged_rows(repeats, mark, first_part=False) or [[NOT_RUN] * len(HEADERS["D"])],
+        "D": _judged_rows(repeats, mark, first_part=False),
         "E": _group_rows(record),
     }
+    for name in "ABCD" if "repeat_run" in record else "D":
+        found[name] = found[name] or [[NOT_RUN] * len(HEADERS[name])]
+    return found
+
+
+def _repeat_lines(found: Mapping) -> list[str]:
+    """tables.md의 머리에 적는 되풀이의 사실."""
+    lines = [
+        f"- 되풀이: 단계 {found['stage']}. 설정의 칸 {found['planned_cells']}개, 되풀이한 칸 "
+        f"{found['repeated_cells']}개, 다시 성공한 칸 {found['succeeded_again']}개",
+        f"- 판정 설정 sha256: `{found['judgement_settings_sha256']}`",
+        *(f"- 판정 결과 sha256: `{sha}`" for sha in found["judgement_results_sha256"]),
+        f"- {found['diagnostic_run']}",
+    ]
+    return lines + ([f"- {found['without_success']}"] if found["without_success"] else [])
 
 
 def _table(header: Sequence[str], rows: Iterable[Sequence[str]]) -> list[str]:
@@ -482,7 +519,12 @@ def markdown(record: Mapping) -> str:
         *(f"- {Path(name).name} sha256: `{sha}`" for name, sha in record["documents"].items()),
         f"- 견준 보정 결과 파일 sha256: `{record['compared_calibration_sha256']}`",
     ]
-    invalid = [(cell, one) for cell in record["cells"] for one in cell.get("problems", ())]
+    repeating = record.get("repeat_run")
+    if repeating:
+        lines += _repeat_lines(repeating)
+    # 까닭은 칸이 있는 표의 아래에 적는다.
+    judged, place = (record["repeats"], "D") if repeating else (record["cells"], "A")
+    invalid = [(cell, one) for cell in judged for one in cell.get("problems", ())]
     for name, rows in table_rows(record).items():
         lines += ["", f"**{TITLES[name]}**", ""]
         if name == "C" and record["auxiliary_equivalence"] == formats.UNCHECKED_BATCH:
@@ -492,8 +534,10 @@ def markdown(record: Mapping) -> str:
                 "않는다.",
                 "",
             ]
+        if repeating and name in "ABC":
+            lines += [REPEAT_FILE, ""]
         lines += _table(HEADERS[name], rows)
-        if name == "A" and invalid:
+        if name == place and invalid:
             lines += ["", "INVALID인 칸의 까닭:", ""]
             lines += [
                 f"- {BASE_NAMES[cell['cell']['base']]}, k = {cell['cell']['k']}: {one}"
