@@ -221,13 +221,12 @@ class Gate:
         self.plan = {
             "rehearsal": self.options.rehearsal, "base": self.options.base,
             "scope": {name: list(values) for name, values in self.scope.items()},
+            **self.surroundings(),
         }  # fmt: skip
         self.write(judging.PLAN_FILE, self.plan)
         at = ("--device", self.options.device, "--dtype", self.options.dtype)
         checked = self.command("models-check", "fcl", "models", "check", "--base", self.options.base,
                                "--model-dir", self.model, *at, "--json")  # fmt: skip
-        self.plan |= self.surroundings()
-        self.write(judging.PLAN_FILE, self.plan)
         if checked["exit_code"] == 0:
             self.place = (*at, "--served-w", str(checked["output"]["served_w"]))
             is_random = judging.is_random_init(checked["output"]["model"])
@@ -432,6 +431,13 @@ def _first_of_each_type(world: gate_world.World) -> list[str]:
 # --- 시작 전에 거부할 것 ------------------------------------------------------------------------------
 
 
+def _check_folders(options) -> None:
+    """모델과 tokenizer의 폴더를 열 수 있는가. 맞는 모델인지는 models check가 본다."""
+    for folder in (options.model_dir, options.tokenizer_dir):
+        if folder is not None:
+            os.scandir(folder).close()
+
+
 def _out_folder(options) -> Path:
     """쓸 폴더. 비었거나 없어야 하고, 코드와 입력 폴더의 밖이다."""
     if options.out_dir is None and not os.environ.get(RESULTS_DIR_ENV):
@@ -530,6 +536,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if options.reduced and not options.rehearsal:
         parser.error("--reduced goes with --rehearsal only: a real run has one scope")
     try:
+        _check_folders(options)
         _check_world(options.world_dir)
         out = _out_folder(options)
     except (ContractError, OSError, ValueError) as error:

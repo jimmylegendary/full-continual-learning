@@ -360,6 +360,15 @@ def test_the_script_uses_only_commands():
     }  # fmt: skip
 
 
+def test_the_model_folder_is_read_before_the_first_command(rehearsed):
+    """실행 전의 모델과 코드의 목록은 models check보다 먼저 적힌다."""
+    plan = json.loads((rehearsed[0] / "plan.json").read_bytes())
+    first = json.loads((rehearsed[0] / "commands/models-check.json").read_bytes())
+    assert first["order"] == 1
+    assert first["output"]["model"]["files"].items() <= plan["model_files"]["model"].items()
+    assert "RANDOM_INIT.json" in plan["model_files"]["tokenizer"]
+
+
 def test_the_full_scope_is_fixed():
     assert judging.SCOPE == {
         "arms": ("base", "ctx-full"), "tiers": ("in", "near", "over2"), "renderings": ("obs", "doc"),
@@ -420,6 +429,8 @@ def test_bad_arguments_are_refused_before_anything_is_written(place, tmp_path):
     (tmp_path / "used").mkdir()
     (tmp_path / "used/file").write_text("x")
     assert "not empty" in refused(tmp_path / "used", "--rehearsal")
+    gone = ("--rehearsal", "--tokenizer-dir", tmp_path / "gone")
+    assert "FileNotFoundError" in refused(tmp_path / "a", *gone)
     assert "outside" in refused(None, "--rehearsal", "--out-dir", place.code / "results")
     assert "outside FCL_RESULTS_DIR" in refused(
         tmp_path / "b", "--rehearsal", "--out-dir", tmp_path / "c"
