@@ -417,6 +417,7 @@ class FifoLink:
     ):
         self._command, self._closing_limit = tuple(command), closing_limit
         self._gone_limit = gone_limit
+        self._known: dict[Path, tuple[Mapping, ...]] = {}  # 통신 폴더마다 채널을 열며 읽은 프로세스
 
     def check(self, environ: Mapping[str, str]) -> None:
         if RESULTS_DIR_ENV in environ:
@@ -429,15 +430,19 @@ class FifoLink:
     def launch(self, state: Path, launch: Launch) -> Iterator[Channel]:
         comm = make_comm_dir(state)
         with _free(comm):
-            self._start_keeper(comm, launch)
+            keeper = self._start_keeper(comm, launch)
             with contextlib.ExitStack() as opened:
                 try:
                     channel = opened.enter_context(self._open(comm))
-                except NoSession:  # 지킴이가 벌써 치우고 끝났다
+                except NoSession:  # 지킴이가 벌써 치웠고 끝나는 중이다
+                    end_child(keeper)
                     raise RuntimeGone(f"the runtime ended while it was starting; see {LOG}") from None
+                finally:
+                    keeper.returncode = 0  # 이 명령보다 오래 산다. 끝을 기다리지 않는다
                 yield channel
 
-    def _start_keeper(self, comm: Path, launch: Launch) -> None:
+    def _start_keeper(self, comm: Path, launch: Launch) -> subprocess.Popen:
+        """준비를 알린 지킴이. 끝을 기다릴지는 부른 쪽이 정한다."""
         settings = {
             "comm": os.fspath(comm),
             "command": list(self._command),
@@ -464,8 +469,7 @@ class FifoLink:
         ready = select.select([keeper.stdout], [], [], READY_LIMIT)[0]
         if ready and keeper.stdout.readline() == READY:
             keeper.stdout.close()
-            keeper.returncode = 0  # 이 명령보다 오래 산다. 끝을 기다리지 않는다
-            return
+            return keeper
         end_child(keeper)
         clear(comm)
         raise ContractError(INTERNAL, f"the session keeper did not start; see {LOG}")
@@ -480,6 +484,11 @@ class FifoLink:
 
     @contextlib.contextmanager
     def _open(self, comm: Path) -> Iterator[Channel]:
+        # FIFO를 열기 앞에 읽는다: 지킴이는 pid 파일을 마지막에 지우므로, 채널이 열렸다면 그 앞의 pid 파일은
+        # 그 세션의 것이다. 읽지 못해도 붙는 데는 상관이 없다
+        with contextlib.suppress(ContractError, OSError):
+            if found := read_pids(comm):
+                self._known[comm] = tuple(found.values())
         with contextlib.ExitStack() as opened:
             fds = []
             for name, way in ((REQUESTS, os.O_WRONLY), (REPLIES, os.O_RDONLY)):
@@ -488,15 +497,17 @@ class FifoLink:
             yield Channel(*fds, before=b"\n")
 
     def end(self, state: Path) -> None:
+        """지킴이는 pid 파일을 지운 뒤에 끝난다. 그 파일이 벌써 없어도 채널을 열 때 읽은 프로세스를 기다린다."""
         comm, until = comm_dir(state), time.monotonic() + self._gone_limit
-        processes = read_pids(comm) or {}
+        processes = (*self._known.get(comm, ()), *(read_pids(comm) or {}).values())
         while (
-            any(is_alive(process) for process in processes.values())
+            any(is_alive(process) for process in processes)
             or any(_lstat(comm / name) for name in (REQUESTS, REPLIES, PIDS))
         ):  # fmt: skip
             if time.monotonic() >= until:
                 raise ContractError(INTERNAL, "the runtime answered shutdown but does not end")
             time.sleep(0.02)
+        self._known.pop(comm, None)
 
 
 def _open_fifo(path: Path, way: int) -> int:

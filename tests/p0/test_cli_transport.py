@@ -28,6 +28,8 @@ FAKE = '''
 import json, os, signal, sys, time
 config = json.load(open(sys.argv[sys.argv.index("--config") + 1]))
 if "exit" in config:
+    while "after" in config and not os.path.exists(config["after"]):
+        time.sleep(0.01)
     sys.exit(config["exit"])
 if config.get("stubborn"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -59,11 +61,30 @@ CLIENT = """
 import sys
 from pathlib import Path
 from fcl.cli.transport import FifoLink
-for name in sys.argv[2:]:
+if sys.argv[2] == "wait":  # 시작은 끝났다. 붙는 때는 띄운 쪽이 표준 입력의 한 줄로 정한다
+    print("ready", flush=True)
+    sys.stdin.readline()
+for name in sys.argv[3:]:
     with FifoLink().attach(Path(sys.argv[1])) as channel:
         print(channel.call("save", {"snapshot": name})["snapshot"], channel.call("status")["pid"],
               flush=True)
 """
+# 진짜 지킴이를 그대로 돌린 뒤 정한 시간만큼 더 산다. 치우는 것과 끝나는 것 사이의 틈을 넓힌 것이다.
+# FIFO는 놓는다: 끝나는 프로세스는 연 파일을 먼저 닫는다
+LATE_KEEPER = """
+import json, os, sys, time
+from pathlib import Path
+from fcl.cli import keeper, transport
+told, stays = Path(sys.argv[1]), float(sys.argv[2])
+own = {"pid": os.getpid(), "start": transport.started_at(os.getpid())}
+told.write_text(json.dumps(own))
+code = keeper.main()
+os.closerange(3, 256)
+time.sleep(stays)
+told.with_suffix(".ended").touch()
+sys.exit(code)
+"""
+STAYS = 2.0  # 늦게 끝나는 지킴이가 치운 뒤에 더 사는 시간(초)
 
 
 def alive(pid: int) -> bool:
@@ -96,16 +117,21 @@ class Fake:
         self.started: set[tuple[int, str | None]] = set()
 
     def launch(self, *, idle=60, **config) -> dict:
-        """세션을 띄우고 runtime과 지킴이의 PID를 돌려준다."""
+        """세션을 띄우고 runtime과 지킴이의 PID를 돌려준다. 시작하다 끝났으면 RuntimeGone."""
         config = {"seen": str(self.seen_file), "slow": 1.5, **config}
         with self.link.launch(self.state, Launch(config, dict(os.environ), idle)) as channel:
             pids = self.pids()
-            self.started |= {(pid, transport.started_at(pid)) for pid in pids.values()}
+            for pid in pids.values():
+                if (start := transport.started_at(pid)) is not None:  # 이미 끝났으면 남을 것이 없다
+                    self.started.add((pid, start))
             assert channel.call("status")["pid"] == pids["runtime"]
             return pids
 
     def pids(self) -> dict:
-        return {name: found["pid"] for name, found in transport.read_pids(self.comm).items()}
+        found = transport.read_pids(self.comm)
+        if found is None:
+            raise RuntimeGone("the session ended: its pid file is gone")
+        return {name: process["pid"] for name, process in found.items()}
 
     def seen(self, op=None) -> list:
         found = [json.loads(line) for line in self.seen_file.read_bytes().splitlines()]
@@ -120,9 +146,12 @@ class Fake:
             channel.call("shutdown")
             self.link.end(self.state)
 
-    def client(self, *names: str) -> subprocess.Popen:
-        return subprocess.Popen([sys.executable, "-c", CLIENT, str(self.state), *names],
-                                stdout=subprocess.PIPE, text=True)  # fmt: skip
+    def client(self, *names: str, waits=False) -> subprocess.Popen:
+        """다른 프로세스의 명령. `waits`면 `ready`를 알린 뒤 표준 입력의 한 줄을 받고 붙는다."""
+        return subprocess.Popen(
+            [sys.executable, "-c", CLIENT, str(self.state), "wait" if waits else "go", *names],
+            stdin=subprocess.PIPE if waits else None, stdout=subprocess.PIPE, text=True,
+        )  # fmt: skip
 
     def leftovers(self) -> list[str]:
         return sorted(set(os.listdir(self.comm)) - {"lock", "runtime.log"})
@@ -141,6 +170,48 @@ def fake(tmp_path):
 
 def gone(session: Fake, pids: dict) -> bool:
     return not any(map(alive, pids.values())) and session.leftovers() == []
+
+
+class LateKeeper:
+    """이제부터 `fake`가 띄우는 지킴이를 치운 뒤에도 `stays`초를 더 사는 대역으로 바꾼다."""
+
+    def __init__(self, monkeypatch, fake: Fake, stays: float = STAYS):
+        self._fake, self._told = fake, fake.program.with_name("keeper.json")
+        monkeypatch.setattr(transport, "KEEPER", (
+            sys.executable, "-P", "-c", LATE_KEEPER, str(self._told), str(stays),
+        ))  # fmt: skip
+
+    def pid(self) -> int:
+        """대역이 적은 자기 PID. pid 파일이 없어도 안다. fixture가 남은 것을 보게 적어 둔다."""
+        own = json.loads(self._told.read_bytes())
+        self._fake.started.add((own["pid"], own["start"]))
+        return own["pid"]
+
+    def ended_by_itself(self) -> bool:
+        """신호에 끝나지 않고 더 살 시간을 다 살았다."""
+        return not alive(self.pid()) and self._told.with_suffix(".ended").exists()
+
+
+def before_the_first_open(monkeypatch, act) -> None:
+    """다음에 통신 폴더의 FIFO를 처음 열기 바로 앞에 `act`를 한 번 한다."""
+    real, waiting = transport._open_fifo, [act]
+
+    def open_fifo(path, way):
+        if waiting:
+            waiting.pop()()
+        return real(path, way)
+
+    monkeypatch.setattr(transport, "_open_fifo", open_fifo)
+
+
+def end_after_the_files_are_gone(fake: Fake, link: FifoLink, pids: dict) -> None:
+    """지킴이가 치웠지만 아직 살아 있을 때 `end`를 부른다. `link`의 `with` 안에서 부른다."""
+    wait_until(lambda: fake.leftovers() == [])
+    assert alive(pids["keeper"])  # 틈 안이다
+    began = time.monotonic()
+    link.end(fake.state)
+    left = [name for name, pid in pids.items() if alive(pid)]
+    assert left == [] and time.monotonic() - began > 0.1
 
 
 # --- 살려 두기 -------------------------------------------------------------------------------------
@@ -230,6 +301,63 @@ def test_half_a_request_of_a_killed_command_is_dropped(fake):
     fake.stop()
 
 
+# --- 끝내기 ----------------------------------------------------------------------------------------
+
+
+def test_the_end_waits_for_a_keeper_that_outlives_its_pid_file(monkeypatch, fake):
+    late = LateKeeper(monkeypatch, fake)
+    pids = fake.launch()
+    assert late.pid() == pids["keeper"]
+    link = FifoLink()  # 세션을 연 명령과 끝내는 명령은 다른 것이다
+    with link.attach(fake.state) as channel:
+        channel.call("shutdown")
+        end_after_the_files_are_gone(fake, link, pids)
+    assert late.ended_by_itself()
+
+
+def test_the_end_after_a_runtime_died_in_the_opening_waits_for_the_keeper(monkeypatch, fake):
+    late = LateKeeper(monkeypatch, fake)
+    config = {"seen": str(fake.seen_file)}
+    with fake.link.launch(fake.state, Launch(config, dict(os.environ), 60)) as channel:
+        pids = fake.pids()
+        assert late.pid() == pids["keeper"]
+        with pytest.raises(RuntimeGone):
+            channel.call("save", {"snapshot": "die"})
+        end_after_the_files_are_gone(fake, fake.link, pids)
+    assert late.ended_by_itself()
+
+
+def test_the_processes_are_read_before_the_fifos_are_opened(monkeypatch, fake):
+    """채널이 열렸다면 그 앞에 읽은 pid 파일은 있었다. 연 뒤에는 벌써 지워졌을 수 있다."""
+    late = LateKeeper(monkeypatch, fake)
+    pids = fake.launch()
+    assert late.pid() == pids["keeper"]
+    before_the_first_open(monkeypatch, (fake.comm / "pids.json").unlink)
+    link = FifoLink()
+    with link.attach(fake.state) as channel:
+        assert fake.leftovers() == ["replies", "requests"]
+        channel.call("shutdown")
+        link.end(fake.state)
+        assert gone(fake, pids)
+    assert late.ended_by_itself()
+
+
+def test_remembering_the_processes_changes_no_command(fake):
+    pids = fake.launch()
+    path = fake.comm / "pids.json"
+    kept = path.read_bytes()
+    path.write_text("{}")
+    assert fake.save("unreadable") == "unreadable"
+    path.unlink()
+    assert fake.save("missing") == "missing"
+    path.mkdir()  # 여는 것부터 실패한다
+    assert fake.save("folder") == "folder"
+    path.rmdir()
+    path.write_bytes(kept)
+    fake.stop()
+    assert gone(fake, pids)
+
+
 # --- 죽은 runtime ----------------------------------------------------------------------------------
 
 
@@ -298,11 +426,66 @@ def test_a_state_folder_has_one_session(fake):
     assert gone(fake, pids)
 
 
-def test_a_runtime_that_does_not_start_is_an_error(fake):
+def failed_start(fake: Fake, late: LateKeeper, **config) -> None:
+    """시작하다 끝난 runtime. 어느 때에 알았든 RuntimeGone이고 남는 것이 없다."""
+    with pytest.raises(RuntimeGone):
+        fake.launch(exit=3, **config)
+    keeper = late.pid()
+    # 채널이 열린 뒤에 알았으면 지킴이는 스스로 끝나는 중이다
+    wait_until(lambda: not any(alive(pid) for pid, _ in fake.started))
+    assert not alive(keeper) and fake.leftovers() == []
+    assert "exit code 3" in (fake.comm / "runtime.log").read_text()
+
+
+def test_a_runtime_that_does_not_start_is_an_error(monkeypatch, fake):
+    """때를 정하지 않는다: 아래의 세 갈래 가운데 어느 것으로도 간다."""
+    failed_start(fake, LateKeeper(monkeypatch, fake, stays=0))
+
+
+def test_a_runtime_that_ended_before_the_channel_opened(monkeypatch, fake):
+    before_the_first_open(monkeypatch, lambda: wait_until(lambda: fake.leftovers() == []))
+    monkeypatch.setattr(fake, "pids", lambda: pytest.fail("the channel was opened"))
+    failed_start(fake, LateKeeper(monkeypatch, fake, stays=0))
+
+
+def test_a_runtime_that_ended_before_the_first_request(monkeypatch, fake, tmp_path):
+    """pid 파일은 읽었고, 거기 적힌 runtime은 시작 시각을 묻기 앞에 끝났다."""
+    late, real, seen = LateKeeper(monkeypatch, fake, stays=0), fake.pids, []
+
+    def pids() -> dict:
+        seen.append(real())
+        (tmp_path / "end").touch()
+        wait_until(lambda: not alive(seen[0]["runtime"]))
+        return seen[0]
+
+    monkeypatch.setattr(fake, "pids", pids)
+    failed_start(fake, late, after=str(tmp_path / "end"))
+    assert len(seen) == 1 and seen[0]["keeper"] == late.pid()
+
+
+def test_a_runtime_whose_pid_file_is_gone_after_the_opening(monkeypatch, fake, tmp_path):
+    late, real, called = LateKeeper(monkeypatch, fake, stays=0), fake.pids, []
+
+    def pids() -> dict:
+        called.append(late.pid())
+        (tmp_path / "end").touch()
+        wait_until(lambda: fake.leftovers() == [])
+        return real()
+
+    monkeypatch.setattr(fake, "pids", pids)
+    failed_start(fake, late, after=str(tmp_path / "end"))
+    assert len(called) == 1
+
+
+def test_a_failed_start_returns_after_its_keeper_ended(monkeypatch, fake):
+    late = LateKeeper(monkeypatch, fake)
+    # 지킴이가 READY를 알리고 바로 치운 뒤에 채널을 연다
+    before_the_first_open(monkeypatch, lambda: wait_until(lambda: fake.leftovers() == []))
     with pytest.raises(RuntimeGone):
         fake.launch(exit=3)
-    wait_until(lambda: fake.leftovers() == [])
-    assert "exit code 3" in (fake.comm / "runtime.log").read_text()
+    left = alive(late.pid())
+    assert not left and late.ended_by_itself()
+    assert fake.leftovers() == []
 
 
 def test_a_pid_file_that_cannot_be_read_is_not_taken_for_no_session(fake):
@@ -362,12 +545,16 @@ def test_a_request_in_work_is_not_idle(fake):
 
 
 def test_the_request_of_a_killed_command_is_finished_before_the_idle_end(fake):
-    pids = fake.launch(idle=1, slow=3)
-    client = fake.client("slow")
-    wait_until(lambda: fake.seen("save"))
-    began = time.monotonic()
-    client.kill()  # 잠금은 풀렸고 요청은 아직 처리하는 중이다
-    client.communicate(timeout=30)
+    # 명령의 프로세스가 시작하는 시간은 유휴 창에 들지 않는다: 준비된 뒤에 세션을 연다
+    with fake.client("slow", waits=True) as client:
+        try:
+            assert client.stdout.readline() == "ready\n"
+            pids = fake.launch(idle=1, slow=3)
+            print("go", file=client.stdin, flush=True)
+            wait_until(lambda: fake.seen("save"))
+            began = time.monotonic()
+        finally:
+            client.kill()  # 잠금은 풀렸고 요청은 아직 처리하는 중이다
     wait_until(lambda: gone(fake, pids))
     assert time.monotonic() - began > 3.9  # 처리하는 3초는 유휴가 아니다. 그 뒤로 1초를 센다
     assert [request["op"] for request in fake.seen()] == ["status", "save", "shutdown"]
