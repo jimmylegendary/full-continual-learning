@@ -288,7 +288,8 @@ def paragraphs(title: str) -> list[str]:
 SCOPE, REMOTE, REHEARSAL = "범위", "원격 run 하나를 다루는 법", "시작 전: host 리허설"
 FACTS = {
     "worlds and text come first": (
-        SCOPE, ["세계 만들기 (b)", "일반 글 파일 (c)", "감독 세션의 일", "(d)의 보정보다 먼저", "(f)"],
+        SCOPE, ["세계 만들기 (b)", "커밋된 일반 글 파일의 확인 (c)", "감독 세션의 일",
+                "(d)의 보정보다 먼저", "(f)", "판정 코드와 같은 commit에 이미 있다"],
     ),
     "one gpu and image": (
         SCOPE, ["보정, 판정, 이어 돌기", "같은 GPU 상품과 같은 이미지", "settings-calibration.json",
@@ -307,7 +308,8 @@ FACTS = {
                  "다른 run id로 다시 띄우지 말고 같은 run id로 `watch`"],
     ),
     "the commit of the rehearsal": (
-        REHEARSAL, ["유료 실행에 쓸 커밋에서", "(c)의 커밋", "`experiments/p1/spk1/`", "`.py`",
+        REHEARSAL, ["유료 실행에 쓸 커밋에서", "(c)는 코드 경로의 내용 hash를 바꾸지 않으므로",
+                    "(c) 때문에 다시 돌릴 일은 없다", "`experiments/p1/spk1/`", "`.py`",
                     "다시 돌린다", "`rehearsal.json`의 `code_sha256`", "`settings-calibration.json`",
                     "본 것이 아니다"],
     ),
@@ -385,6 +387,19 @@ FACTS = {
         "(a)", ["끊긴 `prepare` 뒤에는 `probe`로 접속을 확인", "다시 부른다",
                 "인스턴스 쪽 단계", "더 돌 수 있다"],
     ),
+    "the general text is compared with the registration": (
+        "(c)", ["README.md 7절의 값과 같은지", "다르면 멈추고 보고한다",
+                "`<general-text-file>`은 `general_text.jsonl`이다"],
+    ),
+    "making the general text again is optional": (
+        "(c)", ["골라서 하는 확인", "RULES.md", "`cmp`", "하지 않아도 (d)로 갈 수 있다"],
+    ),
+    "the check of the general text changes no code": (
+        "(c)", ["(d)보다 먼저", "commit을 만들지 않고", "코드 경로의 내용 hash를 바꾸지 않는다"],
+    ),
+    "the commit of the calibration": (
+        "(d)", ["인스턴스를 유료 실행에 쓸 커밋", "리허설을 돌린 커밋", "다시 맞춘 뒤 보정 설정을"],
+    ),
     "a calibration stays on its instance": (
         "(d)", ["보정은 인스턴스를 바꿔 이을 수 없다", "`plan --remaining-from`은 판정 shard만",
                 "`settings --phase calibration`", "부터 다시 한다"],
@@ -404,6 +419,17 @@ def test_the_runbook_states_the_fact_in_one_paragraph(fact):
     title, words = FACTS[fact]
     found = [one for one in paragraphs(title) if all(word in one for word in words)]
     assert len(found) == 1, f"{title}: {words}"
+
+
+def test_the_general_text_step_checks_the_committed_file():
+    """(c)는 저장소에 있는 파일의 sha256만 본다. 뒤의 절은 자리표시를 그대로 쓴다."""
+    (line,) = code_lines(sections()["c"])
+    assert line == "sha256sum experiments/p1/spk1/general_text/general_text.jsonl"
+    assert (ROOT / line.split()[1]).is_file()
+    assert "만드는 스크립트는 저장소에 아직 없다" not in text()
+    others = [one for one in code_lines(text()) if "spk1/general_text/" in one and one != line]
+    assert len(others) == 8
+    assert all("experiments/p1/spk1/general_text/<general-text-file>" in one for one in others)
 
 
 def test_the_first_measurement_is_given_the_two_times():

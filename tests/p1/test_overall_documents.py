@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
+
 import pytest
 
-from tests.p1.test_overall_common import CRITERIA, PLAN, README
+from tests.p1.test_overall_common import CRITERIA, PLAN, README, SPK1
 
 SYNC = "/home/jimmy/repos/full-continual-learning/sources/sync"
 SAID = [
@@ -84,6 +87,15 @@ SAID = [
     (README, "준 판정 결과 파일에 되풀이의 결과가 들어 있어도 만들지 않는다"),
     (README, "네 조건(`base`, `ctx`, `write`, `wrong`)으로만 묻는다"),
     (README, "그 파일의 표 A ~ C와 표 E(「SPK-1 전체」 포함)는 NOT RUN이다"),
+    (README, "`general_text/`에는 perplexity를 재는 일반 글이 있다"),
+    (README, "뒤에 이 폴더에 두 가지가 더해진다: `stages.md`"),
+    (
+        README,
+        "| **정해졌다.** 이 절 아래의 「일반 글」. 고르는 규칙, 만드는 스크립트, 만든 파일이 "
+        "`experiments/p1/spk1/general_text/`에 커밋돼 있다 |",
+    ),
+    (README, "감독 세션(출처와 판본 2026-12-23, 고르는 규칙과 파일 2026-12-30)"),
+    (README, "규칙은 perplexity를 재기 전에 정했다"),
     (PLAN, "뒤 단계 칸은 돌리지 않고 「판정 불가(base·ctx)」로 적는다"),
     (PLAN, "「NOT RUN(그 기반에 넘길 가지 없음)」이고 FAIL이 아니며"),
     (PLAN, "다른 기반의 확인된 성공 칸은 「NOT RUN(넘기는 기반이 아님)」이라고 적는다"),
@@ -105,3 +117,16 @@ def test_the_replaced_sentences_are_gone():
     assert "순서 9만으로는 붙이지 않는다" not in CRITERIA
     lines = PLAN.splitlines()
     assert not [line for line in lines if "sources/sync에" in line and "아직 없다" in line]
+
+
+def test_the_general_text_is_registered_once_with_its_hash():
+    """README.md 7절의 「일반 글」 문단에 규칙 문서, 파일, 그 파일의 실제 sha256이 있다."""
+    path = SPK1 / "general_text/general_text.jsonl"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    (part,) = re.findall(r"^\*\*일반 글\.\*\*.*?(?=^\*\*)", README, flags=re.DOTALL | re.MULTILINE)
+    assert README.count(digest) == part.count(digest) == 1
+    assert part.count("experiments/p1/spk1/general_text/general_text.jsonl") == 1
+    assert "/experiments/p1/spk1/general_text/RULES.md)" in part
+    head = README.split("## 1. ")[0]
+    assert "세 가지가 더해진다" not in head
+    assert "고르는 규칙의 세부" not in README

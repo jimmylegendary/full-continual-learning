@@ -10,7 +10,9 @@
 | [toy_world_spec.md](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/toy_world_spec.md) | 장난감 세계, 질문, 채점, 저장 산출물 | 고치지 않는다 |
 | [n2_first_measurement.md](/home/jimmy/repos/full-continual-learning/experiments/p1/n2_first_measurement.md) | 이 실험보다 먼저 하는 속도·메모리 실측 | 결과 칸만 채운다 |
 
-뒤에 이 폴더에 세 가지가 더해진다: `stages.md`(단계 2 ~ 4의 절차 세부), `general_text/`(perplexity를 재는 일반 글), `dev_repeat.md`(dev 세계 반복의 등록. criteria.md 5.3절). 커밋하는 시점은 7절에 있다.
+`general_text/`에는 perplexity를 재는 일반 글이 있다(고르는 규칙의 문서, 만드는 스크립트, 만든 파일).
+
+뒤에 이 폴더에 두 가지가 더해진다: `stages.md`(단계 2 ~ 4의 절차 세부), `dev_repeat.md`(dev 세계 반복의 등록. criteria.md 5.3절). 커밋하는 시점은 7절에 있다.
 
 숫자에 출처가 없으면 「출발값(근거 없음)」이다.
 
@@ -160,7 +162,7 @@ Melete는 경험을 빠른 가중치에 쓰고, 나중에 문맥 없이 질문�
 | 항목 | 지금 | 누가 정하나 |
 |---|---|---|
 | criteria.md, toy_world_spec.md | 커밋돼 있다. 판정 세계를 돌리기 전의 마지막 커밋이 등록 판이다 | 이 사전 등록 |
-| 일반 글의 출처, 판본, 고른 구간의 sha256 | **출처와 판본은 정해졌다.** 이 절 아래의 「일반 글」. 고르는 규칙의 세부, 만든 파일, sha256, 만드는 스크립트는 판정 세계를 돌리기 전에 `experiments/p1/spk1/general_text/`에 커밋한다 | 감독 세션(2026-12-23). 고르는 규칙의 세부와 만든 파일의 sha256은 구현 때 적는다 |
+| 일반 글의 출처, 판본, 고른 구간의 sha256 | **정해졌다.** 이 절 아래의 「일반 글」. 고르는 규칙, 만드는 스크립트, 만든 파일이 `experiments/p1/spk1/general_text/`에 커밋돼 있다 | 감독 세션(출처와 판본 2026-12-23, 고르는 규칙과 파일 2026-12-30) |
 | 가중치·tokenizer 파일의 sha256, chat template의 sha256 | **파일은 등록했다.** 이 절 아래의 「등록한 기반 파일」. chat template의 sha256은 받은 뒤 실행 설정에 적는다(그 글이 든 `tokenizer_config.json`은 등록한 파일이다) | 감독 세션(2026-12-24). 받은 파일을 모델 저장소가 공개한 값과 대조했다 |
 | 이름을 거르는 낱말 목록의 파일과 sha256 | 구현 때 적는다 | 구현하는 사람 |
 | η와 보정 결과, OL-1 checkpoint의 sha256 | 단계 1은 관문을 통과한 기반의 칸(많아야 여섯)의 η를 보정 실행 뒤, 판정 실행 전에 적는다. 관문에 걸린 기반의 칸에는 η를 적지 않고 「보정 단계에서 걸림」으로 적는다. 단계 2 ~ 4의 학습 없는 칸은 그 단계의 판정 세계를 돌리기 전에 적는다. OL-1의 칸은 η 대신 checkpoint의 sha256을 적는다 | criteria.md 4절의 규칙 |
@@ -180,6 +182,8 @@ Melete는 경험을 빠른 가중치에 쓰고, 나중에 문맥 없이 질문�
 - 책마다 16구간, 합 32구간이고 구간마다 앞 256 token을 쓴다.
 - 원문은 저자 사후 100년이 넘었고 판본의 기여분은 CC0다(두 저장소의 `LICENSE.md`). 공개 저장소의 고정 commit에서 받고 비용이 없다.
 - 영어 글이고 장난감 세계의 문장과 무관하다.
+- 구간을 고르는 규칙은 [RULES.md](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/general_text/RULES.md)에 있다. 규칙은 perplexity를 재기 전에 정했다.
+- 만든 파일은 `experiments/p1/spk1/general_text/general_text.jsonl`이고 sha256은 `71ee74bd712ab6f31dad9743d8139b53c52c5486b6926a7ed198146e1b1d498a`다.
 
 **등록한 기반 파일.** 기반마다 아래 여섯 파일의 sha256을 등록한다. 4.2절의 revision에서 받은 파일의 값이고, 모델 저장소가 공개한 값(가중치는 LFS sha256, 나머지는 git blob sha1과 크기)과 대조했다. 코드의 등록 값은 이 표와 같다. 리허설이 아닌 실행은 기반 폴더의 이 파일들이 이 값과 같을 때만 실행 설정을 만들고 실행을 시작한다. 하나라도 없거나 다르면 시작하지 않는다.
 

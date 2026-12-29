@@ -8,7 +8,7 @@
 - 이 코드가 돌리지 않는 것: 진단 실행(증강 (나)), dev 세계의 반복, 단계 2 이후와 그 되풀이.
 - **첫 부분의 결과는 SPK-1 전체를 말하지 않는다.** 판정 명령의 결과 파일에서 「SPK-1 전체」는 언제나 NOT RUN이다. 첫 부분의 결과 파일은 표 D도 NOT RUN이고, 되풀이의 결과 파일은 표 D를 채운다. 전체 판정은 (i)의 명령이 낸다.
 - 되풀이의 라이브러리 판본과 GPU는 되풀이 설정을 만든 기계의 것이다. 판정의 것과 견주지 않고 함께 적는다.
-- 세계 만들기 (b)와 일반 글 파일 (c)는 감독 세션의 일이고, (d)의 보정보다 먼저 끝낸다. 그러니 판정 세계를 모델에 처음 묻는 (f)보다도 먼저다.
+- 세계 만들기 (b)와 커밋된 일반 글 파일의 확인 (c)는 감독 세션의 일이고, (d)의 보정보다 먼저 끝낸다. 그러니 판정 세계를 모델에 처음 묻는 (f)보다도 먼저다. 일반 글 파일과 그것을 만드는 스크립트는 판정 코드와 같은 commit에 이미 있다.
 - 보정, 판정, 이어 돌기는 모두 같은 GPU 상품과 같은 이미지에서 돈다. 보정 설정(`settings-calibration.json`)이 그때의 라이브러리 판본(`libraries`)과 GPU 이름(`gpu`)을 고정하고 판정 설정이 그것을 물려받는다. 하나라도 다르면 실행기가 모델에 묻기 전에 거부한다(종료 코드 2). 이미지 자체를 견주는 도구는 없다.
 - 시간과 금액: 첫 실측 뒤 채운다. 이 문서에는 적지 않는다.
 
@@ -60,7 +60,7 @@
 
 - 통과하면 종료 코드 0이고 `<results>/rehearsal/rehearsal.json`의 `problems`가 비어 있다.
 - 한계: 모으기의 정상 경로(예비 성공 뒤의 되풀이를 모으는 것)는 돌지 않는다. 소형 모델에는 예비 성공이 없어 성공이 아닌 칸을 되풀이하므로 마지막 `judge.stages --results`는 멈추고(종료 코드 1), 리허설은 그 까닭이 기대와 같은지만 본다.
-- 유료 실행에 쓸 커밋에서 돌린다. (c)의 커밋은 `experiments/p1/spk1/` 아래에 `.py`를 더해 코드 경로의 내용 hash를 바꾸므로, 그 커밋 뒤에 새 `--out` 폴더로 다시 돌린다. `rehearsal.json`의 `code_sha256`이 (d)의 보정 설정(`settings-calibration.json`)의 `code_sha256`과 같은지 본다. 다르면 그 리허설은 유료 실행의 코드를 본 것이 아니다.
+- 유료 실행에 쓸 커밋에서 돌린다. 일반 글 파일과 만드는 스크립트는 그 커밋에 이미 있고 (c)는 코드 경로의 내용 hash를 바꾸지 않으므로, (c) 때문에 다시 돌릴 일은 없다. `experiments/p1/spk1/` 아래의 `.py`를 비롯한 코드 경로의 파일을 고친 커밋 뒤에는 새 `--out` 폴더로 다시 돌린다. `rehearsal.json`의 `code_sha256`이 (d)의 보정 설정(`settings-calibration.json`)의 `code_sha256`과 같은지 본다. 다르면 그 리허설은 유료 실행의 코드를 본 것이 아니다.
 - 끊기면 같은 명령을 다시 부른다. 끝난 것은 건너뛰고 run은 `--resume-run`으로 잇는다. 덜 끝난 것은 `.aborted-<n>`으로 옮긴다.
 
 ## (a) 첫 실측
@@ -100,24 +100,25 @@
 - 끊겼을 때: run이 done인데 OK가 아니면 같은 인스턴스에서 새 run id로 다시 만들고, lost나 invalid면 「원격 run 하나를 다루는 법」의 (2)대로 새 인스턴스에서 다시 만든다. 결정적이라 sha256이 같아야 한다.
 - 사람이 하는 일: 종료 코드가 0인지 본다. **조각이 320 token을 넘으면 멈추고** 명세(`toy_world_spec.md`)를 고쳐 커밋한 뒤 세계를 새로 만든다. 점검 기준을 고치지 않는다. 판정 세계를 모델에 한 번이라도 물은 뒤에는 명세를 고치지 않는다.
 
-## (c) 일반 글 파일과 sha256
+## (c) 커밋된 일반 글 파일의 확인
 
-- 입력: README.md 7절 「일반 글」의 두 책의 고정 commit.
-- 하는 일(감독 세션): 책마다 16구간, 합 32구간의 파일을 만든다. JSONL이고 줄 하나가 `window`, `title`, `repository`, `commit`, `text`를 가진다(형식은 `experiments/p1/spk1/runner/general_text.py`). 구간마다 두 tokenizer 모두에서 256 token 이상이어야 한다. 고르는 규칙, 만드는 스크립트, 만든 파일, sha256을 `experiments/p1/spk1/general_text/`에 커밋한다. **만드는 스크립트는 저장소에 아직 없다.**
+- 입력: 저장소의 `experiments/p1/spk1/general_text/general_text.jsonl`과 README.md 7절 「일반 글」에 적힌 sha256.
+- 하는 일(감독 세션): 아래 명령이 낸 sha256이 README.md 7절의 값과 같은지 본다. 다르면 멈추고 보고한다. 뒤의 절의 `<general-text-file>`은 `general_text.jsonl`이다.
+- 골라서 하는 확인: 두 책의 저장소와 두 기반의 폴더가 있는 곳에서 [RULES.md](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/general_text/RULES.md)의 명령으로 다시 만들어 `cmp`로 견준다. 하지 않아도 (d)로 갈 수 있다. 했는데 다르면 멈추고 보고한다.
 - 모델 호출: 없다.
-- 출력: `experiments/p1/spk1/general_text/`에 커밋한 것. 고르는 규칙, 만드는 스크립트, JSONL 파일, 그 파일의 sha256이다.
+- 출력: 없다. 고르는 규칙, 만드는 스크립트, 파일은 판정 코드와 같은 commit에 이미 있다.
 
 ```bash
-sha256sum experiments/p1/spk1/general_text/<general-text-file>
+sha256sum experiments/p1/spk1/general_text/general_text.jsonl
 ```
 
-- 끊겼을 때: 이어 만드는 도구는 없다. 파일을 처음부터 다시 만들고 sha256을 다시 적는다. (d)의 보정 설정을 만든 뒤에는 파일을 바꾸지 않는다(보정 때의 일반 글과 다르면 (e)의 설정 도구가 거부한다).
-- 순서: 코드 경로의 내용 hash가 `experiments/p1/spk1/`의 `.py`를 포함하므로, (c)의 커밋은 (d)보다 먼저다.
+- 끊겼을 때: 다시 확인하면 된다. 파일을 바꾸지 않는다(보정 때의 일반 글과 다르면 (e)의 설정 도구가 거부한다).
+- 순서: (d)보다 먼저 확인한다. (c)는 commit을 만들지 않고 코드 경로의 내용 hash를 바꾸지 않는다.
 
 ## (d) 보정과 관문
 
 - 입력: (b)의 세계, (c)의 파일, 커밋된 깨끗한 트리.
-- 하는 일: 인스턴스를 (c)의 커밋으로 다시 맞춘 뒤 보정 설정을 만들고 보정 run을 돈다. 판정 세계를 묻지 않는다.
+- 하는 일: 인스턴스를 유료 실행에 쓸 커밋(리허설을 돌린 커밋)으로 다시 맞춘 뒤 보정 설정을 만들고 보정 run을 돈다. 판정 세계를 묻지 않는다.
 - 호출 수: `plan`의 `calibration`에 적힌 수다(기반이 둘이고 η가 7개면 쓰기 1,960 step, 생성 9,200, 일반 글 forward 5,376, 9개면 2,520 step, 11,600, 6,912). 빈 가지의 일반 글 forward(기반마다 32)와 함수 보존 점검은 따로다. 좁히기로 돈 η만큼 는다.
 - 출력: `<results>/<cal-settings-id>/results/settings-calibration.json`, `<results>/<cal-id>/results/`에 shard 폴더, `calibration.json`, `stage.json`.
 
@@ -377,7 +378,7 @@ sha256sum experiments/p1/spk1/settings/settings-judgement.json experiments/p1/sp
 | 리허설 | 부르고 `rehearsal.json`을 본다 | 명령 실행과 대조 |
 | (a) | 인스턴스 만들고 접속 정보 주기, 메모리·GPU 확인, 예산 정하기 | 환경 설치, 모델 받기, 실측, 표 |
 | (b) | 종료 코드와 `piece_tokens` 보기, 넘으면 명세 고치기 | 세계 만들기와 점검 |
-| (c) | 파일과 스크립트 만들고 커밋 | 형식과 길이 검사(실행 때) |
+| (c) | 파일의 sha256을 README.md 7절의 값과 견주기 | sha256 셈하기, 형식과 길이 검사(실행 때) |
 | (d) | `stopped_at_gate` 보기 | 관문과 η 고르기 |
 | (e) | 검토 확인, 묶음 크기 정하기, 커밋 | 설정 만들기 |
 | (f) | 지켜보기, 끊기면 잇기 | 실행, 판정 |
