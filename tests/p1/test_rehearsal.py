@@ -1,4 +1,4 @@
-"""SPK-1 첫 부분의 리허설을 줄인 규모(판정 세계 하나, k 하나, 누적 판독 없음)로 돈다.
+"""SPK-1 첫 부분과 되풀이의 리허설을 줄인 규모(판정 세계 하나, k 하나, 누적 판독 없음)로 돈다.
 
 같은 명령을 하위 프로세스로 부른다. 무작위 초기화 소형 모델의 출력이라 근거가 아니다. 규격의 규모는
 시험이 아니라 `rehearse`를 직접 불러 확인한다.
@@ -22,6 +22,7 @@ import pytest
 from experiments.p1.spk1 import rehearse
 from experiments.p1.spk1.common import codehash, ids, rows, shard
 from experiments.p1.spk1.judge import eta as eta_rules
+from experiments.p1.spk1.judge import runs
 from experiments.p1.spk1.judge import settings as formats
 from experiments.p1.spk1.runner import __main__ as command
 from experiments.p1.spk1.runner import pool
@@ -32,6 +33,11 @@ from tests.p1.test_runner_stages import FakePool, Real, code, commit, here, neve
 SHAPE = ["--world-seeds", "2000", "--k", "1", "--skip-optional", "3"]
 WORLD = "toy1-main-2000"
 WRITE_SHARD = f"spk1_s135_{WORLD}_write_k1"
+REPEATED = "toy1-main-2003"
+REPEATED_SHARD = f"spk1_s135_{REPEATED}_write_k1"
+MARK = "리허설(근거 아님)"
+DIAGNOSTIC = "진단 실행: NOT RUN(증강 (나)의 절차가 등록되지 않음)"
+WITHOUT_SUCCESS = "리허설이라 성공이 아닌 칸도 되풀이한다"
 SETTINGS = "experiments/p1/spk1/settings"
 BASES = ("s135", "s360")
 __all__ = ["code"]  # 빌려 온 fixture
@@ -119,7 +125,13 @@ def test_the_outputs_are_listed_with_their_hashes(first):
         assert hashlib.sha256((first / name).read_bytes()).hexdigest() == digest, name
     assert {"tiny/model.safetensors", "general_text.jsonl", "scores.jsonl",
             "settings-judgement/settings-judgement.json", "calibrate-1/calibration.json",
-            "judge-1/judge/result.json", "judge-1/judge/tables.md"} <= set(listed)  # fmt: skip
+            "judge-1/judge/result.json", "judge-1/judge/tables.md", "overall-judgement.json",
+            f"worlds/{REPEATED}/checks.json", f"check-{REPEATED}.json",
+            "settings-repeat/settings-repeat.json", "repeat-plan-1.json", "repeat-1/stage.json",
+            "repeat-1/judge/result.json", "repeat-1/judge/tables.md",
+            f"repeat-1/{REPEATED_SHARD}/results/answers/{REPEATED_SHARD}.jsonl",
+            "scores-repeat.jsonl", "rejudge-repeat/result.json", "rejudge-repeat/tables.md",
+            "overall-repeat.json"} <= set(listed)  # fmt: skip
 
 
 def test_a_finished_folder_and_another_shape_are_not_overwritten(first, tmp_path):
@@ -131,6 +143,367 @@ def test_a_finished_folder_and_another_shape_are_not_overwritten(first, tmp_path
     done = process("experiments.p1.spk1.rehearse", "--out", other, *SHAPE)
     assert done.returncode == 2 and "another shape" in done.stderr
     assert not (other / "tiny").exists()
+
+
+# --- 되풀이 -----------------------------------------------------------------------------
+
+
+def called(command: dict) -> tuple[str, str, int]:
+    """(모듈의 끝 이름, 첫 인자, 종료 코드)."""
+    _, module, first, *_ = command["argv"]
+    return module.rpartition(".")[2], first, command["exit"]
+
+
+AFTER_THE_REPEAT_IS_PLANNED = [
+    ("runner", "repeat", 0), ("judge", "score", 0), ("judge", "judge", 0),
+    ("stages", "--results", 1),
+]  # fmt: skip
+
+
+def test_the_repeat_is_rehearsed_after_the_judgement(first):
+    record = load(first / "rehearsal.json")
+    assert [called(one) for one in record["commands"]][-10:] == [
+        ("rehearse", "--reask", 0), ("stages", "--results", 1), ("toy_world", "generate", 0),
+        ("toy_world", "check", 0), ("runner", "settings", 0), ("runner", "plan", 0),
+        *AFTER_THE_REPEAT_IS_PLANNED,
+    ]  # fmt: skip
+    *_, judged, worlds, _, settings, _, repeat, _, again, both = [
+        one["argv"] for one in record["commands"]
+    ]
+    results = [str(first / run / "judge/result.json") for run in ("judge-1", "repeat-1")]
+    given = ["--base", "undecided", "--ol1-measured", "no"]
+    assert judged[2:] == ["--results", results[0], *given]
+    assert both[2:] == ["--results", *results, *given]
+    assert "--repeat-worlds" in worlds and worlds[worlds.index("--seeds") + 1] == "2003"
+    assert {"--rehearsal", "--repeat-without-success"} <= set(settings)
+    assert settings[settings.index("--world-seeds") + 1] == "2003"
+    for argv in (repeat, again):
+        assert argv[argv.index("--settings") + 1].endswith("settings-repeat/settings-repeat.json")
+
+    # README.md 8절의 되풀이 행을 세계 하나, 칸 하나로: 쓰기 40k, 생성 800 × (2 + 2c),
+    # 일반 글 256c + 32
+    found = record["repeat"]
+    expected = {
+        "write_steps": 40, "generations": 3200, "general_text": 288,
+        "function_check": 6, "reconstruction": 40, "restore_check": 16,
+    }  # fmt: skip
+    assert found["planned"] == found["done"] == expected and len(found["shards"]) == 3
+    assert found["stored_branches"] == {"with_tensors": 8, "planned": 8}
+    assert found["wiring"] == {"checked_rows": dict.fromkeys(ids.CONDITIONS, 800), "misrouted": 0}
+    (cell,) = found["cells"]
+    assert (cell["cell"]["base"], cell["cell"]["k"], cell["worlds"]) == ("s135", 1, [REPEATED])
+    assert found["whole"] == "NOT RUN" and found["rejudge_equal"] is True
+    assert (found["diagnostic_run"], found["without_success"]) == (DIAGNOSTIC, WITHOUT_SUCCESS)
+    assert found["note"] == (
+        "모으기의 정상 경로(예비 성공 뒤의 되풀이)는 리허설에서 돌지 않는다. "
+        "합성 입력의 시험이 맡는다."
+    )
+    # 판정 세계가 셋보다 적다. 판정만 주어도, 되풀이와 함께 주어도 세계의 까닭으로 멈춘다.
+    for name in ("overall_judgement", "overall_repeat"):
+        assert found[name]["exit"] == 1 and found[name]["whole"] is None
+        assert "결과가 쓴 세계가" in found[name]["stop"]
+
+
+def edit(path: Path, change) -> None:
+    record = load(path)
+    change(record)
+    path.write_text(json.dumps(record, ensure_ascii=False))
+
+
+@pytest.fixture
+def copied(first, tmp_path) -> Path:
+    """되풀이의 대조가 읽는 것만 옮긴 사본."""
+    out = tmp_path / "copy"
+    for name in (f"worlds/{REPEATED}", "settings-judgement", "settings-repeat", "judge-1/judge",
+                 "repeat-1", "rejudge-repeat"):  # fmt: skip
+        shutil.copytree(first / name, out / name)
+    for name in ("scores-repeat.jsonl", "repeat-plan-1.json"):
+        shutil.copyfile(first / name, out / name)
+    return out
+
+
+def repeat_problems(out: Path) -> list[str]:
+    planned = load(out / "repeat-plan-1.json")["repeat"]
+    judged = out / "judge-1/judge/result.json"
+    return rehearse.repeat_report(out, out / "repeat-1", judged, planned)[1]
+
+
+def test_the_unchanged_copy_has_no_problem(copied):
+    assert repeat_problems(copied) == []
+
+
+def in_both(change):
+    """실행기가 낸 결과와 다시 낸 결과를 똑같이 바꾼다. 그러면 둘의 대조에는 걸리지 않는다."""
+
+    def apply(out: Path) -> None:
+        for folder in ("repeat-1/judge", "rejudge-repeat"):
+            edit(out / folder / "result.json", change)
+
+    return apply
+
+
+def in_file(name: str, change):
+    return lambda out: edit(out / name, change)
+
+
+def in_tables(change):
+    def apply(out: Path) -> None:
+        path = out / "repeat-1/judge/tables.md"
+        path.write_text(change(path.read_text("utf-8")), "utf-8")
+
+    return apply
+
+
+def lines_of(name: str, change):
+    """tables.md의 표 하나에서 판정이 적힌 줄을 바꾼다."""
+
+    def apply(text: str) -> str:
+        head, title, rest = text.partition(f"**표 {name}. ")
+        lines = rest.split("\n")
+        row = [n for n, one in enumerate(lines) if one.startswith("| ")][2]  # 머리와 줄 다음
+        lines[row] = change(lines[row])
+        return head + title + "\n".join(lines)
+
+    return in_tables(apply)
+
+
+def unmarked_score(out: Path) -> None:
+    path = out / "scores-repeat.jsonl"
+    lines = path.read_text("utf-8").split("\n")
+    record = json.loads(lines[5])
+    record["mark"] = None
+    lines[5] = json.dumps(record, ensure_ascii=False)
+    path.write_text("\n".join(lines), "utf-8")
+
+
+def repeated_cell(**changes):
+    return lambda record: record["repeats"][0].update(changes)
+
+
+def not_run_row(line: str) -> str:
+    return "| " + " | ".join(["NOT RUN"] * (line.count(" | ") + 1)) + " |"
+
+
+BOTH = ("repeat-1/judge", "rejudge-repeat")
+COUNTS = f"repeat-1/{REPEATED_SHARD}/results/counts.json"
+OTHER_CELL = {"base": "s135", "k": 3, "site": "down-all-r8", "augmentation": "none",
+              "write_method": "untrained"}  # fmt: skip
+# 이름 -> (사본에서 바꾸는 것, 나와야 하는 까닭들의 일부. 다른 까닭은 없다)
+WRONG = {
+    "the counts of the run": (
+        in_file("repeat-1/stage.json", lambda one: one["done"].update(generations=3199)),
+        ["계획한 수와 다르다"],
+    ),
+    "the counts of a shard": (
+        in_file(COUNTS, lambda one: one["done"].update(generations=1599)),
+        ["shard에 적힌 수가 계획과 다르다"],
+    ),
+    "the plan": (
+        in_file("repeat-plan-1.json", lambda one: one["repeat"]["counts"].update(write_steps=41)),
+        ["계획한 수와 다르다", "shard에 적힌 수가 계획과 다르다"],
+    ),
+    "a failed shard": (
+        in_file("repeat-1/stage.json", lambda one: one.update(failed=["x"])),
+        ["계획한 shard가 모두 OK로 끝나지 않았다"],
+    ),
+    "another cell": (
+        in_both(repeated_cell(cell=OTHER_CELL)),
+        ["되풀이 결과의 칸이 설정의 칸과 다르다", "판정 결과에 그 칸이 하나가 아니다(0개)"],
+    ),
+    "no cell": (
+        in_both(lambda one: one.update(repeats=[])),
+        [
+            "되풀이 결과의 칸이 설정의 칸과 다르다",
+            *(f"{name}: 표 D에 되풀이한 칸의 판정이 없다" for name in BOTH),
+        ],
+    ),
+    "a world of the judgement": (
+        in_both(lambda one: one["repeats"][0].update(by_world={WORLD: {}})),
+        [f"s135, k = 1: 되풀이가 쓴 세계가 설정의 세계가 아니다: ['{WORLD}']"],
+    ),
+    "one more world": (
+        in_both(lambda one: one["repeats"][0]["by_world"].update({"toy1-main-2004": {}})),
+        ["되풀이가 쓴 세계가 설정의 세계가 아니다"],
+    ),
+    "another step size": (
+        in_both(lambda one: one["repeats"][0]["identity"].update(eta="7")),
+        ["되풀이의 식별 값이 판정과 다르다: η"],
+    ),
+    "another identity in the judgement": (
+        in_file(
+            "judge-1/judge/result.json",
+            lambda one: one["cells"][0]["identity"].update(code_sha256="0" * 64),
+        ),
+        ["되풀이의 식별 값이 판정과 다르다: 코드 경로의 내용 hash"],
+    ),
+    "table D that was not run": (
+        lines_of("D", not_run_row),
+        [
+            "repeat-1/judge: 표 D에 되풀이한 칸의 판정이 없다",
+            "repeat-1/judge: 표 D의 판정에 리허설 표시가 없다",
+        ],
+    ),
+    "table D without the mark": (
+        lines_of("D", lambda line: line.replace(f"; {MARK}", "")),
+        ["repeat-1/judge: 표 D의 판정에 리허설 표시가 없다"],
+    ),
+    **{
+        f"table {name} with a value": (
+            lines_of(name, lambda line: line.replace("NOT RUN", "0.500", 1)),
+            [f"repeat-1/judge: 표 {name}가 NOT RUN이 아니다"],
+        )
+        for name in "ABC"
+    },
+    "the whole judged": (
+        in_both(lambda one: one["whole"].update(result="성공")),
+        [f"{name}: 판정 세계의 칸이나 묶음이 있거나 SPK-1 전체가" for name in BOTH],
+    ),
+    "a judgement made again that differs": (
+        in_file("rejudge-repeat/result.json", lambda one: one["repeats"][0].update(order=11)),
+        ["다시 채점하고 판정한 되풀이의 result.json이 처음과 다르다"],
+    ),
+    "a diagnostic run in the result": (
+        in_both(lambda one: one["repeat_run"].update(diagnostic_run="진단 실행: 성공")),
+        [f"{name}: 진단 실행이나 성공이 아닌 칸을 되풀이했다는 글이 없다" for name in BOTH],
+    ),
+    "no word of the cells without a success": (
+        in_tables(lambda text: text.replace(f"- {WITHOUT_SUCCESS}\n", "")),
+        ["repeat-1/judge: 진단 실행이나 성공이 아닌 칸을 되풀이했다는 글이 없다"],
+    ),
+    "no diagnostic run in the summary": (
+        in_file("repeat-1/stage.json", lambda one: one.pop("diagnostic_run")),
+        ["되풀이의 stage.json에 진단 실행의 글이 없다"],
+    ),
+    "the settings without the mark": (
+        in_file("settings-repeat/settings-repeat.json", lambda one: one.update(rehearsal=False)),
+        ["리허설 표시가 없다: settings-repeat.json"],
+    ),
+    "the calibration without the mark": (
+        in_file("settings-judgement/calibration.json", lambda one: one.update(rehearsal=False)),
+        ["리허설 표시가 없다: calibration.json"],
+    ),
+    "the summary without the mark": (
+        in_file("repeat-1/stage.json", lambda one: one.update(counts_as_evidence=True)),
+        ["리허설 표시가 없다: stage.json"],
+    ),
+    "the result without the mark": (
+        in_both(lambda one: one.update(mark=None)),
+        [f"리허설 표시가 없다: {name}/result.json" for name in BOTH],
+    ),
+    "the result that counts as evidence": (
+        in_both(lambda one: one.update(counts_as_evidence=True)),
+        [f"리허설 표시가 없다: {name}/result.json" for name in BOTH],
+    ),
+    "a score without the mark": (unmarked_score, ["리허설 표시가 없다: scores-repeat.jsonl"]),
+}
+
+
+@pytest.mark.parametrize("name", WRONG)
+def test_one_changed_value_of_the_repeat_is_seen(name, copied):
+    change, expected = WRONG[name]
+    change(copied)
+    problems = repeat_problems(copied)
+    assert len(problems) == len(expected), problems
+    assert all(part in one for part, one in zip(expected, problems, strict=True)), problems
+
+
+def test_every_identity_value_is_compared(copied):
+    settings = load(copied / "settings-repeat/settings-repeat.json")
+    judged = load(copied / "judge-1/judge/result.json")
+    repeated = load(copied / "repeat-1/judge/result.json")
+    assert rehearse.repeat_cell_problems(settings, judged, repeated) == []
+    identity = repeated["repeats"][0]["identity"]
+    assert set(identity) == set(runs.IDENTITY)
+    for key, what in runs.IDENTITY.items():
+        for other in ("another", None):
+            kept, identity[key] = identity[key], other
+            assert rehearse.repeat_cell_problems(settings, judged, repeated) == [
+                f"s135, k = 1: 되풀이의 식별 값이 판정과 다르다: {what}"
+            ]
+            identity[key] = kept
+
+
+def test_an_answer_of_another_branch_in_the_repeat_is_a_problem(copied):
+    run = copied / "repeat-1"
+    row = picked(run, "solo", "write", REPEATED_SHARD)
+    rename_branch(run, row, other_piece(row), REPEATED_SHARD)
+    (problem,) = repeat_problems(copied)
+    assert problem.startswith(f"{row['question_id']} solo write: ")
+
+
+# --- 전체 판정의 기대 ----------------------------------------------------------------------
+
+SEEDS = (2000, 2001, 2002)
+WORLDS_STOP = (
+    "판정 세계: 단계 1, 135M, 전 층 r8, 학습 없는 쓰기, 증강 없음, k = {k}: 결과가 쓴 세계가 "
+    "['toy1-main-2000', 'toy1-main-2001', 'toy1-main-2002']이 아니다: ['toy1-main-2000']"
+)
+REPEAT_STOP = (
+    "단계 1, 135M, 전 층 r8, 학습 없는 쓰기, 증강 없음, k = 1: "
+    "판정 세계의 판정이 판정 불가(표본)인데 되풀이의 판정이 판정 불가(표본)이다"
+)
+
+
+def test_the_expected_stop_follows_from_the_worlds_of_the_judgement():
+    for seeds in (SEEDS[:1], SEEDS[:2]):
+        for repeated in (False, True):
+            words = rehearse.expected_stop(seeds, repeated=repeated)
+            assert "결과가 쓴 세계가" in words
+            assert all(word in WORLDS_STOP for word in words)
+            assert not all(word in REPEAT_STOP for word in words)
+    assert rehearse.expected_stop(SEEDS, repeated=False) == ()
+    words = rehearse.expected_stop(SEEDS, repeated=True)
+    assert words == ("판정 세계의 판정이", "되풀이의 판정이")
+    assert [rehearse.repeat_seeds(SEEDS[:n]) for n in (1, 2, 3)] == [
+        [2003], [2003, 2004], [2003, 2004, 2005],
+    ]  # fmt: skip
+
+
+def outcome(code: int, stop: str | None, **changes) -> dict:
+    return {"exit": code, "output": {"stop": stop, "mark": MARK, "counts_as_evidence": False,
+                                     **changes}}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "seeds, repeated, good, others",
+    [
+        (SEEDS[:1], True, (1, WORLDS_STOP.format(k=1)),
+         [(0, None), (1, None), (1, REPEAT_STOP), (0, WORLDS_STOP.format(k=1)),
+          (1, f"{WORLDS_STOP.format(k=1)}; 판정 세계: 다른 까닭"),
+          (1, WORLDS_STOP.format(k=1).replace("판정 세계: ", "되풀이: "))]),
+        (SEEDS[:2], False, (1, "; ".join(WORLDS_STOP.format(k=k) for k in (1, 3, 10))),
+         [(0, None), (1, "다른 까닭")]),
+        (SEEDS, True, (1, REPEAT_STOP),
+         [(0, None), (1, WORLDS_STOP.format(k=1)), (1, "되풀이의 설정이 판정과 다르다: η")]),
+        (SEEDS, False, (0, None), [(1, REPEAT_STOP), (1, None), (0, REPEAT_STOP)]),
+    ],
+)  # fmt: skip
+def test_an_overall_judgement_that_ends_otherwise_is_a_problem(seeds, repeated, good, others):
+    words = rehearse.expected_stop(seeds, repeated=repeated)
+    assert rehearse.overall_problems("overall", outcome(*good), words) == []
+    for other in others:
+        (problem,) = rehearse.overall_problems("overall", outcome(*other), words)
+        assert problem.startswith("overall: 기대(") and f"종료 코드 {other[0]}" in problem
+    for changes in ({"mark": None}, {"counts_as_evidence": True}):
+        found = rehearse.overall_problems("overall", outcome(*good, **changes), words)
+        assert found == ["리허설 표시가 없다: overall"]
+
+
+def test_a_problem_of_the_repeat_fails_the_rehearsal(first, tmp_path):
+    """끝난 것은 다시 돌지 않고 대조만 다시 한다. 바꾼 둘이 problems에 있고 종료 코드는 1이다."""
+    out = tmp_path / "run"
+    shutil.copytree(first, out, ignore=shutil.ignore_patterns("rehearsal.json", "SHA256SUMS"))
+    before = len((out / "commands.jsonl").read_text().splitlines())
+    edit(out / "repeat-1/stage.json", lambda one: one.update(counts_as_evidence=True))
+    edit(out / "overall-repeat.json", lambda one: one.update(outcome(0, None)))
+    done = process("experiments.p1.spk1.rehearse", "--out", out, *SHAPE)
+    assert done.returncode == 1, done.stdout[-3000:] + done.stderr[-3000:]
+    record = load(out / "rehearsal.json")
+    assert [called(one) for one in record["commands"][before:]] == [("runner", "plan", 0)] * 2
+    marked, stopped = record["problems"]
+    assert marked == "리허설 표시가 없다: stage.json"
+    assert stopped.startswith("overall-repeat: 기대(")
+    assert all(f"어긋남: {one}" in done.stdout for one in record["problems"])
 
 
 # --- 중단과 재개 --------------------------------------------------------------------------
@@ -155,23 +528,23 @@ def alive(pid: int) -> bool:
     return state != "Z"
 
 
-def interrupt_at_the_first_judged_shard(out: Path, log: Path) -> None:
-    """리허설을 판정 단계의 첫 shard가 끝난 뒤에 SIGKILL로 끊는다. 띄운 것만 끝낸다."""
+def interrupt_at_the_first_shard(out: Path, log: Path, step: str) -> None:
+    """리허설을 `step`이라고 말한 뒤 첫 shard가 끝나면 SIGKILL로 끊는다. 띄운 것만 끝낸다."""
     with open(log, "w") as sink:
         child = subprocess.Popen(
             [sys.executable, "-m", "experiments.p1.spk1.rehearse", "--out", str(out), *SHAPE],
             cwd=codehash.REPO_ROOT, stdout=subprocess.PIPE, stderr=sink, text=True,
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         )  # fmt: skip
-        judging = False
+        reached = False
         for line in child.stdout:
             sink.write(line)
-            judging = judging or "판정 실행, 채점, 판정" in line
-            if judging and '"shard_id"' in line:
+            reached = reached or f"[rehearse] {step}" in line
+            if reached and '"shard_id"' in line:
                 break
         else:
             child.wait()
-            pytest.fail("the judgement stage ended before a shard was reported")
+            pytest.fail("the stage ended before a shard was reported")
         started = descendants(child.pid)
         os.kill(child.pid, signal.SIGKILL)
         child.wait()
@@ -199,7 +572,7 @@ def resumed(first, tmp_path_factory) -> tuple[Path, str]:
         shutil.copytree(first / name, out / name)
     for name in ("general_text.jsonl", "shape.json"):
         shutil.copyfile(first / name, out / name)
-    interrupt_at_the_first_judged_shard(out, folder / "interrupted.log")
+    interrupt_at_the_first_shard(out, folder / "interrupted.log", "판정 실행, 채점, 판정")
     assert not (out / "judge-1/judge").exists() and not (out / "rehearsal.json").exists()
 
     done = process("experiments.p1.spk1.rehearse", "--out", out, *SHAPE)
@@ -224,6 +597,43 @@ def test_an_interrupted_and_resumed_run_gives_the_same_result(first, resumed):
         name = f"{shard_id}/results/answers/{shard_id}.jsonl"
         if (first / "judge-1" / name).is_file():
             assert (out / "judge-2" / name).read_bytes() == (first / "judge-1" / name).read_bytes()
+
+
+def test_a_repeat_that_was_interrupted_goes_on_to_the_same_result(first, tmp_path):
+    """되풀이 실행에서 끊고(`repeat-1`) 같은 명령으로 잇는다(`repeat-2`). 앞 단계는 건너뛴다."""
+    out = tmp_path / "run"
+    kept = shutil.ignore_patterns(
+        "repeat-1", "repeat-plan-1.json", "scores-repeat.jsonl", "rejudge-repeat",
+        "overall-repeat.json", "rehearsal.json", "SHA256SUMS", "commands.jsonl", "sessions.jsonl",
+    )  # fmt: skip
+    shutil.copytree(first, out, ignore=kept)
+    interrupt_at_the_first_shard(out, tmp_path / "log", "되풀이 실행, 채점, 판정")
+    assert not (out / "repeat-1/judge").exists() and not (out / "rehearsal.json").exists()
+    (out / "rejudge-repeat").mkdir()  # 다시 판정하다 끊긴 것
+    shutil.copyfile(first / "rejudge-repeat/result.json", out / "rejudge-repeat/result.json")
+
+    done = process("experiments.p1.spk1.rehearse", "--out", out, *SHAPE)
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    assert '"copied": ["spk1_' in done.stdout
+    record = load(out / "rehearsal.json")
+    assert record["problems"] == [] and len(record["sessions"]) == 2
+    assert (record["judgement"]["run"], record["repeat"]["run"]) == ("judge-1", "repeat-2")
+    assert record["aborted"] == ["rejudge-repeat.aborted-1"]
+    plans = [("runner", "plan", 0)] * 2
+    assert [called(one) for one in record["commands"]] == [
+        *plans, *plans, *AFTER_THE_REPEAT_IS_PLANNED,
+    ]  # fmt: skip
+    argv = record["commands"][4]["argv"]
+    assert argv[argv.index("--resume-run") + 1] == "repeat-1"
+
+    assert stripped(out / "repeat-2/judge/result.json") == stripped(
+        first / "repeat-1/judge/result.json"
+    )
+    for shard_id in record["repeat"]["shards"]:
+        name = f"{shard_id}/results/answers/{shard_id}.jsonl"
+        before = first / "repeat-1" / name
+        if before.is_file():
+            assert (out / "repeat-2" / name).read_bytes() == before.read_bytes()
 
 
 def score(worlds: Path, out: Path, *runs: Path) -> subprocess.CompletedProcess:
@@ -411,12 +821,12 @@ def cumulative(first, tmp_path_factory) -> Path:
     return out
 
 
-def answer_file(run: Path) -> Path:
-    return run / WRITE_SHARD / "results/answers" / f"{WRITE_SHARD}.jsonl"
+def answer_file(run: Path, shard_id: str = WRITE_SHARD) -> Path:
+    return run / shard_id / "results/answers" / f"{shard_id}.jsonl"
 
 
-def branch_record(run: Path, branch_id: str) -> Path:
-    return run / WRITE_SHARD / "results/branches" / branch_id / "meta.json"
+def branch_record(run: Path, branch_id: str, shard_id: str = WRITE_SHARD) -> Path:
+    return run / shard_id / "results/branches" / branch_id / "meta.json"
 
 
 def counted(run: Path) -> Counter:
@@ -441,18 +851,18 @@ def copied_run(source: Path, target: Path) -> Path:
     return shutil.copytree(source, target, ignore=shutil.ignore_patterns("judge", "stage.json"))
 
 
-def picked(run: Path, reading: str, condition: str) -> dict:
+def picked(run: Path, reading: str, condition: str, shard_id: str = WRITE_SHARD) -> dict:
     """그 판독과 조건의 첫 본 질문의 행."""
-    for row in rehearse.answers(run / WRITE_SHARD):
+    for row in rehearse.answers(run / shard_id):
         kind = row["question_id"].rpartition("/")[2]
         if (row["reading"], row["condition"], kind) == (reading, condition, "diff"):
             return row
     raise AssertionError((reading, condition))
 
 
-def rename_branch(run: Path, row: dict, branch_id: str) -> None:
+def rename_branch(run: Path, row: dict, branch_id: str, shard_id: str = WRITE_SHARD) -> None:
     """행 하나의 가지 id만 바꾼다. 다른 자리와 다른 행의 bytes는 그대로다."""
-    path = answer_file(run)
+    path = answer_file(run, shard_id)
     old, name = (json.dumps(one).encode() for one in (row["branch_id"], branch_id))
     lines, changed = path.read_bytes().split(b"\n"), 0
     for number, line in enumerate(lines):
@@ -567,6 +977,33 @@ def test_one_rerouted_answer_is_named(name, first, cumulative, tmp_path):
     (named,) = found["first_misrouted"]
     assert named.startswith(f"{row['question_id']} {reading} {condition}: ")
     assert found["shards_not_checked"] == []
+
+
+def test_the_wiring_of_a_repeat_is_checked(first, tmp_path):
+    """되풀이의 shard에는 본 판정의 행만 있다. 세계 폴더는 되풀이 세계의 것만 준다."""
+    worlds = tmp_path / "worlds"
+    shutil.copytree(first / "worlds" / REPEATED, worlds / REPEATED)
+    found = report_of(wiring(worlds, first / "repeat-1"), 0)
+    assert found == {
+        "checked_rows": dict.fromkeys(ids.CONDITIONS, 800), "misrouted": 0, "first_misrouted": [],
+        "rows_without_branch_record": 0, "shards_not_checked": [],
+    }  # fmt: skip
+    assert found["checked_rows"] == counted(first / "repeat-1")
+
+    run = copied_run(first / "repeat-1", tmp_path / "run")
+    row = picked(run, "solo", "write", REPEATED_SHARD)
+    branch_id = other_piece(row)
+    assert branch_record(run, branch_id, REPEATED_SHARD).is_file()  # 실제로 있는 가지다
+    rename_branch(run, row, branch_id, REPEATED_SHARD)
+    found = report_of(wiring(worlds, run), 0)
+    assert found["shards_not_checked"] == [REPEATED_SHARD] and found["misrouted"] == 0
+    assert found["checked_rows"] == {"base": 800, "ctx": 800}
+
+    reseal(run / REPEATED_SHARD)
+    found = report_of(wiring(worlds, run), 1)
+    assert found["misrouted"] == 1 and found["shards_not_checked"] == []
+    assert found["checked_rows"] == dict.fromkeys(ids.CONDITIONS, 800)
+    assert found["first_misrouted"][0].startswith(f"{row['question_id']} solo write: ")
 
 
 def test_a_branch_recorded_with_another_piece_is_named_and_a_missing_record_is_counted(

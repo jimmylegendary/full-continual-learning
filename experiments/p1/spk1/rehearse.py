@@ -5,9 +5,16 @@
 
 첫 줄은 리허설이고, 둘째 줄은 실제 run에도 부르는 배선 검사다(아래).
 
-GPU 인스턴스에서 돌 명령(`toy_world generate`, `runner settings·calibrate·plan·judge`,
-`judge score·judge`)을 무작위 초기화 소형 모델로 차례로 하위 프로세스로 부른다. 리허설만의 다른 길은
-만들지 않는다. 다른 것은 `--rehearsal --base-dir tiny=<폴더>`와 일반 글 자리의 시험용 문장뿐이다.
+실제 실행에서 돌 명령(`toy_world generate·check`, `runner settings·calibrate·plan·judge·repeat`,
+`judge score·judge`, `judge.stages --results`)을 무작위 초기화 소형 모델로 차례로 하위 프로세스로
+부른다. 리허설만의 다른 길은 만들지 않는다. 다른 것은 `--rehearsal --base-dir tiny=<폴더>`, 되풀이
+설정의 `--repeat-without-success`, 일반 글 자리의 시험용 문장뿐이다.
+
+차례는 세계, 보정, 판정, 저장한 출력의 대조, 전체 판정(판정만), 되풀이 세계, 되풀이 설정, 되풀이,
+되풀이의 대조, 전체 판정(판정과 되풀이)이다. 되풀이 세계는 판정에 쓴 세계와 같은 수를 2003부터 쓴다.
+소형 모델에는 예비 성공이 없어 성공이 아닌 칸을 되풀이한다. 그래서 마지막 전체 판정은 언제나 멈추고
+(종료 코드 1), 그 까닭이 규모에 맞는지를 본다. 예비 성공 뒤의 되풀이를 모으는 정상 경로는 여기서
+돌지 않는다.
 
 출력 폴더 아래에 모델, 일반 글, 세계, 실행 설정, run 폴더, 판정, 대조의 결과(`rehearsal.json`)와
 모든 파일의 sha256(`SHA256SUMS`)을 남긴다. 지우지 않는다. 덜 끝난 것은 `.aborted-<n>`으로 옮기고 다시
@@ -24,12 +31,17 @@ GPU 인스턴스에서 돌 명령(`toy_world generate`, `runner settings·calibr
   token까지 같다.
 - 채점과 판정을 다시 하면 `result.json`이 같다. 판정마다 리허설 표시가 있고 SPK-1 전체와 표 D는
   NOT RUN이다.
+- 되풀이: 호출 수, 모든 shard의 OK, 답 행의 가지, 다시 판정한 것을 위와 같이 본다. 결과의 칸과
+  세계가 되풀이 설정의 것이고, 칸마다의 식별 값이 판정의 그 칸과 같다. 표 D에 판정이 있고 표 A ~ C와
+  SPK-1 전체는 NOT RUN이다. 되풀이 설정에서 나온 산출물마다 리허설 표시가 있다.
+- `judge.stages --results`의 종료 코드와 멈춘 까닭이 그 규모의 기대(`expected_stop`)와 같다.
 
 `--world-seeds`, `--k`, `--skip-optional`은 시험이 규모를 줄이는 데만 쓴다. 줄였으면 결과에 적는다.
 
 **배선 검사(`--wiring`).** 거둔 run 폴더(shard 폴더가 바로 아래에 있는 폴더)의 답 행을 위의 「답 행의
 가지」 항목과 같은 함수로 본다. 모델을 올리지 않고 파일을 쓰지 않는다. shard는 채점 도구와 같은
-`shard.collect`로 모은다. 표준 출력은 JSON 한 줄이다.
+`shard.collect`로 모은다. 표준 출력은 JSON 한 줄이다. 되풀이의 run 폴더와 되풀이 세계의 폴더도
+받는다.
 
 - `checked_rows`: 조건마다 본 행의 수. `misrouted`: 어긋난 행의 수. `first_misrouted`: 그 앞 열 개
 - `rows_without_branch_record`: 가지의 meta.json이 없어 쓴 조각을 견주지 못한 행의 수. 가지의 id는
@@ -55,10 +67,11 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from experiments.p1.spk1.common import codehash, ids, rows, shard
-from experiments.p1.spk1.judge import limits
+from experiments.p1.spk1.judge import limits, runs
 from experiments.p1.spk1.judge import settings as formats
 from experiments.p1.spk1.judge import tables
 from experiments.p1.spk1.runner import plan, pool
@@ -77,6 +90,9 @@ NOUNS = (
 )  # fmt: skip
 ADJECTIVES = ("quiet", "narrow", "pale", "heavy", "distant", "early", "broken", "plain")
 WINDOW_MARGIN = 64  # 앞 256 token을 쓰므로 그보다 넉넉히
+NOT_JOINED = (
+    "모으기의 정상 경로(예비 성공 뒤의 되풀이)는 리허설에서 돌지 않는다. 합성 입력의 시험이 맡는다."
+)
 
 
 class CommandFailed(RuntimeError):
@@ -103,8 +119,10 @@ def _die_with_parent() -> None:
     ctypes.CDLL(None).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
 
 
-def command(out: Path, module: str, *arguments: object, capture: bool = False) -> str:
-    """`python -m <module> <arguments>` 하나. `commands.jsonl`에 남긴다."""
+def launch(
+    out: Path, module: str, *arguments: object, capture: bool = False, codes: Sequence[int] = (0,)
+) -> tuple[int, str]:
+    """`python -m <module> <arguments>` 하나의 (종료 코드, 표준 출력). `commands.jsonl`에 남긴다."""
     argv = [sys.executable, "-m", module, *map(str, arguments)]
     child = subprocess.Popen(
         argv,
@@ -121,11 +139,16 @@ def command(out: Path, module: str, *arguments: object, capture: bool = False) -
         _RUNNING.remove(child)
     with open(out / "commands.jsonl", "a", encoding="utf-8") as log:
         log.write(json.dumps({"argv": argv[1:], "exit": child.returncode}) + "\n")
-    if child.returncode != 0:
+    if child.returncode not in codes:
         if text:
             print(text, end="", flush=True)
         raise CommandFailed(f"{module} {arguments[0]}: exit code {child.returncode}")
-    return text or ""
+    return child.returncode, text or ""
+
+
+def command(out: Path, module: str, *arguments: object, capture: bool = False) -> str:
+    """0으로 끝나야 하는 명령 하나의 표준 출력."""
+    return launch(out, module, *arguments, capture=capture)[1]
 
 
 _RUNNING: list[subprocess.Popen] = []
@@ -175,7 +198,7 @@ def make_general_text(out: Path, model: Path) -> Path:
     return path
 
 
-def make_worlds(out: Path, model: Path, split: str, seeds: Sequence[int]) -> None:
+def make_worlds(out: Path, model: Path, split: str, seeds: Sequence[int], *more: str) -> None:
     missing = []
     for seed in seeds:
         folder = out / "worlds" / ids.world_id(split, seed)
@@ -193,9 +216,27 @@ def make_worlds(out: Path, model: Path, split: str, seeds: Sequence[int]) -> Non
             "--seeds",
             *missing,
             *(part for base in ids.BASES for part in ("--tokenizer", f"{base}={model}")),
+            *more,
             "--out",
             out,
         )
+
+
+def repeat_seeds(judged_seeds: Sequence[int]) -> list[int]:
+    """되풀이 세계: 판정에 쓴 세계와 같은 수를 앞에서부터."""
+    registered = [ids.parse_world_id(world).seed for world in formats.REPEAT_WORLDS]
+    return registered[: len(judged_seeds)]
+
+
+def check_worlds(out: Path, seeds: Iterable[int]) -> None:
+    """만든 세계의 점검. 통과한 보고만 남는다."""
+    for world in (ids.world_id("main", seed) for seed in seeds):
+        if not (path := out / f"check-{world}.json").is_file():
+            text = command(
+                out, "experiments.p1.spk1.toy_world", "check", "--world", out / "worlds" / world,
+                capture=True,
+            )  # fmt: skip
+            rows.create_once(path, text.encode("utf-8"))
 
 
 # --- run 폴더 --------------------------------------------------------------------------
@@ -271,9 +312,16 @@ def count_report(stage: Mapping, expected: Mapping[str, int], shards: list[Path]
     """(센 수의 요약, 어긋난 것). `expected`는 계획의 수다."""
     done = Counter(stage["done"]) + Counter(stage["not_done"])
     counters = total_counters(shards)
+    in_shards = Counter()
+    for folder in shards:
+        counts = json.loads((results_of(folder) / "counts.json").read_bytes())
+        in_shards.update(counts["done"])
+        in_shards.update(counts["not_done"])
     problems = []
     if _nonzero(done) != _nonzero(expected) or _nonzero(stage["planned"]) != _nonzero(expected):
         problems.append(f"계획한 수와 다르다: {_nonzero(expected)} != {_nonzero(done)}")
+    if _nonzero(in_shards) != _nonzero(expected):
+        problems.append(f"shard에 적힌 수가 계획과 다르다: {_nonzero(in_shards)}")
     if stage["finished_shards"] != len(shards):
         problems.append(f"끝난 shard {stage['finished_shards']} != 폴더 {len(shards)}")
     return {
@@ -467,6 +515,23 @@ def stored_report(shards: Sequence[Path], expected: int) -> tuple[dict, list[str
     return {"with_tensors": tensors, "planned": expected}, problems
 
 
+def run_report(run: Path, planned: Mapping) -> tuple[dict, list[str]]:
+    """판정이나 되풀이의 run 하나: 호출 수, shard, 저장한 가지가 `runner plan`의 것과 같은가."""
+    stage = json.loads((run / "stage.json").read_bytes())
+    shards = shard_folders(run)
+    record, problems = count_report(stage, {**planned["counts"], **planned["outside"]}, shards)
+    if len(shards) != planned["shard_count"] or stage.get("failed") or stage.get("remaining"):
+        problems.append("계획한 shard가 모두 OK로 끝나지 않았다")
+    record["run"] = run.name
+    record["planned_shards"] = planned["shard_count"]
+    record["stored_branches"], found = stored_report(shards, planned["stored_branches"][SLOT])
+    problems += found
+    main = record["generation"].get("main", {})
+    if main.get("questions") != main.get("generate_calls"):
+        problems.append("본 판정 생성이 하나씩이 아니다")
+    return record, problems
+
+
 # --- 다시 묻기 -------------------------------------------------------------------------
 
 
@@ -549,7 +614,9 @@ def reask_report(out: Path, model: Path, shards: Sequence[Path], threads: int) -
         if is_main(row) and row["branch_id"] == branch_id
     ]
     attempt = 1
-    while (out / f"reask-{attempt}.request.json").exists():
+    while (out / f"reask-{attempt}.request.json").exists() and not (
+        out / f"reask-{attempt}.answers.json"
+    ).exists():
         attempt += 1
     request = out / f"reask-{attempt}.request.json"
     answer = out / f"reask-{attempt}.answers.json"
@@ -562,8 +629,9 @@ def reask_report(out: Path, model: Path, shards: Sequence[Path], threads: int) -
         "rows": before,
         "out": str(answer),
     }
-    rows.create_once(request, json.dumps(record, indent=1).encode("utf-8"))
-    command(out, "experiments.p1.spk1.rehearse", "--reask", request)
+    if not answer.exists():
+        rows.create_once(request, json.dumps(record, indent=1).encode("utf-8"))
+        command(out, "experiments.p1.spk1.rehearse", "--reask", request)
     again = json.loads(answer.read_bytes())
     different = different_answers(before, again)
     own = [row for row in before if row["condition"] == "write"]
@@ -623,7 +691,240 @@ def result_report(result_path: Path, again_path: Path) -> tuple[dict, list[str]]
     }, problems
 
 
+# --- 되풀이의 결과 ---------------------------------------------------------------------
+
+
+def shown_table(text: str, name: str) -> list[list[str]]:
+    """tables.md에 적힌 표 하나의 행(머리를 뺀 것). 표가 없으면 비어 있다."""
+    body = text.partition(f"**{tables.TITLES[name]}**\n")[2].partition("\n**")[0]
+    lines = [line for line in body.splitlines() if line.startswith("| ")]
+    return [line[2:-2].split(" | ") for line in lines[2:]]
+
+
+def repeat_cell_problems(settings: Mapping, judged: Mapping, repeated: Mapping) -> list[str]:
+    """되풀이 결과의 칸과 세계가 설정의 것이고, 식별 값이 판정의 그 칸과 하나씩 같은가."""
+    problems = []
+    planned, found = settings["repeat"]["cells"], [one["cell"] for one in repeated["repeats"]]
+    if found != planned:
+        problems.append(f"되풀이 결과의 칸이 설정의 칸과 다르다: {found} != {planned}")
+    for one in repeated["repeats"]:
+        name = f"{one['cell']['base']}, k = {one['cell']['k']}"
+        worlds = sorted(one.get("by_world", ()))
+        if worlds != sorted(settings["worlds"]):
+            problems.append(f"{name}: 되풀이가 쓴 세계가 설정의 세계가 아니다: {worlds}")
+        same = [before["identity"] for before in judged["cells"] if before["cell"] == one["cell"]]
+        if len(same) != 1:
+            problems.append(f"{name}: 판정 결과에 그 칸이 하나가 아니다({len(same)}개)")
+            continue
+        for key in dict.fromkeys((*runs.IDENTITY, *same[0], *one["identity"])):
+            pair = same[0].get(key), one["identity"].get(key)
+            if None in pair or pair[0] != pair[1]:
+                what = runs.IDENTITY.get(key, key)
+                problems.append(f"{name}: 되풀이의 식별 값이 판정과 다르다: {what}")
+    return problems
+
+
+def repeat_table_problems(name: str, record: Mapping, text: str) -> list[str]:
+    """`name`(판정 폴더)의 표 D에 판정이 있고, 표 A ~ C와 SPK-1 전체는 NOT RUN인가."""
+    problems = []
+    order = tables.HEADERS["D"].index("걸린 순서")
+    verdict = tables.HEADERS["D"].index("되풀이의 판정과 표시")
+    shown = shown_table(text, "D")
+    if len(shown) != len(record["repeats"]) or not all(row[order].isdigit() for row in shown):
+        problems.append(f"{name}: 표 D에 되풀이한 칸의 판정이 없다")
+    if not all(MARK in row[verdict] for row in shown):
+        problems.append(f"{name}: 표 D의 판정에 리허설 표시가 없다")
+    for part in "ABC":
+        if {value for row in shown_table(text, part) for value in row} != {tables.NOT_RUN}:
+            problems.append(f"{name}: 표 {part}가 NOT RUN이 아니다")
+    if record["cells"] or record["groups"] or record["whole"]["result"] != tables.NOT_RUN:
+        problems.append(f"{name}: 판정 세계의 칸이나 묶음이 있거나 SPK-1 전체가 NOT RUN이 아니다")
+    told = record["repeat_run"]["diagnostic_run"], record["repeat_run"]["without_success"]
+    expected = (tables.DIAGNOSTIC_NOT_RUN, formats.WITHOUT_SUCCESS)
+    if told != expected or not all(f"- {one}\n" in text for one in expected):
+        problems.append(f"{name}: 진단 실행이나 성공이 아닌 칸을 되풀이했다는 글이 없다")
+    return problems
+
+
+def marked(record: Mapping) -> bool:
+    return record.get("mark") == MARK and record.get("counts_as_evidence") is False
+
+
+def repeat_report(out: Path, run: Path, judged: Path, planned: Mapping) -> tuple[dict, list[str]]:
+    """되풀이의 저장한 출력. `judged`는 판정의 result.json, `planned`는 `runner plan`의 것이다."""
+
+    def load(path: Path):
+        return json.loads(path.read_bytes())
+
+    settings = load(out / "settings-repeat" / "settings-repeat.json")
+    record, problems = run_report(run, planned)
+    wiring = wiring_report(out / "worlds", shard_folders(run))
+    problems += wiring["first_misrouted"]
+
+    found, again = run / "judge", out / "rejudge-repeat"
+    result = load(found / "result.json")
+    equal = result == load(again / "result.json")
+    if not equal:
+        problems.append("다시 채점하고 판정한 되풀이의 result.json이 처음과 다르다")
+    problems += repeat_cell_problems(settings, load(judged), result)
+    stage = load(run / "stage.json")
+    if stage.get("diagnostic_run") != tables.DIAGNOSTIC_NOT_RUN:
+        problems.append("되풀이의 stage.json에 진단 실행의 글이 없다")
+
+    # 보정 결과와 실행 설정에는 counts_as_evidence가 없고 rehearsal이 있다.
+    calibration = load(out / "settings-judgement" / "calibration.json")
+    marks = {
+        "settings-repeat.json": settings["rehearsal"] is True,
+        "calibration.json": calibration["rehearsal"] is True,
+        "stage.json": stage.get("counts_as_evidence") is False,
+    }
+    for folder in (found, again):
+        name, one = folder.relative_to(out).as_posix(), load(folder / "result.json")
+        problems += repeat_table_problems(name, one, (folder / "tables.md").read_text("utf-8"))
+        marks[f"{name}/result.json"] = marked(one)
+    lines = (out / "scores-repeat.jsonl").read_text("utf-8").splitlines()
+    marks["scores-repeat.jsonl"] = bool(lines) and all(marked(json.loads(one)) for one in lines)
+    problems += [f"리허설 표시가 없다: {name}" for name, good in marks.items() if not good]
+    return {
+        **record,
+        "worlds": list(settings["worlds"]),
+        "wiring": {name: wiring[name] for name in ("checked_rows", "misrouted")},
+        "cells": [
+            {
+                "cell": one["cell"], "worlds": sorted(one.get("by_world", ())),
+                "order": one["order"], "judgement": one["judgement"],
+            }
+            for one in result["repeats"]
+        ],
+        "whole": result["whole"]["result"],
+        "rejudge_equal": equal,
+        "marked": sorted(name for name, good in marks.items() if good),
+        "diagnostic_run": result["repeat_run"]["diagnostic_run"],
+        "without_success": result["repeat_run"]["without_success"],
+    }, problems  # fmt: skip
+
+
+# --- 전체 판정 -------------------------------------------------------------------------
+
+
+def expected_stop(judged_seeds: Iterable[int], *, repeated: bool) -> tuple[str, ...]:
+    """`judge.stages --results`가 멈추는 까닭에 있어야 하는 글. 비어 있으면 멈추지 않는다.
+
+    판정 세계가 셋이 아니면 세계의 까닭으로 멈춘다. 셋이면 판정만으로는 멈추지 않고, 성공이 아닌
+    칸의 되풀이를 함께 주면 그 까닭으로 멈춘다. k나 보조 판독을 줄인 것은 기대를 바꾸지 않는다.
+    """
+    if set(judged_seeds) != set(bank.JUDGEMENT_SEEDS):
+        return ("판정 세계: ", "결과가 쓴 세계가")
+    return ("판정 세계의 판정이", "되풀이의 판정이") if repeated else ()
+
+
+def overall_problems(name: str, found: Mapping, words: Sequence[str]) -> list[str]:
+    """종료 코드와 멈춘 까닭이 기대와 같고 리허설 표시가 있는가. 여러 까닭은 모두 기대한 것이다."""
+    code, stop = found["exit"], found["output"]["stop"]
+    if words:
+        good = code == 1 and bool(stop)
+        good = good and all(word in one for one in stop.split("; ") for word in words)
+    else:
+        good = code == 0 and stop is None
+    problems = []
+    if not good:
+        expected = f"까닭에 {', '.join(words)}" if words else "멈추지 않음"
+        problems.append(f"{name}: 기대({expected})와 다르다: 종료 코드 {code}, 까닭 {stop}")
+    if not marked(found["output"]):
+        problems.append(f"리허설 표시가 없다: {name}")
+    return problems
+
+
+def overall(out: Path, name: str, results: Sequence[Path]) -> dict:
+    """결과 파일들에서 낸 전체 판정의 종료 코드와 출력. `<name>.json`에 남긴다."""
+    path = out / f"{name}.json"
+    if not path.is_file():
+        code, text = launch(
+            out, "experiments.p1.spk1.judge.stages", "--results", *results, "--base", "undecided",
+            "--ol1-measured", "no", capture=True, codes=(0, 1),
+        )  # fmt: skip
+        found = {"exit": code, "output": json.loads(text)}
+        rows.create_once(path, json.dumps(found, ensure_ascii=False, indent=1).encode("utf-8"))
+    return json.loads(path.read_bytes())
+
+
+def overall_summary(found: Mapping) -> dict:
+    whole = found["output"].get("whole")
+    return {
+        "exit": found["exit"],
+        "stop": found["output"]["stop"],
+        "whole": None if whole is None else whole["text"],
+    }
+
+
 # --- 전체 -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Place:
+    """리허설 폴더와, 명령들이 함께 쓰는 인자."""
+
+    out: Path
+    model: Path
+    text: Path
+    options: argparse.Namespace
+
+    @property
+    def worlds(self) -> Path:
+        return self.out / "worlds"
+
+    @property
+    def source(self) -> tuple:
+        return ("--worlds-dir", self.worlds, "--general-text", self.text, "--rehearsal")
+
+    @property
+    def weights(self) -> tuple:
+        return ("--base-dir", f"{TINY}={self.model}")
+
+    @property
+    def speed(self) -> tuple:
+        return ("--procs", self.options.procs, "--threads", self.options.threads)
+
+
+def show_plan(out: Path, stem: str, settings: Path, *more: object) -> dict:
+    """`runner plan`의 출력. 부를 때마다 `<stem>-<n>.json`에 남긴다."""
+    text = command(
+        out, "experiments.p1.spk1.runner", "plan", "--settings", settings, *more, capture=True
+    )
+    number = len(list(out.glob(f"{stem}-*.json"))) + 1
+    rows.create_once(out / f"{stem}-{number}.json", text.encode("utf-8"))
+    return json.loads(text)
+
+
+def scored_run(place: Place, name: str, settings: Path, *more: object) -> Path:
+    """`runner judge`나 `runner repeat`의 끝난 run 폴더. 끊긴 run이 있으면 잇는다."""
+    run = finished_run(place.out, name, judged)
+    if run is None:
+        run, resume = next_run(place.out, name)
+        command(
+            place.out, "experiments.p1.spk1.runner", name, "--settings", settings, *place.source,
+            *place.weights, *place.speed, *more, *resume, "--out", run,
+        )  # fmt: skip
+    return run
+
+
+def judge_again(place: Place, run: Path, settings: Path, calibration: Path, end: str = "") -> None:
+    """run 폴더를 다시 채점하고(`scores<end>.jsonl`) 다시 판정한다(`rejudge<end>/`)."""
+    out = place.out
+    if not (scores := out / f"scores{end}.jsonl").is_file():
+        command(
+            out, "experiments.p1.spk1.judge", "score", "--worlds-dir", place.worlds, "--out",
+            scores, run,
+        )  # fmt: skip
+    again = out / f"rejudge{end}"
+    if not (again / "tables.md").is_file():
+        if os.path.lexists(again):
+            set_aside(again)
+        command(
+            out, "experiments.p1.spk1.judge", "judge", "--settings", settings, "--worlds-dir",
+            place.worlds, "--general-text", place.text, "--calibration", calibration,
+            "--weights", f"{SLOT}={place.model}", "--out", again, run,
+        )  # fmt: skip
 
 
 def git_state() -> dict:
@@ -686,12 +987,10 @@ def rehearse(options, argv: Sequence[str]) -> int:
     say("소형 모델, 일반 글 자리의 글, 세계")
     model = make_model(out)
     text = make_general_text(out, model)
-    worlds = out / "worlds"
     make_worlds(out, model, "cal", [bank.CAL_SEED])
     make_worlds(out, model, "main", options.world_seeds)
-    source = ("--worlds-dir", worlds, "--general-text", text, "--rehearsal")
-    weights = ("--base-dir", f"{TINY}={model}")
-    speed = ("--procs", options.procs, "--threads", options.threads)
+    place = Place(out, model, text, options)
+    source, weights, speed = place.source, place.weights, place.speed
 
     say("보정 단계의 실행 설정")
     first = out / "settings-calibration" / "settings-calibration.json"
@@ -724,43 +1023,68 @@ def rehearse(options, argv: Sequence[str]) -> int:
 
     say("판정 단계의 계획")
     skip = ("--skip-optional", options.skip_optional)
-    text_of_plan = command(
-        out, "experiments.p1.spk1.runner", "plan", "--settings", chosen, *skip, capture=True
-    )
-    planned = json.loads(text_of_plan)["judgement"]
-    rows.create_once(out / f"plan-{len(list(out.glob('plan-*.json'))) + 1}.json",
-                     text_of_plan.encode("utf-8"))
+    planned = show_plan(out, "plan", chosen, *skip)["judgement"]
 
     say("판정 실행, 채점, 판정")
-    run = finished_run(out, "judge", judged)
-    if run is None:
-        run, resume = next_run(out, "judge")
-        command(
-            out, "experiments.p1.spk1.runner", "judge", "--settings", chosen, *source, *weights,
-            *speed, *skip, *resume, "--out", run,
-        )  # fmt: skip
-
+    run = scored_run(place, "judge", chosen, *skip)
     say("다시 채점하고 다시 판정")
-    if not (out / "scores.jsonl").is_file():
-        command(
-            out, "experiments.p1.spk1.judge", "score", "--worlds-dir", worlds, "--out",
-            out / "scores.jsonl", run,
-        )  # fmt: skip
-    again = out / "rejudge"
-    if not (again / "tables.md").is_file():
-        if os.path.lexists(again):
-            set_aside(again)
-        command(
-            out, "experiments.p1.spk1.judge", "judge", "--settings", chosen, "--worlds-dir",
-            worlds, "--general-text", text, "--calibration", second / "calibration.json",
-            "--weights", f"{SLOT}={model}", "--out", again, run,
-        )  # fmt: skip
-
+    judge_again(place, run, chosen, second / "calibration.json")
     say("저장한 출력의 대조")
-    return report(out, model, shape, reduced, calibration, run, planned)
+    record, problems = judgement_report(place, calibration, run, planned)
+
+    record["repeat"], found = rehearse_repeat(place, chosen, run)
+    return finish(out, shape, reduced, record, problems + found)
 
 
-def report(out, model, shape, reduced, calibration, run, planned) -> int:
+def rehearse_repeat(place: Place, judged_settings: Path, judged_run: Path) -> tuple[dict, list]:
+    """판정 뒤에 도는 것: 전체 판정, 되풀이 세계와 설정, 되풀이와 그 대조, 다시 전체 판정."""
+    out, options = place.out, place.options
+    result = judged_run / "judge" / "result.json"
+    calibration = judged_settings.parent / "calibration.json"
+
+    say("전체 판정(판정의 결과만)")
+    before = overall(out, "overall-judgement", [result])
+
+    say("되풀이 세계와 점검")
+    seeds = repeat_seeds(options.world_seeds)
+    make_worlds(out, place.model, "main", seeds, "--repeat-worlds")
+    check_worlds(out, seeds)
+
+    say("되풀이의 실행 설정")
+    settings = out / "settings-repeat" / "settings-repeat.json"
+    if not settings.is_file():
+        fewer = ("--world-seeds", *seeds) if len(seeds) < len(formats.REPEAT_WORLDS) else ()
+        command(
+            out, "experiments.p1.spk1.runner", "settings", "--phase", "repeat", *place.source,
+            "--repeat-without-success", *place.weights, "--settings", judged_settings,
+            "--calibration", calibration, "--results", result, "--stage", formats.REPEAT_STAGE,
+            "--ol1-measured", "no", *fewer, "--out", settings.parent,
+        )  # fmt: skip
+
+    say("되풀이의 계획")
+    planned = show_plan(out, "repeat-plan", settings)["repeat"]
+    say("되풀이 실행, 채점, 판정")
+    run = scored_run(place, "repeat", settings, "--calibration", calibration)
+    say("되풀이를 다시 채점하고 다시 판정")
+    judge_again(place, run, settings, calibration, "-repeat")
+    say("되풀이의 저장한 출력의 대조")
+    record, problems = repeat_report(out, run, result, planned)
+
+    say("전체 판정(판정과 되풀이의 결과)")
+    after = overall(out, "overall-repeat", [result, run / "judge" / "result.json"])
+    for name, found, repeated in (
+        ("overall-judgement", before, False), ("overall-repeat", after, True),
+    ):  # fmt: skip
+        words = expected_stop(options.world_seeds, repeated=repeated)
+        problems += overall_problems(name, found, words)
+        record[name.replace("-", "_")] = overall_summary(found)
+    record["note"] = NOT_JOINED
+    return record, problems
+
+
+def judgement_report(place: Place, calibration: Path, run: Path, planned: Mapping) -> tuple:
+    """보정과 판정의 저장한 출력의 대조."""
+    out = place.out
     problems: list[str] = []
     stage = json.loads((calibration / "stage.json").read_bytes())
     ran = shard_folders(calibration)
@@ -775,45 +1099,43 @@ def report(out, model, shape, reduced, calibration, run, planned) -> int:
         note=stage["note"],
     )
 
-    stage = json.loads((run / "stage.json").read_bytes())
+    judgement, found = run_report(run, planned)
+    problems += found
     shards = shard_folders(run)
-    expected = {**planned["counts"], **planned["outside"]}
-    judgement, found = count_report(stage, expected, shards)
-    problems += found
-    if len(shards) != planned["shard_count"] or stage.get("failed") or stage.get("remaining"):
-        problems.append("계획한 shard가 모두 OK로 끝나지 않았다")
-    judgement["run"] = run.name
-    judgement["planned_shards"] = planned["shard_count"]
-    judgement["stored_branches"], found = stored_report(shards, planned["stored_branches"][SLOT])
-    problems += found
-    main = judgement["generation"].get("main", {})
-    if main.get("questions") != main.get("generate_calls"):
-        problems.append("본 판정 생성이 하나씩이 아니다")
-
-    wiring = wiring_report(out / "worlds", shards)
+    wiring = wiring_report(place.worlds, shards)
     problems += wiring["first_misrouted"]
     written, found = write_report(shards)
     problems += found
-    asked_again, found = reask_report(out, model, shards, shape["threads"])
+    asked_again, found = reask_report(out, place.model, shards, place.options.threads)
     problems += found
     verdicts, found = result_report(run / "judge" / "result.json", out / "rejudge" / "result.json")
     problems += found
-
-    sessions = [json.loads(line) for line in (out / "sessions.jsonl").read_text().splitlines()]
-    record = {
-        "counts_as_evidence": False,
-        "mark": MARK,
-        "reduced": reduced,
-        "shape": shape,
-        "code_sha256": codehash.code_sha256(codehash.REPO_ROOT),
-        "sessions": sessions,
-        "aborted": sorted(path.name for path in out.rglob("*.aborted-*") if path.is_dir()),
+    return {
         "calibration": calibration_report,
         "judgement": judgement,
         "wiring": {name: wiring[name] for name in ("checked_rows", "misrouted")},
         "write_check": written,
         "asked_again": asked_again,
         "verdicts": verdicts,
+    }, problems
+
+
+def finish(out: Path, shape: Mapping, reduced, record: Mapping, problems: list[str]) -> int:
+    """rehearsal.json과 SHA256SUMS를 쓴다. 어긋난 것이 있으면 1이다."""
+
+    def lines(name: str) -> list[dict]:
+        return [json.loads(line) for line in (out / name).read_text("utf-8").splitlines()]
+
+    record = {
+        "counts_as_evidence": False,
+        "mark": MARK,
+        "reduced": reduced,
+        "shape": shape,
+        "code_sha256": codehash.code_sha256(codehash.REPO_ROOT),
+        "sessions": lines("sessions.jsonl"),
+        "commands": lines("commands.jsonl"),
+        "aborted": sorted(path.name for path in out.rglob("*.aborted-*") if path.is_dir()),
+        **record,
         "problems": problems,
     }
     payload = json.dumps(record, ensure_ascii=False, indent=1)
