@@ -16,5 +16,5 @@
 - `overall`: 필수 칸 58개의 최종 상태, SPK-1 전체의 판정, 뒤 실험에 넘기는 칸(5.2·5.3·6절)
 - `stages`: 단계의 시작 조건과 다음에 돌 것, 상태의 모순, dev 되풀이(5.2·5.3·5.5절). 칸마다의
   result.json에서 SPK-1 전체의 판정을 내는 명령줄이 있다
-- `__main__`: `score`, `judge`, `eta`. 첫 부분의 명령이라 「SPK-1 전체」를 언제나 NOT RUN으로 낸다
+- `__main__`: `score`, `judge`, `eta`. `judge`는 「SPK-1 전체」를 언제나 NOT RUN으로 낸다
 """
