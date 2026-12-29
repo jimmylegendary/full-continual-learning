@@ -23,7 +23,7 @@ from fcl.bench.data.basis import (
     read_item_basis,
     write_item_basis,
 )
-from fcl.bench.data.cuts import Cut, Query, Refused, cut_tiers
+from fcl.bench.data.cuts import Cut, Query, Reader, Refused, cut_tiers
 from fcl.bench.data.planner import PlanError, check_plan, plan_items
 from fcl.bench.data.replay import nearest_source, question_forms, resolve
 from fcl.contracts import files
@@ -363,6 +363,19 @@ _ROLE_SLOTS = {"place": "Vell", "person": "Orrick"}
 def test_questions_that_cannot_be_asked(statements, query, reason):
     with pytest.raises(Refused, match=f"^{reason}$"):
         reader_of(*statements).check(query)
+
+
+def test_an_anchor_that_only_one_rendering_tells_is_refused():
+    """기댈 자리가 문서에만 있으면 관측에서는 기댈 것이 없는 채로 모든 칸에서 묻게 된다."""
+    asked = Query("u1-far", {"place": "Dorn", "person": "Nobody"}, "role", new=("person",))
+    both = reader_of(*HALL, ("BIND", {"place": "Dorn", "person": "Maren", "role": "keeper"}))
+    assert both.check(asked).needs == {"obs": ("S5",), "doc": ("S5",)}
+    neither = reader_of(*HALL)
+    assert neither.check(asked).needs == {"obs": (), "doc": ()}
+    for told, silent in (("doc", "obs"), ("obs", "doc")):
+        reader = Reader({told: both.axes[told], silent: neither.axes[silent]})
+        with pytest.raises(Refused, match="^no-anchor$"):
+            reader.check(asked)
 
 
 def test_a_fact_revised_later_is_not_asked_as_recall():
