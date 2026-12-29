@@ -1020,6 +1020,9 @@ def test_a_batch_report_stays_out_of_the_runs_it_will_make(closed, f1, monkeypat
         for place in (name, f"{name}/sub/deep", f"{name}-2", f"{name}-17/sub"):
             for base in (runs, link):
                 refused(closed, *asked, "--out-dir", base / place, says="outside the run folder")
+        way = closed.root / f"way-{name}"  # 적힌 자리에는 그 이름이 없다
+        way.symlink_to(runs / name)
+        refused(closed, *asked, "--out-dir", way, says="outside the run folder")
     # 그 이름의 자리에 다른 곳을 가리키는 link가 있어도 run 폴더의 이름이다
     (closed.root / "elsewhere").mkdir()
     (runs / seen[1]).symlink_to(closed.root / "elsewhere")

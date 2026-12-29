@@ -554,9 +554,14 @@ def test_a_world_that_breaks_the_contract_is_refused(closed, f1):
 
 
 def places_in(folder: Path, link: Path) -> tuple[Path, ...]:
-    """그 폴더 자신, 그 안의 새 이름들, 그 폴더를 가리키는 link(여기서 만든다)와 그 아래."""
+    """그 폴더 자신, 그 안의 새 이름들, 여기서 만드는 두 link(그 폴더와 그 안의 폴더를 가리킨다)의 아래.
+
+    안의 폴더를 가리키는 link에서는 적힌 자리의 위쪽 어디에도 그 폴더의 표지가 없다.
+    """
     link.symlink_to(folder)
-    return folder, folder / "new", folder / "outputs/new/deep", link, link / "new"
+    inner = link.with_name(f"{link.name}-in")
+    inner.symlink_to(next(entry.path for entry in os.scandir(folder) if entry.is_dir()))
+    return folder, folder / "new", folder / "outputs/new/deep", link, link / "new", inner / "new"
 
 
 def rewrite_manifest(folder: Path, **changes) -> None:
