@@ -548,7 +548,7 @@ def rehearsed(rehearsal: Rehearsal, folder: Path, given: dict, repeats=None) -> 
     return written(folder, "result.json", payload, rehearsal.settings)
 
 
-def test_a_rehearsal_repeats_every_cell_that_was_judged_from_a_world(rehearsal, tmp_path):
+def test_a_rehearsal_repeats_every_cell_that_was_judged_from_a_world(rehearsal, tmp_path, capsys):
     """돌리지 않은 칸과 보정 단계에서 걸린 칸은 들지 않는다. INVALID인 칸은 든다."""
     given = {FIRST: result(REFUTED), SECOND: result(INVALID), THIRD: NOT_RUN, **OTHER_STOPPED}
     path = rehearsed(rehearsal, tmp_path, given)
@@ -560,6 +560,14 @@ def test_a_rehearsal_repeats_every_cell_that_was_judged_from_a_world(rehearsal, 
     assert found["repeat"]["without_success"] == {"note": NOT_A_SUCCESS, "value": True}
     for name in ("bases", "eta", "k", "generation", "code_sha256", "general_text"):
         assert found[name] == before[name]
+    capsys.readouterr()  # 계획은 그 설정에 있는 세계만 센다
+    assert command.main(["plan", "--settings", str(tmp_path / "made/settings-repeat.json")]) == 0
+    assert json.loads(capsys.readouterr().out)["repeat"]["shards"] == [
+        "spk1_s135_empty_general-text",
+        "spk1_s135_toy1-main-2003_control",
+        "spk1_s135_toy1-main-2003_write_k1",
+        "spk1_s135_toy1-main-2003_write_k3",
+    ]
 
 
 def test_a_rehearsal_without_the_argument_follows_the_plan(rehearsal, tmp_path, capsys):
