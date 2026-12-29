@@ -179,14 +179,20 @@ def _reused(world: World, base: Mapping[tuple[str, str], Mapping]) -> Iterator[t
                 yield question, reading, row
 
 
+def check_asked(world: World, row: Mapping) -> None:
+    """그 세계가 묻는 (질문, 판독)의 답 행이 아니면 `ValueError`다. 행의 가지와 조건은 보지 않는다."""
+    question, reading = row["question_id"], row["reading"]
+    if question not in world.questions or reading not in world.questions[question]["pieces"]:
+        raise ValueError(f"{question} is not asked in {reading} of {world.id}")
+
+
 def grade(world: World, rows: Iterable[Mapping]) -> dict[tuple[str, str, str], Grade]:
     """(질문 id, 판독, 조건) -> `Grade`. `base`의 답은 본문이 같은 질문마다 자기 정답으로 채점한다."""
     base: dict[tuple[str, str], Mapping] = {}
     grades: dict[tuple[str, str, str], Grade] = {}
     for row in rows:
+        check_asked(world, row)
         question, reading, condition = row["question_id"], row["reading"], row["condition"]
-        if question not in world.questions or reading not in world.questions[question]["pieces"]:
-            raise ValueError(f"{question} is not asked in {reading} of {world.id}")
         if condition not in ASKED[reading, question.rpartition("/")[2]]:
             raise ValueError(f"{condition} is not asked for {question} in {reading}")
         if (question, reading, condition) in grades or (

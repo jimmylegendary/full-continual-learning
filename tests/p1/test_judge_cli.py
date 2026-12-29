@@ -17,12 +17,13 @@ from pathlib import Path
 
 import pytest
 
-from experiments.p1.spk1.common import codehash, ids, shard
+from experiments.p1.spk1.common import codehash, ids, rows, shard
 from experiments.p1.spk1.judge import __main__ as command
 from experiments.p1.spk1.judge import runs as run_folders
 from experiments.p1.spk1.judge import settings, stages
 from experiments.p1.spk1.judge.cell import Cell
 from experiments.p1.spk1.toy_world import files
+from tests.p1.test_judge_common import text_rows
 from tests.p1.test_judge_files import (
     CAL,
     FACTS,
@@ -1068,6 +1069,62 @@ def test_a_calibration_without_a_shard_of_the_text_is_not_written(measured, caps
     code, shown = measured.call(capsys)
     assert code == 1 and "general_text_sha256" in shown["problems"][0]
     assert not measured.out.exists()
+
+
+# --- 관문에 걸린 기반의 shard ------------------------------------------------------------------
+
+
+def short_text(measured: Measured, base: str) -> None:
+    """빈 가지의 일반 글이 31구간인 shard."""
+
+    def body(results: Path) -> None:
+        rows.write_rows(results / "general_text.jsonl", "general_text", text_rows(None, 0.0)[:31])
+
+    config = {**measured.maker.config(base, None, None), "world_sha256": measured.text}
+    name = ids.shard_id(base, None, kind="general-text")
+    assert shard.run_shard(measured.runs, name, config, body).status == "OK"
+
+
+def test_the_text_of_a_base_that_stopped_at_the_gate_is_compared(measured, capsys):
+    """두 기반이 모두 관문에 걸려 다 돈 보정이다. 360M의 일반 글만 한 구간이 모자란다."""
+    for base in BASES:
+        measured.controls(base)
+    measured.general_text("s135")
+    short_text(measured, "s360")
+    code, shown = measured.call(capsys)
+    assert (code, shown["state"]) == (1, "stopped") and not measured.out.exists()
+    assert shown["problems"] == [
+        "spk1_s360_empty_general-text: 일반 글: 빈 가지에 32구간이 한 번씩 있지 않다"
+    ]
+
+
+@pytest.mark.parametrize("function", [True, False])
+def test_a_write_of_a_base_that_stopped_at_the_gate_is_compared(function, measured, capsys):
+    for base in BASES:
+        measured.controls(base)
+        measured.general_text(base)
+    given = {"world_sha256": measured.world, "general_text_sha256": measured.text}
+    done = measured.maker.shard(
+        measured.runs, "s360", CAL, k=1, eta="0.1", function=function, config=given
+    )
+    code, shown = measured.call(capsys)
+    if function:
+        assert (code, shown["state"]) == (0, "chosen") and measured.out.is_file()
+        assert shown["bases"]["s360"]["gate"]["conditions"] == ["바닥이 높다"]
+        assert json.loads(measured.out.read_bytes())["bases"]["s360"]["k"] == {}
+    else:
+        assert (code, shown["state"]) == (1, "stopped") and not measured.out.exists()
+        assert shown["problems"] == [f"{done.shard_id}: 함수 보존 점검이 실패했다"]
+
+
+def test_a_base_that_stopped_at_the_gate_needs_no_more_shards(measured, capsys):
+    """360M은 control뿐이다. 일반 글도 쓰기도 내지 않았다."""
+    for base in BASES:
+        measured.controls(base)
+    measured.general_text("s135")
+    code, shown = measured.call(capsys)
+    assert (code, shown["state"]) == (0, "chosen") and measured.out.is_file()
+    assert shown["bases"]["s360"]["gate"]["conditions"] == ["바닥이 높다"]
 
 
 def test_the_step_sizes_of_the_shard_names_are_decimal(calibrating, capsys):

@@ -189,12 +189,15 @@ class Maker:
         return ids.branch_id(context, base, "down-all-r8", digest, k, init_seed, reading)
 
     def meta(self, base: str, branch: str, eta: str, **changes) -> dict:
-        """실행기처럼 텐서를 저장하는 가지에만 복원 검사가 있다(toy_world_spec.md 9.4절)."""
+        """실행기처럼 쓴 조각과 쓰기 설정의 본문을 적는다. 복원 검사는 텐서를 저장하는 가지에만 있다
+        (toy_world_spec.md 9.4절)."""
         found = ids.parse_branch_id(branch)
         world, c = ids.parse_context_id(found.context)
         stored = ids.parse_world_id(world).split == "main" and (
             found.reading.startswith("v") or found.reading == f"solo-p{c % 5 + 1}"
         )
+        pieces = [f"{found.context}/{name}" for name in ("p1", "p2", "p3", "p4", "p5", "r1")]
+        number = int(found.reading[-1])
         return {
             "branch_id": branch,
             "base_model_revision": self.record["bases"][base]["revision"],
@@ -203,7 +206,11 @@ class Maker:
                 for name, digest in self.record["bases"][base]["files"].items()
                 if name.endswith(".safetensors")
             },
+            "write_settings": self.write_settings(eta),
             "write_settings_sha256": ids.write_settings_hash(self.write_settings(eta)),
+            "source_root_ids": pieces[:number]
+            if found.reading.startswith("v")
+            else [pieces[number - 1]],
             "code_sha256": self.record["code_sha256"],
             "diverged": False,
             "restore_check": PASSED if stored else None,
@@ -554,22 +561,22 @@ def test_a_failed_restore_check_is_invalid_and_a_skipped_one_is_not(
 
 
 @pytest.mark.parametrize(
-    "change",
+    "change, count",
     [
-        {"base_weights_sha256": {"model.safetensors": "9" * 64}},
-        {"base_weights_sha256": "9" * 64},
-        {"base_model_revision": "1" * 40},
-        {"write_settings_sha256": "9" * 64},
-        {"code_sha256": "9" * 64},
+        ({"base_weights_sha256": {"model.safetensors": "9" * 64}}, 1),
+        ({"base_weights_sha256": "9" * 64}, 1),
+        ({"base_model_revision": "1" * 40}, 1),
+        ({"write_settings_sha256": "9" * 64}, 2),  # 설정의 것과도, 함께 적힌 본문의 것과도 다르다
+        ({"code_sha256": "9" * 64}, 1),
     ],
 )
-def test_a_branch_of_another_model_or_setting_is_invalid(change, sources, tmp_path):
+def test_a_branch_of_another_model_or_setting_is_invalid(change, count, sources, tmp_path):
     path, piece = small(sources, tmp_path), f"{MAIN[0]}/c0/p1"
     three(
         Maker(path), tmp_path / "run", write={"metas": lambda one: change if one == piece else {}}
     )
     result = outcome(sources, path, tmp_path / "run")
-    assert result["order"] == 1 and len(result["problems"]) == 1
+    assert result["order"] == 1 and len(result["problems"]) == count
 
 
 def _weighted(sources, weights: dict) -> dict:
@@ -703,7 +710,29 @@ def test_the_meta_that_the_branch_store_writes_is_read(tmp_path):
     assert runs.restore_passed(stored) and runs.restore_passed(apart)
     assert not runs.restore_passed({**stored, "restore_check": FAILED})
     needed = {
-        "branch_id", "base_model_revision", "base_weights_sha256", "write_settings_sha256",
-        "code_sha256", "diverged", "restore_check",
+        "branch_id", "base_model_revision", "base_weights_sha256", "write_settings",
+        "write_settings_sha256", "source_root_ids", "code_sha256", "diverged", "restore_check",
     }  # fmt: skip
     assert needed <= set(json.loads((tmp_path / "stored" / "meta.json").read_bytes()))
+
+
+def test_the_meta_of_the_helper_is_the_one_that_the_runner_writes(tmp_path):
+    """소형 모델로 context 둘의 쓰기 shard를 돌아, 쓴 조각과 쓰기 설정의 본문을 도우미의 것과 견준다."""
+    from experiments.p1.spk1.runner import shards
+    from tests.p1 import test_runner_files as real
+
+    place = real.Place(tmp_path / "place", real.PAIR)
+    path, name = place.settings("settings"), f"spk1_s135_{MAIN[0]}_write_k1"
+    runner = shards.Runner(
+        settings=path, out=tmp_path / "run", worlds_dir=place.worlds, general_text=place.text,
+        base_dirs={"s135": str(place.tiny)},
+    )  # fmt: skip
+    assert runner.run(name).status == "OK"
+    maker, metas = Maker(path), real.branch_metas(tmp_path / "run", name)
+    assert len(metas) == 22  # context 둘 × (조각 직후 다섯과 누적 여섯)
+    names = ("source_root_ids", "write_settings", "write_settings_sha256")
+    for branch, meta in metas.items():
+        mine = maker.meta("s135", branch, "1")
+        assert {one: meta[one] for one in names} == {one: mine[one] for one in names}, branch
+    last = metas[maker.branch("s135", 1, "1", f"{MAIN[0]}/c4", "v6")]["source_root_ids"]
+    assert last == [f"{MAIN[0]}/c4/{one}" for one in ("p1", "p2", "p3", "p4", "p5", "r1")]

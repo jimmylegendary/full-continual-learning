@@ -13,6 +13,9 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
     general_text.jsonl    일반 글 행. write는 쓴 가지들, general-text는 빈 가지(branch_id null)
     recall.jsonl          조각의 재현. write shard. 없어도 된다
 
+그 세계가 묻지 않는 (질문, 판독)의 답 행이 있으면 행의 가지와 조건이 무엇이든 `RunError`로 멈춘다.
+되풀이에서 그 세계에 있는 질문의 다른 판독은 멈추지 않고 순서 1로 보낸다(아래).
+
 **순서 1로 가는 것**(쓰는 칸의 `problems`에 든다).
 
 - 등록 문서, 코드 경로, 낱말 목록, 세계, 일반 글의 실제 hash가 설정과 다르다: 모든 칸
@@ -21,12 +24,16 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
     - DONE이 INVALID이고 다시 돌아 끝난 것이 없다
     - 기록한 값이 설정과 다르다. 함수 보존 점검이 실패했거나 기록이 없다
     - 세계의 plan.json이 적은 일반 글을 잴 조각이 등록한 것(`TEXT_PIECES`)과 다르다
-    - 답 행이 그 shard의 조건(control은 base와 ctx, write는 write와 wrong)이 아니다. 답 행의 가지가
-      그 (질문, 판독, 조건)이 읽을 가지가 아니다. 생성하지 않았다고 적은 행도 견준다
+    - 그 종류의 shard가 쓰지 않는 기록의 행이 있다(쓰는 것은 `WRITTEN`)
+    - 답 행이 그 shard의 조건(control은 base와 ctx, write는 write와 wrong, 보정의 write는 write만)이
+      아니다. 답 행의 가지가 그 (질문, 판독, 조건)이 읽을 가지가 아니다. 생성하지 않았다고 적은 행도
+      견준다
     - 일반 글 행을 읽을 수 없다(같은 구간이 두 번인 것도 든다). 그 shard의 가지가 아닌 것의 행이
       있다. 행이 있는 가지에 32구간이 한 번씩 있지 않다. 일반 글 shard에 빈 가지의 행이 없다
     - meta.json의 기반 가중치가 등록한 `.safetensors` 파일 전부의 이름과 sha256이 아니다. 기반의
       revision, 쓰기 설정, 코드가 설정과 다르다. `diverged`가 참도 거짓도 아니다
+    - meta.json의 쓴 조각(`source_root_ids`)이 없거나 가지의 id가 뜻하는 조각의 목록과 다르다. 쓰기
+      설정의 본문(`write_settings`)이 없거나 함께 적힌 hash와 다르다
     - `diverged`가 참인데 그 가지로 생성한 답이나 일반 글 행이 있다. 거짓인데 그 가지의 답에
       「생성하지 않음」이 있다
     - 복원 검사가 실패했다(발산한 가지의 「건너뜀(발산)」은 실패가 아니다). meta.json에
@@ -34,9 +41,9 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
     - 답이나 일반 글 행이 있는 가지에 meta.json이 없다. 같은 context의 앞 snapshot이 발산해 만들지
       않은 누적 가지에 「생성하지 않음」 행만 있는 것은 정상이다
 
-보정(`calibrate`)은 같은 shard의 문제를 `MeasurementError`로 낸다. shard들이 적은 세계나 일반 글의
-sha256이 없거나 null이거나 서로 다르거나, 준 세계 폴더와 일반 글 파일의 실제 sha256과 다를 때도
-그렇다. 보정 결과 파일에는 그렇게 읽은 값을 적는다. 세계 폴더의 조각과 질문의 수가 등록한 것과 다르면
+보정(`calibrate`)은 같은 shard의 문제를 `MeasurementError`로 낸다. 관문에 걸린 기반도 끝난 shard는 모두
+본다. shard들이 적은 세계나 일반 글의 sha256이 없거나 null이거나 서로 다르거나, 준 세계 폴더와 일반 글
+파일의 실제 sha256과 다를 때도 그렇다. 보정 결과 파일에는 그렇게 읽은 값을 적는다. 세계 폴더의 조각과 질문의 수가 등록한 것과 다르면
 읽지 않는다(`load_worlds`의 `RunError`).
 
 되풀이의 shard인지는 설정의 단계에서 안다. 되풀이는 본 판정 질문만 묻고 누적 가지를 만들지 않는다. 그래서
@@ -74,6 +81,7 @@ from experiments.p1.spk1.judge.cell import (
     observe,
     observe_world,
     own_branches,
+    pieces_of_branch,
 )
 from experiments.p1.spk1.judge.score import World
 from experiments.p1.spk1.judge.settings import Settings
@@ -112,6 +120,13 @@ TEXT_PIECES = {
     "cal": set(eta_rules.TEXT_PIECES),
 }
 CONTROL_CONDITIONS, WRITE_CONDITIONS = ("base", "ctx"), ("write", "wrong")
+# shard의 종류 -> 실행기가 쓰는 기록(runner/shards.py의 empty_text, control, write와 finish). 행이 없는
+# 기록은 파일도 없다.
+WRITTEN = {
+    "general-text": ("일반 글",),
+    "control": ("답",),
+    "write": ("답", "일반 글", "재현"),
+}
 
 
 class RunError(ValueError):
@@ -200,12 +215,24 @@ def _rows(results: Path, name: str, kind: str) -> list[dict]:
     return rows.read_rows(path, kind) if path.is_file() else []
 
 
-def _answers(results: Path) -> list[dict]:
-    return [
+def _answers(results: Path, world: World | None, *, main_only: bool = False) -> list[dict]:
+    """shard의 답 행 전부. 세계를 주면 그 세계가 묻지 않는 행에서 멈춘다.
+
+    `main_only`(되풀이)이면 그 세계에 있는 질문의 다른 판독은 `_own_answers`가 문제로 낸다.
+    """
+    found = [
         row
         for path in sorted((results / "answers").glob("*.jsonl"))
         for row in rows.read_rows(path, "answer")
     ]
+    if world is not None:
+        try:
+            for row in found:
+                if not (main_only and row["question_id"] in world.questions):
+                    score.check_asked(world, row)
+        except ValueError as error:
+            raise RunError(f"{results.parent.name}: {error}") from error
+    return found
 
 
 def _metas(results: Path) -> dict[str, dict]:
@@ -240,8 +267,16 @@ def restore_passed(meta: Mapping) -> bool:
     return same and check["passed"] is True
 
 
+def _body_hash(body) -> str | None:
+    """쓰기 설정의 본문에서 낸 hash. 낼 수 없는 꼴이면 None이다."""
+    try:
+        return ids.write_settings_hash(body)
+    except (TypeError, ValueError):
+        return None
+
+
 def _meta_problems(
-    settings: Settings, base: str, write_hash: str, metas: Mapping, stored: set[str]
+    settings: Settings, base: str, plan: Mapping, write_hash: str, metas: Mapping, stored: set[str]
 ) -> list[str]:
     """`stored`는 텐서를 저장하는 가지의 id다."""
     registered = settings.record["bases"][base]
@@ -254,6 +289,11 @@ def _meta_problems(
             problems.append(f"{branch}: 가지의 기반이 설정에 등록한 것과 다르다")
         if meta["write_settings_sha256"] != write_hash:
             problems.append(f"{branch}: 가지의 쓰기 설정이 설정에 등록한 것과 다르다")
+        if _body_hash(meta.get("write_settings")) != meta["write_settings_sha256"]:
+            problems.append(f"{branch}: 가지의 쓰기 설정의 본문이 그 hash와 다르다")
+        pieces = pieces_of_branch(plan, branch)
+        if not pieces or meta.get("source_root_ids") != pieces:
+            problems.append(f"{branch}: 가지가 쓴 조각이 가지의 id와 다르다")
         if meta["code_sha256"] != settings.record["code_sha256"]:
             problems.append(f"{branch}: 가지를 만든 코드가 설정에 등록한 것과 다르다")
         if type(meta.get("diverged")) is not bool:
@@ -303,6 +343,13 @@ def _stored(world: World, own: Mapping[tuple[str, str], str]) -> set[str]:
     }
 
 
+def _conditions(key: shard.Key) -> tuple[str, ...]:
+    """control이나 write shard에 있을 수 있는 답의 조건. 보정에서는 `wrong`을 돌리지 않는다."""
+    if key.kind == "control":
+        return CONTROL_CONDITIONS
+    return ("write",) if ids.parse_world_id(key.world).split == "cal" else WRITE_CONDITIONS
+
+
 def _own_answers(
     world: World,
     own: Mapping,
@@ -313,6 +360,7 @@ def _own_answers(
 ) -> tuple[list[dict], list[str]]:
     """(이 shard의 답 행, 아닌 행의 까닭). `own`은 (context id, 가지의 판독) -> 가지 id다.
 
+    `answers`는 `_answers`가 준 것이다. 묻지 않는 (질문, 판독)의 행에서는 거기서 이미 멈췄다.
     `main_only`(되풀이)이면 본 판정 질문의 답만 이 shard의 것이다.
     """
     kept, wrong = [], Counter()
@@ -324,9 +372,7 @@ def _own_answers(
         if condition not in conditions:
             wrong[f"이 shard의 조건이 아닌 {condition} 답"] += 1
             continue
-        # 묻지 않는 질문은 채점(`score.grade`)이 거부한다.
-        asked = question in world.questions and reading in world.questions[question]["pieces"]
-        if condition in WRITE_CONDITIONS and asked:
+        if condition in WRITE_CONDITIONS:
             expected = own[world.branch_place(question, reading, condition)]
             if row["branch_id"] != expected:
                 wrong[f"{expected}의 {condition} 답인데 가지가 {row['branch_id']}인 것"] += 1
@@ -417,6 +463,11 @@ def read_shard(
     except rows.RowError as error:
         text_rows = []
         problems.append(f"일반 글 행을 읽을 수 없다: {error}")
+    answers = _answers(results, world, main_only=main_only)
+    recall = _rows(results, "recall.jsonl", "recall")
+    for name, found in (("답", answers), ("일반 글", text_rows), ("재현", recall)):
+        if found and name not in WRITTEN[key.kind]:
+            problems.append(f"이 종류의 실행 단위가 쓰지 않는 {name} 행이 {len(found)}개다")
     if key.kind == "general-text":
         data.general_text, wrong = _own_text([None], text_rows)
         problems += wrong
@@ -425,9 +476,7 @@ def read_shard(
     else:
         problems += _plan_problems(world)
     if key.kind == "control":
-        data.answers, wrong = _own_answers(
-            world, {}, CONTROL_CONDITIONS, _answers(results), main_only=main_only
-        )
+        data.answers, wrong = _own_answers(world, {}, _conditions(key), answers, main_only=main_only)
         problems += wrong
     if key.kind == "write":
         write = {**registered["write_settings"], "eta": float(eta)}
@@ -438,14 +487,15 @@ def read_shard(
             own = {place: branch for place, branch in own.items() if place[1].startswith("solo-")}
             problems += _unplanned(results, own)
         data.metas = _metas(results)
-        data.recall = _rows(results, "recall.jsonl", "recall")
-        answers = _answers(results)
+        data.recall = recall
         data.answers, wrong = _own_answers(
-            world, own, WRITE_CONDITIONS, answers, main_only=main_only
+            world, own, _conditions(key), answers, main_only=main_only
         )
         data.general_text, wrong_text = _own_text(own.values(), text_rows)
         problems += [
-            *_meta_problems(settings, key.base, write_hash, data.metas, _stored(world, own)),
+            *_meta_problems(
+                settings, key.base, world.plan, write_hash, data.metas, _stored(world, own)
+            ),
             *_divergence_problems(data.metas, answers, text_rows),
             *wrong,
             *wrong_text,
@@ -675,13 +725,14 @@ def score_rows(worlds: Mapping[str, World], runs: Runs) -> Iterator[dict]:
             or record.config.get("counts_as_evidence") is False
         )
         results, writing = record.path / shard.RESULTS_NAME, key.kind == "write"
+        main_only = record.config.get("phase") == formats.REPEAT
         write_hash = ids.write_settings_hash(record.config["write_settings"]) if writing else ""
         answers, wrong = _own_answers(
             world,
             _own_branches(world, key, write_hash) if writing else {},
-            WRITE_CONDITIONS if writing else CONTROL_CONDITIONS,
-            _answers(results),
-            main_only=record.config.get("phase") == formats.REPEAT,
+            _conditions(key),
+            _answers(results, world, main_only=main_only),
+            main_only=main_only,
         )
         if wrong:
             raise RunError(f"{record.shard_id}: {'; '.join(wrong)}")
@@ -789,8 +840,9 @@ def calibrate(settings: Settings, world: World, runs: Runs, given: Mapping[str, 
             found[base] = None
             continue
 
-        def read(key: shard.Key, eta: str | None = None) -> ShardData:
+        def read(key: shard.Key) -> ShardData:
             shard_world = None if key.world is None else world
+            eta = None if key.eta is None else eta_rules.decimal_text(Decimal(repr(key.eta)))
             data = read_shard(settings, key, runs.finished[key], eta, shard_world)
             if data.problems:
                 raise eta_rules.MeasurementError("; ".join(data.problems))
@@ -799,6 +851,10 @@ def calibrate(settings: Settings, world: World, runs: Runs, given: Mapping[str, 
         gate = eta_rules.gate(world, read(control_key).answers)
         found[base] = eta_rules.calibration_record(gate, {})
         if gate.conditions and not settings.record["rehearsal"]:
+            # η를 고르지 않아도 낸 shard에는 같은 대조를 한다.
+            for key in sorted(runs.finished, key=shard_name):
+                if key.base == base and key.world in (None, world.id):
+                    read(key)
             continue
         results = {k: {} for k in settings.record["k"]}
         writes = [
@@ -818,7 +874,7 @@ def calibrate(settings: Settings, world: World, runs: Runs, given: Mapping[str, 
         for key in sorted(writes, key=lambda key: (key.k, key.eta)):
             value = Decimal(repr(key.eta))
             text = eta_rules.decimal_text(value)
-            data = read(key, text)
+            data = read(key)
             branches = {
                 piece: ids.branch_id(
                     ids.parse_piece_id(piece)[0],

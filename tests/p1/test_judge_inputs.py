@@ -204,6 +204,22 @@ def valid(cell: dict, order: int = 10) -> None:
     assert (cell["order"], cell["problems"], cell["pairs"]) == (order, [], 60)
 
 
+def stopped(found: Files, folder: Path, capsys, name: str, **changes) -> str:
+    """고친 shard로 부른 명령(`judge`, `score`, `eta`)이 종료 코드 2이고 산출물이 없다. 표준 오류를 준다."""
+    write, control = (CAL_WRITE, CAL_CONTROL) if found.calibrating else (WRITE, CONTROL)
+    names = {"text": TEXT, "control": control, "write": write}
+    runs_of = found.edited(folder / "run", {names[k]: v for k, v in changes.items()})
+    out = folder / "out"
+    argv = found.argv(name, runs_of, "--out", out)
+    if name == "score":
+        argv = ["score", "--worlds-dir", str(found.worlds), "--out", str(out), *map(str, runs_of)]
+    capsys.readouterr()
+    assert command.main(argv) == 2 and not out.exists()
+    shown = capsys.readouterr()
+    assert shown.out == ""
+    return shown.err
+
+
 def test_the_unchanged_runs_are_normal(main, heavy, cal, tmp_path, capsys):
     valid(main.judge(tmp_path / "main"))
     cell = heavy.judge(tmp_path / "heavy")
@@ -319,6 +335,81 @@ def test_the_rows_of_a_cumulative_branch(count, word, main, tmp_path):
         assert cell["readings"]["cumulative_text"] == {"branches": 1, "mean_ratio": 1.5}
     else:
         invalid(cell, word)
+
+
+def test_the_text_of_a_foreign_branch_in_a_write_shard(main, tmp_path):
+    foreign = main.branch(f"{W}/c0/p1", k=3)
+    change = edit(GENERAL, lambda rows: [*rows, *text_rows(foreign, 0.0)])
+    cell = main.judge(tmp_path, write=change)
+    assert (cell["order"], cell["problems"]) == (
+        1, [f"{WRITE}: 일반 글: 이 shard의 것이 아닌 {foreign}의 행이 32개다"],
+    )  # fmt: skip
+
+
+# --- 그 종류의 shard가 쓰지 않는 기록 -------------------------------------------------------------
+
+
+def added(name: str, kind: str, found: list[dict]) -> Callable[[Path], None]:
+    """그 shard에 없던 기록 파일을 더한다."""
+
+    def apply(results: Path) -> None:
+        (results / name).parent.mkdir(exist_ok=True)
+        formats.write_rows(results / name, kind, found)
+
+    return apply
+
+
+def recalled(found: Files, piece: str) -> list[dict]:
+    """조각의 재현 두 행(쓰기 전과 뒤)."""
+    token = {"start": 0, "end": 3, "logprob": -1.0, "top1": True}
+    return [
+        formats.recall_row(
+            branch_id=found.branch(piece), piece_id=piece, phase=phase, loss=1.0, tokens=[token]
+        )
+        for phase in ("before", "after")
+    ]
+
+
+def test_an_answer_that_was_moved_to_the_shard_of_the_empty_branch(main, tmp_path):
+    """본 판정 답 한 행을 옮기면 쌍 하나가 빠질 뿐 아무 일이 없었다."""
+    path = main.good[WRITE] / WRITE / "results" / ANSWERS
+    row = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+    cell = main.judge(
+        tmp_path, write=edit(ANSWERS, lambda rows: rows[1:]), text=added(ANSWERS, "answer", [row])
+    )
+    assert (cell["order"], cell["problems"]) == (
+        1, [f"{TEXT}: 이 종류의 실행 단위가 쓰지 않는 답 행이 1개다"],
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "part, record, why",
+    [
+        ("text", "recall", f"{TEXT}: 이 종류의 실행 단위가 쓰지 않는 재현 행이 2개다"),
+        ("control", "recall", f"{CONTROL}: 이 종류의 실행 단위가 쓰지 않는 재현 행이 2개다"),
+        ("control", "text", f"{CONTROL}: 이 종류의 실행 단위가 쓰지 않는 일반 글 행이 32개다"),
+    ],
+)
+def test_a_record_that_this_kind_of_shard_does_not_write(part, record, why, main, tmp_path):
+    piece = f"{W}/c0/p1"
+    change = {
+        "recall": added("recall.jsonl", "recall", recalled(main, piece)),
+        "text": added(GENERAL, "general_text", text_rows(main.branch(piece), 0.0)),
+    }[record]
+    cell = main.judge(tmp_path, **{part: change})
+    assert (cell["order"], cell["problems"]) == (1, [why])
+
+
+def test_the_recall_of_a_write_shard_is_normal(main, tmp_path):
+    valid(main.judge(tmp_path, write=added("recall.jsonl", "recall", recalled(main, HEAVY))))
+
+
+def test_the_calibration_stops_at_an_answer_in_the_shard_of_the_empty_branch(cal, tmp_path, capsys):
+    path = cal.good[CAL_WRITE] / CAL_WRITE / "results" / ANSWERS
+    found = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()][:3]
+    code, shown = cal.eta(tmp_path, capsys, text=added(ANSWERS, "answer", found))
+    assert (code, shown["state"]) == (1, "stopped")
+    assert shown["problems"] == [f"{TEXT}: 이 종류의 실행 단위가 쓰지 않는 답 행이 3개다"]
 
 
 @pytest.mark.parametrize("part", ["text", "write"])
@@ -488,7 +579,162 @@ def test_the_calibration_stops_at_an_answer_of_another_branch(cal, tmp_path, cap
     assert code == 1 and "답인데 가지가" in shown["problems"][0]
 
 
+# --- 그 세계가 묻지 않는 답 -------------------------------------------------------------------
+
+
+def foreign_row(found: Files, world: str, condition: str = "write") -> dict:
+    """`world`의 c0/p1의 첫 본 판정 질문에, 그 세계의 가지로 답한 행. 행 안에서는 서로 맞는다."""
+    question = f"{world}/c0/e00/cloak/diff"
+    piece = {"write": f"{world}/c0/p1", "wrong": f"{world}/c4/p1"}.get(condition)
+    return plain_row(found, question, "solo", condition, piece, "nothing to say")
+
+
+def later_hop2(world: str) -> str:
+    """c0의 2-hop 질문 가운데 조각 직후에는 묻지 않는 첫 질문(조각마다 두 사람만 조각 직후에도 묻는다)."""
+    return next(
+        row["question_id"] for row in real_world(world)["questions.jsonl"]
+        if row["question_id"].startswith(f"{world}/c0/") and row["question_id"].endswith("/hop2")
+        and "solo" not in row["pieces"]
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["judge", "score"])
+@pytest.mark.parametrize("part, condition", [
+    ("write", "write"), ("write", "wrong"), ("write", "ctx"), ("control", "ctx"),
+    ("control", "base"), ("control", "write"),
+])  # fmt: skip
+def test_an_answer_of_another_world_is_not_judged(part, condition, name, main, tmp_path, capsys):
+    """다른 판정 세계의 질문이다. 행의 가지와 조건이 무엇이든 같은 길로 멈춘다."""
+    row = foreign_row(main, MAIN[1], condition)
+    error = stopped(main, tmp_path, capsys, name, **{part: appended(row)})
+    where = {"write": WRITE, "control": CONTROL}[part]
+    assert error == (
+        f"RunError: {where}: {MAIN[1]}/c0/e00/cloak/diff is not asked in solo of {W}\n"
+    )
+
+
+@pytest.mark.parametrize("name", ["judge", "score"])
+@pytest.mark.parametrize("k", [1, 3])
+def test_a_question_in_a_reading_that_is_not_asked(k, name, main, tmp_path, capsys):
+    """k가 1이면 자기 가지로 적은 행이고, 3이면 이 칸에 없는 가지로 적은 행이다."""
+    question = later_hop2(W)
+    row = plain_row(main, question, "solo", "write", f"{W}/c0/p1", "nothing to say")
+    row["branch_id"] = main.branch(f"{W}/c0/p1", k=k)
+    error = stopped(main, tmp_path, capsys, name, write=appended(row))
+    assert f"{question} is not asked in solo of {W}" in error
+
+
+@pytest.fixture(scope="module")
+def chosen(tmp_path_factory) -> Files:
+    """η를 다 돈 보정. 0.1이 가장 많이 맞혀 고르기가 끝난다."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(shard, "_facts", lambda: FACTS)
+        found = Files(tmp_path_factory.mktemp("chosen"), (CAL,))
+        for eta in ("0.01", "1", "10", "100", "0.03", "0.3"):
+            found._make(CAL, k=1, eta=eta, counts=(4, 32, 20, 4))
+        return found
+
+
+def test_the_whole_calibration_chooses(chosen, tmp_path, capsys):
+    out = tmp_path / "calibration.json"
+    capsys.readouterr()
+    assert command.main(chosen.argv("eta", chosen.good.values(), "--out", out)) == 0
+    assert json.loads(capsys.readouterr().out)["bases"]["s135"]["eta"] == {"1": "0.1"}
+    assert out.is_file()
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_the_calibration_stops_at_an_answer_that_is_not_asked(own, chosen, tmp_path, capsys):
+    """판정 세계의 질문에 그 세계의 가지로 답한 행과, 조각 직후에 묻지 않는 질문에 자기 가지로 답한 행."""
+    row = foreign_row(chosen, W)
+    if own:
+        row = plain_row(chosen, later_hop2(CAL), "solo", "write", f"{CAL}/c0/p1", "nothing to say")
+    error = stopped(chosen, tmp_path, capsys, "eta", write=appended(row))
+    assert error == (
+        f"RunError: {CAL_WRITE}: {row['question_id']} is not asked in solo of {CAL}\n"
+    )
+
+
+def test_a_wrong_answer_in_the_calibration(chosen, tmp_path, capsys):
+    """보정에서는 `wrong`을 돌리지 않는다. 이웃 c1의 가지로 답한 행이라 소속은 맞다."""
+    question = f"{CAL}/c0/e00/cloak/diff"
+    row = plain_row(chosen, question, "solo", "wrong", f"{CAL}/c1/p1", "nothing to say")
+    found = chosen.edited(tmp_path / "run", {CAL_WRITE: appended(row)})
+    out = tmp_path / "calibration.json"
+    capsys.readouterr()
+    assert command.main(chosen.argv("eta", found, "--out", out)) == 1 and not out.exists()
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["state"] == "stopped"
+    assert shown["problems"] == [f"{CAL_WRITE}: 이 shard의 조건이 아닌 wrong 답: 1행"]
+
+
 # --- 가지의 기록 --------------------------------------------------------------------------
+
+
+NO_HASH = {"eta": 0.1}  # 여덟 키가 아니라 hash를 낼 수 없다
+PIECES, BODY = "가지가 쓴 조각이 가지의 id와 다르다", "가지의 쓰기 설정의 본문이 그 hash와 다르다"
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [
+        (lambda meta: meta.update(source_root_ids=[f"{W}/c0/p2"]), PIECES),
+        (lambda meta: meta.update(source_root_ids=[]), PIECES),
+        (lambda meta: meta.pop("source_root_ids") and None, PIECES),
+        (lambda meta: meta["write_settings"].update(norm_clip=2.0), BODY),
+        (lambda meta: meta.update(write_settings=NO_HASH), BODY),
+        (lambda meta: meta.update(write_settings=None), BODY),
+        (lambda meta: meta.pop("write_settings") and None, BODY),
+    ],
+)
+def test_what_was_written_into_a_solo_branch(change, why, main, tmp_path):
+    branch = main.branch(f"{W}/c0/p1")
+
+    def one(meta):
+        if meta["branch_id"] == branch:
+            change(meta)
+
+    cell = main.judge(tmp_path, write=metas(one))
+    assert (cell["order"], cell["problems"]) == (1, [f"{WRITE}: {branch}: {why}"])
+
+
+@pytest.mark.parametrize(
+    "reading, written, normal",
+    [
+        ("v3", ["p1", "p2", "p3"], True),
+        ("v3", ["p1", "p2"], False),
+        ("v3", ["p2", "p1", "p3"], False),  # 차례가 다르다
+        ("v6", ["p1", "p2", "p3", "p4", "p5", "r1"], True),
+        ("v6", ["p1", "p2", "p3", "p4", "p5"], False),
+    ],
+)
+def test_what_was_written_into_a_snapshot(reading, written, normal, main, tmp_path):
+    pieces = [f"{W}/c0/{name}" for name in written]
+    cell = main.judge(tmp_path, write=snapshot(main, f"{W}/c0", reading, source_root_ids=pieces))
+    if normal:
+        valid(cell)
+    else:
+        why = f"{WRITE}: {main.branch(f'{W}/c0', reading)}: {PIECES}"
+        assert (cell["order"], cell["problems"]) == (1, [why])
+
+
+def test_the_record_of_a_branch_of_another_world(main, tmp_path):
+    """이 세계의 plan.json에는 그 가지가 쓸 조각이 없다. 빈 목록이 적혀 있어도 맞는 것이 아니다."""
+    change = snapshot(main, f"{MAIN[1]}/c0", "v1", source_root_ids=[])
+    cell = main.judge(tmp_path, write=change)
+    why = f"{WRITE}: {main.branch(f'{MAIN[1]}/c0', 'v1')}: {PIECES}"
+    assert (cell["order"], cell["problems"]) == (1, [why])
+
+
+def test_the_calibration_stops_at_a_branch_of_another_piece(cal, tmp_path, capsys):
+    branch = cal.branch(f"{CAL}/c0/p1")
+
+    def one(meta):
+        if meta["branch_id"] == branch:
+            meta["source_root_ids"] = [f"{CAL}/c0/p2"]
+
+    code, shown = cal.eta(tmp_path, capsys, write=metas(one))
+    assert (code, shown["problems"]) == (1, [f"{CAL_WRITE}: {branch}: {PIECES}"])
 
 
 @pytest.mark.parametrize("value", [None, "false", "true", 0, 1, "missing"])

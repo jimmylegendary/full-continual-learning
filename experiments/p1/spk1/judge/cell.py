@@ -151,6 +151,20 @@ def own_branches(cell: Cell, source: WorldInput) -> dict[tuple[str, str], str]:
     }
 
 
+def pieces_of_branch(plan: Mapping, branch: str) -> list[str]:
+    """가지의 id가 뜻하는 쓴 조각들(쓴 차례대로). `plan`은 그 세계의 plan.json이다.
+
+    조각 직후(`solo-pN`)는 그 context의 N번 조각 하나, 누적(`vN`)은 `context_pieces`의 앞 N개다.
+    그 세계의 가지의 id가 아니면 빈 목록이다.
+    """
+    try:
+        found = ids.parse_branch_id(branch)
+    except ValueError:
+        return []
+    pieces, number = plan["context_pieces"].get(found.context, []), int(found.reading[-1])
+    return pieces[:number] if found.reading.startswith("v") else pieces[number - 1 : number]
+
+
 def solo_place(piece: str) -> tuple[str, str]:
     context, number = ids.parse_piece_id(piece)
     return context, f"solo-p{number}"

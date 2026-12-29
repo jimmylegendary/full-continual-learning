@@ -10,6 +10,7 @@ import pytest
 from tests.p1.test_overall_common import CRITERIA, PLAN, README, SPK1
 
 SYNC = "/home/jimmy/repos/full-continual-learning/sources/sync"
+SPEC = (SPK1 / "toy_world_spec.md").read_text(encoding="utf-8")
 SAID = [
     (CRITERIA, "단계 1의 예비 성공의 되풀이가 모두 끝난 뒤에 보고, 그때 단계 1에 확인된 성공이 없으면"),
     (CRITERIA, "시작 조건은 단계 1의 예비 성공의 되풀이가 모두 끝난 뒤에 본다. 그때 단계 1에 확인된 성공(5.3절)"),
@@ -62,6 +63,16 @@ SAID = [
     (CRITERIA, "dev 되풀이는 「NOT RUN(전체 판정이 읽기 갈림)」이다"),
     (README, "시작 조건은 단계 1의 예비 성공의 되풀이가 모두 끝난 뒤에 본다"),
     (README, "뒤 단계 칸도 돌리지 않고 「판정 불가(base·ctx)」로 적는다"),
+    (
+        CRITERIA,
+        "빈 가지의 일반 글 실행 단위에 답이나 재현의 행이 있다. control에 일반 글이나 재현의 행이 있다.\n",
+    ),
+    (
+        CRITERIA,
+        "`diverged`가 참도 거짓도 아니다. 쓴 조각이 가지의 id와 다르다. 쓰기 설정의 본문이 그 hash와 "
+        "다르다.\n",
+    ),
+    (SPEC, "판정은 `meta.json`의 부모, A0의 sha256, 손실의 기록을 견주지 않는다(한계).\n"),
     (CRITERIA, "가지의 `meta.json`이 발산했다고 적었는데 그 가지로 생성한 답이나 일반 글 행이 있다"),
     (CRITERIA, "발산하지 않았다고 적었는데 그 가지의 답에 「생성하지 않음」이 있다"),
     (CRITERIA, "그 기반에서 쓰기를 시작한 칸에만 순서 1로 보인다"),
