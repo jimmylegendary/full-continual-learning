@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from experiments.p0.spike import reading
+from experiments.p0.spike import formats, passkey, reading, tools
 
 STAGES = ("quick", "long")
 
@@ -42,9 +42,25 @@ ITEMS: dict[str, Item] = {
         "바닥: 정보 없이 못 푸는가", reading.bs2_configs, reading.bs2_counts,
         reading.measure_floor, reading.summarize_bs2, reading.render_bs2,
     ),
+    "BS-5": Item(
+        "형식 준수: 지시한 형식을 지키는가", formats.configs, formats.counts,
+        formats.measure, formats.summarize, formats.render,
+    ),
+    "BS-6": Item(
+        "도구 loop: 짧은 과제를 생성 6번 안에 끝내는가", tools.configs, tools.counts,
+        tools.measure, tools.summarize, tools.render,
+    ),
+    "BS-7": Item(
+        "읽기 한계: 긴 글에 넣은 열쇠를 읽는가", passkey.configs, passkey.counts,
+        passkey.measure, passkey.summarize, passkey.render,
+    ),
 }  # fmt: skip
 
 # 결과를 정하는 고정 상수. run.json에 그대로 적는다. 항목을 더하는 쪽은 자기 seed를 여기에 넣는다.
 FIXED: dict[str, object] = {
     "BS-2 unrelated order": "sha256(item id, newline, piece id), ascending",
+    "BS-5 frames sha256": formats.FRAMES_SHA256,
+    "BS-6 seed": tools.SEED,
+    "BS-6 tools sha256": tools.TOOLS_SHA256,
+    "BS-7 seed": passkey.SEED,
 }

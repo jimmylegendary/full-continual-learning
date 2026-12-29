@@ -37,7 +37,7 @@ from tests.p0 import clean_tree, tiny_model
 from tests.p0.test_cli_journey import marked, with_mark
 
 NAMES = ["quick.BS-1.first", "long.BS-1.all", "long.BS-2.no-evidence", "long.BS-2.unrelated"]
-MADE = ("BS-1.json", "BS-2.json", "spike.json", "tables.md")
+MADE = (*(f"{item}.json" for item in registry.ITEMS), "spike.json", "tables.md")
 
 
 def tree(folder: Path) -> dict[str, str]:
@@ -134,10 +134,12 @@ def test_the_command_runs_every_child_to_the_end(rehearsal):
         "logs",
     }  # fmt: skip
     run = read(rehearsal.out / "run.json")
-    assert run["children"] == {"m0": NAMES, "m1": NAMES}
+    every = run["children"]["m0"]  # 뒤에 더한 항목의 자식도 있다
+    assert run["children"] == {"m0": every, "m1": every}
+    assert [name for name in every if name in NAMES] == NAMES
     for kind, suffix in (("parts", ".json"), ("raw", ".jsonl"), ("logs", ".log")):
         assert sorted(tree(rehearsal.out / kind)) == sorted(
-            ["m0", "m1", *(f"{label}/{name}{suffix}" for label in ("m0", "m1") for name in NAMES)]
+            ["m0", "m1", *(f"{label}/{name}{suffix}" for label in ("m0", "m1") for name in every)]
         )
     parts = [read(rehearsal.out / f"parts/m1/{name}.json") for name in NAMES]
     assert {(p["outcome"], p["weights_origin"], p["dtype"]) for p in parts} == {
@@ -155,6 +157,7 @@ def test_the_command_runs_every_child_to_the_end(rehearsal):
 def test_a_line_is_printed_for_every_child_and_the_quick_table_before_the_long_stage(rehearsal):
     lines = rehearsal.done.stdout.splitlines()
     told = [line.split()[1:4] for line in lines if line.startswith("[")]
+    told = [row for row in told if row[1] in NAMES]
     quick, ceiling, nothing, unrelated = NAMES
     assert told == [
         ["m0", quick, "ok"], ["m1", quick, "ok"], ["m0", ceiling, "ok"], ["m1", ceiling, "ok"],
@@ -241,8 +244,10 @@ def test_the_tables_hold_values_and_no_verdict(rehearsal):
     facts = read(rehearsal.out / "run.json")["machine"]["facts"]
     assert facts["collected_at"][:10] not in text
     assert "이 실험의 집계" in text and "세계 평균" in text
-    assert text.count("구간은 문항이 서로 독립이라고 본 값이다. 같은 세계의 문항은 묶여 있다") == 2
-    rows = [line for line in text.splitlines() if line.startswith(("| m0 |", "| m1 |"))]
+    first_two = text.split("\n## BS-5")[0]
+    note = "구간은 문항이 서로 독립이라고 본 값이다. 같은 세계의 문항은 묶여 있다"
+    assert first_two.count(note) == 2
+    rows = [line for line in first_two.splitlines() if line.startswith(("| m0 |", "| m1 |"))]
     # BS-1: 모델마다 (다섯 줄 + 곁줄 하나) × 방식 둘. BS-2: 모델마다 다섯 줄 × (둘 + 하나 + 둘)
     assert len(rows) == 2 * 12 + 2 * 25
     for row in rows:
@@ -250,7 +255,7 @@ def test_the_tables_hold_values_and_no_verdict(rehearsal):
         assert ("1/5" in row) == (" choice-pmi " in row)
     assert "| BS-1 | RAN | 2 | 0 | 0 | 0 |" in text
     assert "| BS-2 | RAN | 4 | 0 | 0 | 0 |" in text
-    assert "| 빠른 단계 | RAN | 2 | 0 | 0 | 0 |" in text
+    assert "| 빠른 단계 | RAN |" in text
 
 
 def test_the_run_leaves_nothing_behind(rehearsal):
@@ -774,9 +779,9 @@ def test_an_item_that_was_not_chosen_is_not_run(
     }  # fmt: skip
     assert not (results / "BS-2.json").exists() and not (results / "quick.json").exists()
     spike = read(results / "spike.json")
-    assert {name: found["status"] for name, found in spike["items"].items()} == {
-        "quick": "NOT RUN", "BS-1": "RAN", "BS-2": "NOT RUN",
-    }  # fmt: skip
+    status = {name: found["status"] for name, found in spike["items"].items()}
+    assert status == {**dict.fromkeys(status, "NOT RUN"), "BS-1": "RAN"}
+    assert {"quick", "BS-2"} <= set(status)
     text = (results / "tables.md").read_text(encoding="utf-8")
     assert "| BS-2 | NOT RUN | 0 | 0 | 0 | 0 |" in text
     assert "\nNOT RUN\n" in text.split("## BS-2")[1]
