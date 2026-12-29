@@ -12,12 +12,18 @@ from pathlib import Path
 
 import pytest
 
+from experiments.p1.n2 import __main__ as n2_command
+from experiments.p1.remote import __main__ as remote_command
 from experiments.p1.remote import steps
 from experiments.p1.spk1 import rehearse
 from experiments.p1.spk1.common import codehash, ids
+from experiments.p1.spk1.judge import __main__ as judge_command
 from experiments.p1.spk1.judge import settings as formats
+from experiments.p1.spk1.judge import stages as next_steps
 from experiments.p1.spk1.runner import __main__ as runner_command
-from experiments.p1.spk1.runner import pool
+from experiments.p1.spk1.runner import plan, pool
+from experiments.p1.spk1.runner import stages as runner_stages
+from experiments.p1.spk1.toy_world import __main__ as world_command
 from experiments.p1.spk1.toy_world import names
 from tests.p1.test_judge_settings import record, registered
 
@@ -48,6 +54,8 @@ def substituted(token: str) -> str:
         inside = found.group(1)
         if "|" in inside:
             return inside.split("|")[0]
+        if inside in ("requested-at", "reachable-at"):
+            return "2000-01-01T00:00:00Z"  # 절차서가 적은 꼴(시간대가 있는 ISO 8601)
         return "1" if inside in ("p", "t") else inside
 
     return re.sub(r"<([^<>]*)>", value, token)
@@ -73,17 +81,22 @@ def split_commands(words: list[str]) -> list[list[str]]:
     return result
 
 
-def commands() -> list[list[str]]:
-    blocks = re.findall(r"```bash\n(.*?)```", text(), flags=re.DOTALL)
+def code_lines(part: str) -> list[str]:
+    """글의 명령 상자에 있는 줄."""
+    blocks = re.findall(r"```bash\n(.*?)```", part, flags=re.DOTALL)
     assert blocks
-    lines = [line for block in blocks for line in block.splitlines() if line.strip()]
+    return [line for block in blocks for line in block.splitlines() if line.strip()]
+
+
+def commands(part: str | None = None) -> list[list[str]]:
+    lines = code_lines(text() if part is None else part)
     return [one for line in lines for one in split_commands(shlex.split(line))]
 
 
-def module_calls() -> list[tuple[str, str | None, list[str]]]:
-    """(모듈, 하위 명령, 나머지 인자)."""
+def module_calls(part: str | None = None) -> list[tuple[str, str | None, list[str]]]:
+    """(모듈, 하위 명령, 나머지 인자). `part`가 없으면 절차서 전체다."""
     found = []
-    for one in commands():
+    for one in commands(part):
         if one[0] not in (".venv/bin/python", "python"):
             assert one[0] in OTHER_COMMANDS, one
             continue
@@ -130,14 +143,61 @@ def test_every_command_of_the_runbook_is_in_the_help(module, sub, arguments):
 def test_the_commands_of_the_runner_are_accepted_by_its_parser():
     calls = [(sub, args) for module, sub, args in module_calls()
              if module == "experiments.p1.spk1.runner"]  # fmt: skip
-    assert {sub for sub, _ in calls} == {"plan", "settings", "calibrate", "judge"}
+    assert {sub for sub, _ in calls} == {"plan", "settings", "calibrate", "judge", "repeat"}
     for sub, arguments in calls:
         options = runner_command.parser().parse_args([sub, *map(substituted, arguments)])
-        if sub in ("calibrate", "judge"):
+        if sub in ("calibrate", "judge", "repeat"):
             assert options.settings and options.base_dir and options.general_text
-    for module, _, arguments in module_calls():
-        if module == "experiments.p1.spk1.rehearse":
-            rehearse.parser().parse_args([substituted(one) for one in arguments])
+
+
+def accept(module: str, sub: str | None, arguments: list[str], folder: Path, patch) -> None:
+    """명령 하나를 실제 명령줄 해석기에 넣는다.
+
+    해석기를 `main` 안에서 만드는 모듈은 일을 하는 함수만 바꿔 끼우고 `main`을 부른다. 인자가 틀리면
+    해석기가 SystemExit를 낸다.
+    """
+    words = [substituted(one) for one in ([sub] if sub else []) + arguments]
+    if module == "experiments.p1.remote":
+        remote_command.parser().parse_args(words)
+    elif module == "experiments.p1.spk1.runner":
+        options = runner_command.parser().parse_args(words)
+        if sub in ("calibrate", "judge", "repeat"):
+            assert options.settings
+    elif module == "experiments.p1.spk1.rehearse":
+        rehearse.parser().parse_args(words)
+    elif module == "experiments.p1.n2":
+        if sub == "tables":
+            n2_command.tables_parser().parse_args(words[1:])
+        else:
+            n2_command.parser().parse_args(words)
+    elif module == "experiments.p1.spk1.judge":
+        for name in ("score", "judge"):
+            patch.setattr(judge_command, name, lambda options: 0)
+        assert judge_command.main(words) == 0
+    elif module == "experiments.p1.spk1.toy_world":
+        for name in ("generate", "check"):
+            patch.setattr(world_command, name, lambda options: 0)
+        assert world_command.main(words) == 0
+    else:
+        assert module == "experiments.p1.spk1.judge.stages", module
+        at = words.index("--results") + 1
+        while at < len(words) and not words[at].startswith("--"):
+            path = folder / f"result-{at}.json"
+            path.write_bytes(b"{}")
+            words[at], at = str(path), at + 1
+        patch.setattr(next_steps, "report_files", lambda *_, **__: {"stop": None})
+        assert next_steps.main(words) == 0
+
+
+@pytest.mark.parametrize(
+    "module, sub, arguments",
+    [pytest.param(*call, id=f"{number}-{call[0]}-{call[1]}")
+     for number, call in enumerate(module_calls())],
+)  # fmt: skip
+def test_every_command_of_the_runbook_is_accepted_by_its_parser(
+    module, sub, arguments, tmp_path, monkeypatch
+):
+    accept(module, sub, arguments, tmp_path, monkeypatch)
 
 
 def test_the_registered_runs_are_judged_with_the_weights_of_every_base():
@@ -147,20 +207,23 @@ def test_the_registered_runs_are_judged_with_the_weights_of_every_base():
     for arguments in calls:
         given = [arguments[n + 1] for n, word in enumerate(arguments) if word == "--weights"]
         assert sorted(one.partition("=")[0] for one in given) == sorted(ids.BASES)
-    for module, sub, arguments in module_calls():
-        if (module, sub) == ("experiments.p1.spk1.runner", "judge"):
-            given = [arguments[n + 1] for n, word in enumerate(arguments) if word == "--base-dir"]
-            assert sorted(one.partition("=")[0] for one in given) == sorted(ids.BASES)
+    runs = [(sub, args) for module, sub, args in module_calls()
+            if module == "experiments.p1.spk1.runner" and sub in ("judge", "repeat")]  # fmt: skip
+    assert {sub for sub, _ in runs} == {"judge", "repeat"}
+    for _, arguments in runs:
+        given = [arguments[n + 1] for n, word in enumerate(arguments) if word == "--base-dir"]
+        assert sorted(one.partition("=")[0] for one in given) == sorted(ids.BASES)
 
 
 def test_the_steps_come_in_order():
     found = re.findall(r"^## \((\w)\)", text(), flags=re.MULTILINE)
-    assert found == list("abcdefgh")
+    assert found == list("abcdefghij")
     steps_part = text()[text().index("## (a)") :]  # 리허설 절은 순서에 넣지 않는다
     marks = [
         "n2 --gpu-class", "toy_world generate", "sha256sum experiments/p1/spk1/general_text",
         "runner calibrate", "settings --phase judgement", "runner judge --settings",
-        "judge score",
+        "judge score", "judge.stages --results", "settings --phase repeat",
+        "runner repeat --settings",
     ]  # fmt: skip
     positions = [steps_part.index(mark) for mark in marks]
     assert positions == sorted(positions)
@@ -185,7 +248,7 @@ STEP_ITEMS = {
 
 
 @pytest.mark.parametrize("item", STEP_ITEMS)
-@pytest.mark.parametrize("step", "abcdefgh")
+@pytest.mark.parametrize("step", "abcdefghij")
 def test_every_step_has_its_items(step, item):
     line = rf"^{STEP_ITEMS[item]}(?:\([^)\n]*\))?:[ \t]*\S"
     assert re.search(line, sections()[step], flags=re.MULTILINE), f"({step}): no '{item}' line"
@@ -197,8 +260,13 @@ def test_every_step_divides_the_work_between_a_person_and_the_tools():
         found[1]: (found[2].strip(), found[3].strip())
         for found in re.finditer(r"^\| \((\w)\) \|([^|\n]*)\|([^|\n]*)\|$", table, re.MULTILINE)
     }
-    assert set(rows_of) == set("abcdefgh")
+    assert set(rows_of) == set("abcdefghij")
     assert all(person and tool for person, tool in rows_of.values())
+
+
+@pytest.mark.parametrize("step", "ij")
+def test_the_new_steps_say_what_a_person_does(step):
+    assert re.search(r"^- 사람이 하는 일:[ \t]*\S", sections()[step], flags=re.MULTILINE)
 
 
 def test_the_scoring_step_says_which_run_folders_to_give():
@@ -242,6 +310,65 @@ FACTS = {
         REHEARSAL, ["유료 실행에 쓸 커밋에서", "(c)의 커밋", "`experiments/p1/spk1/`", "`.py`",
                     "다시 돌린다", "`rehearsal.json`의 `code_sha256`", "`settings-calibration.json`",
                     "본 것이 아니다"],
+    ),
+    "a run that ended without OK": (
+        REMOTE, ["상태가 done인데 run이 OK가 아니다", "`watch`는 종료 코드 0", "`collect`가 종료 코드 3",
+                 "`<run id>.collected-not-ok`", "같은 인스턴스에서 새 run id",
+                 "`--resume-run <앞 run id>`"],
+    ),
+    "a run that cannot be settled": (
+        REMOTE, ["상태가 lost나 invalid다", "`prepare`도 새 `launch`도 할 수 없다",
+                 "풀어 주는 명령이 없다"],
+    ),
+    "what is kept of such a run": (
+        REMOTE, ["`collect`로 거둔다", "`<run id>.collected` 표지가 생기지 않을 수 있다",
+                 "`<results>/.partial/<run id>/`", "끝난 shard만 센다"],
+    ),
+    "who ends such an instance": (
+        REMOTE, ["감독 세션", "회수 기록을 확인한 뒤 인스턴스를 끝낸다"],
+    ),
+    "how to go on after it": (
+        REMOTE, ["새 인스턴스", "`plan --remaining-from <results>/.partial/<run id>/results`",
+                 "`--shards`", "보정은 처음부터"],
+    ),
+    "no run folder is moved by hand": (
+        REMOTE, ["run 폴더를 손으로 옮기거나 지워", "`--resume-run`이 끝난 shard를 찾지 못한다"],
+    ),
+    "lost is not stopped": (
+        REMOTE, ["lost는 원격 명령이 멈췄다는 뜻이 아니다", "명령은 돌고 있을 수 있다",
+                 "끝내기 전에는", "근거로 쓰지 않는다"],
+    ),
+    "the exception of the marker": (
+        "표기", ["lost나 invalid", "`<run id>.collected` 표지가 생기지 않을 수 있다", "감독 세션",
+               "확인한 뒤에 끝낸다"],
+    ),
+    "the copy of the judgement result in the repository": (
+        "(h)", ["저장소에는 sha256 목록과 요약 표만",
+                "`experiments/p1/spk1/settings/result-judgement.json`"],
+    ),
+    "the exit codes of the next step": (
+        "(i)", ["종료 코드 0", "1은 멈추고 보고", "2는 인자나 파일이 틀렸다"],
+    ),
+    "the values given by a person": (
+        "(i)", ["`--base`", "`--ol1-measured`", "사람이 준 값", "결과를 보기 전에 정한다",
+                "다시 부르지 않는다"],
+    ),
+    "nothing is next after a stop": (
+        "(i)", ["`stop`", "다음 일을 하지 않는다"],
+    ),
+    "the machine of the repeat": (
+        "(j)", ["같은 GPU 상품, 같은 이미지", "묻기 전에 거부", "새 결과 폴더"],
+    ),
+    "one settings file for a repeat": (
+        "(j)", ["`--shards <id> <id> ...`", "되풀이 설정을 다시 만들지 않는다", "설정의 `worlds`",
+                "`--expect judge/result.json`을 주지 않는다"],
+    ),
+    "an invalid shard of a repeat": (
+        "(j)", ["OK로 끝나지 않은 것", "그 shard만 다시 돌고", "`result.json` 하나만"],
+    ),
+    "an invalid cell of finished shards": (
+        "(j)", ["순서 1", "그 shard만 바꿔 돌 수 없다", "`--remaining-from`에 나오지 않고",
+                "「finished twice」", "멈추고 보고"],
     ),
     "the two times": (
         "(a)", ["`--requested-at`은 인스턴스 만들기를 청한 때", "`--reachable-at`은 접속이 된 때",
@@ -287,17 +414,103 @@ def test_the_first_measurement_is_given_the_two_times():
         assert value == f"<{name.removeprefix('--')}>"
 
 
-def test_the_wiring_check_follows_the_scoring_and_is_given_its_folders():
-    step = sections()["g"]
-    calls = [args for module, _, args in module_calls()
-             if module == "experiments.p1.spk1.rehearse" and "--wiring" in args]  # fmt: skip
-    (arguments,) = calls
+@pytest.mark.parametrize("step", "gj")
+def test_the_wiring_check_follows_the_scoring_and_is_given_its_folders(step):
+    part = sections()[step]
+    (arguments,) = [args for module, _, args in module_calls(part)
+                    if module == "experiments.p1.spk1.rehearse" and "--wiring" in args]  # fmt: skip
     options = rehearse.parser().parse_args(arguments)
-    assert step.index("judge judge") < step.index("rehearse --wiring <results>")
-    (scored,) = [args for module, sub, args in module_calls()
+    assert part.index("judge judge") < part.index("rehearse --wiring <results>")
+    (scored,) = [args for module, sub, args in module_calls(part)
                  if (module, sub) == ("experiments.p1.spk1.judge", "score")]  # fmt: skip
     assert options.wiring == [scored[-1]]
     assert options.worlds_dir == scored[scored.index("--worlds-dir") + 1]
+
+
+@pytest.mark.parametrize("step", "abdf")
+def test_a_cut_step_keeps_to_the_rule_of_the_remote_run(step):
+    """같은 인스턴스에서 다시 띄우는 것은 done인 run뿐이다. lost와 invalid는 새 인스턴스다."""
+    (bullet,) = [one for one in paragraphs(f"({step})") if re.match(r"\s*- 끊겼을 때", one)]
+    assert "done인데 OK가 아" in bullet and "lost나 invalid면" in bullet
+
+
+# --- (i) 다음에 돌 것 -----------------------------------------------------------------------
+
+
+def test_the_next_step_section_tells_the_seven_actions():
+    part = sections()["i"]
+    actions = (
+        next_steps.RUN, next_steps.REPEAT, next_steps.WAIT, next_steps.DONE, next_steps.MEASURE,
+        next_steps.NEED_NOT, next_steps.SKIP,
+    )  # fmt: skip
+    assert re.findall(r"^  - ([^:\n]+):", part, flags=re.MULTILINE) == list(actions)
+    assert next_steps.STOP in part
+
+
+def test_the_next_step_is_called_after_the_first_part_and_after_the_repeat():
+    def called(step: str) -> tuple[list[str], list[str]]:
+        (arguments,) = [args for module, _, args in module_calls(sections()[step])
+                        if module == "experiments.p1.spk1.judge.stages"]  # fmt: skip
+        first, end = arguments.index("--results") + 1, arguments.index("--base")
+        return arguments[first:end], arguments[end:]
+
+    (first, given), (both, again) = called("i"), called("j")
+    assert first == ["<results>/<judge-id>/results/judge/result.json"]
+    assert both == ["<judge-result>", "<results>/<repeat-id>/results/judge/result.json"]
+    assert given == again
+
+
+# --- (j) 단계 1의 되풀이 ---------------------------------------------------------------------
+
+
+def test_the_parts_of_the_repeat_come_in_order():
+    part = sections()["j"]
+    assert re.findall(r"^### \((\w)\)", part, flags=re.MULTILINE) == list("가나다라마바사아자차")
+    lines = "\n".join(code_lines(part))
+    marks = [
+        "result-judgement.json", "toy_world generate", "settings --phase repeat",
+        "runner plan --settings", "runner repeat --settings", "--remaining-from", "judge score",
+        "judge judge", "rehearse --wiring", "judge.stages --results", "sha256sum",
+    ]  # fmt: skip
+    positions = [lines.index(mark) for mark in marks]
+    assert positions == sorted(positions)
+
+
+def test_the_commands_of_the_repeat_are_those_of_a_registered_repeat():
+    """리허설 전용 인자가 없고, 되풀이 세계는 단계 1의 것이며, 설정은 커밋한 파일에서 만든다."""
+    calls = module_calls(sections()["j"])
+    for _, _, arguments in calls:
+        assert not {"--rehearsal", "--repeat-without-success"} & set(arguments)
+    (made,) = [args for module, sub, args in calls if sub == "generate"]
+    seeds = made[made.index("--seeds") + 1 : made.index("--repeat-worlds")]
+    assert seeds == ["2003", "2004", "2005"]  # criteria.md 5.3절의 「세계」 표
+    (arguments,) = [args for module, sub, args in calls
+                    if (module, sub) == ("experiments.p1.spk1.runner", "settings")]  # fmt: skip
+    options = runner_command.parser().parse_args(["settings", *map(substituted, arguments)])
+    assert (options.phase, options.stage) == (formats.REPEAT, formats.REPEAT_STAGE)
+    assert options.settings == "experiments/p1/spk1/settings/settings-judgement.json"
+    assert options.calibration == "experiments/p1/spk1/settings/calibration.json"
+    assert options.results == ["experiments/p1/spk1/settings/result-judgement.json"]
+    assert options.ol1_measured and options.worlds_dir and options.general_text
+    assert not any(getattr(options, name) for name in runner_stages.NOT_IN_REPEAT)
+
+
+def test_the_example_of_the_repeat_is_what_the_plan_counts():
+    part = sections()["j"]
+    assert all(one in part for one in ("120k step", "4,800 + 4,800c", "768c + 32"))
+    found = re.search(
+        r"보기: 기반 하나, 칸 하나\(c = 1\), k 3이면 쓰기 ([\d,]+) step, 생성 ([\d,]+), "
+        r"일반 글 forward ([\d,]+)",
+        part,
+    )
+    shown = dict(zip(plan.COUNTED, (int(one.replace(",", "")) for one in found.groups())))
+    # README.md 8절의 되풀이 행에 c = 1, k = 3을 넣은 값
+    assert shown == {
+        "write_steps": 120 * 3, "generations": 4800 + 4800 * 1, "general_text": 768 * 1 + 32,
+    }  # fmt: skip
+    cell = {"base": "s135", "k": 3}
+    worlds = runner_stages.worlds_of(formats.REPEAT, None)
+    assert plan.repeat_plan([cell], worlds)["counts"] == shown
 
 
 def test_the_model_folders_are_those_the_preparation_downloads():
