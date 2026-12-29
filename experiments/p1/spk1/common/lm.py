@@ -44,7 +44,7 @@ DTYPES = {
     "float32": torch.float32,
     "float64": torch.float64,
 }
-PHASES = ("calibration", "judgement")
+PHASES = ("calibration", "judgement", "repeat")
 CATEGORIES = (
     "main",
     "aux",

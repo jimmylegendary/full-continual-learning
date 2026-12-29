@@ -7,7 +7,7 @@
     answers/<shard id>.jsonl   대조와 쓰기 shard의 답
     branches/<가지 id>/         쓰기 shard의 가지
     general_text.jsonl         일반 글의 NLL
-    recall.jsonl               조각의 재현(판정 단계의 조각 직후). 쓰기 전은 쓰기의 첫 forward 값이다
+    recall.jsonl               조각의 재현(조각 직후. 보정에는 없다). 쓰기 전은 쓰기의 첫 forward 값이다
     counts.json                계획, 한 것, 하지 않은 것(발산)의 수와 계수기
 
 문서가 비워 둔 것과 여기서 정한 것:
@@ -18,6 +18,8 @@
 - 「보조 생성의 비유한 수」는 그 가지로 실제로 낸 보조 생성에서 센다. `write`만이 아니라 이웃 질문의
   `wrong`도 든다.
 - 보정 단계에서는 `write`의 본 판정 질문과 일반 글만 잰다. 조각의 재현과 텐서의 저장이 없다.
+- 되풀이에서는 본 판정 질문만 네 조건으로 묻고 누적 가지를 만들지 않는다. 나머지(일반 글, 조각의 재현, 텐서의
+  저장, 복원 검사, 발산의 처리)는 판정의 조각 직후와 같다.
 - 보조 생성의 묶음 크기가 1이면 본 판정과 같은 함수(`generate_one`)로 낸다.
 - 계획과 (한 것 + 하지 않은 것)이 다르면 INVALID다.
 """
@@ -256,10 +258,10 @@ class Body:
         usable = None if record.diverged else state
         measured = piece in self.world.measured
         nonfinite = self.evaluate(piece, "solo", branch, usable, measured)
-        judging = self.phase == formats.JUDGEMENT
-        if judging:
+        kept = self.phase != formats.CALIBRATION
+        if kept:
             self.recall(branch, piece, record, usable)
-        self.save(branch, state, record, [piece], [], nonfinite, stored=judging and measured)
+        self.save(branch, state, record, [piece], [], nonfinite, stored=kept and measured)
 
     def cumulative(self, context: str) -> None:
         """context의 조각들을 한 가지에 차례로 쓴다. 발산하면 그 snapshot까지만 만든다."""

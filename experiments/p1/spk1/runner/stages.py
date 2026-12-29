@@ -1,4 +1,4 @@
-"""실행 전의 대조와 세 단계: 보정(`calibrate`), 실행 설정(`build_settings`), 판정(`judge`).
+"""실행 전의 대조와 명령: 보정(`calibrate`), 실행 설정(`build_settings`), 판정(`judge`), 되풀이(`repeat`).
 
 **모델에 묻기 전에** 모든 대조를 마친다(`prepare`). 하나라도 어긋나면 `Refused`이고 자식을 띄우지 않는다.
 
@@ -7,14 +7,14 @@
   설정을 만들 때에도 견준다
 - 이 기계의 라이브러리 판본과 GPU(다르면 채점이 그 shard를 모두 INVALID로 본다)
 - 세계를 같은 seed로 다시 만들어 낸 hash, 세계의 점검 결과, 일반 글 구간의 길이
-- 실제 기반: 추적 파일이 바뀌지 않은 작업 트리. 판정 단계에서는 설정과 보정 결과가 커밋된 파일인가
-- 판정 단계: 설정의 η가 보정 결과에서 다시 셈한 것과 같은가
+- 실제 기반: 추적 파일이 바뀌지 않은 작업 트리. 판정과 되풀이에서는 설정과 보정 결과가 커밋된 파일인가
+- 판정과 되풀이: 설정의 η가 보정 결과에서 다시 셈한 것과 같은가
 
 출력 폴더(`out`)의 모양:
 
     <shard id>/...            shard(common/shard.py)
     calibration.json          보정 단계의 결과. 커밋할 파일이다
-    judge/result.json, judge/tables.md    판정 단계의 결과
+    judge/result.json, judge/tables.md    판정이나 되풀이의 결과
     stage.json                이 실행의 요약: 한 것과 하지 않은 것의 수, 건너뛴 확인, NOT RUN
 
 `--out`을 주지 않으면 `FCL_RESULTS_DIR`(`<결과 폴더>/<run id>/results`)이다. 재개(`resume_run`)는 같은
@@ -33,7 +33,10 @@
   파일, 쓰기 설정이 보정 때와 다를 때도 그렇다(`judge/settings.py`의 `calibration_problems`).
 - 되풀이의 설정(`_repeat_settings`)은 판정 설정의 값을 그대로 옮기고, 만들 때 지금의 코드, 등록 문서, 낱말
   목록, 일반 글, 모델 폴더가 그 값과 같은지 견준다. 칸은 판정 결과의 계획에서 나온다. 라이브러리 판본과
-  GPU는 만드는 기계의 것을 적고 판정의 것과 견주지 않는다. 되풀이를 도는 명령은 아직 없다.
+  GPU는 만드는 기계의 것을 적고 판정의 것과 견주지 않는다.
+- 되풀이(`repeat`)는 판정과 같은 길(`_judge`)로 돈다. 도는 shard는 설정의 칸에서 나온다. 칸이나 세계를
+  줄이는 `--k`와 `--world-seeds`는 받지 않는다. 받은 모델 폴더는 칸이 없는 기반의 것도 모델에 묻기 전에
+  견준다. stage.json에는 진단 실행을 돌지 않았다고 적는다(`diagnostic_run`).
 - 등록하지 않은 이름의 파일이 모델 폴더에 더 있는 것은 등록 값의 대조에 걸리지 않는다. 설정의 files에는
   폴더의 파일을 모두 적고, 그 뒤의 대조는 모두 그 files와 통째로 한다.
 - stage.json의 `not_run`은 끝난 shard 모두가 뺀 묶음이고, 일부만 뺀 묶음은 `not_run_in_some_shards`에
@@ -56,6 +59,7 @@ from experiments.p1.spk1.common.rows import create_once
 from experiments.p1.spk1.judge import limits
 from experiments.p1.spk1.judge import settings as formats
 from experiments.p1.spk1.judge import stages as judged
+from experiments.p1.spk1.judge import tables
 from experiments.p1.spk1.runner import general_text, plan, pool
 from experiments.p1.spk1.toy_world import bank, files, names
 from experiments.p1.spk1.toy_world.__main__ import make_world
@@ -238,10 +242,29 @@ def _narrow(name: str, given, registered: list) -> list:
     return [one for one in registered if one in given]
 
 
-def _known_shards(phase: str, bases, worlds, steps) -> list[str]:
+def _runnable(record: Mapping) -> list[str]:
+    """이 설정에서 돌 것이 있는 기반. 관문에 걸린 기반과, 되풀이할 칸이 없는 기반은 빠진다."""
+    if record["phase"] == formats.CALIBRATION:
+        return list(record["bases"])
+    found = formats.runnable_bases(record)
+    if record["phase"] == formats.REPEAT:
+        repeated = {cell["base"] for cell in record["repeat"]["cells"]}
+        found = [base for base in found if base in repeated]
+    return found
+
+
+def _planned_shards(record: Mapping, bases, worlds, steps) -> list[str]:
+    """판정과 되풀이에서 이 부분의 shard. 되풀이의 k는 설정의 칸이 정한다."""
+    if record["phase"] == formats.REPEAT:
+        cells = [cell for cell in record["repeat"]["cells"] if cell["base"] in bases]
+        return plan.repeat_shards(cells, worlds)
+    return plan.judgement_shards(bases, worlds, steps)
+
+
+def _known_shards(record: Mapping, bases, worlds, steps) -> list[str]:
     """이 부분에서 돌 수 있는 shard. 보정은 규칙이 돌리라고 할 수 있는 η까지다."""
-    if phase == formats.JUDGEMENT:
-        return plan.judgement_shards(bases, worlds, steps)
+    if record["phase"] != formats.CALIBRATION:
+        return _planned_shards(record, bases, worlds, steps)
     (world,) = worlds
     etas = dict.fromkeys(steps, list(map(str, plan.reachable_etas())))
     return [
@@ -255,6 +278,9 @@ def _known_shards(phase: str, bases, worlds, steps) -> list[str]:
 
 def prepare(options, phase: str) -> Prepared:
     """모든 대조. 통과하지 못하면 `Refused`(까닭을 모두 적는다)다."""
+    repeating = phase == formats.REPEAT
+    if repeating and (given := [_flag(name) for name in WHOLE_IN_REPEAT if getattr(options, name)]):
+        raise Refused(f"the repeat runs every cell and world, it does not take {', '.join(given)}")
     out, results_dir, run, subdir = output_folder(options.out)
     seeds = worlds_of(phase, options.world_seeds)
     folders = base_folders(options.base_dir, options.rehearsal, options.bases or ())
@@ -267,14 +293,13 @@ def prepare(options, phase: str) -> Prepared:
     batch = record["generation"]["auxiliary_batch"]
     if options.aux_batch not in (None, batch):
         raise Refused(f"--aux-batch: the settings have {batch}")
-    judging = phase == formats.JUDGEMENT
+    judging = phase != formats.CALIBRATION
 
     named = None if options.rehearsal else options.bases
-    runnable = formats.runnable_bases(record) if judging else list(record["bases"])
     if judging:
         for base in named or ():
             formats.require_base(record, base)
-    bases = _narrow("--bases", named, runnable)
+    bases = _narrow("--bases", named, _runnable(record))
     if options.rehearsal:
         folders = dict.fromkeys(bases, folders[TINY_SLOT])
     if missing := [base for base in bases if base not in folders]:
@@ -286,7 +311,7 @@ def prepare(options, phase: str) -> Prepared:
     if not judging and None in (record["general_text"]["sha256"], *record["worlds"].values()):
         raise Refused("the settings do not have the hashes of the world and the general text")
 
-    known = _known_shards(phase, bases, worlds, steps)
+    known = _known_shards(record, bases, worlds, steps)
     if unknown := sorted(set(options.shards or ()) - set(known)):
         raise Refused(f"--shards: {unknown} is not in the plan")
 
@@ -302,7 +327,7 @@ def prepare(options, phase: str) -> Prepared:
             problems += formats.committed_problems(pair, ROOT)
             committed = COMMIT_CHECKED
     problems += formats.source_problems(record, options.worlds_dir, options.general_text, ROOT)
-    for base in bases:
+    for base in folders if repeating else bases:
         problems += folder_problems(record, base, folders[base])
     for name, found in _machine().items():
         problems += formats.differs(MACHINE[name], record[name], found)
@@ -661,6 +686,8 @@ MAKERS = {
 # 되풀이의 설정을 만들 때만 받는 인자와, 그때는 받지 않는 인자(칸과 값은 판정에서 나온다)
 ONLY_REPEAT = ("results", "stage", "ol1_measured", "repeat_without_success")
 NOT_IN_REPEAT = ("bases", "k", "aux_batch")
+# 되풀이를 돌 때 받지 않는 인자: 설정의 칸과 세계를 줄인다
+WHOLE_IN_REPEAT = ("k", "world_seeds")
 
 
 def _flag(name: str) -> str:
@@ -687,30 +714,30 @@ def build_settings(options) -> int:
     return 0
 
 
-# --- 판정 ----------------------------------------------------------------------------
+# --- 판정과 되풀이 ----------------------------------------------------------------------
 
 
-def judge(options) -> int:
+def _judge(options, phase: str, **more) -> int:
+    """shard를 돌고, 모두 끝났으면 채점한다. `more`는 stage.json에 더 적는 것이다."""
     if options.calibration is None:
         options.calibration = str(Path(options.settings).parent / CALIBRATION_NAME)
-    prepared = prepare(options, formats.JUDGEMENT)
+    prepared = prepare(options, phase)
     if (prepared.out / "judge").exists():
         raise Refused("the result is already in the output folder")
-    whole = plan.judgement_shards(
-        formats.runnable_bases(prepared.record), prepared.record["worlds"], prepared.record["k"]
-    )
-    shards = plan.judgement_shards(prepared.folders, prepared.worlds, prepared.steps)
+    record = prepared.record
+    whole = _planned_shards(record, _runnable(record), record["worlds"], record["k"])
+    shards = _planned_shards(record, prepared.folders, prepared.worlds, prepared.steps)
     if options.shards:
         shards = [one for one in shards if one in options.shards]
     failed = _failed(prepared.run(shards))
     left = plan.remaining(whole, [prepared.out], prepared.settings.sha256)
     if failed or left:
-        summary(prepared, whole, failed=failed, remaining=left, scored=False)
+        summary(prepared, whole, failed=failed, remaining=left, scored=False, **more)
         return 1 if failed else 0
     weights = prepared.job["base_dirs"]
-    if missing := [base for base in prepared.record["bases"] if base not in weights]:
+    if missing := [base for base in record["bases"] if base not in weights]:
         note = f"{NOT_SCORED}: {', '.join(missing)}"
-        summary(prepared, whole, failed=[], remaining=[], scored=False, note=note)
+        summary(prepared, whole, failed=[], remaining=[], scored=False, note=note, **more)
         return 0
     code, _ = pool.judge(
         "judge", "--settings", prepared.job["settings"],
@@ -720,5 +747,13 @@ def judge(options) -> int:
         *(f"--weights={base}={folder}" for base, folder in weights.items()),
         "--out", str(prepared.out / "judge"), str(prepared.out),
     )  # fmt: skip
-    summary(prepared, whole, failed=failed, remaining=[], scored=code == 0)
+    summary(prepared, whole, failed=failed, remaining=[], scored=code == 0, **more)
     return 0 if code == 0 else 1
+
+
+def judge(options) -> int:
+    return _judge(options, formats.JUDGEMENT)
+
+
+def repeat(options) -> int:
+    return _judge(options, formats.REPEAT, diagnostic_run=tables.DIAGNOSTIC_NOT_RUN)

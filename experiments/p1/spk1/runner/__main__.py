@@ -1,4 +1,4 @@
-"""SPK-1의 첫 부분을 돈다. 계획을 세고, η를 고르고, 실행 설정을 만들고, 판정 세계를 돈다.
+"""SPK-1의 첫 부분을 돈다. 계획을 세고, η를 고르고, 실행 설정을 만들고, 판정 세계와 되풀이 세계를 돈다.
 
     python -m experiments.p1.spk1.runner plan [--bases ...] [--world-seeds ...] [--k ...]
         [--settings <파일>] [--measurement <첫 실측의 JSON>] [--remaining-from <run 폴더>...]
@@ -11,6 +11,7 @@
     python -m experiments.p1.spk1.runner settings --phase repeat --settings <커밋한 판정 설정>
         --calibration <보정 결과> --results <판정의 result.json>... --stage 1 --ol1-measured yes|no
         --base-dir ... --worlds-dir <되풀이 세계의 폴더> --general-text <파일>
+    python -m experiments.p1.spk1.runner repeat --settings <커밋한 되풀이 설정> --base-dir ... (위와 같다)
 
 `--out`이 없으면 `FCL_RESULTS_DIR`에 쓴다. 실행 설정은 `experiments/p1/spk1/settings/`에 보정 결과와
 함께 커밋한다(커밋은 사람이 한다). `--rehearsal --base-dir tiny=<폴더>`는 무작위 초기화 소형 모델로 같은
@@ -20,10 +21,14 @@
 인자(`--bases`, `--k`, `--aux-batch`)는 받지 않는다. `--repeat-without-success`(리허설이라 성공이 아닌 칸도
 되풀이한다)는 `--rehearsal`과 함께만 받는다. `plan --settings <되풀이 설정>`은 되풀이의 shard와 수를 낸다.
 
+`repeat`는 `judge`와 같은 길로 설정의 칸과 세계를 모두 돈다. 대조, `--calibration`의 기본값, 재개, 종료 코드가
+같다. 일부만 도는 인자는 `--shards`와 `--bases`뿐이고 `--k`와 `--world-seeds`는 거부한다. 본 판정 질문만
+묻는다. `--base-dir`은 칸이 없는 기반의 것도 준다. 없으면 돌기만 하고 채점하지 않는다.
+
 종료 코드: 0은 할 일을 마쳤다. 1은 돌다가 멈췄거나 INVALID인 shard가 있다. 2는 모델에 묻기 전에
 거부했다(인자, 설정, hash, 작업 트리). SIGTERM을 받으면 자식을 끝내고 143이다.
 
-되풀이 세계(2003 이상)는 설정을 만드는 명령만 있고 실행하는 명령은 아직 없다. 인스턴스를 만들거나
+되풀이는 단계 1의 것(세계 2003 ~ 2005)만 돈다. 단계 2 ~ 4의 되풀이는 뒤 라운드다. 인스턴스를 만들거나
 종료하지 않는다.
 """
 
@@ -164,10 +169,12 @@ def parser() -> argparse.ArgumentParser:
     )
     without = f"{formats.WITHOUT_SUCCESS}(--rehearsal과 함께)"
     more.add_argument("--repeat-without-success", action="store_true", help=without)
-    one = commands.add_parser("judge", parents=[run], allow_abbrev=False)
-    one.set_defaults(run_command=stages.judge)
-    one.add_argument("--calibration", help="보정 결과 파일. 기본은 설정 파일 옆의 calibration.json")
-    one.add_argument("--skip-optional", **skip)
+    for name, run_command in (("judge", stages.judge), ("repeat", stages.repeat)):
+        one = commands.add_parser(name, parents=[run], allow_abbrev=False)
+        one.set_defaults(run_command=run_command)
+        one.add_argument("--calibration", help="보정 결과 파일. 기본은 설정 파일 옆의 calibration.json")
+        if name == "judge":
+            one.add_argument("--skip-optional", **skip)
     return whole
 
 
@@ -179,7 +186,7 @@ def _terminated(signum, frame) -> None:
 def main(argv: list[str] | None = None) -> int:
     whole = parser()
     options = whole.parse_args(argv)
-    if options.command in ("calibrate", "judge") and options.settings is None:
+    if options.command in ("calibrate", "judge", "repeat") and options.settings is None:
         whole.error("--settings is required")
     if hasattr(options, "base_dir"):
         if len(dict(options.base_dir)) != len(options.base_dir):

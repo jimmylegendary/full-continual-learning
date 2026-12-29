@@ -449,6 +449,23 @@ def test_counts_are_kept_apart_by_phase_and_category(base, prompts):
         counters.add("judgement", "main", seconds=1)
 
 
+def test_the_counts_of_a_repeat_are_kept_apart():
+    counters = lm.Counters()
+    for phase, number in (("calibration", 1), ("judgement", 2), ("repeat", 3)):
+        counters.add(phase, "main", questions=number)
+    counters.skip_diverged("repeat", "main", 20)
+    record = counters.record()
+    assert {phase: found["main"]["questions"] for phase, found in record.items()} == {
+        "calibration": 1, "judgement": 2, "repeat": 3,
+    }  # fmt: skip
+    assert record["repeat"]["main"]["skipped_diverged"] == 20
+    assert record["judgement"]["main"]["skipped_diverged"] == 0
+    for unknown in ("repeats", "dev", ""):
+        with pytest.raises(ValueError, match="unknown counter label"):
+            counters.add(unknown, "main", questions=1)
+    assert set(counters.record()) == {"calibration", "judgement", "repeat"}
+
+
 def test_the_question_kinds_of_the_group_match_the_identifiers():
     assert lm.QuestionGroup("solo", "base", "hop2").category == "aux"
     assert set(ids.KINDS) == set(rows.KIND_READINGS)
