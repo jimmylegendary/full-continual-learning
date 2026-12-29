@@ -581,6 +581,50 @@ def _weights(event):
     return change
 
 
+def _meta(name, value):
+    """채점이 적은 사실 하나를 바꾼다."""
+
+    def change(out):
+        _edit(_run_of(out / "batch", "base") / "score_meta.json", lambda row: {**row, name: value})
+
+    return change
+
+
+def _answered_over_the_limit(out):
+    path = _run_of(out / "batch", "ctx-full") / "outputs/predictions.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    number = next(i for i, row in enumerate(rows) if row["tier"] == "over2")
+    _edit_line(path, number, lambda row: {**row, "response_kind": "answer"})
+
+
+def _unavailable_in_the_core(out):
+    path = _run_of(out / "batch", "ctx-full") / "outputs/predictions.jsonl"
+    _edit_line(path, 0, lambda row: {**row, "response_kind": "unavailable"})
+
+
+def _a_call_over_the_limit(out):
+    path = _run_of(out / "batch", "ctx-full") / "metrics.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    (over,) = [row["segment_seq"] for row in rows if row["row_type"] == "segment"
+               and (row["segment"], row["tier"]) == ("task", "over2")]  # fmt: skip
+    number = max(i for i, row in enumerate(rows) if row["row_type"] == "call")
+    _edit_line(path, number, lambda row: {**row, "segment_seq": over})
+
+
+def _report_without_the_mark(out):
+    (name,) = [name for name in os.listdir(out / "batch") if name.endswith(".report")]
+    _rewrite(out / "batch" / name / "report.md",
+             lambda data: data.replace(judging.REHEARSAL.encode(), b""))  # fmt: skip
+
+
+def _early_task_accepted(out):
+    def change(record):
+        next(r for r in record["output"] if r["command"] == "task")["expected"] = False
+        return record
+
+    _edit(out / "commands/session-first.json", change)
+
+
 def _another_repeat(out):
     path = _run_of(out / "repeat-2", "base") / "outputs/predictions.jsonl"
     _edit_line(path, 0, lambda row: {**row, "raw_text": "another answer"})
@@ -620,6 +664,15 @@ def _a_link(out):
 @pytest.mark.parametrize(
     ("step", "name", "change"),
     [
+        ("②", "stream-match", _meta("stream_match", False)),
+        ("②", "stream-match", _meta("stream_match", None)),
+        ("③", "question-match", _meta("question_match", False)),
+        ("③", "task-after-close", _early_task_accepted),
+        ("③", "over-limit", _answered_over_the_limit),
+        ("③", "over-limit", _unavailable_in_the_core),
+        ("③", "over-limit", _a_call_over_the_limit),
+        ("④", "evidence-eligible", _meta("evidence_eligible", True)),
+        ("④", "report", _report_without_the_mark),
         ("⑥", "same-answers", _another_answer),
         ("⑥", "same-answers", _another_token),
         ("⑥", "new-process", _same_pid),
