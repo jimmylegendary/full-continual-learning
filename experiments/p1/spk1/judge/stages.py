@@ -6,6 +6,7 @@
 - `conflicts`: 필수 칸 58개의 상태가 함께 나올 수 있는가. 전체 판정 전에 언제나 본다
 - `base_ctx`: 단계 1의 칸 셋에서 base와 ctx의 답만으로 뒤 단계의 판정 불가가 정해지는가
 - `ol1_method`: 단계 3·4가 쓰는 OL-1의 미분 방식
+- `cells_to_repeat`: 판정 결과 파일들에서 낸 한 단계의 되풀이할 칸. 되풀이의 실행 설정이 여기서 나온다
 - `dev_repeats`, `dev_floor`, `dev_estimate`: SPK-1 자신의 dev 되풀이
 
 명령줄은 전체 판정, 넘기는 칸, dev 되풀이의 대상을 셈해 표준 출력에 JSON으로 쓴다. 파일을 만들지
@@ -806,6 +807,35 @@ def plan_files(found: Files, *, measured: bool) -> tuple[Plan, list[Found]]:
     if planned.stop is None and (problems := _across_problems(found)):
         return Plan(stop="; ".join(problems)), []
     return planned, extra
+
+
+def cells_to_repeat(
+    payloads: Iterable[bytes], stage: int, *, measured: bool, without_success: bool = False
+) -> list[Cell]:
+    """판정 결과 파일들에서 낸 그 단계의 되풀이할 칸. 기반, k의 순서다.
+
+    `plan_files`에서 「되풀이한다」가 나온 필수 칸 전부다. 계획이 멈춤이거나, 그런 칸이 없거나, 되풀이의
+    결과가 이미 든 파일이면 까닭을 적은 `Unwritten`이다. `without_success`(리허설에서만 쓴다)면 계획을
+    거치지 않고 세계를 돌려 낸 판정인 칸을 모두 낸다.
+    """
+    found = read_files(payloads)
+    if found.repeats:
+        listed = ", ".join(map(str, found.repeats))
+        raise Unwritten(f"판정 결과 파일에 되풀이의 결과(repeats)가 이미 있다: {listed}")
+    if without_success:
+        chosen, why = _from_worlds(found.results), "세계를 돌려 낸 판정인 칸이 없다"
+    else:
+        planned = plan_files(found, measured=measured)[0]
+        if planned.stop is not None:
+            raise Unwritten(planned.stop)
+        chosen = planned.cells(REPEAT)
+        steps = {cell: planned.steps[cell] for cell in _of(stage)}
+        listed = [f"{overall.name(c)}: {one.action}({one.why})" for c, one in steps.items()]
+        why = f"「{REPEAT}」인 칸이 없다: {'; '.join(listed)}"
+    cells = [cell for cell in _of(stage) if cell in chosen]
+    if not cells:
+        raise Unwritten(f"단계 {stage}에 {why}")
+    return cells
 
 
 # --- 명령줄 --------------------------------------------------------------------------------------

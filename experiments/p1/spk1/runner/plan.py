@@ -27,6 +27,8 @@
 - 누적 판독을 빼면 조각 직후의 2-hop이 다시 쓸 `base`의 답이 없어진다. 그때는 `base`가 조각 직후의
   2-hop에 직접 답한다.
 - 일반 글 shard에는 조각이 없다. 함수 보존 점검은 첫 구간으로 한다.
+- 되풀이는 본 판정 질문만 네 조건으로 묻는다. 누적 가지가 없고 예산 때문에 빼는 것도 없다. 함수 보존
+  점검, 복원 검사(저장하는 가지에만), 조각의 재현은 판정과 같은 규칙으로 센다.
 """
 
 from __future__ import annotations
@@ -41,7 +43,7 @@ from experiments.p1.spk1.common import ids, shard
 from experiments.p1.spk1.judge import eta as eta_rules
 from experiments.p1.spk1.judge import limits
 from experiments.p1.spk1.judge.score import ASKED, MAIN
-from experiments.p1.spk1.judge.settings import CALIBRATION, JUDGEMENT
+from experiments.p1.spk1.judge.settings import CALIBRATION, JUDGEMENT, REPEAT
 from experiments.p1.spk1.toy_world import bank
 
 COUNTED = ("write_steps", "generations", "general_text")
@@ -90,6 +92,8 @@ def asks(phase: str, place: tuple[str, str], condition: str, skip: int = 0) -> b
         return False
     if phase == CALIBRATION:
         return place == MAIN and condition != "wrong"
+    if phase == REPEAT:
+        return place == MAIN
     reading, kind = place
     dropped = SKIP_ORDER[:skip]
     cumulative = reading != "solo"
@@ -147,21 +151,26 @@ def shard_counts(shard_id: str, phase: str, *, skip: int = 0, size: Size | None 
     counts["write_steps"] = pieces * found.k
     counts["general_text"] = size.measured * limits.WINDOWS
     if phase == JUDGEMENT:
-        snapshots = size.contexts * ids.CORRECTION_NUMBER
-        counts["write_steps"] += snapshots * found.k
+        counts["write_steps"] += size.contexts * ids.CORRECTION_NUMBER * found.k
         counts["general_text"] += size.contexts * limits.WINDOWS
+    if phase != CALIBRATION:
         counts["reconstruction"] = pieces
-        counts["restore_check"] = 2 * (snapshots + size.measured)
+        counts["restore_check"] = 2 * _stored(size, phase)
     return counts
 
 
-def stored_branches(shard_id: str) -> int:
+def _stored(size: Size, phase: str) -> int:
+    """write shard 하나에서 텐서를 저장하는 가지: 일반 글을 재는 조각 직후 가지와, 판정의 누적 가지."""
+    snapshots = size.contexts * ids.CORRECTION_NUMBER if phase == JUDGEMENT else 0
+    return snapshots + size.measured
+
+
+def stored_branches(shard_id: str, phase: str = JUDGEMENT) -> int:
     """텐서를 저장하는 가지의 수(toy_world_spec.md 9.4절). 보정 가지는 저장하지 않는다."""
     found = ids.parse_shard_id(shard_id)
     if found.kind != "write" or ids.parse_world_id(found.world).split == "cal":
         return 0
-    size = size_of(found.world)
-    return size.contexts * ids.CORRECTION_NUMBER + size.measured
+    return _stored(size_of(found.world), phase)
 
 
 def total(shards: Iterable[str], phase: str, skip: int = 0) -> Counter:
@@ -189,6 +198,14 @@ def judgement_shards(
             *(ids.shard_id(base, w, kind="write", k=k) for w in worlds for k in steps),
         )
     ]
+
+
+def repeat_shards(cells: Iterable[Mapping], worlds: Iterable[str]) -> list[str]:
+    """`cells`는 되풀이 설정의 `repeat.cells`다. 칸이 없는 기반의 shard는 없다."""
+    worlds, steps = list(worlds), {}
+    for cell in cells:
+        steps.setdefault(cell["base"], []).append(cell["k"])
+    return [name for base in steps for name in judgement_shards([base], worlds, steps[base])]
 
 
 def calibration_shards(base: str, world: str, etas: Mapping[int, Iterable[str]]) -> list[str]:
@@ -242,20 +259,27 @@ def _record(counts: Mapping[str, int], names: Iterable[str]) -> dict[str, int]:
     return {name: counts[name] for name in names if counts[name]}
 
 
-def judgement_plan(bases, worlds, steps, skip: int = 0) -> dict:
-    shards = judgement_shards(bases, worlds, steps)
-    counts = total(shards, JUDGEMENT, skip)
+def _plan(shards: list[str], phase: str, skip: int = 0) -> dict:
+    counts = total(shards, phase, skip)
+    stored = Counter()
+    for name in shards:
+        stored[ids.parse_shard_id(name).base] += stored_branches(name, phase)
     return {
         "shards": shards,
         "shard_count": len(shards),
         "counts": _record(counts, COUNTED),
         "outside": _record(counts, OUTSIDE),
-        "stored_branches": {
-            base: sum(stored_branches(s) for s in shards if ids.parse_shard_id(s).base == base)
-            for base in bases
-        },
+        "stored_branches": dict(stored),
         "not_run": list(SKIP_ORDER[:skip]),
     }
+
+
+def judgement_plan(bases, worlds, steps, skip: int = 0) -> dict:
+    return _plan(judgement_shards(bases, worlds, steps), JUDGEMENT, skip)
+
+
+def repeat_plan(cells: Iterable[Mapping], worlds: Iterable[str]) -> dict:
+    return _plan(repeat_shards(cells, worlds), REPEAT)
 
 
 def calibration_plan(bases, world: str, steps, etas: int) -> dict:

@@ -392,7 +392,11 @@ def keys(found, prefix: str = "") -> set[str]:
 def test_the_template_has_the_keys_of_the_settings_and_no_threshold(record):
     """설정의 key만 있다. 임계의 자리는 설정의 형식에 없다(test_judge_settings가 거부를 본다)."""
     found = template()
+    assert found["phase"] == "judgement"
+    # 보정과 판정의 설정의 key다. 되풀이의 설정은 도구가 만들므로 그것만의 key는 없다.
     assert set(found) == {*formats.KEYS, "recorded_elsewhere"}
+    names = {part for path in keys(found) for part in path.split(".")}
+    assert not names & {formats.REPEAT, *formats.REPEAT_KEYS}
     found.pop("recorded_elsewhere")
     # 값이 null인 자리(files, eta) 아래의 key는 틀에 없다. 그 밖에는 등록 설정과 같다.
     unfilled = ("bases.s135.files.", "bases.s360.files.", "eta.")

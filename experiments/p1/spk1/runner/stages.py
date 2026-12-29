@@ -31,6 +31,9 @@
   기반 둘의 이름만 받기 때문이다. 산출물에는 `random-init-tiny`와 `counts_as_evidence: false`가 적힌다.
 - 보정한 코드와 지금 코드의 내용 hash가 다르면 판정 설정을 만들지 않는다. 일반 글, 기반의 revision과
   파일, 쓰기 설정이 보정 때와 다를 때도 그렇다(`judge/settings.py`의 `calibration_problems`).
+- 되풀이의 설정(`_repeat_settings`)은 판정 설정의 값을 그대로 옮기고, 만들 때 지금의 코드, 등록 문서, 낱말
+  목록, 일반 글, 모델 폴더가 그 값과 같은지 견준다. 칸은 판정 결과의 계획에서 나온다. 라이브러리 판본과
+  GPU는 만드는 기계의 것을 적고 판정의 것과 견주지 않는다. 되풀이를 도는 명령은 아직 없다.
 - 등록하지 않은 이름의 파일이 모델 폴더에 더 있는 것은 등록 값의 대조에 걸리지 않는다. 설정의 files에는
   폴더의 파일을 모두 적고, 그 뒤의 대조는 모두 그 files와 통째로 한다.
 - stage.json의 `not_run`은 끝난 shard 모두가 뺀 묶음이고, 일부만 뺀 묶음은 `not_run_in_some_shards`에
@@ -52,6 +55,7 @@ from experiments.p1.spk1.common import codehash, ids, shard
 from experiments.p1.spk1.common.rows import create_once
 from experiments.p1.spk1.judge import limits
 from experiments.p1.spk1.judge import settings as formats
+from experiments.p1.spk1.judge import stages as judged
 from experiments.p1.spk1.runner import general_text, plan, pool
 from experiments.p1.spk1.toy_world import bank, files, names
 from experiments.p1.spk1.toy_world.__main__ import make_world
@@ -93,12 +97,16 @@ def base_folders(given: Mapping[str, str], rehearsal: bool, bases: Iterable[str]
 
 def worlds_of(phase: str, seeds: Iterable[int] | None) -> list[str]:
     """세계 번호 -> 세계 id. 이 단계의 세계가 아니면 거부한다."""
-    registered = [bank.CAL_SEED] if phase == formats.CALIBRATION else list(bank.JUDGEMENT_SEEDS)
+    registered = {
+        formats.CALIBRATION: [bank.CAL_SEED],
+        formats.JUDGEMENT: list(bank.JUDGEMENT_SEEDS),
+        formats.REPEAT: list(judged.REPEAT_SEEDS[formats.REPEAT_STAGE]),
+    }[phase]
     chosen = registered if seeds is None else list(dict.fromkeys(seeds))
     for seed in chosen:
         if seed in registered:
             continue
-        if phase == formats.JUDGEMENT and seed > bank.JUDGEMENT_SEEDS[-1]:
+        if phase != formats.CALIBRATION and seed > registered[-1]:
             raise NotImplementedError(f"{formats.LATER}: world_seed {seed}")
         raise Refused(f"world_seed {seed} is not a world of the {phase} phase: {registered}")
     split = "cal" if phase == formats.CALIBRATION else "main"
@@ -135,6 +143,14 @@ def registered_problems(base: str, found: Mapping[str, str]) -> list[str]:
         for name, registered in ids.BASES[base].files.items()
         if found.get(name) != registered
     ]
+
+
+def folder_problems(record: Mapping, base: str, folder: str) -> list[str]:
+    """모델 폴더의 파일이 설정에 적힌 것과, 실제 기반이면 등록한 것과도 같은가."""
+    found = folder_files(folder)
+    registered = dict(record["bases"][base]["files"])
+    problems = formats.differs(f"{base}의 가중치와 tokenizer 파일", registered, found)
+    return problems if record["rehearsal"] else problems + registered_problems(base, found)
 
 
 def tree_problems(root: Path) -> list[str]:
@@ -287,11 +303,7 @@ def prepare(options, phase: str) -> Prepared:
             committed = COMMIT_CHECKED
     problems += formats.source_problems(record, options.worlds_dir, options.general_text, ROOT)
     for base in bases:
-        found = folder_files(folders[base])
-        registered = dict(record["bases"][base]["files"])
-        problems += formats.differs(f"{base}의 가중치와 tokenizer 파일", registered, found)
-        if not options.rehearsal:
-            problems += registered_problems(base, found)
+        problems += folder_problems(record, base, folders[base])
     for name, found in _machine().items():
         problems += formats.differs(MACHINE[name], record[name], found)
     if problems:
@@ -440,25 +452,27 @@ def _require_registered(files_of: Mapping[str, Mapping[str, str]]) -> None:
         raise Refused("; ".join(problems))
 
 
-def _bases(folders: Mapping[str, str], rehearsal: bool) -> dict:
+def _chat_template_sha256(folder: str) -> str:
     from transformers import AutoTokenizer
 
+    tokenizer = AutoTokenizer.from_pretrained(
+        folder, local_files_only=True, trust_remote_code=False
+    )
+    return hashlib.sha256(tokenizer.chat_template.encode("utf-8")).hexdigest()
+
+
+def _bases(folders: Mapping[str, str], rehearsal: bool) -> dict:
     hashed = {base: folder_files(folder) for base, folder in folders.items()}
     if not rehearsal:
         _require_registered(hashed)
     found = {}
     for base, folder in folders.items():
-        tokenizer = AutoTokenizer.from_pretrained(
-            folder, local_files_only=True, trust_remote_code=False
-        )
         registered = ids.BASES[base]
         found[base] = {
             "model_id": ids.TINY_MODEL_ID if rehearsal else registered.model_id,
             "revision": ids.TINY_MODEL_REVISION if rehearsal else registered.revision,
             "files": hashed[base],
-            "chat_template_sha256": hashlib.sha256(
-                tokenizer.chat_template.encode("utf-8")
-            ).hexdigest(),
+            "chat_template_sha256": _chat_template_sha256(folder),
         }
     return found
 
@@ -550,11 +564,116 @@ def _judgement_settings(options) -> tuple[dict, bytes | None]:
     }, payload
 
 
+def _source_problems(options, record: Mapping) -> list[str]:
+    """지금의 코드, 등록 문서, 낱말 목록, 일반 글, 모델 폴더가 판정 설정에 적힌 것과 같은가.
+
+    판정 세계는 되풀이에 쓰지 않으므로 견주지 않는다.
+    """
+    folders = base_folders(options.base_dir, options.rehearsal, ())
+    if options.rehearsal:
+        folders = dict.fromkeys(record["bases"], folders[TINY_SLOT])
+    if missing := [base for base in record["bases"] if base not in folders]:
+        raise Refused(f"--base-dir is missing for {missing}")
+    problems = formats.source_problems(
+        {**record, "worlds": {}}, options.worlds_dir, options.general_text, ROOT
+    )
+    windows = general_text.read(options.general_text, rehearsal=options.rehearsal)
+    books = record["general_text"]["sources"]
+    problems += formats.differs("일반 글의 출처", books, general_text.sources(windows))
+    for base, one in record["bases"].items():
+        if other := folder_problems(record, base, folders[base]):
+            problems += other
+            continue
+        template = _chat_template_sha256(folders[base])
+        problems += formats.differs(f"{base}의 chat template", one["chat_template_sha256"], template)
+    return problems
+
+
+def _result_problems(path: str, chosen: formats.Settings) -> list[str]:
+    """판정 결과 파일 하나가 이 판정 설정으로 낸 것인가."""
+    try:
+        found = judged.read_files([Path(path).read_bytes()])
+    except ValueError as error:
+        return [f"{path}: {error}"]
+    problems = formats.differs(
+        f"{path}의 실행 설정 sha256", chosen.sha256, found.files[0]["settings_sha256"]
+    )
+    if found.rehearsal is not chosen.record["rehearsal"]:
+        problems.append(f"{path}: 판정 설정과 리허설인지가 다르다")
+    return problems
+
+
+def _repeat_settings(options) -> tuple[dict, None]:
+    """커밋된 판정 설정과 그 판정 결과에서 만든다. 어긋난 것이 있으면 까닭을 모두 적고 만들지 않는다."""
+    needed = ("settings", "calibration", "results", "stage", "ol1_measured")
+    if missing := [_flag(name) for name in needed if getattr(options, name) is None]:
+        raise Refused(f"the repeat settings need {', '.join(missing)}")
+    if options.repeat_without_success and not options.rehearsal:
+        raise Refused("--repeat-without-success is only for a --rehearsal")
+    if options.stage != formats.REPEAT_STAGE:
+        raise NotImplementedError(f"{formats.LATER}: the repeat of stage {options.stage}")
+    worlds = worlds_of(formats.REPEAT, options.world_seeds)
+    chosen = formats.load(options.settings)
+    record = chosen.record
+    if record["phase"] != formats.JUDGEMENT or record["rehearsal"] != options.rehearsal:
+        raise Refused("--settings are those of the judgement phase of this kind of run")
+
+    problems = formats.calibration_problems(record, Path(options.calibration).read_bytes())
+    if not options.rehearsal:
+        pair = [Path(options.settings).resolve(), Path(options.calibration).resolve()]
+        problems += formats.committed_problems(pair, ROOT)
+    problems += _source_problems(options, record)
+    for path in options.results:
+        problems += _result_problems(path, chosen)
+    payloads = [Path(path).read_bytes() for path in options.results]
+    measured, unsuccessful = options.ol1_measured == "yes", options.repeat_without_success
+    try:
+        cells = judged.cells_to_repeat(
+            payloads, options.stage, measured=measured, without_success=unsuccessful
+        )
+    except ValueError as error:
+        problems.append(str(error))
+    if problems:
+        raise Refused("; ".join(problems))
+    return {
+        **record,
+        **_machine(),
+        "phase": formats.REPEAT,
+        "worlds": {
+            world: files.world_sha256(Path(options.worlds_dir) / world) for world in worlds
+        },
+        formats.REPEAT: {
+            "stage": options.stage,
+            "cells": [dict(vars(cell)) for cell in cells],
+            "judgement_settings_sha256": chosen.sha256,
+            "judgement_results_sha256": sorted(hashlib.sha256(one).hexdigest() for one in payloads),
+            "ol1_measured": formats.ol1_measured(measured),
+            "without_success": formats.without_success(unsuccessful),
+        },
+    }, None
+
+
+MAKERS = {
+    formats.CALIBRATION: _calibration_settings,
+    formats.JUDGEMENT: _judgement_settings,
+    formats.REPEAT: _repeat_settings,
+}
+# 되풀이의 설정을 만들 때만 받는 인자와, 그때는 받지 않는 인자(칸과 값은 판정에서 나온다)
+ONLY_REPEAT = ("results", "stage", "ol1_measured", "repeat_without_success")
+NOT_IN_REPEAT = ("bases", "k", "aux_batch")
+
+
+def _flag(name: str) -> str:
+    return "--" + name.replace("_", "-")
+
+
 def build_settings(options) -> int:
     """실행 설정 파일을 만든다. 저장소에 옮겨 커밋하는 것은 사람이 한다."""
+    names = NOT_IN_REPEAT if options.phase == formats.REPEAT else ONLY_REPEAT
+    if given := [_flag(name) for name in names if getattr(options, name)]:
+        raise Refused(f"the {options.phase} settings do not take {', '.join(given)}")
     out = output_folder(options.out)[0]
-    judging = options.phase == formats.JUDGEMENT
-    record, calibration = (_judgement_settings if judging else _calibration_settings)(options)
+    record, calibration = MAKERS[options.phase](options)
     formats.check(record)
     if calibration is not None:
         if problems := formats.calibration_problems(record, calibration):

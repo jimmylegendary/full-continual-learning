@@ -217,6 +217,157 @@ def test_the_registered_books_are_those_of_the_procedure():
         assert source["title"] in text and source["commit"] in text
 
 
+# --- 되풀이의 설정 -------------------------------------------------------------------------
+
+REPEATED = ("toy1-main-2003", "toy1-main-2004", "toy1-main-2005")  # criteria.md 5.3절의 표
+NOT_A_SUCCESS = "리허설이라 성공이 아닌 칸도 되풀이한다"
+
+
+def one_cell(base: str, k: int, **changes) -> dict:
+    """단계 1의 칸을 결과 파일의 `cell`의 꼴로."""
+    return {
+        "base": base, "k": k, "site": "down-all-r8", "augmentation": "none",
+        "write_method": "untrained", **changes,
+    }  # fmt: skip
+
+
+def repeating(record: dict, *cells: dict, **changes) -> dict:
+    """판정 설정 `record`에서 손으로 적은 되풀이 설정. `changes`는 `repeat` 아래의 값을 바꾼다."""
+    return copy.deepcopy(record) | {
+        "phase": "repeat",
+        "worlds": {name: sha(name) for name in REPEATED},
+        "repeat": {
+            "stage": 1,
+            "cells": [dict(one) for one in cells],
+            "judgement_settings_sha256": sha("the settings of the judgement"),
+            "judgement_results_sha256": sorted([sha("one result"), sha("another result")]),
+            "ol1_measured": {"note": "사람이 준 값", "value": False},
+            "without_success": {"note": None, "value": False},
+            **changes,
+        },
+    }  # fmt: skip
+
+
+TWO = (one_cell("s135", 3), one_cell("s360", 1))
+
+
+def test_the_settings_of_a_repeat_are_accepted(record):
+    settings.check(repeating(record, *TWO))
+    every = [one_cell(base, k) for base in ("s135", "s360") for k in (1, 3, 10)]
+    settings.check(repeating(record, *every, ol1_measured={"note": "사람이 준 값", "value": True}))
+    assert set(repeating(record)) - set(settings.KEYS) == {"repeat"}
+
+
+REPEAT_WRONG = {
+    "a threshold": (("success_rho",), 0.4, "exactly the keys"),
+    "an unknown key of the repeat": (("repeat", "success_rho"), 0.4, "exactly the keys"),
+    "no repeat": (("repeat",), KeyError, "exactly the keys"),
+    "a repeat of null": (("repeat",), None, "exactly the keys"),
+    "stage 5": (("repeat", "stage"), 5, "repeat.stage"),
+    "stage true": (("repeat", "stage"), True, "repeat.stage"),
+    "a judgement world": (("worlds", MAIN[0]), "0" * 64, "is not a world of the repeat phase"),
+    "the calibration world": (("worlds", CAL), "0" * 64, "is not a world of the repeat phase"),
+    "two worlds": (("worlds", REPEATED[1]), KeyError, "worlds: all of"),
+    "no hash of a world": (("worlds", REPEATED[1]), None, "a sha256 is required"),
+    "no cells": (("repeat", "cells"), [], "repeat.cells: a list"),
+    "cells of null": (("repeat", "cells"), None, "repeat.cells: a list"),
+    "a cell twice": (("repeat", "cells"), [TWO[0], TWO[0]], "each cell once"),
+    "another order of the bases": (("repeat", "cells"), [TWO[1], TWO[0]], "each cell once"),
+    "another order of k": (
+        ("repeat", "cells"), [one_cell("s135", 10), one_cell("s135", 3)], "each cell once",
+    ),
+    "a cell without its site": (("repeat", "cells", 0, "site"), KeyError, "exactly the keys"),
+    "k as text": (("repeat", "cells", 0, "k"), "3", "not a cell"),
+    "k = 5": (("repeat", "cells", 0, "k"), 5, "k = 5 is not in the settings"),
+    "another base": (("repeat", "cells", 0, "base"), "s1700", "s1700 has no step size"),
+    "no hash of the judgement settings": (
+        ("repeat", "judgement_settings_sha256"), None, "a sha256 is required",
+    ),
+    "no result file": (("repeat", "judgement_results_sha256"), [], "every result file"),
+    "a result file of null": (
+        ("repeat", "judgement_results_sha256"), [None], "a sha256 is required",
+    ),
+    "a result file twice": (
+        ("repeat", "judgement_results_sha256"), ["1" * 64, "1" * 64], "each file once",
+    ),
+    "result files out of order": (
+        ("repeat", "judgement_results_sha256"), ["2" * 64, "1" * 64], "sorted",
+    ),
+    "a measurement without its note": (("repeat", "ol1_measured", "note"), None, "사람이 준 값"),
+    "a measurement of null": (("repeat", "ol1_measured", "value"), None, "true or false"),
+    "not a success outside a rehearsal": (
+        ("repeat", "without_success"), {"note": NOT_A_SUCCESS, "value": True}, "only a rehearsal",
+    ),
+    "a note that does not follow": (
+        ("repeat", "without_success", "note"), NOT_A_SUCCESS, "repeat.without_success: write",
+    ),
+    # 판정 설정에서처럼 비어 있을 수 없는 것
+    "no step sizes": (("eta",), None, "eta: the repeat phase"),
+    "no calibration": (("calibration_sha256",), None, "calibration_sha256"),
+    "no hash of the text": ((TEXT, "sha256"), None, "general_text.sha256"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", REPEAT_WRONG)
+def test_settings_of_a_repeat_that_are_refused(name, record):
+    path, value, why = REPEAT_WRONG[name]
+    with pytest.raises(SettingsError, match=re.escape(why)):
+        settings.check(_with(repeating(record, *TWO), path, copy.deepcopy(value)))
+
+
+@pytest.mark.parametrize("key", settings.REPEAT_KEYS)
+def test_every_key_of_the_repeat_is_required(key, record):
+    with pytest.raises(SettingsError, match="exactly the keys"):
+        settings.check(_with(repeating(record, *TWO), ("repeat", key), KeyError))
+
+
+@pytest.mark.parametrize(
+    "path, value",
+    [
+        (("repeat", "stage"), 2),
+        (("repeat", "stage"), 4),
+        (("worlds", "toy1-main-2006"), "0" * 64),  # 단계 2의 되풀이 세계
+        (("repeat", "cells", 0, "site"), "down-all-r16"),
+        (("repeat", "cells", 0, "augmentation"), "b"),
+        (("repeat", "cells", 0, "write_method"), "ol1-first"),
+    ],
+)
+def test_the_repeat_of_a_later_stage_is_refused_by_name(path, value, record):
+    with pytest.raises(NotImplementedError, match="뒤 라운드"):
+        settings.check(_with(repeating(record, *TWO), path, value))
+
+
+def test_a_cell_of_a_base_stopped_at_the_gate_is_not_repeated(record):
+    record["eta"]["s360"] = "보정 단계에서 걸림"
+    settings.check(repeating(record, TWO[0]))
+    with pytest.raises(SettingsError, match="s360 has no step size"):
+        settings.check(repeating(record, *TWO))
+    settings.require_base(repeating(record, TWO[0]), "s135")
+    with pytest.raises(SettingsError, match="보정 단계에서 걸림"):
+        settings.require_base(repeating(record, TWO[0]), "s360")
+
+
+def test_a_rehearsal_may_repeat_a_part(record):
+    """세계의 일부, 설정의 k, 성공이 아닌 칸."""
+    record |= {"rehearsal": True, "k": [3]}
+    for base, one in record["bases"].items():
+        one.update(model_id="random-init-tiny", revision="0" * 40)
+        record["eta"][base] = {"3": "0.1"}
+    unsuccessful = {"note": NOT_A_SUCCESS, "value": True}
+    found = repeating(record, TWO[0], without_success=unsuccessful)
+    del found["worlds"][REPEATED[0]]
+    settings.check(found)
+    with pytest.raises(SettingsError, match="k = 1 is not in the settings"):
+        settings.check(repeating(record, *TWO))
+
+
+@pytest.mark.parametrize("phase", ["calibration", "judgement"])
+def test_the_other_phases_do_not_take_the_key_of_the_repeat(phase, record):
+    given = record if phase == "judgement" else calibration(record)
+    with pytest.raises(SettingsError, match="exactly the keys"):
+        settings.check({**given, "repeat": repeating(record, *TWO)["repeat"]})
+
+
 # --- 관문에 걸린 기반 -----------------------------------------------------------------------
 
 

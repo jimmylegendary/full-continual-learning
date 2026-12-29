@@ -1,10 +1,10 @@
 """실행 설정 JSON의 형식과 검사(README.md 7절 「실행 전에 고정할 것」).
 
-파일 하나가 단계 하나(보정 `calibration`이나 판정 `judgement`)의 설정이다. 모든 key가 있어야 하고
-모르는 key는 거부한다. 그래서 임계값을 적는 자리가 없다(임계는 `limits.py`에만 있다).
+파일 하나가 단계 하나(보정 `calibration`, 판정 `judgement`, 되풀이 `repeat`)의 설정이다. 모든 key가
+있어야 하고 모르는 key는 거부한다. 그래서 임계값을 적는 자리가 없다(임계는 `limits.py`에만 있다).
 
     format             SETTINGS_FORMAT
-    phase              calibration | judgement
+    phase              calibration | judgement | repeat
     rehearsal          무작위 초기화 소형 모델의 리허설인가. 두 기반의 id가 소형 모델일 때만 참이다
     bases              기반 -> {model_id, revision, files{이름: sha256}, chat_template_sha256}
     worlds             세계 id -> 세계 hash
@@ -23,7 +23,19 @@
     gpu                GPU의 이름
 
 보정 단계에서는 `eta`와 `calibration_sha256`이 null이어야 하고, 세계 hash와 일반 글의 sha256은
-null일 수 있다. 판정 단계에서는 어느 것도 null일 수 없다.
+null일 수 있다. 판정과 되풀이 단계에서는 어느 것도 null일 수 없다.
+
+되풀이의 설정에는 위의 key에 `repeat` 하나가 더 있다. 사람이 적지 않고 `runner settings --phase repeat`가
+판정 설정과 판정 결과에서 만든다. `worlds`는 그 단계의 되풀이 세계 셋이다(리허설은 그 일부여도 된다).
+
+    repeat.stage                      단계 번호. 1만 받는다(2 ~ 4는 뒤 라운드)
+    repeat.cells                      되풀이할 칸 [{base, k, site, augmentation, write_method}, ...].
+                                      기반, k의 순서이고 겹치지 않는다
+    repeat.judgement_settings_sha256  판정 설정 파일의 sha256
+    repeat.judgement_results_sha256   칸을 낸 판정 결과 파일들의 sha256. 글자의 순서다
+    repeat.ol1_measured               {note: 「사람이 준 값」, value: OL-1의 측정이 끝났는가}
+    repeat.without_success            {note, value}. value가 참이면 성공이 아닌 칸도 되풀이한다. 리허설에서만
+                                      참일 수 있고 그때 note는 `WITHOUT_SUCCESS`, 아니면 null이다
 
 `auxiliary_equivalence`는 묶음 크기에서 따라 나오는 글자다. 다른 값을 적으면 거부한다.
 
@@ -62,13 +74,14 @@ from pathlib import Path
 from experiments.p1.spk1.common import codehash, ids, rows
 from experiments.p1.spk1.judge import eta as eta_rules
 from experiments.p1.spk1.judge import limits
+from experiments.p1.spk1.judge.cell import Cell
 from experiments.p1.spk1.toy_world import bank, files, names
 from fcl.runtime.manifest import LIBRARY_ALLOWLIST, sha256_file
 from fcl.runtime.remote.codecheck import CodeCheckError, read_record
 
 SETTINGS_FORMAT = "spk1-settings-1"
 CALIBRATION_FORMAT = "spk1-calibration-1"
-CALIBRATION, JUDGEMENT = "calibration", "judgement"
+CALIBRATION, JUDGEMENT, REPEAT = "calibration", "judgement", "repeat"
 LATER = "뒤 라운드"
 
 CRITERIA = codehash.CRITERIA_DOCUMENT
@@ -102,6 +115,14 @@ KEYS = (
     "write_settings", "k", "eta", "calibration_sha256", "generation", "decode", "documents",
     "code_sha256", "libraries", "gpu",
 )  # fmt: skip
+# 되풀이 설정에만 있는 key `repeat`(단계의 이름과 같은 글자) 아래의 key
+REPEAT_KEYS = (
+    "stage", "cells", "judgement_settings_sha256", "judgement_results_sha256", "ol1_measured",
+    "without_success",
+)  # fmt: skip
+REPEAT_STAGE = 1  # 되풀이를 도는 단계. 나머지는 뒤 라운드다
+GIVEN = "사람이 준 값"
+WITHOUT_SUCCESS = "리허설이라 성공이 아닌 칸도 되풀이한다"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 
@@ -161,11 +182,85 @@ def _check_bases(settings: Mapping) -> None:
         _sha(base["chat_template_sha256"], f"bases.{key}.chat_template_sha256")
 
 
+def repeat_worlds(stage: int) -> tuple[str, ...]:
+    """그 단계의 되풀이 세계(criteria.md 5.3절)."""
+    from experiments.p1.spk1.judge import stages  # 그 모듈이 이 모듈을 읽는다
+
+    return tuple(ids.world_id("main", seed) for seed in stages.REPEAT_SEEDS[stage])
+
+
+def ol1_measured(value: bool) -> dict:
+    return {"note": GIVEN, "value": value}
+
+
+def without_success(value: bool) -> dict:
+    return {"note": WITHOUT_SUCCESS if value else None, "value": value}
+
+
+def _flagged(given, made: Callable[[bool], dict], what: str) -> bool:
+    """참·거짓과, 거기서 따라 나오는 글자. `made`가 그 둘을 적는 꼴이다."""
+    _keys(given, ("note", "value"), what)
+    value = given["value"]
+    if type(value) is not bool:
+        raise SettingsError(f"{what}.value: true or false")
+    if given != made(value):
+        raise SettingsError(f"{what}: write {made(value)}")
+    return value
+
+
+def _check_repeat(settings: Mapping) -> None:
+    """`repeat`에서 칸의 목록을 뺀 것."""
+    repeat = settings["repeat"]
+    _keys(repeat, REPEAT_KEYS, "repeat")
+    stage = repeat["stage"]
+    if type(stage) is not int or stage not in range(1, 5):
+        raise SettingsError(f"repeat.stage: {REPEAT_STAGE}")
+    if stage != REPEAT_STAGE:
+        raise NotImplementedError(f"{LATER}: the repeat of stage {stage}")
+    _sha(repeat["judgement_settings_sha256"], "repeat.judgement_settings_sha256")
+    results = repeat["judgement_results_sha256"]
+    if not isinstance(results, list) or not results:
+        raise SettingsError("repeat.judgement_results_sha256: the sha256 of every result file")
+    for value in results:
+        _sha(value, "repeat.judgement_results_sha256")
+    if results != sorted(set(results)):
+        raise SettingsError("repeat.judgement_results_sha256: sorted, each file once")
+    _flagged(repeat["ol1_measured"], ol1_measured, "repeat.ol1_measured")
+    unsuccessful = _flagged(repeat["without_success"], without_success, "repeat.without_success")
+    if unsuccessful and not settings["rehearsal"]:
+        raise SettingsError("repeat.without_success: only a rehearsal repeats without a success")
+
+
+def _check_repeat_cells(settings: Mapping) -> None:
+    """되풀이할 칸: 단계 1의 칸이고, 그 기반과 k가 이 설정에서 판정한 것이다."""
+    listed = settings["repeat"]["cells"]
+    if not isinstance(listed, list) or not listed:
+        raise SettingsError("repeat.cells: a list of the cells to run again")
+    found = []
+    for one in listed:
+        _keys(one, Cell.__dataclass_fields__, "repeat.cells")
+        if any(type(value) is not (int if name == "k" else str) for name, value in one.items()):
+            raise SettingsError(f"repeat.cells: not a cell: {dict(one)}")
+        cell = Cell(**one)
+        if cell != Cell(cell.base, cell.k):  # 자리, 증강, 쓰기 방식의 기본값이 단계 1의 것이다
+            raise NotImplementedError(f"{LATER}: the repeat of {dict(one)}")
+        if cell.base not in runnable_bases(settings):
+            raise SettingsError(f"repeat.cells: {cell.base} has no step size in the settings")
+        if cell.k not in settings["k"]:
+            raise SettingsError(f"repeat.cells: k = {cell.k} is not in the settings")
+        found.append(cell)
+    if found != [Cell(b, k) for b in ids.BASES for k in STEPS if Cell(b, k) in found]:
+        raise SettingsError("repeat.cells: each cell once, in the order of the base and k")
+
+
 def _check_worlds(settings: Mapping) -> None:
-    worlds, judging = settings["worlds"], settings["phase"] == JUDGEMENT
+    worlds = settings["worlds"]
     if not isinstance(worlds, Mapping) or not worlds:
         raise SettingsError("worlds: world ids and their hashes")
-    registered = JUDGEMENT_WORLDS if judging else CAL_WORLDS
+    if settings["phase"] == REPEAT:
+        registered = repeat_worlds(settings["repeat"]["stage"])
+    else:
+        registered = JUDGEMENT_WORLDS if settings["phase"] == JUDGEMENT else CAL_WORLDS
     for name in worlds:
         try:
             world = ids.parse_world_id(name)
@@ -261,12 +356,15 @@ def equivalence(auxiliary_batch: int) -> str:
 
 def check(settings: Mapping) -> None:
     """형식을 검사한다. 이 라운드가 돌리지 않는 것을 고르면 NotImplementedError다."""
-    _keys(settings, KEYS, "settings")
+    repeating = isinstance(settings, Mapping) and settings.get("phase") == REPEAT
+    _keys(settings, (*KEYS, REPEAT) if repeating else KEYS, "settings")
     if settings["format"] != SETTINGS_FORMAT:
         raise SettingsError(f"format: {SETTINGS_FORMAT}")
-    if settings["phase"] not in (CALIBRATION, JUDGEMENT):
-        raise SettingsError(f"phase: {CALIBRATION} or {JUDGEMENT}")
+    if settings["phase"] not in (CALIBRATION, JUDGEMENT, REPEAT):
+        raise SettingsError(f"phase: {CALIBRATION}, {JUDGEMENT} or {REPEAT}")
     _check_bases(settings)
+    if repeating:
+        _check_repeat(settings)
     _check_worlds(settings)
     _shas(settings["word_lists"], "word_lists")
     _check_general_text(settings)
@@ -289,15 +387,17 @@ def check(settings: Mapping) -> None:
         hashes = {name: value for name, value in hashes.items() if value is not None}
     else:
         if settings["eta"] is None:
-            raise SettingsError("eta: the judgement phase needs the chosen step sizes")
+            raise SettingsError(f"eta: the {settings['phase']} phase needs the chosen step sizes")
         _check_eta(settings)
+        if repeating:
+            _check_repeat_cells(settings)
         hashes["calibration_sha256"] = settings["calibration_sha256"]
     for name, value in hashes.items():
         _sha(value, name)
 
 
 def runnable_bases(settings: Mapping) -> list[str]:
-    """판정 단계에서 돌리는 기반. 관문에 걸린 기반은 빠진다."""
+    """판정과 되풀이 단계에서 돌 수 있는 기반. 관문에 걸린 기반은 빠진다."""
     return [b for b, steps in settings["eta"].items() if steps != eta_rules.STOPPED_AT_GATE]
 
 
@@ -305,7 +405,7 @@ def require_base(settings: Mapping, base: str) -> None:
     """이 기반의 실행을 시작해도 되는가. 관문에 걸린 기반이면 거부한다."""
     if base not in settings["bases"]:
         raise SettingsError(f"{base} is not in the settings")
-    if settings["phase"] == JUDGEMENT and base not in runnable_bases(settings):
+    if settings["phase"] != CALIBRATION and base not in runnable_bases(settings):
         raise SettingsError(f"{base}: {eta_rules.STOPPED_AT_GATE}. 판정 세계를 돌리지 않는다")
 
 
