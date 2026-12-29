@@ -10,6 +10,9 @@
 
 **끝 hash.** 가운데 줄을 고친 것은 사슬이 잡지만 끝 줄을 고치거나 잘라 낸 것은 사슬만으로 알 수 없다.
 append와 show가 내는 끝 hash를 장부 밖에 적어 두고 `verify --expected-head`에 준다.
+
+**장부의 자리.** 붙이는 run의 폴더 안에는 두지 않는다. 다른 run의 폴더 안을 가리키는 `--ledger`는 막지 않는다
+(한계): 그 run의 다음 채점이 목록 밖의 파일이나 바뀐 기록으로 잡는다.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from fcl.bench.eval import integrity, score
+from fcl.bench.eval import integrity, places, score
 from fcl.contracts import ledger, scoring
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from fcl.runtime import manifest as records
@@ -69,8 +72,10 @@ def _print_head(data: bytes) -> None:
 def _append(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
     run_dir = options.run_dir
     records.read_manifest(run_dir)  # 읽히지 않으면 줄을 만들 수 없다(종료 코드 2)
-    path = options.ledger or score.resolved(run_dir).parent / LEDGER_FILE
+    path = options.ledger or places.resolved(run_dir).parent / LEDGER_FILE
     path = check_under_results(path, environ)
+    if path.is_relative_to(places.resolved(run_dir)):
+        raise FormatError("--ledger is outside the run folder")
     given: dict = {}
     if options.failed is not None:
         if not options.failed.strip():

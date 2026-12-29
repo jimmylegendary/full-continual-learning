@@ -6,14 +6,17 @@
 from __future__ import annotations
 
 import json
+import shutil
+from pathlib import Path
 
 import pytest
 
 from fcl.bench.eval import integrity, main, report, score, wording
-from fcl.contracts import canon, ledger, scoring
+from fcl.contracts import canon, files, ledger, scoring
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from tests.contract import test_ledger as rows_by_hand
 from tests.p0 import runtime_doubles as doubles
+from tests.p0.test_cli_journey import places_in
 from tests.p0.test_eval_carried import CARRIED, write_lines
 from tests.p0.test_eval_score import (
     END_MARKS,
@@ -27,11 +30,14 @@ from tests.p0.test_eval_score import (
     f1,
     good,
     good_base,
+    made,
+    nothing_made,
     play,
     relist,
     rows_of,
     save,
     scored,
+    to_report,
     worlds,
 )
 
@@ -552,6 +558,19 @@ def test_a_report_stays_out_of_a_run_folder_behind_a_link(tmp_path, f1, good, mo
     for given, out in ((run, link / "sub"), (link, run / "sub")):
         argv = ("report", "--run-dir", given, "--out-dir", out)
         at_each_failure(tmp_path, monkeypatch, capsys, link, argv)
+
+
+def test_a_report_stays_out_of_every_world(tmp_path, worlds, good, capsys):
+    """보고서가 세계 폴더에 생기면 그 세계는 계약을 깬다. 보고는 어느 세계로 채점했는지 받지 않는다."""
+    run = copy_run(good, tmp_path)
+    own, other = (Path(shutil.copytree(worlds / name, tmp_path / name)) for name in ("ex_f1", "ex_f2"))
+    scored(run, own)
+    for world in (own, other):
+        for place in places_in(world, tmp_path / f"lk-{world.name}"):
+            nothing_made(tmp_path, capsys, to_report(run, place), "outside the world folder")
+        assert files.validate_world_dir(world) == []
+    out = tmp_path / "new/folder"
+    made(to_report(run, out), out / "report.json", out / "report.md")
 
 
 UNREAD = {

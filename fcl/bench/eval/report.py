@@ -18,16 +18,15 @@ import argparse
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from fcl.bench.eval import integrity, wording
-from fcl.bench.eval.score import check_scored, resolved
+from fcl.bench.eval import integrity, places, wording
+from fcl.bench.eval.score import check_scored
 from fcl.contracts import ledger, scoring, vocab
 from fcl.contracts.canon import json_bytes, sha256_file
 from fcl.contracts.errors import ContractError, FormatError
-from fcl.runtime.paths import check_under_results
 from fcl.runtime.recorder import METRICS_NAME
 
 REPORT_SCHEMA_VERSION = "fcl.eval-report/v1"
-REPORT_JSON, REPORT_MARKDOWN = "report.json", "report.md"
+REPORT_JSON, REPORT_MARKDOWN = places.REPORT_FILES
 MISSING = "NOT RUN"
 
 SEGMENT_NAMES = {"feed": "투입", "task": "과제", "sleep": "투입 가운데 Sleep", "prep": "준비"}
@@ -338,13 +337,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--run-dir", required=True, type=Path, action="append",
                         help="채점한 run 폴더. 여러 번 준다")  # fmt: skip
     parser.add_argument("--out-dir", required=True, type=Path,
-                        help=f"{REPORT_JSON}과 {REPORT_MARKDOWN}을 쓸 폴더(run 폴더 밖)")  # fmt: skip
+                        help=f"{REPORT_JSON}과 {REPORT_MARKDOWN}을 쓸 폴더(run 폴더와 세계 폴더 밖)")  # fmt: skip
 
 
 def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
-    out = check_under_results(options.out_dir, environ)
-    if any(out.is_relative_to(resolved(run_dir)) for run_dir in options.run_dir):
-        raise FormatError("--out-dir is outside the run folders")
+    out = places.report_dir(options.out_dir, environ, runs=options.run_dir)
     written = build(options.run_dir)
     out.mkdir(parents=True, exist_ok=True)
     for name, data in written.items():

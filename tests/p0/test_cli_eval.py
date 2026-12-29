@@ -32,8 +32,8 @@ from fcl.runtime import manifest as records
 from tests.contract.test_seal import BODY, BODY_SHA256
 from tests.p0 import clean_tree, runtime_doubles as doubles
 from tests.p0.test_cli_journey import (  # fixture도 함께 가져온다
-    ASKED, DOUBLE, PLACE, TINY, Bench, Cli, bench, cli, closed, f1, lines, marked, refused,
-    rewrite_manifest, sealed_world, usage_error, wait_until, with_mark, worlds,
+    ASKED, DOUBLE, PLACE, TINY, Bench, Cli, bench, cli, closed, f1, lines, marked, places_in,
+    refused, rewrite_manifest, sealed_world, usage_error, wait_until, with_mark, worlds,
 )  # fmt: skip
 
 __all__ = ["bench", "cli", "closed", "f1", "lines", "worlds"]
@@ -984,6 +984,91 @@ def test_folders_inside_the_world_folder_are_refused(closed, f1, tmp_path):
         refused(closed, *given, says="outside the world folder")
     refused(closed, *wanted(closed, world, "--out-dir", link / "out"), says="outside the world folder")
     assert doubles.tree(world) == before
+
+
+def test_the_report_of_a_batch_stays_out_of_every_world(closed, first, again, bench, f1, worlds):
+    own, other = (Path(shutil.copytree(world, closed.root / name))
+                  for name, world in (("own", f1), ("other", worlds / "f2")))  # fmt: skip
+    asked = asking(own, bench.model, "--runs-dir", again, *BASE)
+    for world in (own, other):
+        for place in places_in(world, closed.root / f"lk-{world.name}"):
+            refused(closed, *asked, "--out-dir", place, says="outside the world folder")
+        assert files.validate_world_dir(world) == []
+    # 기본 자리가 세계를 가리키는 link인 것도 같다
+    default = again / Path(closed.run(*asked)["out_dir"]).name
+    shutil.rmtree(default)
+    default.symlink_to(other)
+    refused(closed, *asked, says="outside the world folder")
+    out = closed.root / "new/folder"
+    assert closed.run(*asked, "--out-dir", out)["out_dir"] == str(out)
+    assert (out / "report.json").is_file() and (out / "report.md").is_file()
+
+
+def test_a_batch_report_stays_out_of_the_runs_it_will_make(closed, f1, monkeypatch):
+    """지금은 없는 폴더라 표지로는 알 수 없다."""
+    runs, link = closed.root / "runs", closed.root / "lk"
+    runs.mkdir()
+    link.symlink_to(runs)
+    asked, seen = wanted(closed, f1, "--arms", "base,ctx-full", *DOC), []
+    with monkeypatch.context() as patch:
+        patch.setattr(eval_cmd._Batch, "one", lambda self, job: seen.append(job.name))
+        closed.run(*asked)
+        assert len(seen) == 2
+        for place in (runs / f"{seen[0]}.kept", runs / f"{seen[0]}-x", closed.root / seen[0]):
+            closed.run(*asked, "--out-dir", place)  # run 폴더의 이름이 아니다
+    for name in seen[:2]:
+        for place in (name, f"{name}/sub/deep", f"{name}-2", f"{name}-17/sub"):
+            for base in (runs, link):
+                refused(closed, *asked, "--out-dir", base / place, says="outside the run folder")
+    # 그 이름의 자리에 다른 곳을 가리키는 link가 있어도 run 폴더의 이름이다
+    (closed.root / "elsewhere").mkdir()
+    (runs / seen[1]).symlink_to(closed.root / "elsewhere")
+    refused(closed, *asked, "--out-dir", link / seen[1] / "sub", says="outside the run folder")
+
+
+def test_a_batch_report_stays_out_of_every_run_folder(first, again, closed, bench, f1):
+    """이 요청의 run과, 같은 폴더의 다른 요청의 run."""
+    asked = asking(f1, bench.model, "--runs-dir", again, *BASE)
+    for arm in ("base", "ctx-full"):
+        run = again / first.folder(arm).name
+        for place in places_in(run, closed.root / f"lk-{arm}"):
+            refused(closed, *asked, "--out-dir", place, says="outside the run folder")
+    others = asking(f1, bench.model, "--runs-dir", again, "--arms", "base,ctx-full")
+    closed.run(*others)  # 건너뛰는 길이 두 채점 파일과 줄을 다시 견준다
+
+
+def test_a_batch_report_through_a_link_is_refused(closed, f1):
+    out = closed.root / "out"
+    out.mkdir()
+    (closed.root / "mine").write_text("mine")
+    for name in ("report.json", "report.md"):
+        (out / name).symlink_to(closed.root / "mine")
+        refused(closed, *wanted(closed, f1, "--out-dir", out), says="is not a regular file")
+        (out / name).unlink()
+
+
+@pytest.mark.parametrize("linked", [True, False], ids=["a link out", "a folder"])
+def test_the_carried_record_stays_in_the_results_folder(first, tmp_path, closed, bench, f1, linked):
+    results, outside = tmp_path / "results", tmp_path / "outside"
+    runs = Path(shutil.copytree(first.runs, results / "runs"))
+    run = runs / first.folder("base").name
+    for name in ("carried.jsonl", *SCORING):
+        (run / name).unlink()
+    (runs / "ledger.tsv").unlink()
+    if linked:
+        run.rename(outside)
+        run.symlink_to(outside)
+    closed.environ["FCL_RESULTS_DIR"] = str(results)
+    before = doubles.tree(tmp_path)
+    data = closed.run(*asking(f1, bench.model, *BASE), code=3 if linked else 0)
+    (row,) = data["runs"]
+    if linked:
+        assert row["did"] == "refused" and "FCL_RESULTS_DIR" in row["reason"]
+        assert doubles.tree(tmp_path) == before
+    else:
+        assert (row["did"], row["ledger"]) == ("scored", "OK")
+        assert doubles.lines(run / "carried.jsonl") == CARRIED
+    assert not [name for name in os.listdir(runs) if name.endswith(".carried.jsonl")]
 
 
 def test_nothing_starts_on_a_broken_ledger(closed, first, f1):

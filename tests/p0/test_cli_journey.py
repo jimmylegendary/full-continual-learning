@@ -553,6 +553,12 @@ def test_a_world_that_breaks_the_contract_is_refused(closed, f1):
     refused(closed, *found, says="world_manifest.json")
 
 
+def places_in(folder: Path, link: Path) -> tuple[Path, ...]:
+    """그 폴더 자신, 그 안의 새 이름들, 그 폴더를 가리키는 link(여기서 만든다)와 그 아래."""
+    link.symlink_to(folder)
+    return folder, folder / "new", folder / "outputs/new/deep", link, link / "new"
+
+
 def rewrite_manifest(folder: Path, **changes) -> None:
     """고친 세계 폴더의 manifest를 다시 쓴다. 그 세계는 계약의 검사를 지난다."""
     names = ("world_id", "generator_version", "seed", "split", "parameters", "tokenizer", "seal")
@@ -1621,6 +1627,44 @@ def test_a_report_stays_out_of_the_run_folder(cli, f1, monkeypatch):
     at_each_failure(found, monkeypatch, runs, argv, codes=(2,))
 
 
+def test_a_report_stays_out_of_every_world_folder(cli, f1, worlds):
+    found = cli()
+    run = closed_run(found, f1)
+    own, other = (Path(shutil.copytree(world, found.root / name))
+                  for name, world in (("own", f1), ("other", worlds / "f2")))  # fmt: skip
+    report = ("report", "--oracle-dir", own / "oracle", "--run", run, "--out-dir")
+    for world in (own, other):
+        for place in places_in(world, found.root / f"lk-{world.name}"):
+            refused(found, *report, place, says="outside the world folder")
+        assert files.validate_world_dir(world) == []
+    # 대역이라 채점은 INVALID지만 보고서는 나온다. 0인 것은 아래의 소형 모델의 시험이 본다
+    found.run(*report, found.root / "new/folder", code=3)
+    assert (found.root / "new/folder/report.json").is_file()
+
+
+def test_a_report_stays_out_of_every_run_folder(cli, f1):
+    found = cli()
+    run = closed_run(found, f1)
+    ended = Path(shutil.copytree(run, found.root / "ended/r2"))
+    for folder in (run, ended):
+        for place in places_in(folder, found.root / f"lk-{folder.name}"):
+            refused(found, "report", "--oracle-dir", f1 / "oracle", "--run", run, "--out-dir", place,
+                    says="outside the run folder")  # fmt: skip
+
+
+def test_a_report_through_a_link_is_refused(cli, f1):
+    """채점보다 먼저 본다: run 폴더에도 쓴 것이 없다."""
+    found = cli()
+    run, out = closed_run(found, f1), found.root / "out"
+    out.mkdir()
+    (found.root / "mine").write_text("mine")
+    for name in ("report.json", "report.md"):
+        (out / name).symlink_to(found.root / "mine")
+        refused(found, "report", "--oracle-dir", f1 / "oracle", "--run", run, "--out-dir", out,
+                says="is not a regular file")  # fmt: skip
+        (out / name).unlink()
+
+
 def test_an_end_mark_that_cannot_be_read_is_told_by_the_report(cli, f1):
     found = cli()
     run = closed_run(found, f1)
@@ -1910,6 +1954,67 @@ def test_the_user_journey_with_a_random_init_tiny_model(bench, f1, tmp_path):
         assert sorted(os.listdir(tmp_path / f"state/{run_id}.cli")) == [
             "lock", "runtime.log", "session.json",
         ]  # fmt: skip
+
+
+def one_cell(bench: Bench, place: Path, name: str, world: Path, *extra) -> tuple:
+    """첫 칸의 조각을 넣고 닫은 세션. 문항은 아직 묻지 않았다. 그 세션의 `--state`를 돌려준다."""
+    data = ("--world-dir", world, "--rendering", "doc", "--volume", "in")
+    state = ("--state", place / "state" / name)
+    bench.ok(*opening(bench, place, name, "--arm", "ctx-full", *data, *extra))
+    bench.ok("experience", "add", "--session-file", stream(world), *state)
+    bench.ok("experience", "close", *state)
+    return state
+
+
+def test_a_refused_report_leaves_the_world_and_the_scores(bench, f1, tmp_path):
+    """보고서가 세계 폴더에 생기면 다음 보고가 정상 run의 채점 파일을 INVALID로 덮었다."""
+    world, run = Path(shutil.copytree(f1, tmp_path / "world")), tmp_path / "runs/r1"
+    state = one_cell(bench, tmp_path, "r1", world, "--on-stop", "close")
+    bench.ok("task", "--set", questions(world), *state)
+    assert bench.ok("session", "stop", *state)["run_state"] == "OK"
+
+    report = ("report", "--oracle-dir", world / "oracle", "--run", run, "--out-dir")
+    bench.ok(*report, tmp_path / "new/folder")
+    names = ("result.json", "score_meta.json")
+    kept, before = [(run / name).read_bytes() for name in names], doubles.tree(world)
+    done = bench.fcl(*report, world)
+    assert (done.returncode, done.stdout) == (2, "") and "outside the world folder" in done.stderr
+    assert doubles.tree(world) == before and files.validate_world_dir(world) == []
+    bench.ok("session", "stop", *one_cell(bench, tmp_path, "r2", world))  # 그 세계로 새 세션이 열린다
+    assert bench.ok(*report, tmp_path / "new/folder")["invalid_reasons"] == []
+    assert [(run / name).read_bytes() for name in names] == kept
+
+
+def test_a_report_that_fails_leaves_no_folder(bench, f1, tmp_path):
+    out, run = tmp_path / "new/deep/report", tmp_path / "runs/r1"
+    report = ("report", "--oracle-dir", f1 / "oracle")
+
+    def fails(*argv, says):
+        done = bench.fcl(*argv)
+        assert done.returncode != 0 and done.stdout == "" and says in done.stderr, done
+        assert not (tmp_path / "new").exists() and not (tmp_path / "runs/r1.report").exists()
+
+    # (가) 아직 다 물은 칸이 없다. 다 물으면 없던 폴더에 중간 보고가 나온다
+    state = one_cell(bench, tmp_path, "r1", f1, "--on-stop", "close")
+    fails(*report, *state, "--out-dir", out, says="no tier to score")
+    fails(*report, *state, says="no tier to score")
+    bench.ok("task", "--set", questions(f1), *state)
+    assert bench.ok(*report, *state, "--out-dir", out)["interim"] is True
+    assert sorted(os.listdir(out)) == ["interim.json", "interim.score_meta.json"]
+    shutil.rmtree(tmp_path / "new")
+    bench.ok("session", "stop", *state)
+    # (다) 계약을 어긴 세계
+    broken = Path(shutil.copytree(f1, tmp_path / "broken"))
+    (broken / "learner/stream.obs.jsonl").unlink()
+    fails("report", "--oracle-dir", broken / "oracle", "--run", run, "--out-dir", out,
+          says="breaks the contract")  # fmt: skip
+    # (나) 읽기 방식이 적히지 않은 run
+    manifest = json.loads((run / "manifest.json").read_bytes())
+    del manifest["execution"]["readout_mode"]
+    (run / "manifest.json").unlink()
+    (run / "manifest.json").write_text(json.dumps(manifest))
+    fails(*report, "--run", run, "--out-dir", out, says="no readout mode")
+    assert not (run / "result.json").exists()
 
 
 @pytest.mark.parametrize("mode", ["gen", "choice-gen", "choice-pmi"])

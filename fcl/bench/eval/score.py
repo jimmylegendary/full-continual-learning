@@ -1,8 +1,9 @@
 """`fcl-eval score`: 닫힌 run 하나를 채점해 `result.json`과 `score_meta.json`을 쓴다(docs/22 C4).
 
-차례는 인자와 봉인의 확인(읽기 방식, sealed의 봉인) → 세계 대조 → 무결 검사 → 세계 내용의 대조 →
-옮긴 예측 합치기 → 계약의 `score_run`이다. 앞의 확인에서 걸리면 아무 파일도 쓰지 않고 종료 코드 2이고,
-그 뒤에 걸린 것은 INVALID 사유로 모두 적고 두 파일을 쓴다(3).
+차례는 인자와 봉인의 확인(읽기 방식, sealed의 봉인) → 세계 폴더의 계약 검사 → 세계 대조 → 무결 검사 →
+세계 내용의 대조 → 옮긴 예측 합치기 → 계약의 `score_run`이다. 앞의 둘에서 걸리면 아무 파일도 쓰지 않고 종료
+코드 2이고, 그 뒤에 걸린 것은 INVALID 사유로 모두 적고 두 파일을 쓴다(3). 그래서 깨진 세계 사본은 있던 채점
+파일을 덮지 못하고, 계약에 맞지만 그 run의 것이 아닌 세계는 INVALID다.
 
 **판정하지 않는다.** 결과 상태는 늘 NOT RUN, 등급은 0이다. run을 근거로 쓸 수 있는지는
 `score_meta.json`의 `evidence_eligible`과 그것을 막은 조건의 이름(`evidence_blockers`)에 있다.
@@ -15,8 +16,8 @@
 `check_ledger_line`이 견준다.
 
 **중간 채점**(`--interim --out <파일>`)은 `DONE`이 없는 run에서 문항을 모두 물은 칸만 본다. 답을 기다리는
-질문이 없는 때에 부른다. 결과를 그 파일에, 사실을 같은 폴더의 `<이름>.score_meta.json`에 쓰고 run
-폴더에는 쓰지 않는다.
+질문이 없는 때에 부른다. 결과를 그 파일에, 사실을 같은 폴더의 `<이름>.score_meta.json`에 쓴다. 어느 run
+폴더나 세계 폴더에도 쓰지 않고(`places`), 없는 상위 폴더는 채점이 끝난 뒤에 만든다.
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from fcl.bench.arms.carry import (
     read_carried,
     request_bytes,
 )
-from fcl.bench.eval import integrity
+from fcl.bench.eval import integrity, places
 from fcl.bench.eval.integrity import SCORE_META_FILE, Records, Run, World, told
 from fcl.contracts import files, matching, scoring, vocab
 from fcl.contracts.canon import (
@@ -55,7 +56,7 @@ from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError, Se
 from fcl.contracts.scoring import Prediction, RunState
 from fcl.contracts.seal import check_world_seal, verify_seal
 from fcl.runtime import manifest as records
-from fcl.runtime.paths import check_under_results, real_path
+from fcl.runtime.paths import check_under_results
 from fcl.runtime.recorder import METRICS_NAME
 
 SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v1"
@@ -228,7 +229,7 @@ def _open_world(
     seal_file: str | os.PathLike | None,
     expected_seal: str | None,
 ) -> World:
-    """`--oracle-dir`의 상위 폴더. sealed 세계는 봉인을 확인한 뒤에만 연다."""
+    """`--oracle-dir`의 상위 폴더. sealed 세계는 봉인을 확인한 뒤에만 연다. 계약을 어긴 폴더는 거부한다."""
     oracle = Path(os.path.abspath(oracle_dir))
     if oracle.name != "oracle":
         raise FormatError("--oracle-dir is a folder named oracle in a world folder")
@@ -244,6 +245,9 @@ def _open_world(
     elif "sealed" in (manifest["split"], run.data["split_id"]):
         raise SealError("a sealed world is opened with its seal file and the expected hash")
     try:
+        if found := files.validate_world_dir(oracle.parent):
+            first = f"{found[0].code} {found[0].path}"
+            raise FormatError(f"the world folder breaks the contract: {first}")
         return World(oracle.parent, run.rendering)
     except OSError as error:
         raise FormatError(f"the world folder cannot be read ({told(error)})") from None
@@ -541,29 +545,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     scoring.add_score_arguments(parser)
     add_seal_arguments(parser)
     parser.add_argument("--interim", action="store_true", help="DONE이 없는 run의 중간 채점")
-    parser.add_argument("--out", type=Path, help="중간 채점의 결과 파일(run 폴더 밖)")
-
-
-def _check_regular(path: Path) -> None:
-    """쓸 자리가 비었거나 일반 파일인가. link를 따라가 다른 파일을 고치지 않는다."""
-    if records.may_exist(path) and (path.is_symlink() or not path.is_file()):
-        raise FormatError(f"{path.name} is there and is not a regular file")
-
-
-def resolved(path: str | os.PathLike) -> Path:
-    """`real_path`의 값. 풀 수 없으면 FormatError다: 모르는 자리로 「그 안이 아니다」라고 하지 않는다."""
-    try:
-        return real_path(path)
-    except (OSError, ValueError):
-        raise FormatError("a path cannot be resolved") from None
+    parser.add_argument("--out", type=Path, help="중간 채점의 결과 파일(run 폴더와 세계 폴더 밖)")
 
 
 def _interim_paths(options: argparse.Namespace, environ: Mapping[str, str]) -> tuple[Path, Path]:
-    out = check_under_results(options.out, environ)
     world = Path(os.path.abspath(options.oracle_dir)).parent
-    for folder in (options.run_dir, world):
-        if out.is_relative_to(resolved(folder)):
-            raise FormatError("--out is outside the run folder and the world folder")
+    out = places.output_file(
+        options.out, "--out", environ, runs=[options.run_dir], worlds=[world]
+    )
     return out, out.with_name(f"{out.stem}.{SCORE_META_FILE}")
 
 
@@ -576,11 +565,13 @@ def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
         run_dir = check_under_results(options.run_dir, environ)
         paths = run_dir / scoring.RESULT_FILE, run_dir / SCORE_META_FILE
     for path in paths:
-        _check_regular(path)
+        places.check_regular(path)
     outcome = evaluate(
         options.run_dir, options.oracle_dir, options.mode, interim=options.interim,
         seal_file=options.seal_file, expected_seal=options.expected_seal,
     )  # fmt: skip
+    if options.interim:
+        paths[0].parent.mkdir(parents=True, exist_ok=True)
     scoring.write_result(paths[0], outcome.result)
     write_meta(paths[1], outcome.meta)
     print(f"{outcome.run.run_id}: {paths[0].name}과 {paths[1].name}을 썼다 (판정 전)")

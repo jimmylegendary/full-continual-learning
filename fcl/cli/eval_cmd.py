@@ -8,7 +8,8 @@
 옮긴 기록(`carried.jsonl`), 채점, 장부의 줄 → 보고서 하나.
 
 **자리.** run 폴더들의 폴더에 `ledger.tsv`, `<run id>/`, `<run id>.state`(상태 폴더)와 그 통신 폴더,
-`eval-<hash>.report/`가 생긴다. run id에는 점이 없어 곁의 폴더와 섞이지 않는다.
+`eval-<hash>.report/`가 생긴다. run id에는 점이 없어 곁의 폴더와 섞이지 않는다. `--out-dir`은 어느 세계 폴더나
+run 폴더의 안도, 이 요청이 만들 run 폴더의 이름 안도 아니어야 한다.
 
 **run id**는 요청(`_request`의 항목 전부)에서 정해진다. 세계의 것은 내용의 hash, 분할, 봉인의 hash, 생성기의
 판, 기준 tokenizer의 hash, seed가 모두 든다: 내용이 같아도 하나라도 다르면 다른 run이다. 코드의 commit과 모델
@@ -53,6 +54,7 @@ from functools import cached_property
 from pathlib import Path
 
 from fcl.bench.arms.carry import CARRIED_FILE, CarryPlan, Cell, plan_carry, write_carried
+from fcl.bench.eval import places
 from fcl.bench.eval.integrity import open_run
 from fcl.bench.eval.ledger_line import LEDGER_FILE
 from fcl.bench.eval.score import SCORE_META_FILE, check_ledger_line, check_scored, read_meta
@@ -234,6 +236,14 @@ def _request(job: Mapping, config: Mapping, revision: str | None) -> dict:
     }
 
 
+def _refuse_new_runs(path: Path, runs: Path, jobs: Sequence[Job]) -> None:
+    """이 요청이 만들 run 폴더의 이름(번호가 붙은 것도)이거나 그 안이면 거부한다. 아직 없어 표지가 없다."""
+    names = re.compile(f"(?:{'|'.join(re.escape(job.name) for job in jobs)})(?:-[1-9][0-9]*)?")
+    for folder in places.and_above(path):
+        if names.fullmatch(folder.name) and places.resolved(folder.parent) == runs:
+            raise FormatError("--out-dir is outside the run folders this request makes")
+
+
 def _plan(options: argparse.Namespace, context: Context) -> Plan:
     registry.group_adapter_path(options.group)
     commands._check_base(options.base)
@@ -255,7 +265,8 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
     cells = {rendering: world.cells(rendering, options.volume) for rendering in renderings}
     # 적힌 자리와 푼 자리 모두 runtime의 환경에서 뺀다
     hidden = (Path(os.path.abspath(options.world_dir)), world.path)
-    out = None if options.out_dir is None else check_under_results(options.out_dir, context.environ)
+    # 다 돌고 난 뒤에 `fcl-eval report`가 거부할 자리는 여기서 거부한다
+    out = None if options.out_dir is None else places.report_dir(options.out_dir, context.environ)
     for path in (runs, worlds.resolved(model_dir), *([out] if out else [])):
         if path.is_relative_to(world.path):
             raise FormatError("--runs-dir, --out-dir and --model-dir are outside the world folder")
@@ -296,7 +307,10 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
             name = f"{re.sub(r'[^a-z0-9-]', '-', arm)}-{rendering}-{digest}"
             jobs.append(Job(name, arm, rendering, cells[rendering], revision, config, payload))
     if out is None:
-        out = runs / f"eval-{hash_obj([job.name for job in jobs])[:16]}.report"
+        name = f"eval-{hash_obj([job.name for job in jobs])[:16]}.report"
+        out = places.report_dir(runs / name, context.environ)
+    else:
+        _refuse_new_runs(options.out_dir, runs, jobs)
     return Plan(world, seal, options.mode, runs, out, tuple(jobs), environ)
 
 
@@ -542,11 +556,15 @@ class _Batch:
         self._note(attempt, did, line=line, reason=reason, meta=meta, result=record)
 
     def _write_carried(self, attempt: Attempt, plan: CarryPlan) -> None:
-        """옮길 문항이 있을 때만 쓴다. 쓰다 죽어도 run 폴더에 반쪽 파일이 남지 않는다."""
+        """옮길 문항이 있을 때만 쓴다. 쓰다 죽어도 run 폴더에 반쪽 파일이 남지 않는다.
+
+        run 폴더가 결과 폴더 밖을 가리키는 link이면 아무것도 쓰기 앞에 거부하고, 확인한 그 자리로 옮긴다.
+        """
         if plan.carried:
+            folder = check_under_results(attempt.folder, self.context.environ)
             made = self.plan.runs / f"{attempt.run_id}.{CARRIED_FILE}"
             write_carried(made, plan.carried)
-            os.replace(made, attempt.folder / CARRIED_FILE)
+            os.replace(made, folder / CARRIED_FILE)
 
 
 def _is_going_on(attempt: Attempt) -> bool:

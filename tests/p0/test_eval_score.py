@@ -34,6 +34,7 @@ from tests.contract import mini_worlds
 from tests.contract.test_seal import BODY, BODY_SHA256
 from tests.p0 import clean_tree
 from tests.p0 import runtime_doubles as doubles
+from tests.p0.test_cli_journey import places_in, rewrite_manifest
 
 GIT = {**doubles.CODE, "source": "git"}
 
@@ -510,7 +511,10 @@ def test_a_world_with_one_edited_item_line_is_invalid(tmp_path, f1, good):
         return items
 
     edit_lines(world / "oracle/items.jsonl", change)
-    result, _ = scored(copy_run(good, tmp_path), world, code=3)
+    run = copy_run(good, tmp_path)
+    refused(run, world)  # manifest가 옛 것이면 계약을 어긴 폴더다
+    rewrite_manifest(world)
+    result, _ = scored(run, world, code=3)
     assert "run manifest의 세계 hash이(가) 세계 폴더의 것과 다름" in result["invalid_reasons"]
     assert nothing_scored(result)  # 문항 id가 모두 같아도 점수가 없다
 
@@ -520,6 +524,46 @@ def test_an_unreadable_world_writes_nothing(tmp_path, f1, good):
     shutil.copytree(f1, world)
     (world / "oracle/items.jsonl").write_text("{")
     refused(copy_run(good, tmp_path), world)
+
+
+BROKEN_WORLDS = {
+    "no learner folder": lambda world: shutil.rmtree(world / "learner"),
+    "no stream": lambda world: (world / "learner/stream.doc.jsonl").unlink(),
+    "a broken stream": lambda world: (world / "learner/stream.doc.jsonl").write_text("{"),
+    "no questions": lambda world: (world / "learner/questions.gen.jsonl").unlink(),
+    "broken questions": lambda world: (world / "learner/questions.gen.jsonl").write_text("{"),
+    "an unknown file": lambda world: (world / "learner/more.txt").write_text("x"),
+}
+
+
+@pytest.mark.parametrize("damage", BROKEN_WORLDS.values(), ids=BROKEN_WORLDS)
+def test_a_world_that_breaks_the_contract_does_not_replace_a_score(
+    tmp_path, f1, good, damage, capsys
+):
+    """그 세계로 다시 채점하면 정상 결과가 INVALID로 덮였다."""
+    run, world = copy_run(good, tmp_path), tmp_path / "world"
+    scored(run, f1)
+    shutil.copytree(f1, world)
+    damage(world)
+    code = files.validate_world_dir(world)[0].code
+    open_run = tmp_path / "open/r1"
+    shutil.copytree(good, open_run)
+    (open_run / "DONE").unlink()
+    before = doubles.tree(tmp_path)
+    capsys.readouterr()
+    given = ("--oracle-dir", str(world / "oracle"))
+    for argv in (
+        ("score", "--run-dir", str(run), *given, "--mode", "gen"),
+        ("score", "--run-dir", str(open_run), *given, "--mode", "gen",
+         "--interim", "--out", str(tmp_path / "new/out.json")),
+        ("ledger", "append", "--run-dir", str(run), *given, "--ledger", str(tmp_path / "book.tsv")),
+    ):  # fmt: skip
+        assert main.main(argv) == 2, argv
+        out, err = capsys.readouterr()
+        assert out == "" and f"breaks the contract: {code} " in err and str(tmp_path) not in err
+        assert doubles.tree(tmp_path) == before
+    scored(run, f1)
+    assert doubles.tree(tmp_path) == before
 
 
 @pytest.mark.parametrize(
@@ -568,6 +612,7 @@ def test_a_sealed_world_is_opened_only_with_its_seal(tmp_path, f1, seal_file, mo
     with monkeypatch.context() as patch:
         patch.setattr(files, "read_items", None)  # 열었으면 부른다
         patch.setattr(files, "world_hash", None)
+        patch.setattr(files, "validate_world_dir", None)
         for extra in ((), given[:2], given[2:], (*given[:3], "0" * 64)):
             refused(run, world, extra=extra)
         # 다른 봉인으로 만든 세계 manifest
@@ -820,6 +865,155 @@ def test_an_interim_score_stays_out_of_the_run_and_the_world(tmp_path, f1, good)
         interim(run, f1, folder / "out.json", code=2)
 
 
+# --- 출력 자리 -------------------------------------------------------------------------------------
+
+
+def unfinished(run, root, name="open"):
+    """`DONE`이 없는 사본. 중간 채점을 받는다."""
+    target = root / name / run.name
+    shutil.copytree(run, target)
+    (target / "DONE").unlink()
+    return target
+
+
+def to_score(run, world, out):
+    return ("score", "--interim", "--mode", "gen", "--run-dir", run, "--oracle-dir", world / "oracle",
+            "--out", out)  # fmt: skip
+
+
+def to_report(run, out):
+    return ("report", "--run-dir", run, "--out-dir", out)
+
+
+def nothing_made(root, capsys, argv, says=""):
+    """종료 코드 2이고 `root` 아래의 목록과 bytes가 그대로다. 오류의 글에 경로가 없다."""
+    before = doubles.tree(root)
+    capsys.readouterr()
+    assert main.main(list(map(str, argv))) == 2, argv
+    out, err = capsys.readouterr()
+    assert out == "" and err.count("\n") == 1 and says in err and str(root) not in err, err
+    assert doubles.tree(root) == before, argv
+
+
+def made(argv, *files_made):
+    assert main.main(list(map(str, argv))) == 0, argv
+    assert all(path.is_file() for path in files_made)
+
+
+def test_an_interim_score_stays_out_of_every_world(tmp_path, worlds, good, capsys):
+    """채점에 쓰는 세계만이 아니라 어느 세계의 폴더에도 쓰지 않는다."""
+    run = unfinished(good, tmp_path)
+    own, other = (Path(shutil.copytree(worlds / name, tmp_path / name)) for name in ("ex_f1", "ex_f2"))
+    for world in (own, other):
+        for place in places_in(world, tmp_path / f"lk-{world.name}"):
+            nothing_made(tmp_path, capsys, to_score(run, own, place))
+            nothing_made(tmp_path, capsys, to_score(run, own, place / "out.json"), "the world folder")
+        assert files.validate_world_dir(world) == []
+    # 적힌 자리가 세계 안이면 그 안의 link가 밖을 가리켜도 거부한다
+    (tmp_path / "elsewhere").mkdir()
+    (other / "learner/lk").symlink_to(tmp_path / "elsewhere")
+    nothing_made(tmp_path, capsys, to_score(run, own, other / "learner/lk/out.json"), "the world folder")
+    out = tmp_path / "new/folder/out.json"
+    made(to_score(run, own, out), out, out.with_name("out.score_meta.json"))
+
+
+def test_an_output_stays_out_of_every_run_folder(tmp_path, f1, good, capsys):
+    run, ended = unfinished(good, tmp_path), play(tmp_path, f1, run_id="r2")
+    own = copy_run(good, tmp_path)
+    scored(own, f1)
+    scored(ended, f1)
+    for folder in (run, ended):
+        for place in places_in(folder, tmp_path / f"lk-{folder.name}"):
+            nothing_made(tmp_path, capsys, to_score(run, f1, place))
+            nothing_made(tmp_path, capsys, to_score(run, f1, place / "out.json"), "the run folder")
+    for folder in (own, ended):
+        for place in places_in(folder, tmp_path / f"lk2-{folder.name}"):
+            nothing_made(tmp_path, capsys, to_report(own, place), "the run folder")
+    scored(ended, f1)
+    # 이벤트를 잃은 자기 run은 표지가 없어도 run 폴더다
+    for folder in (run, own):
+        (folder / "events.jsonl").rename(tmp_path / "events")
+        for argv in (to_score(run, f1, run / "out.json"), to_report(own, own / "new")):
+            nothing_made(tmp_path, capsys, argv, "the run folder")
+        (tmp_path / "events").rename(folder / "events.jsonl")
+    out = tmp_path / "new/folder"
+    made(to_report(own, out), out / "report.json", out / "report.md")
+
+
+def test_a_folder_that_only_looks_like_a_run_is_not_refused(tmp_path, f1, good, monkeypatch):
+    """manifest.json이라는 이름만 있는 폴더와, events.jsonl과 DONE만 있는 원격 작업의 폴더."""
+    run, own = unfinished(good, tmp_path), copy_run(good, tmp_path)
+    scored(own, f1)
+    for name, held in (("named", ["manifest.json"]), ("job", ["events.jsonl", "DONE"])):
+        (tmp_path / name).mkdir()
+        for file in held:
+            (tmp_path / name / file).write_text("{}\n")
+    for results in (None, tmp_path):
+        if results is not None:
+            monkeypatch.setenv("FCL_RESULTS_DIR", str(results))
+        for name in ("named", "job"):
+            out = tmp_path / name / f"new-{results is None}"
+            made(to_report(own, out), out / "report.json")
+            made(to_score(run, f1, out / "out.json"), out / "out.json")
+            made(to_score(run, f1, tmp_path / name / "out.json"), tmp_path / name / "out.json")
+
+
+def test_an_output_that_is_a_link_is_refused(tmp_path, f1, good, capsys):
+    run, own = unfinished(good, tmp_path), copy_run(good, tmp_path)
+    scored(own, f1)
+    (tmp_path / "mine").write_text("mine")
+    argv = {
+        "out.json": to_score(run, f1, tmp_path / "place/out.json"),
+        "out.score_meta.json": to_score(run, f1, tmp_path / "place/out.json"),
+        "report.json": to_report(own, tmp_path / "place"),
+        "report.md": to_report(own, tmp_path / "place"),
+    }
+    (tmp_path / "place").mkdir()
+    for name, words in argv.items():
+        link = tmp_path / "place" / name
+        for target in (tmp_path / "mine", tmp_path / "none"):
+            link.symlink_to(target)
+            nothing_made(tmp_path, capsys, words, "is not a regular file")
+            link.unlink()
+    # 있던 일반 파일은 새로 쓰고, 폴더 자신은 폴더를 가리키는 link여도 된다
+    (tmp_path / "way").symlink_to(tmp_path / "place")
+    for name in argv:
+        (tmp_path / "place" / name).write_text("old")
+    made(to_score(run, f1, tmp_path / "way/out.json"))
+    made(to_report(own, tmp_path / "way"))
+    for name in argv:
+        assert (tmp_path / "place" / name).read_text() != "old"
+
+
+def test_a_place_that_cannot_be_asked_is_not_an_output(tmp_path, f1, good, monkeypatch, capsys):
+    """위쪽 폴더의 표지를 묻다가 실패하면, 그 폴더가 무엇이든 쓰지 않는다."""
+    run, own = unfinished(good, tmp_path), copy_run(good, tmp_path)
+    scored(own, f1)
+    world = Path(shutil.copytree(f1, tmp_path / "world"))
+    other = Path(shutil.copytree(good, tmp_path / "ended/r3"))
+    (tmp_path / "plain").mkdir()
+    capsys.readouterr()
+
+    def words(folder):
+        return to_score(run, f1, folder / "new/out.json"), to_report(own, folder / "new")
+
+    for folder, names in (
+        (world, ["world_manifest.json"]),
+        (other, ["world_manifest.json", "manifest.json", "events.jsonl"]),
+    ):
+        for name in names:
+            for argv in words(folder):
+                at_each_failure(tmp_path, monkeypatch, capsys, folder / name, argv)
+    for name in ("world_manifest.json", "manifest.json"):
+        for argv in words(tmp_path / "plain"):
+            with monkeypatch.context() as patch:
+                fault = doubles.fault_on_lstat(patch, tmp_path / "plain" / name, None)
+                nothing_made(tmp_path, capsys, argv)
+            assert fault.failed > 0
+    for argv in words(tmp_path / "plain"):
+        made(argv)
+
+
 def at_each_failure(root, monkeypatch, capsys, link, argv, *, whole=2, broken=(2,)):
     """`link`를 묻는 lstat이 k번째 한 번만, 또는 늘 실패해도 `root` 아래에 아무것도 만들지 않는다.
 
@@ -941,6 +1135,30 @@ def test_a_scored_run_gets_one_line(tmp_path, f1, good_base, capsys):
     assert main.main(["ledger", "show", "--ledger", str(path)]) == 0
     shown = capsys.readouterr().out
     assert f"끝 hash: {head}" in shown and '"run_id": "r1"' in shown
+
+
+def test_a_ledger_is_not_kept_in_the_run_folder(tmp_path, f1, good, capsys):
+    """그 run의 폴더에 장부가 생기면 다음 채점이 목록 밖의 파일로 본다."""
+    run, dead = copy_run(good, tmp_path), killed(tmp_path / "dead", f1, run_id="dead")
+    scored(run, f1)
+    links = tmp_path / "lk", tmp_path / "lk-dead"
+    for link, folder in zip(links, (run, dead), strict=True):
+        link.symlink_to(folder)
+    failed = ("--failed", "killed")
+    for name in ("ledger.tsv", "outputs/reasks.jsonl", "new/ledger.tsv"):
+        for link, folder, more in zip(
+            links, (run, dead), (("--oracle-dir", f1 / "oracle"), failed), strict=True
+        ):
+            for given, place in ((folder, folder), (folder, link), (link, folder)):
+                argv = ("ledger", "append", "--run-dir", given, "--ledger", place / name, *more)
+                nothing_made(tmp_path, capsys, argv, "outside the run folder")
+    scored(run, f1)
+    # 곁의 기본 장부와 따로 준 장부
+    made(("ledger", "append", "--run-dir", run, "--oracle-dir", f1 / "oracle"))
+    assert len(rows_of(run.parent / "ledger.tsv")) == 1
+    append(run, f1, tmp_path / "another.tsv")
+    append(dead, None, tmp_path / "another.tsv", extra=failed)
+    assert [row["status"] for row in rows_of(tmp_path / "another.tsv")] == ["OK", "FAILED"]
 
 
 def test_an_invalid_run_keeps_a_line_without_a_score(tmp_path, f1, book):

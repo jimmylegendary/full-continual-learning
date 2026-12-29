@@ -19,6 +19,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from fcl.bench.eval import places
 from fcl.cli import world as worlds
 from fcl.cli.run import SUSPENDED, UNFINISHED, Run, Settings, read_settings
 from fcl.cli.transport import (
@@ -935,14 +936,13 @@ def report(options: argparse.Namespace, context: Context) -> dict:
     with _still_run(options, context) as run:
         manifest, run_dir = run.manifest(), run.path
         out = options.out_dir or run_dir.with_name(f"{run_dir.name}.report")
-        out = check_under_results(out, context.environ)
-        if out.is_relative_to(worlds.resolved(run_dir)):
-            raise FormatError("--out-dir is outside the run folder")
+        out = places.output_dir(out, "--out-dir", context.environ, runs=[run_dir])
         if "rendering" not in manifest["data"]:
             raise FormatError("a run without a world has no gold answers to score with")
         found, _ = run.state()
         interim = run.done() is None
-        out.mkdir(parents=True, exist_ok=True)
+        if not interim:
+            places.check_report_files(out)  # 채점 파일을 쓰기 앞에 본다. 폴더는 쓰는 쪽이 만든다
         own = ("--run-dir", run_dir, "--oracle-dir", os.path.abspath(options.oracle_dir))
         mode = manifest["execution"].get("readout_mode")
         if mode is None:
