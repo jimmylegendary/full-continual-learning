@@ -443,6 +443,46 @@ def test_the_results_folder_bounds_the_run_folder(tmp_path, f1, good, monkeypatc
     scored(run, f1)
 
 
+@pytest.mark.parametrize("arm", ["base", "ctx-full"])
+def test_a_run_that_went_on_in_a_new_session_is_scored_and_gets_its_line(
+    tmp_path, f1, good, good_base, arm
+):
+    """near의 첫 문항 뒤에 중단하고, 새 세션이 저장본을 복원해 나머지를 묻고 닫는다."""
+    harness = Harness(tmp_path, f1, arm=arm)
+    near = harness.asked_in("near")
+    config = harness.arguments["config"]
+    paused = {**harness.arguments, "config": replace(config, on_shutdown="suspend")}
+    with doubles.running(**paused) as client:
+        client.ok("session_start", harness.payload)
+        for tier, items in (("in", harness.asked_in("in")), ("near", near[:1])):
+            harness.feed(client, tier)
+            for item_id in items:
+                harness.ask(client, item_id)
+        client.ok("shutdown")
+    assert not (harness.run / "DONE").exists()
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("restore")
+        client.ok("end_feed")
+        for item_id in near[1:]:
+            harness.ask(client, item_id)
+        harness.feed(client, "over2")
+        for item_id in harness.asked_in("over2"):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+
+    result, meta = scored(harness.run, f1)
+    assert (meta["stream_match"], meta["question_match"]) == (True, True)
+    append(harness.run, f1, tmp_path / "ledger.tsv")
+    (row,) = rows_of(tmp_path / "ledger.tsv")
+    assert row["status"] == "OK"
+    unbroken, _ = scored(copy_run(good_base if arm == "base" else good, tmp_path / "unbroken"), f1)
+    assert result["tiers"] == unbroken["tiers"]
+    clocks = {row["clock_id"] for row in doubles.lines(harness.run / "metrics.jsonl")}
+    assert len(clocks) == 2
+
+
 # --- (2) 세계와 봉인 ---------------------------------------------------------------------------
 
 
@@ -729,7 +769,26 @@ def test_an_unfinished_run_is_scored_in_the_tiers_that_were_asked(tmp_path, f1):
     assert result["invalid_reasons"] == []
     assert meta["interim"] is True and meta["evidence_eligible"] is False
     assert "interim" in meta["evidence_blockers"]
+    assert meta["tiers_not_run"] == []  # 아직 묻지 않은 칸은 돌지 않은 칸이 아니다
     refused(tmp_path / "two/r1", f1)  # --interim 없이는 DONE이 있어야 한다
+
+
+def test_an_interim_score_leaves_out_a_closed_tier_with_an_unasked_item(tmp_path, f1):
+    harness = Harness(tmp_path / "live", f1)
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, "in")
+        harness.ask(client, "F1-q2")
+        harness.feed(client, "near")
+        for item_id in DOC_ITEMS["near"][:-1]:
+            harness.ask(client, item_id)
+        harness.feed(client, "over2")  # near의 과제 구간을 닫는다
+        shutil.copytree(harness.run, tmp_path / "left/r1")
+    closed = [row["tier"] for row in doubles.lines(tmp_path / "left/r1/metrics.jsonl")
+              if (row["row_type"], row["segment"]) == ("segment", "task")]  # fmt: skip
+    assert closed == ["in", "near"]
+    result, _ = interim(tmp_path / "left/r1", f1, tmp_path / "left.json")
+    assert counted(result) == {"in": {"combine": (1, 1)}}
 
 
 def test_an_interim_score_reads_past_odd_event_lines(tmp_path, f1):

@@ -1,10 +1,12 @@
 """`fcl-eval report`: 채점한 run 여럿의 보고서(JSON과 markdown). docs/18 §5.1·§5.2, docs/22 C3·C4.
 
 값의 출처는 셋이다. 비용은 그 run의 장부(`metrics.jsonl`)에서만 계산하고, 점수는 `result.json`에서,
-근거 자격과 옮긴 문항은 `score_meta.json`에서 온다. 셋이 서로의 것이 아니면 보고서를 내지 않는다.
+근거 자격과 옮긴 문항은 `score_meta.json`에서 온다. 두 파일이 서로의 것이 아니거나 채점한 뒤에 run이 바뀌었으면
+(`score.check_scored`) 보고서를 내지 않는다.
 
 **없는 값**은 `NOT RUN`이고 0으로 쓰지 않는다. 문항이 없는 과제 종류의 정답률, 닫히지 않은 구간, 믿을 수
-없는 장부의 비용, INVALID인 run의 점수가 그렇다.
+없거나 다른 run의 이름이 적힌 장부의 비용, INVALID인 run의 점수가 그렇다. 세계에 문항이 있는데 run이 돌지 않은
+칸은 `tiers_not_run`에 있고, 칸마다의 표에 값이 모두 `NOT RUN`인 행으로 나온다.
 
 모든 행은 run_id와 그 run의 표시(무작위 초기화 모델인가, 근거 자격이 있는가)로 시작한다. 과제 종류를 합친
 값은 「보조」의 자리에만 있다. 글 전체가 가장 낮은 등급의 문구 검사(`wording`)를 지나야 파일을 쓴다.
@@ -17,15 +19,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from fcl.bench.eval import integrity, wording
-from fcl.bench.eval.score import SCORE_META_FILE, read_meta, resolved
+from fcl.bench.eval.score import check_scored, resolved
 from fcl.contracts import ledger, scoring, vocab
 from fcl.contracts.canon import json_bytes, sha256_file
-from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
-from fcl.runtime import manifest as records
+from fcl.contracts.errors import ContractError, FormatError
 from fcl.runtime.paths import check_under_results
 from fcl.runtime.recorder import METRICS_NAME
 
-REPORT_SCHEMA_VERSION = "fcl.eval-report/v0"
+REPORT_SCHEMA_VERSION = "fcl.eval-report/v1"
 REPORT_JSON, REPORT_MARKDOWN = "report.json", "report.md"
 MISSING = "NOT RUN"
 
@@ -41,19 +42,8 @@ _SEGMENT_FIELDS = (
 # --- run 하나의 값 ---------------------------------------------------------------------------
 
 
-def _end_mark(run: integrity.Run, *, valid: bool) -> dict | None:
-    """`DONE`. 읽지 못하면 채점할 때 이미 무효인 run만 None이고, 유효하던 run은 LEDGER_MISMATCH다."""
-    try:
-        return records.read_done(run.path)
-    except (OSError, ValueError, RecursionError) as error:
-        if not valid:
-            return None
-        why = integrity.told(error)
-        raise ContractError(LEDGER_MISMATCH, f"DONE cannot be read ({why})") from None
-
-
 def _rows(run: integrity.Run, done: Mapping | None) -> list | None:
-    """비용을 계산할 장부. `DONE`이 적은 그 파일이 아니거나 끝난 run의 것이 아니면 None이다."""
+    """비용을 계산할 장부. `DONE`이 적은 그 파일이 아니거나, 끝난 이 run의 것이 아니면 None이다."""
     if done is None:
         return None
     try:
@@ -61,17 +51,19 @@ def _rows(run: integrity.Run, done: Mapping | None) -> list | None:
         data = (run.path / METRICS_NAME).read_bytes()
         if sha256_file(run.path / METRICS_NAME) != listed:
             return None
-        return ledger.check_metrics(ledger.parse_metrics(data), complete=True)
+        rows = ledger.check_metrics(ledger.parse_metrics(data), complete=True)
     except (ContractError, OSError, ValueError, RecursionError):
         return None
+    return None if integrity.other_names(run, rows) else rows
 
 
 def _storage(rows: Sequence[Mapping]) -> dict[str, dict]:
-    """칸 → 그 칸의 투입이 끝났을 때의 state 크기와 앞 칸보다 는 양."""
+    """칸 → 그 칸의 투입(뒤따른 Sleep까지)이 끝났을 때의 state 크기와 앞 칸보다 는 양."""
     tier_of = {(r["clock_id"], r["segment_seq"]): r["tier"]
                for r in rows if r["row_type"] == "segment"}  # fmt: skip
     ends = {tier_of[r["clock_id"], r["segment_seq"]]: r["state_bytes"]
-            for r in rows if (r["row_type"], r["segment"]) == ("state", "feed")}  # fmt: skip
+            for r in rows
+            if r["row_type"] == "state" and r["segment"] in ledger.REPORT_SEGMENTS["feed"]}  # fmt: skip
     found, before = {}, 0
     for tier in vocab.TIERS:
         if tier in ends:
@@ -134,30 +126,18 @@ def _costs(rows: Sequence[Mapping], tiers: Iterable[str]) -> tuple[dict, dict]:
     return total, by_tier
 
 
-def _read_scored(run: integrity.Run) -> tuple[dict, dict]:
-    """서로의 것인 `result.json`과 `score_meta.json`."""
-    try:
-        result = scoring.read_result(run.path / scoring.RESULT_FILE)
-        meta = read_meta(run.path / SCORE_META_FILE)
-        digest = sha256_file(run.path / scoring.RESULT_FILE)
-    except OSError as error:
-        raise FormatError(f"report: the run is not scored ({integrity.told(error)})") from None
-    wording.check_label(result["status"], result["grade"])
-    if not run.run_id == result["run_id"] == meta["run_id"] or meta["result_sha256"] != digest:
-        raise ContractError(LEDGER_MISMATCH, "report: the scoring files are of another run")
-    return result, meta
-
-
 def describe_run(run_dir: Path) -> dict:
     """run 폴더 하나의 보고. 없는 값은 None이다."""
     run = integrity.open_run(run_dir)
-    result, meta = _read_scored(run)
+    result, meta = check_scored(run)
+    wording.check_label(result["status"], result["grade"])
     valid = not result["invalid_reasons"]
-    done = _end_mark(run, valid=valid)
-    if valid:  # 채점한 뒤에 바뀐 파일의 값을 싣지 않는다
-        compared = records.verify_outputs(run.path, done)
-        if compared["missing"] or compared["mismatched"]:
-            raise ContractError(LEDGER_MISMATCH, "report: the run changed after it was scored")
+    try:
+        done, _ = integrity.read_end_mark(run.path)
+    except ContractError:
+        if valid:
+            raise
+        done = None  # 이미 무효인 run은 비용 없이 싣는다
     rows = _rows(run, done)
     costs, by_tier = (None, {}) if rows is None else _costs(rows, result["tiers"])
     model, execution = run.manifest["model"], run.execution
@@ -188,6 +168,7 @@ def describe_run(run_dir: Path) -> dict:
             }
             for tier, summary in result["tiers"].items()
         },
+        "tiers_not_run": meta["tiers_not_run"],
         "reasked_tiers": [
             {
                 "tier": tier,
@@ -238,10 +219,17 @@ def _segment_cells(values: Mapping | None) -> list[object]:
     return [None if values is None else values[field] for _, field in _SEGMENT_FIELDS]
 
 
+def _cells(run: Mapping) -> list[tuple[Mapping, str, Mapping]]:
+    """칸마다의 표에 나올 (run, 칸, 값). 돌지 않은 칸은 값이 모두 None이다. 작은 칸부터다."""
+    empty = dict.fromkeys(("costs", "scores", "carried_items"))
+    found = {**run["tiers"], **dict.fromkeys(run["tiers_not_run"] or (), empty)}
+    return [(run, tier, found[tier]) for tier in vocab.TIERS if tier in found]
+
+
 def render_markdown(runs: Sequence[Mapping]) -> str:
     grade = min(run["grade"] for run in runs)
     segment_columns = [name for name, _ in _SEGMENT_FIELDS]
-    cells = [(run, tier, cell) for run in runs for tier, cell in run["tiers"].items()]
+    cells = [cell for run in runs for cell in _cells(run)]
 
     def own(run: Mapping, *values: object) -> list[object]:
         return [run["run_id"], _mark(run), *values]
@@ -257,10 +245,11 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
     lines += _table(
         "run",
         ["결과 상태", "근거 자격", "막은 조건", "군", "arm", "렌더링", "읽기 방식", "모델",
-         "가중치의 출처"],
+         "가중치의 출처", "세계 hash"],
         [own(run, run["status_text"], run["evidence_eligible"],
              ", ".join(run["evidence_blockers"]) or "없음", run["group"], run["arm"],
-             run["rendering"], run["readout_mode"], run["model"], run["weights_origin"])
+             run["rendering"], run["readout_mode"], run["model"], run["weights_origin"],
+             run["world_sha256"])
          for run in runs],
     )  # fmt: skip
     lines += _table(

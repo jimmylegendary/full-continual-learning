@@ -436,6 +436,28 @@ def test_other_questions_than_those_of_the_world(tmp_path, f1, mode, changes):
     assert meta["evidence_blockers"] == ["question_match"]
 
 
+def test_a_choice_pmi_run_of_ctx_full_passes_the_question_match(tmp_path, f1):
+    run = play(tmp_path, f1, mode="choice-pmi")
+    _, meta = scored(run, f1, "choice-pmi")
+    assert (meta["question_match"], meta["evidence_eligible"]) == (True, True)
+
+    def turn(lines):
+        """첫 문항의 후보 둘을 거꾸로 부른 기록. `call_index`는 부른 차례라 파일의 자리에 남는다."""
+        one, two = lines[:2]
+        assert one["prompt_sha256"] == two["prompt_sha256"]
+        assert one["continuation_sha256"] != two["continuation_sha256"]
+        numbers = one["call_index"], two["call_index"]
+        assert numbers == (1, 2)
+        return [{**two, "call_index": 1}, {**one, "call_index": 2}, *lines[2:]]
+
+    turned = copy_run(run, tmp_path / "turned")
+    edit_lines(turned / "outputs/calls.jsonl", turn)
+    relist(turned)
+    result, meta = scored(turned, f1, "choice-pmi")
+    assert result["ledger_match"] is True and meta["question_match"] is False
+    assert meta["question_difference"] == {"kind": "request", "item_id": "F1-q2", "tier": "in"}
+
+
 def test_an_answer_after_a_failed_question_is_not_vouched_for(tmp_path, f1):
     harness = Harness(tmp_path, f1, backend=Breaking)
 

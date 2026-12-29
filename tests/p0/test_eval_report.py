@@ -9,14 +9,17 @@ import json
 
 import pytest
 
-from fcl.bench.eval import main, report, wording
-from fcl.contracts import canon, scoring
-from fcl.contracts.errors import FormatError
+from fcl.bench.eval import integrity, main, report, score, wording
+from fcl.contracts import canon, ledger, scoring
+from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
+from tests.contract import test_ledger as rows_by_hand
 from tests.p0 import runtime_doubles as doubles
-from tests.p0.test_eval_carried import CARRIED
+from tests.p0.test_eval_carried import CARRIED, write_lines
 from tests.p0.test_eval_score import (
     END_MARKS,
     GIT,
+    GOLD,
+    append,
     at_each_failure,
     copy_run,
     edit_json,
@@ -26,6 +29,8 @@ from tests.p0.test_eval_score import (
     good_base,
     play,
     relist,
+    rows_of,
+    save,
     scored,
     worlds,
 )
@@ -106,6 +111,111 @@ def test_the_costs_come_from_the_ledger_and_the_scores_from_the_result(tmp_path,
     assert table(text, "run")[1][2] == "NOT RUN, 등급 0 (판정 전)"
 
 
+def test_the_p95_is_not_the_largest(tmp_path, f1):
+    """문항 열둘을 모두 다시 물어 호출이 24개다. 길이는 손으로 준 10, 20, …, 240이고 차례는 섞는다."""
+    run = play(tmp_path, f1, answers={item: ("", gold) for item, gold in GOLD.items()})
+    rows = doubles.lines(run / "metrics.jsonl")
+    calls = [row for row in rows if row["row_type"] == "call"]
+    assert len(calls) == 24
+    for number, row in enumerate(calls, start=1):
+        row["tokens_in_logical"] = 10 * (number * 7 % 25)
+    edit_lines(run / "metrics.jsonl", lambda _: rows)
+    save(run / "totals.json", canon.json_bytes(ledger.report_totals(rows)))
+    relist(run)
+    scored(run, f1)
+    runs, text = reported(tmp_path, run)
+    task = runs["r1"]["costs"]["segments"]["task"]
+    # 24의 95%는 22.8이라 작은 것부터 23번째, 50%는 12번째다
+    assert (task["context_p50"], task["context_p95"], task["context_max"]) == (120, 230, 240)
+    shown = next(row for row in table(text, "구간별 비용(run 전체)") if row[2] == "과제")
+    assert shown[6:9] == ["240", "120", "230"]
+
+
+def hand_made(*sleep):
+    """in과 near 두 칸의 장부. `sleep`은 in의 투입 뒤 Sleep 구간이 끝났을 때의 state 크기다."""
+    given = [
+        *[(name, "in", size) for name, size in [("feed", 100), *(("sleep", s) for s in sleep)]],
+        ("task", "in", None), ("feed", "near", 200), ("task", "near", None),
+    ]  # fmt: skip
+    rows, asked = [], 0
+    for seq, (name, tier, size) in enumerate(given, start=1):
+        if name == "feed":
+            rows.append(rows_by_hand.state(1, size - 10, seq=seq))
+        if size is not None:  # 조각의 것이 아닌, 구간이 끝난 뒤의 크기다
+            rows.append(rows_by_hand.state(None, size, seq=seq, segment_name=name))
+        if name == "task":
+            asked += 1
+            rows.append(rows_by_hand.call(asked, seq=seq, item="i1"))
+        rows.append(rows_by_hand.segment(name, seq, n_inputs=int(name == "feed"), tier=tier))
+    return ledger.check_metrics(rows, complete=True)
+
+
+@pytest.mark.parametrize(("sleep", "size", "growth"), [((160,), 160, 40), ((), 100, 100)],
+                         ids=["sleep", "no sleep"])  # fmt: skip
+def test_the_storage_of_a_tier_counts_the_sleep_after_its_feed(sleep, size, growth):
+    _, tiers = report._costs(hand_made(*sleep), ("in", "near"))
+    assert (tiers["in"]["state_bytes"], tiers["in"]["state_growth"]) == (size, size)
+    assert (tiers["near"]["state_bytes"], tiers["near"]["state_growth"]) == (200, growth)
+
+
+BY_TIER = ("칸마다의 구간별 비용", "칸마다의 호출, 저장, 문항", "과제별 정답률", "되묻기와 보류",
+           "보조: 과제 종류를 합친 값")  # fmt: skip
+
+
+def shown_tiers(text, title):
+    """표에 나온 칸. 이어지는 같은 칸은 하나로 센다."""
+    return list(dict.fromkeys(row[2] for row in table(text, title)[1:]))
+
+
+def test_the_tiers_that_were_not_run_are_told(tmp_path, f1):
+    part = play(tmp_path / "part", f1, tiers=["in", "over2"])
+    _, meta = scored(part, f1)
+    assert meta["evidence_eligible"] is True and meta["tiers_not_run"] == ["near"]
+    runs, text = reported(tmp_path / "part", part)
+    assert runs["r1"]["tiers_not_run"] == ["near"]
+    assert list(runs["r1"]["tiers"]) == ["in", "over2"]
+    named = {"칸마다의 구간별 비용": 4, "과제별 정답률": 4}  # 칸 뒤에 구간이나 과제의 이름이 있다
+    for title in BY_TIER:
+        assert shown_tiers(text, title) == ["in", "near", "over2"]
+        rows = [row for row in table(text, title) if row[2] == "near"]
+        assert len(rows) == {"칸마다의 구간별 비용": 3, "과제별 정답률": 5}.get(title, 1)
+        assert {cell for row in rows for cell in row[named.get(title, 3) :]} == {"NOT RUN"}
+
+    whole = play(tmp_path / "whole", f1)
+    # 관측 렌더링의 in에는 물을 문항이 없다: 돌지 않은 칸이 아니다
+    seen = play(tmp_path / "whole", f1, run_id="r2", rendering="obs")
+    for run, tiers in ((whole, ["in", "near", "over2"]), (seen, ["near", "over2"])):
+        assert scored(run, f1)[1]["tiers_not_run"] == []
+        runs, text = reported(tmp_path / run.name, run)
+        assert runs[run.name]["tiers_not_run"] == []
+        assert all(shown_tiers(text, title) == tiers for title in BY_TIER)
+
+
+def test_the_tiers_of_another_world_are_not_known(tmp_path, worlds, good):
+    run = copy_run(good, tmp_path)
+    _, meta = scored(run, worlds / "ex_f2", code=3)
+    assert meta["tiers_not_run"] is None
+    runs, text = reported(tmp_path, run)
+    assert runs["r1"]["tiers_not_run"] == "NOT RUN"
+    assert shown_tiers(text, BY_TIER[0]) == list(runs["r1"]["tiers"])
+
+
+def test_the_report_names_the_world_of_each_run(tmp_path, worlds):
+    made = []
+    for run_id, world in (("r1", worlds / "ex_f1"), ("r2", worlds / "ex_f2")):
+        made.append(play(tmp_path, world, run_id=run_id, rendering="obs"))
+        scored(made[-1], world)
+    runs, text = reported(tmp_path, *made)
+    head, *rows = table(text, "run")
+    assert head == ["run_id", "표시", "결과 상태", "근거 자격", "막은 조건", "군", "arm", "렌더링",
+                    "읽기 방식", "모델", "가중치의 출처", "세계 hash"]  # fmt: skip
+    hashes = [json.loads((worlds / name / "world_manifest.json").read_bytes())["world_sha256"]
+              for name in ("ex_f1", "ex_f2")]  # fmt: skip
+    assert hashes[0] != hashes[1]
+    assert [row[-1] for row in rows] == hashes
+    assert [runs[run_id]["world_sha256"] for run_id in ("r1", "r2")] == hashes
+
+
 def test_every_row_names_its_run_and_its_mark(tmp_path, f1):
     run = play(tmp_path, f1, origin="random-init")
     scored(run, f1)
@@ -182,6 +292,19 @@ def test_the_costs_of_a_broken_ledger_are_not_shown(tmp_path, f1, good):
     assert runs["r1"]["tiers"]["in"]["costs"] == "NOT RUN"
 
 
+def test_the_costs_of_the_ledger_of_another_run_are_not_shown(tmp_path, f1, good):
+    run = copy_run(good, tmp_path)
+    edit_lines(run / "metrics.jsonl", lambda rows: [{**row, "run_id": "r9"} for row in rows])
+    relist(run)
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["run_names"] is False and meta["ledger_checks"]["metrics"] is True
+    runs, text = reported(tmp_path, run)
+    assert runs["r1"]["costs"] == "NOT RUN"
+    assert [tier["costs"] for tier in runs["r1"]["tiers"].values()] == ["NOT RUN"] * 3
+    (row,) = table(text, "run 전체의 장부")[1:]
+    assert row[2:-1] == ["NOT RUN"] * 6 and row[-1] in ("예", "아니오")  # 끝 열은 host가 붐볐는가다
+
+
 def test_a_tier_that_was_asked_again_is_explained(tmp_path, worlds):
     run = play(tmp_path, worlds / "ex_f2", arm="base", rendering="obs")
     scored(run, worlds / "ex_f2")
@@ -201,6 +324,224 @@ def test_the_files_belong_to_one_scored_run(tmp_path, f1, good):
     scored(run, f1)
     edit_lines(run / "metrics.jsonl", lambda rows: rows[:-1])  # 채점한 뒤에 바뀌었다
     reported(tmp_path, run, code=3)
+
+
+def refused(tmp_path, run, capsys):
+    """보고서가 LEDGER_MISMATCH로 거부되고 쓴 것이 없다. run 폴더도 그대로다."""
+    before = doubles.tree(run)
+    capsys.readouterr()
+    reported(tmp_path / "refused", run, code=3)
+    shown, err = capsys.readouterr()
+    assert shown == "" and err.startswith("fcl-eval: LEDGER_MISMATCH: ") and err.count("\n") == 1
+    assert str(tmp_path) not in err and not (tmp_path / "refused").exists()
+    assert doubles.tree(run) == before
+
+
+def test_the_meta_of_another_run_of_the_same_name_is_refused(tmp_path, f1, capsys):
+    """세계, 답, 이름이 같으면 두 run의 `result.json`은 bytes까지 같다. 다른 것은 사실 기록에만 있다."""
+    pinned = play(tmp_path / "pinned", f1)
+    drawn = play(tmp_path / "drawn", f1, origin="random-init")
+    for run in (pinned, drawn):
+        scored(run, f1)
+    assert (pinned / "result.json").read_bytes() == (drawn / "result.json").read_bytes()
+    _, text = reported(tmp_path, drawn)
+    assert table(text, "run")[1][1] == REHEARSAL
+    save(drawn / "score_meta.json", (pinned / "score_meta.json").read_bytes())
+    refused(tmp_path, drawn, capsys)
+
+
+CARRIED_CHANGES = {
+    "gone": ("base", lambda run: (run / "carried.jsonl").unlink()),
+    "a line less": ("base", lambda run: write_lines(run, CARRIED[:-1])),
+    "new": ("ctx-full", lambda run: write_lines(run, [("F1-q2", "near", "in")])),
+}
+
+
+@pytest.mark.parametrize(("arm", "change"), CARRIED_CHANGES.values(), ids=CARRIED_CHANGES)
+def test_a_carried_record_changed_after_the_scoring_has_no_report(
+    tmp_path, f1, good, good_base, arm, change, capsys
+):
+    run = copy_run(good_base if arm == "base" else good, tmp_path)
+    scored(run, f1)
+    reported(tmp_path, run)
+    change(run)
+    refused(tmp_path, run, capsys)
+
+
+READ_AFTER_ALL = {
+    "gone": lambda path: path.unlink(),
+    "read": lambda path: save(path, b"{"),
+}
+
+
+@pytest.mark.parametrize("change", READ_AFTER_ALL.values(), ids=READ_AFTER_ALL)
+def test_a_carried_record_that_was_not_read_stays_unread(tmp_path, f1, good_base, change, capsys):
+    """채점할 때 읽지 못한 기록은 지금도 있고 읽히지 않아야 한다."""
+    run = copy_run(good_base, tmp_path)
+    (run / "carried.jsonl").unlink()
+    (run / "carried.jsonl").symlink_to(tmp_path / "nothing")
+    result, meta = scored(run, f1, code=3)
+    assert "carried_sha256" not in result and meta["carried_items"] is None
+    reported(tmp_path, run)
+    change(run / "carried.jsonl")
+    refused(tmp_path, run, capsys)
+
+
+@pytest.mark.parametrize("dirty", [False, True], ids=["valid", "invalid"])
+def test_an_end_mark_changed_after_the_scoring_has_no_report(tmp_path, f1, dirty, capsys):
+    code = {**GIT, "dirty": True, "diff_sha256": "e" * 64} if dirty else GIT
+    run = play(tmp_path, f1, code=code)
+    _, meta = scored(run, f1, code=3 if dirty else 0)
+    reported(tmp_path, run)
+    digest = canon.sha256_file(run / "DONE")
+    edit_json(run / "DONE", status="INVALID", reason="the budget was exceeded")
+    refused(tmp_path, run, capsys)
+    assert meta["done_sha256"] == digest
+
+
+@pytest.mark.parametrize("data", [b"{", None], ids=["torn", "folder"])
+def test_an_end_mark_that_was_not_read_and_changed_has_no_report(
+    tmp_path, f1, good, data, capsys
+):
+    """읽지 못한 `DONE`의 자리에 읽히는 것이 들어왔다. 그 bytes의 hash도, null도 지금의 것이 아니다."""
+    run = copy_run(good, tmp_path)
+    kept = (run / "DONE").read_bytes()
+    (run / "DONE").unlink()
+    if data is None:
+        (run / "DONE").mkdir()
+    else:
+        (run / "DONE").write_bytes(data)
+    _, meta = scored(run, f1, code=3)
+    runs, _ = reported(tmp_path, run)
+    assert runs["r1"]["costs"] == "NOT RUN"
+    if data is None:
+        (run / "DONE").rmdir()
+    save(run / "DONE", kept)
+    refused(tmp_path, run, capsys)
+    assert meta["done_sha256"] == (None if data is None else canon.sha256_hex(data))
+
+
+def _link_of(run, name):
+    """`name`의 자리에 같은 bytes를 가리키는 link를 둔다."""
+    kept = run.parent / "kept"
+    kept.write_bytes((run / name).read_bytes())
+    (run / name).unlink()
+    (run / name).symlink_to(kept)
+
+
+UNLISTED = {
+    "more": lambda run: (run / "notes.txt").write_text("x"),
+    "more below": lambda run: (run / "outputs/notes.txt").write_text("x"),
+    "link in a listed place": lambda run: _link_of(run, "outputs/reasks.jsonl"),
+    "one more link": lambda run: (run / "notes.txt").symlink_to(run / "totals.json"),
+}
+
+
+@pytest.mark.parametrize("plant", UNLISTED.values(), ids=UNLISTED)
+def test_a_valid_run_with_an_unlisted_file_has_no_report(tmp_path, f1, good, plant, capsys):
+    run = copy_run(good, tmp_path)
+    scored(run, f1)
+    reported(tmp_path, run)
+    plant(run)
+    refused(tmp_path, run, capsys)
+
+
+# --- 채점 파일의 묶음을 보는 함수 -----------------------------------------------------------------------
+
+
+def _meta_of_another(run):
+    edit_json(run / "score_meta.json", manifest_sha256="0" * 64)
+
+
+def _other_name(run):
+    edit_json(run / "score_meta.json", run_id="r9")
+
+
+def _other_result(run):
+    record = scoring.read_result(run / "result.json")
+    (run / "result.json").write_text(json.dumps(record, indent=1))
+
+
+CHANGED = {
+    "meta of another run": _meta_of_another,
+    "another name": _other_name,
+    "another result": _other_result,
+    "carried gone": lambda run: (run / "carried.jsonl").unlink(),
+    "DONE changed": lambda run: edit_json(run / "DONE", status="INVALID", reason="x"),
+    "DONE gone": lambda run: (run / "DONE").unlink(),
+    "more": UNLISTED["more"],
+}
+
+
+def test_the_scored_files_are_checked_in_one_place(tmp_path, f1, good_base):
+    with pytest.raises(FormatError):  # 채점하지 않았다
+        score.check_scored(integrity.open_run(good_base))
+    for name, change in CHANGED.items():
+        run = copy_run(good_base, tmp_path / name)
+        given = scored(run, f1)
+        before = doubles.tree(run)
+        assert score.check_scored(integrity.open_run(run)) == given
+        assert doubles.tree(run) == before
+        change(run)
+        before = doubles.tree(run)
+        with pytest.raises(ContractError) as caught:
+            score.check_scored(integrity.open_run(run))
+        assert caught.value.code == LEDGER_MISMATCH, name
+        assert str(tmp_path) not in caught.value.message
+        assert doubles.tree(run) == before
+    run = copy_run(good_base, tmp_path / "half")
+    scored(run, f1)
+    (run / "score_meta.json").write_text("{}")
+    with pytest.raises(FormatError):
+        score.check_scored(integrity.open_run(run))
+
+
+def test_an_invalid_run_is_bound_to_its_scoring_files(tmp_path, f1):
+    """INVALID라고 채점된 run도 정상으로 돌아온다. 유효한지는 부른 쪽이 결과에서 본다."""
+    run = play(tmp_path, f1, code={**GIT, "dirty": True, "diff_sha256": "e" * 64})
+    given = scored(run, f1, code=3)
+    assert score.check_scored(integrity.open_run(run)) == given
+
+
+def test_a_ledger_line_is_of_these_files(tmp_path, f1, good):
+    run, book = copy_run(good, tmp_path), tmp_path / "ledger.tsv"
+    scored(run, f1)
+    append(run, f1, book)
+    (line,) = rows_of(book)
+    before = doubles.tree(tmp_path)
+    opened = integrity.open_run(run)
+    assert score.check_ledger_line(opened, line) is None
+    files = {"manifest_sha256": "manifest.json", "metrics_sha256": "metrics.jsonl",
+             "result_sha256": "result.json"}  # fmt: skip
+    for name, file in files.items():
+        assert line[name] == canon.sha256_file(run / file)
+        for other in ("0" * 64, None):
+            with pytest.raises(ContractError) as caught:
+                score.check_ledger_line(opened, {**line, name: other})
+            assert caught.value.code == LEDGER_MISMATCH and file in caught.value.message
+    assert doubles.tree(tmp_path) == before
+    for file in files.values():  # 줄은 그대로이고 파일이 바뀌거나 없어졌다
+        kept = (run / file).read_bytes()
+        for data in (kept + b"\n", None):
+            save(run / file, data) if data else (run / file).unlink()
+            with pytest.raises(ContractError) as caught:
+                score.check_ledger_line(opened, line)
+            assert caught.value.code == LEDGER_MISMATCH and file in caught.value.message
+        save(run / file, kept)
+    assert score.check_ledger_line(opened, line) is None
+
+
+def test_a_meta_record_of_the_earlier_version_is_scored_again(tmp_path, f1, good):
+    run = copy_run(good, tmp_path)
+    scored(run, f1)
+    new = dict.fromkeys(("manifest_sha256", "done_sha256", "tiers_not_run"), ...)
+    edit_json(run / "score_meta.json", schema_version="fcl.score-meta/v0", **new)
+    reported(tmp_path, run, code=2)
+    _, meta = scored(run, f1)
+    assert meta["schema_version"] == "fcl.score-meta/v1"
+    reported(tmp_path, run)
+    record = json.loads((tmp_path / "report/report.json").read_bytes())
+    assert record["schema_version"] == "fcl.eval-report/v1"
 
 
 def test_a_report_stays_out_of_a_run_folder_behind_a_link(tmp_path, f1, good, monkeypatch, capsys):

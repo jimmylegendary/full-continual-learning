@@ -24,7 +24,8 @@ runtime은 세계를 모르므로 harness가 세계와 다른 글을 넣거나 �
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Collection, Mapping, Sequence
+import stat
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -35,7 +36,7 @@ from fcl.contracts import files, ledger, scoring, vocab
 from fcl.contracts.adapter import arm_manifest_sha256
 from fcl.contracts.budget import EXCEEDED, check_budget
 from fcl.contracts.canon import parse_json, root_id, sha256_hex
-from fcl.contracts.errors import ContractError, FormatError
+from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from fcl.contracts.files import ItemRecord, Piece, Question
 from fcl.runtime import manifest as records
 from fcl.runtime.recorder import CALLS_NAME, METRICS_NAME, REASKS_NAME, TOTALS_NAME
@@ -260,7 +261,53 @@ def read_records(run: Run, *, ended: bool) -> Records:
     return Records(done, events, rows, tuple(faults))
 
 
+def end_mark_sha256(run_dir: Path) -> str | None:
+    """`DONE`의 bytes의 sha256. 없거나 일반 파일이 아니거나 읽지 못하면 None이다. 내용은 보지 않는다."""
+    path = run_dir / records.DONE_NAME
+    try:
+        return sha256_hex(path.read_bytes()) if stat.S_ISREG(os.lstat(path).st_mode) else None
+    except OSError:
+        return None
+
+
+def read_end_mark(run_dir: Path) -> tuple[dict, str]:
+    """(`DONE`의 레코드, 그 bytes의 sha256). 읽지 못하면 LEDGER_MISMATCH다."""
+    try:
+        done = records.read_done(run_dir)
+    except (OSError, ValueError, RecursionError) as error:
+        raise ContractError(LEDGER_MISMATCH, f"DONE cannot be read ({told(error)})") from None
+    if (digest := end_mark_sha256(run_dir)) is None:
+        raise ContractError(LEDGER_MISMATCH, "DONE cannot be read (OSError)")
+    return done, digest
+
+
 # --- 장부의 대조 일곱 ----------------------------------------------------------------------
+
+
+def other_names(run: Run, lines: Iterable[Mapping]) -> set[str]:
+    """기록에 적힌 신원(run_id, 렌더링, 세계 hash) 가운데 run manifest의 것과 다른 key. 없는 key는 안 본다."""
+    own = {"run_id": run.run_id, "rendering": run.rendering}
+    own |= dict.fromkeys(("world_hash", "world_sha256"), run.data["world_sha256"])
+    return {key for line in lines for key in own if key in line and line[key] != own[key]}
+
+
+def check_done_files(run: Run, done: Mapping | None) -> None:
+    """`DONE`의 목록과 지금의 파일이 같은가. 다르면 FormatError다. `done`이 None이면 읽지 못한 것이다.
+
+    목록 밖에는 뒤에 생기는 것(`AFTER_DONE`)만 있고, 필수 파일이 모두 목록에 있고, 모두 일반 파일이어야 한다.
+    """
+    if done is None:
+        raise FormatError("DONE이 읽히지 않아 견줄 목록이 없음")
+    compared = records.verify_outputs(run.path, done)
+    wrong = {
+        "없어진 파일": compared["missing"],
+        "바뀐 파일": compared["mismatched"],
+        "목록에 없는 파일": sorted(set(compared["unexpected"]) - set(AFTER_DONE)),
+        "목록에 빠진 필수 파일": sorted(set(REQUIRED_OUTPUTS) - set(done["outputs"])),
+        "일반 파일이 아닌 것": [entry["path"] or "이름 모름" for entry in compared["irregular"]],
+    }
+    if told_of := [f"{what} {names}" for what, names in wrong.items() if names]:
+        raise FormatError("; ".join(told_of))
 
 
 def run_checks(
@@ -301,33 +348,19 @@ def check_ledger(
     rows = found.rows or ()
 
     def run_names() -> None:
-        own = {"run_id": run.run_id, "rendering": run.rendering}
-        own |= dict.fromkeys(("world_hash", "world_sha256"), run.data["world_sha256"])
-        seen = [] if found.done is None else [(records.DONE_NAME, found.done)]
+        seen = [] if found.done is None else [(records.DONE_NAME, [found.done])]
         for name in (METRICS_NAME, scoring.PREDICTIONS_FILE):
             try:
                 lines, _ = read_objects(run.path / name)
             except FileNotFoundError:  # 없는 파일에는 값이 없다. 없는 것은 done_files가 본다
                 continue
-            seen += [(name, line) for line in lines]
-        wrong = {f"{name}의 {key}" for name, line in seen
-                 for key in own if key in line and line[key] != own[key]}  # fmt: skip
+            seen.append((name, lines))
+        wrong = {f"{name}의 {key}" for name, lines in seen for key in other_names(run, lines)}
         if wrong:
             raise FormatError(f"run manifest와 다름: {', '.join(sorted(wrong))}")
 
     def done_files() -> None:
-        if found.done is None:
-            raise FormatError("DONE이 읽히지 않아 견줄 목록이 없음")
-        compared = records.verify_outputs(run.path, found.done)
-        wrong = {
-            "없어진 파일": compared["missing"],
-            "바뀐 파일": compared["mismatched"],
-            "목록에 없는 파일": sorted(set(compared["unexpected"]) - set(AFTER_DONE)),
-            "목록에 빠진 필수 파일": sorted(set(REQUIRED_OUTPUTS) - set(found.done["outputs"])),
-            "일반 파일이 아닌 것": [entry["path"] or "이름 모름" for entry in compared["irregular"]],
-        }
-        if told_of := [f"{what} {names}" for what, names in wrong.items() if names]:
-            raise FormatError("; ".join(told_of))
+        check_done_files(run, found.done)
 
     def metrics() -> None:
         # 형식까지 다시 본다: 읽지 못한 까닭이 여기서 나온다

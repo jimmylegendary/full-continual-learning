@@ -83,21 +83,12 @@ def _append(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
             raise FormatError("--oracle-dir is needed to score the run again")
         given["carried"] = _score_again(options)
         given["result_file"] = run_dir / scoring.RESULT_FILE
-        _check_end_mark(run_dir)
+        integrity.read_end_mark(run_dir)  # `append_run_line`은 읽지 못한 예외를 그대로 올린다
     row = append_run_line(path, run_dir, phase=PHASE, **given)
     why = "" if options.failed is None else f" ({options.failed})"
     print(f"{row['run_id']}: {row['status']} 줄을 붙였다{why}")
     _print_head(path.read_bytes())
     return scoring.EXIT_SCORED
-
-
-def _check_end_mark(run_dir: Path) -> None:
-    """`append_run_line`은 읽지 못한 `DONE`의 예외를 그대로 올리므로 앞에서 본다."""
-    try:
-        records.read_done(run_dir)
-    except (OSError, ValueError, RecursionError) as error:
-        why = integrity.told(error)
-        raise ContractError(LEDGER_MISMATCH, f"DONE cannot be read ({why})") from None
 
 
 def _score_again(options: argparse.Namespace) -> Mapping[str, list[str]]:
