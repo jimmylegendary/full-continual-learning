@@ -1,6 +1,6 @@
 # 유료 실행 전의 전수 검사 (V0-19, V0-36)
 
-**상태:** 시험용 소형 tokenizer로 도구가 도는 것만 확인했다. 실제 모델의 tokenizer로는 **NOT RUN**이다. 시험용 tokenizer의 통과는 실제 tokenizer에서도 통과한다는 뜻이 아니다. 이름의 token 수, 조각의 길이, 칸의 경계가 tokenizer에 따라 달라지고 그에 따라 세계도 달라진다.
+**상태:** 2026-12-30에 SmolLM2-135M-Instruct의 tokenizer로 세계 열 개를 검사했고 걸린 것이 없다(봉인이 없어 종료 코드 4다. [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md)). 다른 모델의 tokenizer로는 **NOT RUN**이다. 시험용 tokenizer의 통과는 실제 tokenizer에서도 통과한다는 뜻이 아니다. 이름의 token 수, 조각의 길이, 칸의 경계가 tokenizer에 따라 달라지고 그에 따라 세계도 달라진다.
 
 모델을 부르기 전에 합성 세계 자체를 검사한다. 세계가 표면 단서로 풀리거나 정답이 새면 그 위의 모든 실행이 뜻을 잃기 때문이다. 이 명령은 CPU만 쓰고 가중치와 네트워크를 쓰지 않는다. 점검의 뜻과 기준은 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §3.6, §7.1과 [data-spec.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/data-spec.md) §7에 있다.
 

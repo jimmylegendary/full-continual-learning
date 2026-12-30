@@ -1,10 +1,10 @@
 # 18. P0(시험대) 상세 계획: 같은 기반의 소형 모델과 구독 agent 제품으로 추론 시점 시험(TR-1B)의 시험대와 Transformer 방식 대조군을 만든다
 
-**상태 라벨:** 이 문서 전체는 **PROPOSAL**이고 모든 실험은 **NOT RUN**이다(예외 하나는 2026-12-30의 상태 주석에 있다). 수치는 모두 **ESTIMATE**이며 근거 없는 어림은 그렇게 밝혔다. 사용자가 승인한 값이 아니다. 사용자가 한 말(**USER**)은 §1.1에 원문 그대로 따로 적었다. 이 개정의 설계 결정(MD-1203-1 ~ 10)은 사용자가 정한 것이 아니라 설계 제안이다(§1.5). 아직 정해지지 않은 결정의 추천안에 기대는 문장에는 「가정(D-nn 추천안)」을 붙였다. 결정 번호는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10의 번호다. 이 개정에서 실제로 한 것은 구독 agent 제품의 형식 확인 호출 2회(Claude Code 1회, Codex CLI 1회, 추가 금전 비용 없음)뿐이다. 구현, 학습, GPU 실행, 비용 지출은 0회다. 2026-12-03 개정(이전 판 2026-12-02, 2026-11-18).
+**상태 라벨:** 이 문서 전체는 **PROPOSAL**이고 모든 실험은 **NOT RUN**이다(예외는 2026-12-30의 상태 주석에 있다). 수치는 모두 **ESTIMATE**이며 근거 없는 어림은 그렇게 밝혔다. 사용자가 승인한 값이 아니다. 사용자가 한 말(**USER**)은 §1.1에 원문 그대로 따로 적었다. 이 개정의 설계 결정(MD-1203-1 ~ 10)은 사용자가 정한 것이 아니라 설계 제안이다(§1.5). 아직 정해지지 않은 결정의 추천안에 기대는 문장에는 「가정(D-nn 추천안)」을 붙였다. 결정 번호는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §10의 번호다. 이 개정에서 실제로 한 것은 구독 agent 제품의 형식 확인 호출 2회(Claude Code 1회, Codex CLI 1회, 추가 금전 비용 없음)뿐이다. 구현, 학습, GPU 실행, 비용 지출은 0회다. 2026-12-03 개정(이전 판 2026-12-02, 2026-11-18).
 
 **인프라 변경 주석 (2026-12-23).** **USER (2026-12-08):** 「runcrate, oci, blaze를 적극 활용. 노트북 사용 금지」. 이에 따라 실제 가중치를 쓰는 실행은 runcrate와 OCI를 쓴다. 노트북은 쓰지 않는다. host에서는 실제 가중치를 돌리지 않는다. 장치를 정하는 서술은 §6.1, §6.2, §6.4의 실행 위치 1·2·4, §6.7, §13.2의 KS-01·KS-13, §13.5, §14.5에서 고쳤다. §8의 계산량과 시간의 표, §9의 작업표, 결정 기록 표, 실행 행렬 TSV의 숫자와 장치 열은 지난 어림이라 고치지 않았다. 고치지 않은 표와 서술의 「노트북」은 옛 어림의 장치 이름이며 지금은 쓰지 않는 장치로 읽는다. 새 처리량과 시간은 내지 않았다.
 
-**상태 주석 (2026-12-30).** 실제 가중치로 도는 종료 gate는 아직 돌지 않았다(**NOT RUN**). 지금까지의 확인은 소프트웨어 시험과 무작위 초기화 소형 모델의 리허설까지다. 실제 가중치로 잰 것은 기반 선택 spike의 첫 실측(§6.7) 하나이고, 그 값으로 기반을 고르지 않았다. 지금의 코드와 다른 서술은 §2.4, §3.5 ~ §3.8, §6.7, §7.1, §9.3, §12.1, §13.4에서 고쳤다. 층 S의 gate를 host에서 돈다고 적은 채로 둔 곳(§1.5의 MD-1203-9, §7.1의 V0-30, §9의 P0-T39)은 클라우드의 CPU 인스턴스로 읽는다(위의 인프라 변경). P1과 함께 알아야 하는 계약(장부, 채점을 부르는 방법)은 [22-p0-p1-contract.md](/home/jimmy/repos/full-continual-learning/docs/22-p0-p1-contract.md)의 C3과 C4에 있고, 여기에는 시험대 안쪽의 것만 적는다.
+**상태 주석 (2026-12-30).** 실제 가중치로 돌린 것은 셋이다. (1) 시험대 MVP(P0-1)의 종료 gate: SmolLM2-135M-Instruct로 클라우드의 CPU 인스턴스에서 한 번 돌아 **PASS**다(§9.3). 통과는 경로와 기록이 이어진다는 뜻이고 답의 질을 말하지 않는다. (2) CPU 처리량(BS-4, §6.7). (3) 기반 선택 spike의 GPU 실측(BS-1, 2, 3, 5, 6, 7, §6.7). (1)과 (2)의 값은 [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md), (3)의 값은 [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-29-base-spike/README.md)에 있다. 그 값으로 기반을 고르지 않았다. §9.3이 정한 P0 전체의 종료 gate는 **NOT RUN**이다((1)은 그 가운데 층 S를 좁은 범위로 돈 것이다). 지금의 코드와 다른 서술은 §2.4, §3.5 ~ §3.8, §6.7, §7.1, §9.3, §12.1, §13.4에서 고쳤다. 층 S의 gate를 host에서 돈다고 적은 채로 둔 곳(§1.5의 MD-1203-9, §7.1의 V0-30, §9의 P0-T39)은 클라우드의 CPU 인스턴스로 읽는다(위의 인프라 변경). P1과 함께 알아야 하는 계약(장부, 채점을 부르는 방법)은 [22-p0-p1-contract.md](/home/jimmy/repos/full-continual-learning/docs/22-p0-p1-contract.md)의 C3과 C4에 있고, 여기에는 시험대 안쪽의 것만 적는다.
 
 ## 무엇을, 왜 바꿨나 (2026-12-03)
 
@@ -112,7 +112,7 @@ P0(시험대)는 학습이 없고 Melete에 관한 주장이 없는 시험대와
 
 ### 1.2 지위와 근거 표기
 
-이 문서 전체는 **PROPOSAL**이고 모든 실험은 **NOT RUN**이다(예외 하나는 2026-12-30의 상태 주석에 있다). 수치는 **ESTIMATE**이고 식을 붙였다. 식 없이 둔 어림은 「근거 없는 어림」이라고 적었고 실측 대상이다. 문헌과 제품 문서는 **LITERATURE**로 표시하고 확인 수준(공개 페이지, 본문 일부, 코드 열람 등)과 조사 기록의 위치를 적는다. 과거 Melete 기록은 **ARCHIVE**이며 이 저장소에서 새로 실행하지 않았다. 미결정은 **OPEN**과 결정 번호로 표시한다. 사용자가 정하지 않은 D-48 (a), D-51 (i), D-52 (a), D-53 (a), D-55 (a), D-56, D-57의 추천안을 가정으로 두고 쓰며, 그 가정에 기대는 주요 자리에 「가정(D-nn 추천안)」을 붙였다(모든 문장에 붙인 것은 아니다). 가정이 바뀌면 달라지는 곳은 §12.4의 표에 모았다. 이 개정에서 실제로 한 일은 형식 확인 호출 2회뿐이다. 그 밖의 제품 동작은 문서 근거이거나 미확인이며 제품 spike(P0-T42)에서 확인한다. 결과 숫자, 임계값, 최소 효과, seed 수는 쓰지 않는다. 판정 규칙은 형식과 확정 시점만 쓰고 값은 [자리표시자]로 둔다.
+이 문서 전체는 **PROPOSAL**이고 모든 실험은 **NOT RUN**이다(예외는 2026-12-30의 상태 주석에 있다). 수치는 **ESTIMATE**이고 식을 붙였다. 식 없이 둔 어림은 「근거 없는 어림」이라고 적었고 실측 대상이다. 문헌과 제품 문서는 **LITERATURE**로 표시하고 확인 수준(공개 페이지, 본문 일부, 코드 열람 등)과 조사 기록의 위치를 적는다. 과거 Melete 기록은 **ARCHIVE**이며 이 저장소에서 새로 실행하지 않았다. 미결정은 **OPEN**과 결정 번호로 표시한다. 사용자가 정하지 않은 D-48 (a), D-51 (i), D-52 (a), D-53 (a), D-55 (a), D-56, D-57의 추천안을 가정으로 두고 쓰며, 그 가정에 기대는 주요 자리에 「가정(D-nn 추천안)」을 붙였다(모든 문장에 붙인 것은 아니다). 가정이 바뀌면 달라지는 곳은 §12.4의 표에 모았다. 이 개정에서 실제로 한 일은 형식 확인 호출 2회뿐이다. 그 밖의 제품 동작은 문서 근거이거나 미확인이며 제품 spike(P0-T42)에서 확인한다. 결과 숫자, 임계값, 최소 효과, seed 수는 쓰지 않는다. 판정 규칙은 형식과 확정 시점만 쓰고 값은 [자리표시자]로 둔다.
 
 ### 1.3 이 단계가 보이는 것과 보이지 않는 것
 
@@ -1016,7 +1016,7 @@ Claude Code의 결과에는 API list 가격으로 환산한 비용(`total_cost_u
 
 BS-3은 12GB에서 학습이 되는지를 거르는 선별이다. 모듈은 자리를 채우는 stub이고 실제 기제(HOPE의 기억 module)의 메모리와 속도는 P1-T04가 다시 잰다. 문항 200개에서 비율 0.5의 95% 구간은 ±6.9%p이고 과제 종류별 50문항이면 ±14%p다(어림). θ 근처의 모델은 문항을 늘려 다시 잰다. **선택 규칙(제안):** BS-1 ~ BS-4가 모두 PASS인 가장 작은 모델을 P1 기반의 자료로 낸다. BS-5나 BS-6이 FAIL이면 해당 arm(`ctx-compact`, `agent`)을 해당 없음으로 하고 이유를 P1 보고서에 적는다. 후보에는 결정 전에 가중치를 받지 않는다(D-82 승인 뒤 받는다).
 
-**첫 실측 (2026-12-29).** SmolLM2-135M-Instruct와 SmolLM2-360M-Instruct에서 BS-1, BS-2, BS-3, BS-5, BS-6, BS-7을 실제 가중치로 한 번 쟀다. 여섯 모두 GPU 인스턴스 하나에서 돌았다(위 표가 CPU 인스턴스로 적은 BS-2도 그렇다). 값은 [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-29-base-spike/README.md)에 있고 여기에 옮기지 않는다. 위 표의 문턱이 자리표시라 PASS와 FAIL을 매기지 않았고 **기반을 고르지 않았다**(D-55). BS-4는 **NOT RUN**이다. 두 모델의 가중치는 2026-12-23의 착수 승인 뒤에 받았다. 잰 세계에는 §3.8의 알려진 한계가 있어서 transfer의 값은 하위유형으로 갈라 읽는다. 재는 도구의 설명은 [README.md](/home/jimmy/repos/full-continual-learning/experiments/p0/spike/README.md)에 있다.
+**첫 실측 (2026-12-29).** SmolLM2-135M-Instruct와 SmolLM2-360M-Instruct에서 BS-1, BS-2, BS-3, BS-5, BS-6, BS-7을 실제 가중치로 한 번 쟀다. 여섯 모두 GPU 인스턴스 하나에서 돌았다(위 표가 CPU 인스턴스로 적은 BS-2도 그렇다). 그 값은 [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-29-base-spike/README.md)에 있고 여기에 옮기지 않는다. 위 표의 문턱이 자리표시라 PASS와 FAIL을 매기지 않았고 **기반을 고르지 않았다**(D-55). BS-4는 2026-12-30에 CPU 인스턴스에서 두 모델로 쟀고 값은 [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md)에 있다. [T_gate]도 자리표시라 판정하지 않았다. 두 모델의 가중치는 2026-12-23의 착수 승인 뒤에 받았다. 잰 세계에는 §3.8의 알려진 한계가 있어서 transfer의 값은 하위유형으로 갈라 읽는다. 재는 도구의 설명은 [README.md](/home/jimmy/repos/full-continual-learning/experiments/p0/spike/README.md)에 있다.
 
 **135M이 너무 약할 때의 대안 순서 (제안).** 앞 단계가 안 되고 그 이유가 확인됐을 때만 다음으로 간다. (1) 평가 방식을 바꾼다(모델은 그대로): 자유 생성 대신 후보 log-prob 선택이나 constrained decoding. 형식 병목일 때다. (2) Instruct와 Base를 바꿔 본다. (3) SmolLM2-360M-Instruct. (4) 병행 spike: Qwen3-0.6B와 Granite-4.0-350M. (5) SmolLM2-1.7B-Instruct. 도구 호출을 카드가 지원하지만 12GB GPU에서 retrofit 학습은 어렵다. 같은 기반 비교는 추론에만 쓰고 학습이 필요한 phase는 별도 계산이 필요하다.
 
@@ -1315,7 +1315,7 @@ PS가 끝나면 이 문서의 「미확인」과 어림(Claude Code의 o_a, Code
 
 ### 8.4 host와 노트북의 시간 (ESTIMATE, NOT RUN)
 
-처리량은 §8.3의 표다(근거 없는 어림, P0-T25가 실측). host는 CPU 8코어 16스레드, RAM 27GB, GPU 없음이다(2026-12-02판까지의 「16코어」는 16스레드였다). 지금 host에는 PyTorch, transformers, llama.cpp가 없다. 코어 8개만 쓴다(스레드 8, CPU 0 ~ 7에 고정). 노트북은 RTX 5070 Ti 12GB다(ARCHIVE, 이번 개정에서 접속하지 않았다).
+처리량은 §8.3의 표다(근거 없는 어림, P0-T25가 실측). **2026-12-30 실측:** 클라우드의 CPU 인스턴스(vCPU 8)에서 잰 처리량은 이 가정보다 느리다. 입력 2,048과 8,152 token에서 prefill은 135M 801과 521, 360M 304와 246 token/s이고 decode는 135M 11.2와 7.6, 360M 6.8과 4.5 걸음/s다. 그 값으로 다시 낸 시간은 [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md)에 있고, 이 절의 표는 고치지 않은 옛 어림이다. host는 CPU 8코어 16스레드, RAM 27GB, GPU 없음이다(2026-12-02판까지의 「16코어」는 16스레드였다). 지금 host에는 PyTorch, transformers, llama.cpp가 없다. 코어 8개만 쓴다(스레드 8, CPU 0 ~ 7에 고정). 노트북은 RTX 5070 Ti 12GB다(ARCHIVE, 이번 개정에서 접속하지 않았다).
 
 **호출 하나: `ctx-full`의 `near` 질문 1개(입력 0.85W + 질문).**
 
@@ -1467,7 +1467,7 @@ P0의 작업은 P0-T22 ~ T51이고 필수 작업 시간 합이 약 464시간(선
 
 **P0-1의 종료 gate (지금 있는 스크립트).** 위 (1)의 층 S를 좁은 범위로 끝까지 도는 것이다. [run_gate.py](/home/jimmy/repos/full-continual-learning/experiments/p0/gate/run_gate.py)가 실제 명령을 부르고 [gate_judge.py](/home/jimmy/repos/full-continual-learning/experiments/p0/gate/gate_judge.py)가 남은 기록만 읽어 단계마다 PASS, FAIL, NOT RUN을 매긴다. 조건의 목록과 도는 순서는 [README.md](/home/jimmy/repos/full-continual-learning/experiments/p0/gate/README.md)에 있다.
 
-- **상태.** 무작위 초기화 소형 모델의 리허설만 돌았다. 실제 가중치로는 **NOT RUN**이다. 리허설은 종료 gate가 아니다.
+- **상태.** 2026-12-30에 실제 가중치(SmolLM2-135M-Instruct)와 실제 tokenizer로 클라우드의 CPU 인스턴스에서 한 번 돌아 **PASS**다: 명령 16개, 문항 478개, 조건 39개. 값과 읽는 법은 [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md)에 있다. 무작위 초기화 소형 모델의 리허설은 종료 gate가 아니다.
 - **범위.** arm 둘(`base`, `ctx-full`), 칸 셋, 렌더링 둘, 모델 하나다. 위 (1)이 적은 arm과 모델 전체, 층 R은 들지 않는다.
 - **판정.** 돌기로 한 명령 16개(세계를 받았으면 14개)가 모두 돌고 0으로 끝나고, 단계의 조건이 모두 PASS여야 PASS다. `gate_result.json`(판 `fcl.gate-result/v1`)의 `counts_as_exit_gate`는 종료 코드가 0이고 범위를 줄이지 않았고 리허설이 아닐 때만 참이다.
 - **다시 판정.** `gate_judge.py <결과 폴더>`는 받아 온 기록에서 모든 단계를 다시 매기고 아무것도 쓰지 않는다. 저장된 판정에서는 도중에 난 예외의 목록만 잇는다.
@@ -1991,3 +1991,4 @@ token에서 한도 %p로 가는 변환표는 제품 spike(P0-T42)에서 만든�
 | 2026-12-03 | 검토 반영 | P1 상세 계획의 독립 기술 검토에 따라 정답 표지를 두 단위(schema 단위, context 단위)로 나누고(§3.9), P1이 더하는 재료(단서가 어려운 칸, learner 쪽 고유명 추출기, 점검 자료)와 P1의 「같은 노출을 받은」 Transformer 적응 arm을 P1 접점(§10)에 적었다. P0의 범위, arm, 행렬, 작업 시간은 바뀌지 않았다 | [21-p1-melete-mvp.md](/home/jimmy/repos/full-continual-learning/docs/21-p1-melete-mvp.md) §1.2의 CP-19 ~ CP-26, §5.4, §5.5 |
 | 2026-12-03 | 검토 둘 반영 | 원문 충실도 검토와 문서 간 정합 검토의 지적을 반영했다. 구독 한도의 소비율(%p)과 환산 계수의 값, 플랜을 짐작하게 하는 서술을 뺐다(계정에 달린 값이라 공개 문서에 적지 않는다. 표는 token과 시간까지만 적는다, §14). 사용자의 물음을 달리 읽는 경우(제품을 주 대조군으로)를 §1.1과 D-78의 선택지 (d)에 적었다. D-80의 비용 칸, 종료 gate의 층 R 부분이 D-78에 따라 달라지는 것, 일정 환산의 근거(가장 긴 줄기 약 260시간)를 고쳤다 | [2026-12-03-p0-p1-plan.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan.md) §10 |
 | 2026-12-30 | 코드에 맞춤 | 시험대의 지금 코드와 다른 서술을 고쳤다. 명령의 인자와 종료 코드(§2.4), 보조 지표의 자리와 매칭의 한계(§3.5), L3의 통과가 뜻하는 것과 알려진 한계와 감사의 나머지 점검(§3.6, §7.1), 수정의 비율과 생성기의 알려진 한계(§3.7, §3.8), 기반 선택 spike의 첫 실측이 있는 곳(§6.7), 지금 있는 종료 gate 스크립트(§9.3), 시험대의 한계(§12.1), 기록의 판(§13.4). P0의 arm, 행렬, 문턱, 작업 시간은 바뀌지 않았다. 실제 가중치로 도는 종료 gate는 NOT RUN이다 | 이 저장소의 `fcl/`, `experiments/p0/`, `tests/p0/`를 읽은 것 |
+| 2026-12-30 | 종료 gate의 결과 | 시험대 MVP의 종료 gate를 실제 135M으로 돌려 PASS한 것과 CPU 처리량(BS-4)을 잰 것을 상태 주석, §6.7, §8.4, §9.3에 적었다. 설계, 문턱, 옛 어림의 표는 바뀌지 않았다 | [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md) |

@@ -1,6 +1,6 @@
 # P0-1 종료 gate: 실제 명령으로 UJ0 ①~⑦
 
-**상태:** 무작위 초기화 소형 모델의 리허설만 돌았다. 실제 가중치, 실제 tokenizer, 원격 인스턴스로는 **NOT RUN**이다. **리허설은 종료 gate가 아니다.** 리허설이 통과해도 답의 품질, 실제 tokenizer에서의 이름 규칙, GPU의 동작은 알 수 없다.
+**상태:** 2026-12-30에 실제 가중치와 실제 tokenizer(SmolLM2-135M-Instruct)로 원격의 CPU 인스턴스에서 한 번 돌아 PASS다. 값은 [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md)에 있다. GPU로는 **NOT RUN**이다. **무작위 초기화 소형 모델의 리허설은 종료 gate가 아니다.** 리허설이 통과해도 답의 품질, 실제 tokenizer에서의 이름 규칙, GPU의 동작은 알 수 없다.
 
 [run_gate.py](/home/jimmy/repos/full-continual-learning/experiments/p0/gate/run_gate.py)는 `fcl`, `fcl-eval`과 세계의 명령을 자식 프로세스로 부르고, [gate_judge.py](/home/jimmy/repos/full-continual-learning/experiments/p0/gate/gate_judge.py)가 남은 기록만 읽어 단계마다 PASS, FAIL, NOT RUN을 매긴다. 여정의 뜻은 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §2.1에 있다.
 
