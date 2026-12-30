@@ -1581,7 +1581,9 @@ def test_eligibility_is_true_or_false(finished, real, value):
     if real:
         _as_pinned(finished)
     _meta("evidence_eligible", value)(finished)
-    assert _condition([_judged(finished, "④")], "evidence-eligible")["status"] == "FAIL"
+    steps = judging.judge(judging.Facts(finished))
+    assert _condition(steps, "evidence-eligible")["status"] == "FAIL"
+    assert _not_pass(steps) == (PINNED_LEFT if real else set()) | {("④", "evidence-eligible")}
 
 
 # --- 스크립트의 부분 ------------------------------------------------------------------------------------
