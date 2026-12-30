@@ -371,6 +371,7 @@ FACTS = {
     ),
     "an invalid shard of a repeat": (
         "(j)", ["실행 단위가 OK로 끝나지 않은 것(끊김, 실패)은 같은 설정으로 남은 실행 단위만 다시 돈다.",
+                "남은 실행 단위(shard)는 `plan --settings <되풀이 설정> --remaining-from …`이 낸다.",
                 "그 shard만 다시 돌고", "`result.json` 하나만"],
     ),
     "an invalid cell of finished shards": (
@@ -406,7 +407,7 @@ FACTS = {
         "(d)", ["인스턴스를 유료 실행에 쓸 커밋", "리허설을 돌린 커밋", "다시 맞춘 뒤 보정 설정을"],
     ),
     "a calibration stays on its instance": (
-        "(d)", ["보정은 인스턴스를 바꿔 이을 수 없다", "`plan --remaining-from`은 판정 shard만",
+        "(d)", ["보정은 인스턴스를 바꿔 이을 수 없다", "`plan --remaining-from`은 판정과 되풀이의 shard만",
                 "`settings --phase calibration`", "부터 다시 한다"],
     ),
     "the wiring check": (
@@ -473,7 +474,10 @@ def test_the_two_cases_of_an_invalid_repeat_have_the_words_of_the_criteria():
         "까닭을 보고한다.",
     ):
         assert (text().count(said), criteria.count(said)) == (1, 1)
-    assert "아래의 3절은 criteria.md의 것이다" in sections()["j"]
+    assert (
+        "되풀이 칸이 INVALID면 두 경우를 가른다(criteria.md 5.3절의 「한 번에」와 같다. 아래의 3절은 "
+        "criteria.md의 것이다)."
+    ) in sections()["j"]
     assert "다시 돌지 않고 까닭을 적어 멈추고 보고한다" not in text()
 
 

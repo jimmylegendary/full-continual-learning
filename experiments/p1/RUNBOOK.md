@@ -130,7 +130,7 @@ sha256sum experiments/p1/spk1/general_text/general_text.jsonl
 ```
 
 - 끊겼을 때: 같은 인스턴스이고 앞 run이 done인데 OK가 아니면 새 run id로 띄우면서 `--resume-run <앞 cal-id>`를 더한다. lost나 invalid면 「원격 run 하나를 다루는 법」의 (2)대로 새 인스턴스에서 처음부터 한다.
-- 인스턴스가 바뀌었을 때: 보정은 인스턴스를 바꿔 이을 수 없다(`plan --remaining-from`은 판정 shard만 낸다). 새 인스턴스에서 보정 설정(`settings --phase calibration`)부터 다시 한다. (b)의 세계도 그 인스턴스에 다시 만든다(sha256이 같아야 한다).
+- 인스턴스가 바뀌었을 때: 보정은 인스턴스를 바꿔 이을 수 없다(`plan --remaining-from`은 판정과 되풀이의 shard만 낸다). 새 인스턴스에서 보정 설정(`settings --phase calibration`)부터 다시 한다. (b)의 세계도 그 인스턴스에 다시 만든다(sha256이 같아야 한다).
 - 사람이 하는 일: `stage.json`의 `stopped_at_gate`를 본다. 관문에 걸린 기반은 판정 설정에서 「보정 단계에서 걸림」이 되고 그 기반의 판정 세계는 돌리지 않는다. 두 기반이 모두 걸리면 판정 설정을 만들 수 없다. 관문과 η 고르기의 규칙(criteria.md 4절)은 고치지 않는다.
 
 ## (e) 실행 설정을 커밋한다
