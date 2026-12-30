@@ -23,7 +23,15 @@ import sys
 from pathlib import Path
 
 from experiments.p1.n2 import parent, tables
-from experiments.p1.n2.common import FULL, GPU_CLASSES, ITEMS, REHEARSAL, SCHEMA_VERSION
+from experiments.p1.n2.common import (
+    CGROUP,
+    FULL,
+    GPU_CLASSES,
+    ITEMS,
+    REHEARSAL,
+    SCHEMA_VERSION,
+    machine,
+)
 from experiments.p1.spk1.common import ids
 from experiments.p1.spk1.common.shard import ShardError
 
@@ -79,7 +87,7 @@ def cuda_available() -> bool:
     return torch.cuda.is_available()
 
 
-def prepare(options) -> tuple[parent.Context, dict, list[dict]]:
+def prepare(options, cgroup: Path = CGROUP) -> tuple[parent.Context, dict, list[dict]]:
     rehearsal = options.rehearsal
     bases = options.bases or ([TINY] if rehearsal else list(ids.BASES))
     if rehearsal and bases != [TINY]:
@@ -100,7 +108,10 @@ def prepare(options) -> tuple[parent.Context, dict, list[dict]]:
         previous = {**previous, "previous": None}
     elif options.previous is not None:
         raise ValueError("--previous belongs to a 48GB run")
-    items = parent.plan_items(bases, options.items, repeats, previous)
+    memory_bytes = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    found = machine(len(os.sched_getaffinity(0)), memory_bytes, cgroup)
+    vcpu = found["vcpu"]["used"]
+    items = parent.plan_items(bases, options.items, repeats, previous, vcpu)
 
     device = "cpu" if rehearsal else "cuda"
     needed = sorted({one["base"] for one in items if one["base"]})
@@ -126,6 +137,7 @@ def prepare(options) -> tuple[parent.Context, dict, list[dict]]:
         "gpu_class": gpu_class,
         "run_id": run_id,
         "previous": previous,
+        "machine": found,
     }
     context = parent.Context(
         out=parent.open_out(out, header),
@@ -133,7 +145,7 @@ def prepare(options) -> tuple[parent.Context, dict, list[dict]]:
         rehearsal=rehearsal,
         repeats=repeats,
         base_dirs=base_dirs,
-        vcpu=len(os.sched_getaffinity(0)),
+        vcpu=vcpu,
         run_id=run_id,
     )
     return context, header, items

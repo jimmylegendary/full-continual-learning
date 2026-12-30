@@ -129,6 +129,83 @@ def test_the_thread_rule_and_the_rehearsal_limit():
     assert common.REHEARSAL.procs == (1, 2)
 
 
+# --- 기계의 크기: 보이는 값과 cgroup의 한도 ----------------------------------------------------
+
+RAM = 269509197824  # 251 GiB
+UNREAD = "한도를 읽지 못함"
+EVERY = {1: 48, 2: 24, 4: 12, 8: 6, 12: 4}  # 48 core에서 p -> thread 수
+MACHINES = {
+    # 이름 -> (cpu.max, memory.max, vCPU의 기록, RAM의 기록, p -> thread 수)
+    "한도 있음": (
+        "1100000 100000\n",
+        "60129542144\n",  # 56 GiB
+        {"visible": 48, "limit": 11.0, "used": 11, "note": None},
+        {"visible": RAM, "limit": 60129542144, "used": 60129542144, "note": None},
+        {1: 11, 2: 5, 4: 2, 8: 1},
+    ),
+    "max": (
+        "max 100000\n",
+        "max\n",
+        {"visible": 48, "limit": None, "used": 48, "note": UNREAD},
+        {"visible": RAM, "limit": None, "used": RAM, "note": UNREAD},
+        EVERY,
+    ),
+    "파일 없음": (
+        None,
+        None,
+        {"visible": 48, "limit": None, "used": 48, "note": UNREAD},
+        {"visible": RAM, "limit": None, "used": RAM, "note": UNREAD},
+        EVERY,
+    ),
+    "보이는 값보다 큰 한도": (
+        "6400000 100000\n",
+        "549755813888\n",  # 512 GiB
+        {"visible": 48, "limit": 64.0, "used": 48, "note": None},
+        {"visible": RAM, "limit": 549755813888, "used": RAM, "note": None},
+        EVERY,
+    ),
+}
+
+
+def cgroup(folder, cpu, memory):
+    """cgroup v2의 폴더를 흉내 낸다. None인 파일은 만들지 않는다."""
+    for name, text in (("cpu.max", cpu), ("memory.max", memory)):
+        if text is not None:
+            (folder / name).write_text(text, encoding="ascii")
+    return folder
+
+
+@pytest.mark.parametrize("name", MACHINES)
+def test_the_smaller_of_the_visible_value_and_the_limit_is_used(name, tmp_path):
+    cpu, memory, vcpu, ram, threads = MACHINES[name]
+    found = common.machine(48, RAM, cgroup(tmp_path, cpu, memory))
+    assert found == {"vcpu": vcpu, "memory_bytes": ram}
+    used = found["vcpu"]["used"]
+    items = parent.plan_items(["s135", "s360"], ["m5"], common.FULL, vcpu=used)
+    for base in ("s135", "s360"):
+        procs = [one["p"] for one in items if one["base"] == base]
+        assert {p: common.threads_for(p, used, False) for p in procs} == threads
+
+
+@pytest.mark.parametrize(
+    ("cpu", "limit", "used"), [("1150000 100000", 11.5, 11), ("50000 100000", 0.5, 1)]
+)
+def test_a_fractional_cpu_limit_is_rounded_down_to_at_least_one(cpu, limit, used, tmp_path):
+    found = common.machine(48, RAM, cgroup(tmp_path, cpu, None))["vcpu"]
+    assert (found["limit"], found["used"], found["note"]) == (limit, used, None)
+
+
+@pytest.mark.parametrize("text", ["", "abc", "0 100000", "100000", "-1 100000"])
+def test_a_limit_that_is_not_a_limit_is_unread(text, tmp_path):
+    found = common.machine(48, RAM, cgroup(tmp_path, text, text))
+    assert found["vcpu"] == {"visible": 48, "limit": None, "used": 48, "note": UNREAD}
+
+
+def test_the_registered_process_counts_are_unchanged():
+    assert common.FULL.procs == (1, 2, 4, 8, 12)
+    assert tables.PROCS_ORDER == (1, 2, 4, 8, 12)
+
+
 def test_only_the_interval_in_which_every_process_ran_counts():
     spans = [[(0.0, 1.0), (1.0, 2.0), (2.0, 3.0)], [(0.5, 1.5), (1.5, 2.5)]]
     assert common.common_window(spans) == (0.5, 2.5)
@@ -315,6 +392,62 @@ def test_the_total_from_the_request_to_the_first_forward_adds_the_hash_time():
     # 1000 + 200 + 30 + 4에 sha256 대조(두 기반)와 첫 기반의 적재 → 첫 forward 3초를 더한다
     assert total(100.0, 200.0) == "1537 s"
     assert total(0.0004, 0.0004) == "1237 s"
+
+
+# --- 표: 기계의 크기와 driver ---------------------------------------------------------------
+
+
+def test_a_process_count_over_the_limit_is_shown_as_not_measured(tmp_path):
+    limited = cgroup(tmp_path, "1100000 100000", "60129542144")
+    records = [
+        {
+            **_record("m5", [{"measure": "m5", "p": p, "units_per_minute": 5.0 * p, "seconds": 11.0,
+                              "repeats": 20, "reduced": False}]),
+            **parent.item("m5", "s135", p=p),
+        }
+        for p in (1, 2, 4, 8)
+    ]  # fmt: skip
+    header = {
+        "rehearsal": False, "gpu_class": "24", "run_id": "n2-run", "previous": None,
+        "machine": common.machine(48, RAM, limited),
+    }  # fmt: skip
+    document = parent.assemble(header, records, common.FULL)
+    assert document["schema_version"] == "fcl.n2-first-measurement/v0"
+    assert document["machine"] == header["machine"]
+    lines = tables.render(document).split("\n")
+    shown = [line for line in lines if line.startswith("| 135M | 12 |")]
+    assert shown == ["| 135M | 12 |" + " 재지 못함(이 실행에서 재지 않음) |" * 8]
+    assert "- vCPU: 보이는 값 48, cgroup의 한도 11, 쓴 값 11" in lines
+    assert "- RAM: 보이는 값 251.0 GiB, cgroup의 한도 56.0 GiB, 쓴 값 56.0 GiB" in lines
+    assert "- M5: vCPU보다 큰 p(12)는 재지 않았다." in lines
+
+
+def test_an_unread_limit_is_written_in_the_notes(tmp_path):
+    lines = tables.machine_notes(common.machine(48, RAM, tmp_path), [])
+    assert lines == [
+        "- vCPU: 보이는 값 48, 한도를 읽지 못함, 쓴 값 48",
+        "- RAM: 보이는 값 251.0 GiB, 한도를 읽지 못함, 쓴 값 251.0 GiB",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("head", "shown"),
+    [
+        (
+            "| NVIDIA-SMI 550.54.15   Driver Version: 550.54.15   CUDA Version: 12.4 |",
+            "driver 550.54.15, CUDA 12.4",
+        ),
+        (
+            "| NVIDIA-SMI 610.57.04   KMD Version: 610.57.04   CUDA UMD Version: 13.3 |",
+            "driver 610.57.04, CUDA 13.3",
+        ),
+        ("| NVIDIA-SMI 610.57.04 |", "재지 못함(session의 값이 null이거나 읽을 수 없음)"),
+    ],
+)
+def test_both_header_lines_of_the_driver_are_read(head, shown):
+    text = tables.render(_document(_rows()), {"probe": {"nvidia_smi": head}})
+    (line,) = [x for x in text.split("\n") if x.startswith("| GPU driver, driver가 알리는 CUDA |")]
+    assert line == f"| GPU driver, driver가 알리는 CUDA | {shown} | 해당 없음 |"
 
 
 # --- 버리는 측정 ---------------------------------------------------------------------------

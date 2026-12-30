@@ -184,6 +184,24 @@ def _backends(found: Mapping) -> str | None:
     return f"bf16 {'지원' if found['bf16_supported'] else '지원 안 함'}, SDPA {', '.join(on)}"
 
 
+def machine_notes(machine: Mapping, unmeasured_procs) -> list[str]:
+    """보이는 값과 cgroup의 한도, 그 때문에 재지 않은 p."""
+
+    def text(name: str, record: Mapping, form) -> str:
+        limit = record["note"] or f"cgroup의 한도 {form(record['limit'])}"
+        shown, used = form(record["visible"]), form(record["used"])
+        return f"- {name}: 보이는 값 {shown}, {limit}, 쓴 값 {used}"
+
+    vcpu = machine["vcpu"]
+    found = [
+        text("vCPU", vcpu, number),
+        text("RAM", machine["memory_bytes"], lambda size: f"{size / 2**30:.1f} GiB"),
+    ]
+    if over := [str(p) for p in unmeasured_procs if p > vcpu["used"]]:
+        found.append(f"- M5: vCPU보다 큰 p({', '.join(over)})는 재지 않았다.")
+    return found
+
+
 # --- 표 -----------------------------------------------------------------------------------
 
 
@@ -246,9 +264,16 @@ class Tables:
                     lambda s: [
                         (
                             "driver",
-                            _search(r"Driver Version:\s*([\d.]+)", _probe(s, "nvidia_smi"), 1),
+                            _search(
+                                r"(?:Driver|KMD) Version:\s*([\d.]+)", _probe(s, "nvidia_smi"), 1
+                            ),
                         ),
-                        ("CUDA", _search(r"CUDA Version:\s*([\d.]+)", _probe(s, "nvidia_smi"), 1)),
+                        (
+                            "CUDA",
+                            _search(
+                                r"CUDA (?:UMD )?Version:\s*([\d.]+)", _probe(s, "nvidia_smi"), 1
+                            ),
+                        ),
                     ]
                 ),
             ),
@@ -548,6 +573,9 @@ class Tables:
                 size = gpu["memory_bytes"] / 2**30
                 found.append(f"- {gpu_class}GB 급의 GPU: {gpu['name']}, 전체 {size:.1f} GiB")
         settings = self.document["settings"]
+        if machine := self.document.get("machine"):  # 앞 형식의 파일에는 없다
+            seen = {row["p"] for row in self.document["rows"] if row["measure"] == "m5"}
+            found += machine_notes(machine, [p for p in settings["m5"]["procs"] if p not in seen])
         if settings["m5"]["reduced_note"]:
             found.append(f"- M5: {settings['m5']['reduced_note']}.")
         for base, chosen in self.main["m5_choice"].items():

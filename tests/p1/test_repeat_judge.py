@@ -13,9 +13,10 @@ from pathlib import Path
 
 import pytest
 
+from experiments.p1.spk1 import common
 from experiments.p1.spk1.common import ids, rows, shard
 from experiments.p1.spk1.judge import __main__ as command
-from experiments.p1.spk1.judge import runs
+from experiments.p1.spk1.judge import runs, tables
 from tests.p1.test_judge_cli import table
 from tests.p1.test_judge_common import text_rows, total_for
 from tests.p1.test_judge_files import (
@@ -492,6 +493,10 @@ def test_the_result_of_a_repeat(repeated, tmp_path):
 def test_the_tables_of_a_repeat(repeated, tmp_path):
     assert command.main(repeated.argv(tmp_path / "out")) == 0
     text = (tmp_path / "out/tables.md").read_text(encoding="utf-8")
+    assert text.split("\n")[0] == "# SPK-1 단계 1의 되풀이 결과 표"
+    record = json.loads((tmp_path / "out/result.json").read_bytes())
+    record["repeat_run"]["stage"] = 3
+    assert tables.markdown(record).split("\n")[0] == "# SPK-1 단계 3의 되풀이 결과 표"
     shown = table(text, "D")
     assert [row[:4] for row in shown] == [["135M", "3", "1", "60"], ["360M", "1", "0.1", "60"]]
     assert [row[-4:-2] for row in shown] == [["10", "성공"], ["8", "반증"]]
@@ -637,6 +642,13 @@ def test_a_rehearsal_of_a_repeat_is_marked(sources, tmp_path):
     shown = (tmp_path / "out/tables.md").read_text(encoding="utf-8")
     assert f"- {NOT_A_SUCCESS}" in shown and "**리허설(근거 아님).**" in shown
     assert table(shown, "D")[0][22] == "성공; 리허설(근거 아님)"
+
+
+def test_the_shard_names_of_a_repeat_are_documented():
+    assert "공용 부품: 식별자(`ids`)" in common.__doc__
+    (line,) = [x for x in ids.__doc__.split("\n") if "spk1_<기반>_<세계 id>_write_k<k> " in x]
+    assert line.endswith("  판정 세계와 되풀이 세계의 쓰기")
+    assert ids.shard_id("s135", REPEATED[0], kind="write", k=1) == "spk1_s135_toy1-main-2003_write_k1"
 
 
 def test_the_cells_of_a_repeat_are_those_of_its_settings(repeated):

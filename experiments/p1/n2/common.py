@@ -11,6 +11,8 @@
   더해 구간의 길이로 나눈 것이다. 단위 시간의 중앙값은 구간 안에 온전히 든 단위에서 낸다.
 - M4와 M5의 쓰기 step 크기는 0.1이다(`WRITE_ETA`, η 격자의 한 값). 시간은 step 크기에 거의
   달리지 않는다. 발산하면 그 항목은 오류다.
+- vCPU와 RAM은 보이는 값과 cgroup v2의 한도 가운데 작은 쪽이다(`machine`). 컨테이너는 한도보다 많은
+  core를 보일 수 있다. vCPU의 한도는 내림한 정수(최소 1)로 쓴다.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import statistics
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy
 
@@ -86,6 +89,39 @@ def threads_for(procs: int, vcpu: int, rehearsal: bool) -> int:
     """모델 프로세스 하나의 계산 스레드. 실제 측정은 vCPU ÷ p의 내림(최소 1)이고, 리허설은
     모든 모델 프로세스를 합쳐 2개 이하다."""
     return max(1, (2 if rehearsal else vcpu) // procs)
+
+
+# --- 기계의 크기 --------------------------------------------------------------------------
+
+CGROUP = Path("/sys/fs/cgroup")  # cgroup v2. 컨테이너 안에서 자기 한도가 보이는 자리
+UNREAD_LIMIT = "한도를 읽지 못함"
+
+
+def _limit_words(path: Path, count: int) -> list[int] | None:
+    """한도 파일의 양의 정수 `count`개. 한도가 없거나(`max`) 읽지 못하면 None."""
+    try:
+        words = [int(word) for word in path.read_text(encoding="ascii").split()]
+    except (OSError, ValueError):
+        return None
+    return words if len(words) == count and min(words) > 0 else None
+
+
+def machine(vcpu: int, memory_bytes: int, cgroup: Path = CGROUP) -> dict:
+    """보이는 값(`visible`), cgroup의 한도(`limit`), 쓰는 값(`used`. 둘 가운데 작은 쪽)."""
+
+    def record(visible: int, limit: float | None, whole: int | None) -> dict:
+        if limit is None:
+            return {"visible": visible, "limit": None, "used": visible, "note": UNREAD_LIMIT}
+        return {"visible": visible, "limit": limit, "used": min(visible, whole), "note": None}
+
+    quota, period = _limit_words(cgroup / "cpu.max", 2) or (None, 1)
+    (memory,) = _limit_words(cgroup / "memory.max", 1) or (None,)
+    return {
+        "vcpu": record(vcpu, None, None)
+        if quota is None
+        else record(vcpu, quota / period, max(1, quota // period)),
+        "memory_bytes": record(memory_bytes, memory, memory),
+    }
 
 
 # --- 고정 입력 ---------------------------------------------------------------------------

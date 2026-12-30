@@ -99,6 +99,7 @@ def test_the_titles_and_columns_are_those_of_the_procedure(name):
 def test_the_written_file_has_the_same_headers():
     record, _ = rows([outcome(Sheet(GOOD))])
     text = tables.markdown(record)
+    assert text.split("\n")[0] == "# SPK-1 첫 부분의 결과 표"
     assert (record["calibration_sha256"], record["compared_calibration_sha256"]) == (
         "3", "보정 대조 없음",
     )  # fmt: skip

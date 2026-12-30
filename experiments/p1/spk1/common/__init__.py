@@ -1,4 +1,4 @@
-"""SPK-1 첫 부분과 단계 1의 되풀이의 공용 부품:식별자(`ids`), 행 형식(`rows`), 코드 hash(`codehash`),
+"""SPK-1 첫 부분과 단계 1의 되풀이의 공용 부품: 식별자(`ids`), 행 형식(`rows`), 코드 hash(`codehash`),
 shard(`shard`), 기반 모델의 적재와 생성(`lm`).
 
 명세는 `experiments/p1/spk1/`의 README.md, criteria.md, toy_world_spec.md와

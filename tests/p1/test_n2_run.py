@@ -323,6 +323,53 @@ def test_a_real_measurement_needs_a_gpu_class_and_cuda(tmp_path, monkeypatch, ca
     assert "CUDA" in capsys.readouterr().err and not (tmp_path / "out").exists()
 
 
+# --- 기계의 크기 ---------------------------------------------------------------------------
+
+
+def test_the_cgroup_limit_reaches_the_plan_and_the_threads(tiny, tmp_path, monkeypatch):
+    """보이는 값 48 core, 한도 11 core. 항목, thread 수, 결과 파일이 모두 한도를 따른다."""
+    limits = tmp_path / "cgroup"
+    limits.mkdir()
+    (limits / "cpu.max").write_text("1100000 100000\n")
+    (limits / "memory.max").write_text("1073741824\n")
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(48)))
+    monkeypatch.setattr(command, "cuda_available", lambda: True)
+    monkeypatch.setattr(command, "model_folder", lambda base: str(tiny))  # cache가 없다
+    options = command.parser().parse_args([
+        "--gpu-class", "24", "--items", "m5", "--out", str(tmp_path / "out"),
+        "--base-dir", f"s135={tiny}", "--base-dir", f"s360={tiny}",
+    ])  # fmt: skip
+    context, header, items = command.prepare(options, limits)
+    assert [(one["base"], one["p"]) for one in items] == [
+        ("s135", 1), ("s135", 2), ("s135", 4), ("s135", 8),
+        ("s360", 1), ("s360", 2), ("s360", 4), ("s360", 8),
+    ]  # fmt: skip
+    assert header["machine"]["vcpu"] == {"visible": 48, "limit": 11.0, "used": 11, "note": None}
+    ram = header["machine"]["memory_bytes"]
+    assert (ram["limit"], ram["note"]) == (1073741824, None) and ram["visible"] > 0
+    done = {"status": "ok", "error": None, "rows": [], "data": {"device_name": "a GPU"}}
+    monkeypatch.setattr(parent, "run_parallel", lambda context, one, threads, logs: done)
+    threads = {one["p"]: parent.run_item(context, one)["threads"] for one in items}
+    assert threads == {1: 11, 2: 5, 4: 2, 8: 1}
+
+
+def test_the_rehearsal_writes_the_size_of_its_machine(document):
+    found = document["machine"]
+    assert set(found) == {"vcpu", "memory_bytes"}
+    for record in found.values():
+        assert set(record) == {"visible", "limit", "used", "note"}
+        assert 0 < record["used"] <= record["visible"]
+        assert (record["limit"] is None) == (record["note"] == "한도를 읽지 못함")
+
+
+def test_a_folder_of_the_earlier_form_is_continued(tmp_path):
+    """앞 형식의 run.json에는 기계의 크기가 없다."""
+    header = {"rehearsal": False, "gpu_class": "24", "run_id": "n2-run", "previous": None}
+    parent.open_out(tmp_path / "out", header)
+    again = {**header, "machine": common.machine(4, 2**30, tmp_path)}
+    assert parent.open_out(tmp_path / "out", again) == tmp_path / "out"
+
+
 # --- 오류, OOM, 죽는 프로세스 --------------------------------------------------------------
 
 FAULTS = r"""

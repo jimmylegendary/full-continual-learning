@@ -20,6 +20,8 @@
   값을 따로 갖는다.
 - GPU의 이름은 자식이 알린다. 알리지 못하면 부모가 nvidia-smi에서 읽는다.
 - 자식이 실제 가중치가 아니라고 한 까닭(`real_weights_reason`)은 항목의 요약에도 옮긴다.
+- 보이는 vCPU·RAM과 cgroup의 한도는 `n2.json`의 `machine`에 적는다(`common.machine`). thread 수와 M5의
+  p의 상한은 그 `used`에서 정한다. 상한보다 큰 p의 M5 항목은 만들지 않는다.
 """
 
 from __future__ import annotations
@@ -136,8 +138,11 @@ def item(kind, base=None, dtype="fp32", p=None, pieces=None, method=None, attent
     }
 
 
-def plan_items(bases, chosen, repeats: Repeats, previous: Mapping | None = None) -> list[dict]:
-    """돌 항목. `previous`는 24GB 급의 n2.json이다(48GB 급의 재측정)."""
+def plan_items(
+    bases, chosen, repeats: Repeats, previous: Mapping | None = None, vcpu: int | None = None
+) -> list[dict]:
+    """돌 항목. `previous`는 24GB 급의 n2.json이다(48GB 급의 재측정). `vcpu`를 주면 그보다 큰 p의
+    M5 항목은 만들지 않는다."""
     chosen = [name for name in ITEMS if name in chosen]
     if previous is not None:
         again = [
@@ -169,7 +174,8 @@ def plan_items(bases, chosen, repeats: Repeats, previous: Mapping | None = None)
         if kind in chosen:
             found += [item(kind, base, dtype=dtype) for base in bases for dtype in DTYPES]
     if "m5" in chosen:
-        found += [item("m5", base, p=p) for base in bases for p in repeats.procs]
+        procs = [p for p in repeats.procs if vcpu is None or p <= vcpu]
+        found += [item("m5", base, p=p) for base in bases for p in procs]
     if "m6" in chosen:
         found += [item("m6probe", base) for base in bases]
         found += [item("m6cmp", base, pieces=n) for base in bases for n in M6_PIECES]
@@ -740,6 +746,7 @@ def assemble(header: Mapping, records: list[dict], repeats: Repeats) -> dict:
         "rows": rows,
         "m5_choice": m5_choice(rows),
         "previous": header.get("previous"),
+        "machine": header.get("machine"),
     }
 
 

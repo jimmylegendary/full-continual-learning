@@ -14,7 +14,7 @@ revision)과 7절(「등록한 기반 파일」). 식별자를 만드는 함수�
 - shard id(9.3절에 없다)는 `_`로 잇는다. 세계 id에는 `_`가 없고, 점과 `/`를 쓰지 않아
   runtime의 run id 규칙을 통과한다.
 
-      spk1_<기반>_<세계 id>_write_k<k>                 판정 세계의 쓰기
+      spk1_<기반>_<세계 id>_write_k<k>                 판정 세계와 되풀이 세계의 쓰기
       spk1_<기반>_<세계 id>_write_k<k>_eta<η>          보정 세계의 쓰기
       spk1_<기반>_<세계 id>_control                    base와 ctx의 답(빈 가지)
       spk1_<기반>_empty_general-text                   빈 가지의 일반 글

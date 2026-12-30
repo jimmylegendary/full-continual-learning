@@ -514,7 +514,9 @@ def _table(header: Sequence[str], rows: Iterable[Sequence[str]]) -> list[str]:
 
 def markdown(record: Mapping) -> str:
     """result.json의 내용에서 만든 tables.md."""
-    lines = ["# SPK-1 첫 부분의 결과 표", ""]
+    repeating = record.get("repeat_run")
+    title = f"단계 {repeating['stage']}의 되풀이 결과 표" if repeating else "첫 부분의 결과 표"
+    lines = [f"# SPK-1 {title}", ""]
     if record["mark"]:
         lines += [f"**{record['mark']}.** 무작위 초기화 소형 모델의 출력이다.", ""]
     lines += [
@@ -526,7 +528,6 @@ def markdown(record: Mapping) -> str:
         *(f"- {Path(name).name} sha256: `{sha}`" for name, sha in record["documents"].items()),
         f"- 견준 보정 결과 파일 sha256: `{record['compared_calibration_sha256']}`",
     ]
-    repeating = record.get("repeat_run")
     if repeating:
         lines += _repeat_lines(repeating)
     # 까닭은 칸이 있는 표의 아래에 적는다.
