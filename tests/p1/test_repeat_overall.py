@@ -19,7 +19,7 @@ from experiments.p1.spk1.judge import overall, stages
 from experiments.p1.spk1.judge.cell import Cell
 from experiments.p1.spk1.toy_world import files as world_files
 from tests.p1.test_judge_files import (
-    FACTS, GOOD, MAIN, Maker, make_settings, save, write_worlds,
+    FACTS, GOOD, MAIN, Maker, make_settings, register_invented, save, write_worlds,
 )  # fmt: skip
 from tests.p1.test_judge_settings import REPEATED, _calibrated, calibration_file, repeating
 from tests.p1.test_overall_common import (
@@ -126,6 +126,7 @@ class Written:
 def made(tmp_path_factory) -> Written:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(shard, "_facts", lambda: FACTS)
+        register_invented(patch)
         return Written(tmp_path_factory.mktemp("made"))
 
 

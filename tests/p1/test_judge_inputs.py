@@ -655,9 +655,10 @@ def test_the_calibration_stops_at_an_answer_that_is_not_asked(own, chosen, tmp_p
 
 
 def test_a_wrong_answer_in_the_calibration(chosen, tmp_path, capsys):
-    """보정에서는 `wrong`을 돌리지 않는다. 이웃 c1의 가지로 답한 행이라 소속은 맞다."""
+    """보정에서는 `wrong`을 돌리지 않는다. 질문의 조각은 c0/p3이고, 이웃의 같은 번호 조각 c1/p3의
+    가지로 답한 행이라 소속은 맞다."""
     question = f"{CAL}/c0/e00/cloak/diff"
-    row = plain_row(chosen, question, "solo", "wrong", f"{CAL}/c1/p1", "nothing to say")
+    row = plain_row(chosen, question, "solo", "wrong", f"{CAL}/c1/p3", "nothing to say")
     found = chosen.edited(tmp_path / "run", {CAL_WRITE: appended(row)})
     out = tmp_path / "calibration.json"
     capsys.readouterr()
