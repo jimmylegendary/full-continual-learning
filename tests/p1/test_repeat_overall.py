@@ -547,7 +547,7 @@ def test_an_overwritten_cell_keeps_the_order_before_it(made, tmp_path, capsys):
 
 def test_the_problems_of_a_file_are_shown_and_do_not_stop(made, tmp_path, capsys):
     before = command(tmp_path, capsys, [made.judged], *NOT_YET)[1]
-    assert [(one["problems"], one["unfinished"]) for one in before["files"]] == [([], [])]
+    assert [(one.get("problems"), one.get("unfinished")) for one in before["files"]] == [([], [])]
     why, shard_id = "일반 글이(가) 설정에 등록한 것과 다르다", "spk1_s360_toy1-main-2000_control"
     for change, problems, unfinished in (
         ({"problems": [why]}, [why], []),
@@ -557,9 +557,9 @@ def test_the_problems_of_a_file_are_shown_and_do_not_stop(made, tmp_path, capsys
         files = [payload, bound(made.repeats["성공"], payload)]
         code, found, _ = command(tmp_path, capsys, files, *NOT_YET)
         first, second = found["files"]
-        assert code == 0 and (first["problems"], first["unfinished"]) == (problems, unfinished)
+        assert code == 0 and (first.get("problems"), first.get("unfinished")) == (problems, unfinished)
         assert first["sha256"] == hashlib.sha256(payload).hexdigest()
-        assert (second["problems"], second["unfinished"]) == ([], [])
+        assert (second.get("problems"), second.get("unfinished")) == ([], [])
         assert found["whole"]["states"][overall.name(THREE)] == "확인된 성공"
         assert command(tmp_path, capsys, [payload], *NOT_YET)[1]["whole"] == before["whole"]
 
@@ -569,9 +569,9 @@ def test_the_problems_that_the_command_wrote_are_shown(made, tmp_path, capsys):
     code, found, _ = command(tmp_path, capsys, [made.unjudged], *NOT_YET)
     (one,) = found["files"]
     assert code == 0 and found["whole"]["text"] == "판정 불가, 진행 중"
-    assert one["problems"] == ["일반 글이(가) 설정에 등록한 것과 다르다"]
-    assert list(one["unfinished"]) == ["spk1_s360_toy1-main-2000_control"]
-    assert "it failed" in json.dumps(one["unfinished"], ensure_ascii=False)
+    assert one.get("problems") == ["일반 글이(가) 설정에 등록한 것과 다르다"]
+    assert list(one.get("unfinished")) == ["spk1_s360_toy1-main-2000_control"]
+    assert "it failed" in json.dumps(one.get("unfinished"), ensure_ascii=False)
 
 
 # 칸들 사이
