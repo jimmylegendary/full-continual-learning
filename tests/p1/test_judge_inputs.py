@@ -1647,9 +1647,9 @@ def test_the_calibration_chooses_nothing_with_another_number_of_tokens(
     out = tmp_path / "calibration.json"
     found = chosen.edited(tmp_path / "run", {where: at_windows(branch, {3: {"tokens": 254}})})
     capsys.readouterr()
-    code = command.main(chosen.argv("eta", found, "--out", out))
+    assert command.main(chosen.argv("eta", found, "--out", out)) == 1 and not out.exists()
     shown = json.loads(capsys.readouterr().out)
-    assert (code, shown["state"]) == (1, "stopped") and not out.exists()
+    assert shown["state"] == "stopped"
     assert shown["problems"] == [
         f"{where}: {name}: 일반 글 구간의 센 token 수가 255가 아니다(1구간)"
     ]
