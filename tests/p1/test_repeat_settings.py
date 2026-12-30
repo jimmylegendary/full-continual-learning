@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import shutil
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,15 @@ from tests.p1.test_judge_settings import (
     one_cell,
 )
 from tests.p1.test_overall_common import command as next_of
-from tests.p1.test_overall_common import file_of, first_stage, result
+from tests.p1.test_overall_common import (
+    file_of,
+    files_of,
+    first_stage,
+    later,
+    repeat_file,
+    result,
+    second_stage,
+)
 from tests.p1.test_runner_files import Place, save_windows, windows
 from tests.p1.test_runner_stages import (
     BASES,
@@ -294,6 +303,26 @@ def test_a_file_with_a_repeat_makes_no_settings(apart, call):
     assert "되풀이의 결과(repeats)가 이미 있다" in call.refused(*given)
     assert json.loads(call.results().read_bytes())["repeats"] == []  # 빈 목록은 받는다
     call.made(call.results())
+
+
+RECORD = {"stage": 1, "judgement_results_sha256": ["6" * 64]}
+
+
+@pytest.mark.parametrize("apart", [False, True], ids=["in the same file", "in another file"])
+@pytest.mark.parametrize("record", [RECORD, None])
+def test_a_file_with_the_record_of_a_repeat_makes_no_settings(record, apart, call):
+    """repeats가 비어 있어도 되풀이의 결과 파일이다."""
+    if apart:
+        path = call.results({}, name="repeat.json", repeat_run=record)
+        given = [call.results(), path]
+    else:
+        given = [path := call.results(repeat_run=record)]
+    assert json.loads(path.read_bytes())["repeats"] == []
+    short = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    assert (
+        "판정 결과 파일에 되풀이의 결과(repeats)가 이미 있다: repeat_run만 적힌 결과 파일 "
+        f"{short}"
+    ) in call.refused(*given)
 
 
 def test_one_cell_in_two_files_is_refused(call):
@@ -621,6 +650,32 @@ def test_the_cells_come_in_the_order_of_the_base_and_k():
         assert found == [Cell("s135", 3), Cell("s360", 1)]
         every = judged_stages.cells_to_repeat(given, 1, measured=False, without_success=True)
         assert every == [Cell(base, k) for base in BASES for k in (1, 3, 10)]
+
+
+@pytest.mark.parametrize("method", ["ol1-first", "ol1-second"])
+def test_the_cells_of_a_later_stage_have_the_method_that_ran(method, tmp_path, capsys):
+    """단계 3의 성공 둘. 받은 이름 그대로 만든 되풀이를 모으는 명령이 받는다."""
+    chosen, plain = later(1, method=method), later(3, "s360")
+    third = {later(k, base): result(REFUTED) for base in BASES for k in (1, 3, 10)}
+    third |= {later(k, base, method=method): result(REFUTED) for base in BASES for k in (1, 3)}
+    second = second_stage()
+    second[Cell("s135", 1, write_method=method)] = result(REFUTED, rho=Fraction(1, 5))
+    results = {**first_stage(), **second, **third}
+    results |= {chosen: result(SUCCESS), plain: result(SUCCESS)}
+    judged = files_of(results)
+    found = judged_stages.cells_to_repeat(judged, 3, measured=True)
+    assert [vars(cell) for cell in found] == [
+        {"base": "s360", "k": 3, "site": "down-all-r8", "augmentation": "b",
+         "write_method": "untrained"},
+        {"base": "s135", "k": 1, "site": "down-all-r8", "augmentation": "b",
+         "write_method": method},
+    ]  # fmt: skip
+    every = judged_stages.cells_to_repeat(judged, 3, measured=True, without_success=True)
+    assert len(every) == 10 and set(every) == set(third)
+    again = repeat_file({cell: result(SUCCESS) for cell in found}, judged)
+    given = ("--base", "s135", "--ol1-measured", "yes")
+    code, shown, _ = next_of(tmp_path, capsys, [*judged, again], *given)
+    assert code == 0 and shown["whole"]["repeats"]["3"] == {"repeated": 2, "succeeded": 2}
 
 
 def test_the_measurement_that_was_given_goes_to_the_plan():

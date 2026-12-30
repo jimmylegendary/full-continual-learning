@@ -102,19 +102,23 @@ def slot(cell: Cell) -> Cell | None:
     return cell if cell in REQUIRED_CELLS else None
 
 
+def pair_of(cell: Cell) -> Cell | None:
+    """선택 칸의 짝인 필수 칸: 같은 설정의 k = 1."""
+    return slot(dataclasses.replace(cell, k=OL1_STEPS[0]))
+
+
 def is_optional(cell: Cell) -> bool:
     """생략할 수 있는 칸 가운데 OL-1의 k = 10. 전체 판정에 넣지 않는다."""
     return (
         cell.write_method != UNTRAINED
         and cell.k == OPTIONAL_OL1_STEP
-        and slot(dataclasses.replace(cell, k=OL1_STEPS[0])) is not None
+        and pair_of(cell) is not None
     )
 
 
 def stage_of(cell: Cell) -> int:
     """필수 칸이나 선택 칸의 단계."""
-    required = dataclasses.replace(cell, k=OL1_STEPS[0]) if is_optional(cell) else cell
-    return REQUIRED_CELLS[slot(required)].stage
+    return REQUIRED_CELLS[pair_of(cell) if is_optional(cell) else slot(cell)].stage
 
 
 def is_full(cell: Cell) -> bool:
@@ -226,8 +230,8 @@ class Found:
 
     @property
     def was_repeated(self) -> bool:
-        done = rules.kind_of(self.repeated) not in (INVALID, NOT_RUN)
-        return self.judged == SUCCESS and done
+        """되풀이의 판정이 났는가. `tables.repeat_record`의 `repeated_cells`와 같은 뜻이다."""
+        return rules.kind_of(self.repeated) not in (INVALID, NOT_RUN)
 
     @property
     def unmeasured(self) -> bool:
@@ -360,13 +364,14 @@ def _counts(records: Iterable[Found]) -> dict[str, int]:
 
 
 def _repeats(found: Mapping[Cell, Found]) -> dict[int, dict[str, int]]:
-    """단계마다 되풀이한 칸의 수와 그 가운데 다시 성공한 칸의 수."""
+    """단계마다 되풀이한 칸의 수와 그 가운데 다시 성공한 칸의 수. 되풀이의 결과 파일의 두 수와 같은 뜻이다."""
     again = [cell for cell, record in found.items() if record.was_repeated]
     return {
         stage: {
             "repeated": sum(REQUIRED_CELLS[cell].stage == stage for cell in again),
             "succeeded": sum(
-                REQUIRED_CELLS[cell].stage == stage and found[cell].confirmed for cell in again
+                REQUIRED_CELLS[cell].stage == stage and found[cell].repeated == SUCCESS
+                for cell in again
             ),
         }
         for stage in range(1, LAST_STAGE + 1)

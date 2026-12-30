@@ -52,8 +52,15 @@ def test_a_result_of_a_cell_that_had_to_wait_stops_the_plan():
         assert found.action == "멈추고 보고" and "되풀이가 끝나지 않았다" in found.stop
         assert overall.name(R4) in found.stop and not found.finished and not found.records
     # 되풀이가 끝났으면 받는다. 확인된 성공이 있으면 돌리지 않아도 되는 칸이고, 없으면 돌 칸이다.
-    for order in (10, 8):
-        go(results, {R4: result(10), FIRST_360: result(order)})
+    go(results, {R4: result(10), FIRST_360: result(10)})
+    # 돌 칸이면 그 단계의 나머지 칸의 판정도 나온 뒤에 되풀이한다.
+    repeats = {R4: result(10), FIRST_360: result(8)}
+    stop = plan_of(results, repeats, measured=True).stop
+    assert stop.startswith(
+        f"{overall.name(R4)}: 단계 2의 판정이 끝나지 않았는데 되풀이의 판정이 있다: "
+    )
+    assert named(rank_site(3), NONE) in stop and named(SEVEN, NONE) in stop
+    go({**second_stage(), **results}, repeats)
 
 
 @pytest.mark.parametrize("cell", [ol1(1), R4, SEVEN])
@@ -93,6 +100,27 @@ def test_a_wait_and_a_stop_name_the_cells_that_they_wait_for():
     assert found.action == "멈추고 보고" and not found.steps
     assert found.stop == (
         f"{overall.name(ol1(1, 's360'))}: 시작 조건이 차지 않은 칸에 판정이 있다({waits})"
+    )
+
+
+def test_the_wait_of_a_base_names_every_kind_and_every_k():
+    """135M의 k = 1은 INVALID, k = 3은 순서 9, k = 10은 돌리지 않았다."""
+    results = first_stage(s135=(1, 9, 8))
+    del results[Cell("s135", 10)]
+    found = go(results, measured=False)
+    why = (
+        "INVALID인 칸을 다시 돈 뒤에 본다(k = 1); 단계 1의 판정 세계를 돈 뒤에 본다(k = 10); "
+        "원능력을 다시 측정한 뒤에 본다(k = 3)"
+    )
+    assert found.base_ctx["s135"] == {"hit": None, "why": why, "conditions": {}}
+    mine = [cell for cell in REQUIRED_CELLS if cell.base == "s135" and stage(cell) > 1]
+    assert {found.steps[cell].why for cell in mine} == {
+        f"base와 ctx로 정해지는 판정 불가: {why}"
+    }
+    # 한 종류의 칸이 둘이면 한 글에 k를 함께 적는다.
+    found = go(first_stage(s135=(1, 9, 1)), measured=False)
+    assert found.base_ctx["s135"]["why"] == (
+        "INVALID인 칸을 다시 돈 뒤에 본다(k = 1, k = 10); 원능력을 다시 측정한 뒤에 본다(k = 3)"
     )
 
 
@@ -273,11 +301,13 @@ def test_the_same_through_the_plan():
     results = {**first_stage(), **second_stage(), CHOSEN: result(10, rho=F(1))}
     again = {CHOSEN: result(10)}
     assert hand(go(results, again), "s360")["cell"] == CHOSEN
-    for order in (1, 9):
-        found = go({**results, R4_360: result(order)}, again)
-        assert hand(found, "s360")["result"] == STAGES_LEFT and not found.finished
+    # 앞선 칸이 닫히지 않았으면 되풀이를 만들 수 없었다. 넘기는 칸을 보기 전에 멈춘다.
+    head = f"{overall.name(CHOSEN)}: 단계 2의 판정이 끝나지 않았는데 되풀이의 판정이 있다: "
+    for order, state in ((1, INVALID), (9, NINE)):
+        found = plan_of({**results, R4_360: result(order)}, again, measured=True)
+        assert found.stop == head + named(R4_360, state) and not found.finished
     del results[R4_360]
-    assert hand(go(results, again), "s360")["result"] == STAGES_LEFT
+    assert plan_of(results, again, measured=True).stop == head + named(R4_360, NONE)
 
 
 def test_an_earlier_cell_that_need_not_run_does_not_hold_the_hand_over():

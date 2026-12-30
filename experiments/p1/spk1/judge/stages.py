@@ -3,7 +3,8 @@
 - `plan`: 관문의 결과와 지금까지의 판정을 받아 필수 칸 58개마다 돈다, 되풀이한다, 다시 측정, 기다림,
   돌리지 않음, 끝남 가운데 하나와 그 이유를 준다. 등록에 적히지 않은 상태나 모양이 틀린 결과가
   들어오면 다음 일을 주지 않고 「멈추고 보고」를 준다(5.5절)
-- `conflicts`: 필수 칸 58개의 상태가 함께 나올 수 있는가. 전체 판정 전에 언제나 본다
+- `conflicts`: 필수 칸 58개의 상태가 함께 나올 수 있는가. 전체 판정 전에 언제나 본다. 선택 칸의 판정은
+  결과 파일의 길에서 짝인 필수 칸의 시작 조건으로 본다
 - `base_ctx`: 단계 1의 칸 셋에서 base와 ctx의 답만으로 뒤 단계의 판정 불가가 정해지는가
 - `ol1_method`: 단계 3·4가 쓰는 OL-1의 미분 방식
 - `cells_to_repeat`: 판정 결과 파일들에서 낸 한 단계의 되풀이할 칸. 되풀이의 실행 설정이 여기서 나온다
@@ -42,7 +43,10 @@
   되는 칸(단계 1에 확인된 성공이 있을 때의 rank와 자리의 칸)의 결과는 받는다.
 - 순서 9(원능력 측정 없음)인 칸은 판정이 끝나지 않은 것이다. 다음 일은 「다시 측정」이고 그 칸을
   기다리는 칸은 INVALID일 때와 같이 기다린다.
-- 한 단계의 예비 성공 칸은 그 단계에서 돌아야 하는 칸의 판정이 모두 나온 뒤에 한 번에 되풀이한다.
+- 한 단계의 예비 성공 칸은 그 단계에서 돌아야 하는 칸의 판정이 모두 나온 뒤에 한 번에 되풀이한다. 되풀이의
+  판정이 있는데 그 칸들 가운데 판정이 끝나지 않은 것이 있으면 멈춘다.
+- 손으로 적은 상태에서 단계 3·4의 OL-1 칸은 모두 한 미분 방식으로 적혀 있어야 한다. `OL1_ONE`과 섞인 것도
+  멈춘다.
 - 되풀이는 판정과 같은 칸, 같은 설정(`runs.IDENTITY`)이고 그 단계의 되풀이 세계 셋으로 돈 것만 판정과
   합친다. 판정의 세계는 판정 세계 셋이다. 견줄 값이 없거나 실행 설정이 받는 꼴이 아니어도 멈춘다. 같음은
   JSON 글자의 같음이다(1과 1.0과 true는 서로 다르다). η가 보정이 고른 값인지는 판정 명령이 본다.
@@ -153,13 +157,16 @@ def base_ctx(results: Mapping[int, Mapping | None]) -> dict:
     if set(results) != set(STEPS):
         raise ValueError(f"the three cells of stage 1 are required, not {sorted(results)}")
     kinds = {k: rules.kind_of(_judgement(results[k])) for k in STEPS}
+    waits = []
     for kind, why in (
         (INVALID, "INVALID인 칸을 다시 돈 뒤에 본다"),
         (NOT_RUN, "단계 1의 판정 세계를 돈 뒤에 본다"),
         (UNMEASURED, "원능력을 다시 측정한 뒤에 본다"),
     ):
         if found := [f"k = {k}" for k in STEPS if kind in (kinds[k], _judgement(results[k]))]:
-            return {"hit": None, "why": f"{why}({', '.join(found)})", "conditions": {}}
+            waits.append(f"{why}({', '.join(found)})")
+    if waits:
+        return {"hit": None, "why": "; ".join(waits), "conditions": {}}
     values = {k: [results[k]["orders"][str(n)] for n in BASE_CTX_ORDERS] for k in STEPS}
     conditions = {k: [n for n, hit in zip(BASE_CTX_ORDERS, values[k]) if hit] for k in STEPS}
     if any(not hit and None not in values[k] for k, hit in conditions.items()):
@@ -413,6 +420,18 @@ def _repeating(found: Mapping[Cell, Found], cells: Iterable[Cell]) -> str:
     )
 
 
+def _judged_before_repeat(found: Mapping[Cell, Found], stage: int) -> list[Cell]:
+    """한 단계를 되풀이하기 전에 판정이 끝나야 하는 칸: 돌아야 하는 칸과, 돌리지 않아도 되지만 돌린 칸.
+
+    확인된 성공이 단계 1에 있으면 rank와 자리의 칸은 돌리지 않아도 되므로, 돌리지 않은 것은 기다리지 않는다.
+    """
+    return [
+        cell
+        for cell in _of(stage)
+        if overall.is_due(found, cell) or found[cell].judged != NOT_RUN
+    ]
+
+
 def _start_rank_and_site(found: Mapping[Cell, Found]) -> Step:
     first = _of(1)
     if cells := _unjudged(found, first):
@@ -459,6 +478,9 @@ def _start(found: Mapping[Cell, Found], starts: Mapping[int, Step], cell: Cell) 
     return starts[stage]
 
 
+JUDGED_AFTER_BASE_CTX = "base와 ctx로 정해지는 판정 불가라 돌리지 않는 뒤 단계의 칸에 판정이 있다"
+
+
 def _ruling_conflicts(found: Mapping[Cell, Found], base: str) -> Iterator[str]:
     """돌리지 않고 적는 판정 둘이 그 기반의 모든 칸에, 그 조건이 찰 때만 있는가."""
     mine = [cell for cell in REQUIRED_CELLS if cell.base == base]
@@ -479,8 +501,17 @@ def _ruling_conflicts(found: Mapping[Cell, Found], base: str) -> Iterator[str]:
         yield f"{shown}: 단계 2 ~ 4의 칸 {len(later)}개 가운데 {ruled}개만 {AT_BASE_CTX}이다"
     elif ruled and not set(first) <= may:
         yield f"{shown}: 단계 1의 판정이 {', '.join(first)}인데 뒤 단계가 {AT_BASE_CTX}이다"
-    elif not ruled and set(first) <= must and any(found[c].judged != NOT_RUN for c in later):
-        yield f"{shown}: base와 ctx로 정해지는 판정 불가라 돌리지 않는 뒤 단계의 칸에 판정이 있다"
+    elif not ruled and set(first) <= must:
+        if any(found[cell].judged != NOT_RUN for cell in later):
+            yield f"{shown}: {JUDGED_AFTER_BASE_CTX}"
+        else:
+            yield (
+                f"{shown}: 단계 1의 세 칸이 모두 순서 3, 5, 6의 판정인데 뒤 단계의 칸 {len(later)}개가 "
+                f"{AT_BASE_CTX}로 적혀 있지 않다"
+            )
+
+
+NOT_STARTED = "시작 조건이 차지 않은 칸에 판정이 있다"
 
 
 def conflicts(found: Mapping[Cell, Found], *, measured: bool) -> list[str]:
@@ -493,14 +524,20 @@ def conflicts(found: Mapping[Cell, Found], *, measured: bool) -> list[str]:
         name = overall.name(record.cell)
         if record.judged == SUCCESS and (wrong := set(record.flags) & set(NOT_OF_A_SUCCESS)):
             problems.append(f"{name}: 판정이 성공인데 「{', '.join(sorted(wrong))}」 표시가 있다")
-        # 읽기 갈림으로 덮어쓴 칸은 덮어쓰기 전에 성공이었을 수 있다.
-        if record.repeated != NOT_RUN and record.judged not in (SUCCESS, rules.SPLIT_READING):
-            problems.append(f"{name}: 판정이 {record.judged}인데 되풀이의 판정이 있다")
+        if record.repeated != NOT_RUN:
+            stage = REQUIRED_CELLS[cell].stage
+            # 읽기 갈림으로 덮어쓴 칸은 덮어쓰기 전에 성공이었을 수 있다.
+            if record.judged not in (SUCCESS, rules.SPLIT_READING):
+                problems.append(f"{name}: 판정이 {record.judged}인데 되풀이의 판정이 있다")
+            elif cells := _unjudged(found, _judged_before_repeat(found, stage)):
+                problems.append(
+                    f"{name}: 단계 {stage}의 판정이 끝나지 않았는데 되풀이의 판정이 있다: {cells}"
+                )
         if record.judged in (NOT_RUN, *overall.RULED):
             continue
         start = _start(found, starts, cell)
         if start.action not in (RUN, NEED_NOT):
-            problems.append(f"{name}: 시작 조건이 차지 않은 칸에 판정이 있다({start.why})")
+            problems.append(f"{name}: {NOT_STARTED}({start.why})")
     return problems
 
 
@@ -593,14 +630,7 @@ class _State:
     def _after_judgement(self, record: Found, stage: int) -> Step:
         if record.state.note != PENDING:
             return Step(DONE, record.state.text)
-        # 확인된 성공이 단계 1에 있으면 rank와 자리의 칸은 돌리지 않아도 되므로, 돌리지 않은 것은
-        # 기다리지 않는다.
-        due = [
-            cell
-            for cell in _of(stage)
-            if overall.is_due(self.found, cell) or self.found[cell].judged != NOT_RUN
-        ]
-        if cells := _unjudged(self.found, due):
+        if cells := _unjudged(self.found, _judged_before_repeat(self.found, stage)):
             return Step(WAIT, f"단계 {stage}의 예비 성공을 한 번에 되풀이한다: {cells}")
         return Step(REPEAT, f"되풀이 세계 {', '.join(map(str, REPEAT_SEEDS[stage]))}")
 
@@ -865,10 +895,17 @@ def read_files(payloads: Iterable[bytes]) -> Files:
 
 
 def gates_of(results: Mapping[Cell, Mapping]) -> dict[str, list[str] | None]:
-    """판정 결과에서 읽은 관문의 결과. 판정 단계의 설정에 η가 있어 칸이 적힌 기반은 통과한 것이다."""
+    """판정 결과에서 읽은 관문의 결과. 판정 단계의 설정에 η가 있어 칸이 적힌 기반은 통과한 것이다.
+
+    선택 칸은 보지 않는다. 선택 칸만 적힌 기반은 관문을 보지 않은 것이다.
+    """
     gates: dict[str, list[str] | None] = {}
     for base in ids.BASES:
-        mine = [result for cell, result in results.items() if cell.base == base]
+        mine = [
+            result
+            for cell, result in results.items()
+            if cell.base == base and not overall.is_optional(cell)
+        ]
         stopped = [one.get("calibration") for one in mine if one["judgement"] == AT_CALIBRATION]
         if stopped and len(stopped) != len(mine):
             raise Unwritten(
@@ -958,6 +995,38 @@ def _codes(found: Files) -> list[dict]:
     return list(codes.values())
 
 
+def _optional_problems(
+    planned: Plan,
+    gates: Mapping[str, Sequence[str] | None],
+    optional: Iterable[Found],
+    *,
+    measured: bool,
+) -> Iterator[str]:
+    """선택 칸의 판정을 짝인 필수 칸(`overall.pair_of`)에 판정이 있을 때처럼 본다. `plan`을 지난 것만 받는다."""
+    found = overall.table(planned.records)
+    starts = _starts(found, measured=measured)
+    for record in optional:
+        name, base = overall.name(record.cell), record.cell.base
+        pair = overall.pair_of(record.cell)
+        ruled = found[pair].judged if found[pair].judged in overall.RULED else None
+        if record.judged in (NOT_RUN, ruled):
+            continue
+        if ruled == AT_BASE_CTX:
+            yield f"{name}: {JUDGED_AFTER_BASE_CTX}"
+            continue
+        if gates[base] is None:
+            start = Step(WAIT, "보정 단계의 관문을 보지 않았다")
+        elif gates[base]:
+            start = Step(SKIP, f"보정 단계의 관문에 걸렸다: {', '.join(gates[base])}")
+        elif record.judged in overall.RULED:
+            yield f"{name}: {record.judged}라고 적혀 있지만 그 조건이 아니다"
+            continue
+        else:
+            start = _start(found, starts, pair)
+        if start.action not in (RUN, NEED_NOT):
+            yield f"{name}: {NOT_STARTED}({start.why})"
+
+
 def plan_files(found: Files, *, measured: bool) -> tuple[Plan, list[Found]]:
     """(결과 파일들에서 낸 `plan`, 선택 칸의 결과). 선택 칸은 전체 판정에 넣지 않고 함께 적기만 한다.
 
@@ -972,7 +1041,8 @@ def plan_files(found: Files, *, measured: bool) -> tuple[Plan, list[Found]]:
 
 
 def _plan_cells(found: Files, *, measured: bool) -> tuple[Plan, list[Found]]:
-    """칸들 사이의 대조(`_across_problems`)는 칸마다의 검사와 `plan`에서 멈추지 않았을 때 본다."""
+    """선택 칸의 시작 조건(`_optional_problems`)과 칸들 사이의 대조(`_across_problems`)는 칸마다의 검사와
+    `plan`에서 멈추지 않았을 때 본다."""
 
     def of(results: Mapping[Cell, Mapping], *, optional: bool) -> dict[Cell, Mapping]:
         return {c: one for c, one in results.items() if overall.is_optional(c) == optional}
@@ -990,35 +1060,40 @@ def _plan_cells(found: Files, *, measured: bool) -> tuple[Plan, list[Found]]:
         return Plan(stop=str(error)), []
     results, repeats = of(found.results, optional=False), of(found.repeats, optional=False)
     planned = plan(gates, results, repeats, measured=measured)
-    if planned.stop is None and (problems := _across_problems(found)):
-        return Plan(stop="; ".join(problems)), []
+    if planned.stop is None:
+        problems = [*_optional_problems(planned, gates, extra, measured=measured)]
+        if problems := problems + _across_problems(found):
+            return Plan(stop="; ".join(problems)), []
     return planned, extra
 
 
 def cells_to_repeat(
     payloads: Iterable[bytes], stage: int, *, measured: bool, without_success: bool = False
 ) -> list[Cell]:
-    """판정 결과 파일들에서 낸 그 단계의 되풀이할 칸. 기반, k의 순서다.
+    """판정 결과 파일들에서 낸 그 단계의 되풀이할 칸. 기반, k의 순서이고 실제로 돈 쓰기 방식의 칸이다.
 
     `plan_files`에서 「되풀이한다」가 나온 필수 칸 전부다. 계획이 멈춤이거나, 그런 칸이 없거나, 되풀이의
-    결과가 이미 든 파일이면 까닭을 적은 `Unwritten`이다. `without_success`(리허설에서만 쓴다)면 계획을
-    거치지 않고 세계를 돌려 낸 판정인 칸을 모두 낸다.
+    결과나 `repeat_run`이 이미 든 파일이면 까닭을 적은 `Unwritten`이다. `without_success`(리허설에서만
+    쓴다)면 계획을 거치지 않고 세계를 돌려 낸 판정인 칸을 모두 낸다.
     """
     found = read_files(payloads)
-    if found.repeats:
-        listed = ", ".join(map(str, found.repeats))
+    if found.diagnostics:  # repeats나 repeat_run이 든 파일마다 하나다
+        listed = ", ".join(map(str, found.repeats)) or ", ".join(
+            f"repeat_run만 적힌 결과 파일 {one['file_sha256'][:12]}" for one in found.diagnostics
+        )
         raise Unwritten(f"판정 결과 파일에 되풀이의 결과(repeats)가 이미 있다: {listed}")
     if without_success:
-        chosen, why = _from_worlds(found.results), "세계를 돌려 낸 판정인 칸이 없다"
+        chosen, why = [*_from_worlds(found.results)], "세계를 돌려 낸 판정인 칸이 없다"
     else:
         planned = plan_files(found, measured=measured)[0]
         if planned.stop is not None:
             raise Unwritten(planned.stop)
-        chosen = planned.cells(REPEAT)
+        places = planned.cells(REPEAT)
+        chosen = [one.cell for one in planned.records if overall.slot(one.cell) in places]
         steps = {cell: planned.steps[cell] for cell in _of(stage)}
         listed = [f"{overall.name(c)}: {one.action}({one.why})" for c, one in steps.items()]
         why = f"「{REPEAT}」인 칸이 없다: {'; '.join(listed)}"
-    cells = [cell for cell in _of(stage) if cell in chosen]
+    cells = [cell for place in _of(stage) for cell in chosen if overall.slot(cell) == place]
     if not cells:
         raise Unwritten(f"단계 {stage}에 {why}")
     return cells
@@ -1097,13 +1172,27 @@ def _judged(records, base, *, measured: bool, readings, optional=()) -> dict:
     }
 
 
+def _mixed_methods(found: Mapping[Cell, Found]) -> Iterator[str]:
+    """손으로 적은 단계 3·4의 OL-1 칸들이 한 방식으로 적혀 있는가.
+
+    상태 파일에는 ρ가 없으므로 어느 방식이 맞는지는 보지 않는다. `OL1_ONE`으로 적은 칸도 한 방식으로 센다.
+    """
+    written = {found[c].cell.write_method for c in _of(3, 4) if c.write_method == OL1_ONE}
+    if len(written) > 1:
+        yield (
+            "단계 3·4의 OL-1 칸들의 미분 방식이 섞여 있다: "
+            f"{', '.join(f'{overall.WRITE_NAMES[one]}({one})' for one in sorted(written))}"
+        )
+
+
 def report(payload: bytes, readings: Sequence[rules.Reading] | None = None) -> dict:
     """손으로 적은 상태 파일에서 낸 것. 언제나 근거가 아니다."""
     record, records = read_records(payload)
     base, measured = record["base"], record["ol1_measured"]
     overall.check_base(base)
     head = {**evidence_mark(True), "source": "손으로 적은 상태 파일"}
-    if problems := conflicts(overall.table(records), measured=measured):
+    found = overall.table(records)
+    if problems := [*conflicts(found, measured=measured), *_mixed_methods(found)]:
         return {**head, "stop": "; ".join(problems)}
     judged = _judged(records, base, measured=measured, readings=readings)
     return {**head, "stop": None, **judged}

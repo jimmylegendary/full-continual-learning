@@ -337,11 +337,20 @@ def test_a_judgement_in_two_files_is_bound_as_a_whole(tmp_path, capsys):
     small, big = (
         file_of({c: one for c, one in TWO.items() if c.base == base}) for base in BASES
     )
+    # 360M의 파일이 없으면 그 기반의 단계 1을 기다리지 않은 되풀이이기도 하다.
+    names = [f"단계 1, 360M, 전 층 r8, 학습 없는 쓰기, 증강 없음, k = {k} NOT RUN" for k in STEPS]
+    waited = (
+        "단계 1, 135M, 전 층 r8, 학습 없는 쓰기, 증강 없음, k = 3: 단계 1의 판정이 끝나지 않았는데 되풀이의 "
+        f"판정이 있다: {', '.join(names)}"
+    )
     for listed, given, why in (
         ([small, big], [small, big], None),
         ([small], [small, big], f"함께 받은 판정 결과 파일이 적혀 있지 않다: {short(big)}"),
-        ([small, big], [small], f"적힌 판정 결과 파일을 함께 받지 않았다: {short(big)}"),
-    ):
+        (
+            [small, big], [small],
+            f"적힌 판정 결과 파일을 함께 받지 않았다: {short(big)}; {waited}",
+        ),
+    ):  # fmt: skip
         again = repeat_file({THREE: AGAIN[THREE]}, listed)
         found = command(tmp_path, capsys, [*given, again], *NOT_YET)
         if why is None:
@@ -728,6 +737,20 @@ def test_two_repeated_cells_and_one_that_succeeded_again(tmp_path, capsys):
     assert code == 0 and found["whole"]["repeats"] == {
         "1": {"repeated": 2, "succeeded": 1}, "2": nothing, "3": nothing, "4": nothing,
     }  # fmt: skip
+
+
+def test_the_file_of_the_repeat_and_the_whole_count_the_same_cells(tmp_path, capsys):
+    """성공, INVALID, NOT RUN인 되풀이 칸 셋. 판정을 읽기 갈림으로 덮어쓴 칸의 되풀이도 두 곳이 같이 센다."""
+    results = {**TWO, ONE: result(10)}
+    split = {**result(10), "judgement": "판정 불가(읽기 갈림)", "order_table_judgement": "성공"}
+    again = {ONE: result(1), THREE: result(10), BIG: {"judgement": "NOT RUN", "flags": []}}
+    for judged in (results, {**results, THREE: split}):
+        *first, last = files_of(judged, again)
+        record = json.loads(last)["repeat_run"]
+        names = ("planned_cells", "repeated_cells", "invalid_cells", "succeeded_again")
+        assert [record[name] for name in names] == [3, 1, 1, 1]
+        code, found, _ = command(tmp_path, capsys, [*first, last], *NOT_YET)
+        assert code == 0 and found["whole"]["repeats"]["1"] == {"repeated": 1, "succeeded": 1}
 
 
 def test_only_the_repeat_to_be_measured_again_keeps_the_work_open(tmp_path, capsys):

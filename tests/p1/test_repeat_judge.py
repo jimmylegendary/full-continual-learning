@@ -480,6 +480,7 @@ def test_the_result_of_a_repeat(repeated, tmp_path):
         "judgement_results_sha256": sorted([sha("one result"), sha("another result")]),
         "planned_cells": 2,
         "repeated_cells": 2,
+        "invalid_cells": 0,
         "succeeded_again": 1,
         "diagnostic_run": DIAGNOSTIC,
         "without_success": None,
@@ -501,7 +502,9 @@ def test_the_tables_of_a_repeat(repeated, tmp_path):
         assert "되풀이의 결과 파일이라 이 표는 NOT RUN이다" in part
     assert [row[1] for row in table(text, "E")] == ["NOT RUN"] * 3
     assert f"- {DIAGNOSTIC}" in text and "리허설" not in text
-    assert "되풀이한 칸 2개, 다시 성공한 칸 1개" in text
+    assert (
+        "- 되풀이: 단계 1. 계획한 칸 2개, 판정이 난 칸 2개, INVALID인 칸 0개, 다시 성공한 칸 1개\n" in text
+    )
 
 
 def test_what_a_repeat_did_not_ask_was_not_run(repeated, tmp_path):
@@ -527,6 +530,30 @@ def test_a_cell_that_was_not_run_is_not_counted(repeated, tmp_path):
     assert [one["judgement"] for one in record["repeats"]] == ["반증", "NOT RUN"]
     found = record["repeat_run"]
     assert (found["planned_cells"], found["repeated_cells"], found["succeeded_again"]) == (2, 1, 0)
+
+
+def test_an_invalid_cell_is_counted_apart(repeated, tmp_path):
+    """135M의 k = 3은 성공, 360M의 k = 1은 INVALID이고 360M의 k = 3은 돌리지 않았다."""
+    path = save(
+        tmp_path / "settings.json",
+        with_cells(repeated.record, *CELLS, one_cell("s360", 3)),
+    )
+    maker, run = Maker(path), tmp_path / "run"
+    for base, k, options in (("s135", 3, {}), ("s360", 1, {"function": False})):
+        maker.shard(run, base, None)
+        for world in REPEATED:
+            maker.shard(run, base, world)
+            maker.shard(run, base, world, k=k, counts=GOOD, **options)
+    assert command.main(repeated.argv(tmp_path / "out", run, settings=path)) == 0
+    record = json.loads((tmp_path / "out/result.json").read_bytes())
+    assert [one["judgement"] for one in record["repeats"]] == ["성공", "INVALID", "NOT RUN"]
+    found = record["repeat_run"]
+    names = ("planned_cells", "repeated_cells", "invalid_cells", "succeeded_again")
+    assert [found[name] for name in names] == [3, 1, 1, 1]
+    text = (tmp_path / "out/tables.md").read_text(encoding="utf-8")
+    assert (
+        "- 되풀이: 단계 1. 계획한 칸 3개, 판정이 난 칸 1개, INVALID인 칸 1개, 다시 성공한 칸 1개\n" in text
+    )
 
 
 def refused(argv: list[str], out: Path, capsys) -> str:

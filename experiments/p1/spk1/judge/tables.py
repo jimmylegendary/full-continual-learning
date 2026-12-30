@@ -176,15 +176,20 @@ def groups(outcomes: Sequence[CellOutcome]) -> dict:
 
 
 def repeat_record(settings: Settings, repeats: Sequence[CellOutcome]) -> dict:
-    """되풀이의 결과에만 적는 것. `repeated_cells`는 세계를 돌려 낸 칸(NOT RUN이 아닌 것)의 수다."""
+    """되풀이의 결과에만 적는 것.
+
+    `planned_cells`는 설정의 칸, `repeated_cells`는 되풀이의 판정이 난 칸(NOT RUN도 INVALID도 아닌 것),
+    `invalid_cells`는 INVALID인 칸의 수다. 나머지가 NOT RUN인 칸이다.
+    """
     repeat = settings.record["repeat"]
-    judged = [one.result["judgement"] for one in repeats]
+    judged = [rules.kind_of(one.result["judgement"]) for one in repeats]
     return {
         "stage": repeat["stage"],
         "judgement_settings_sha256": repeat["judgement_settings_sha256"],
         "judgement_results_sha256": list(repeat["judgement_results_sha256"]),
         "planned_cells": len(judged),
-        "repeated_cells": sum(one != NOT_RUN for one in judged),
+        "repeated_cells": sum(one not in (rules.INVALID, NOT_RUN) for one in judged),
+        "invalid_cells": judged.count(rules.INVALID),
         "succeeded_again": judged.count(rules.SUCCESS),
         "diagnostic_run": DIAGNOSTIC_NOT_RUN,
         "without_success": repeat["without_success"]["note"],
@@ -492,8 +497,9 @@ def table_rows(record: Mapping) -> dict[str, list[list[str]]]:
 def _repeat_lines(found: Mapping) -> list[str]:
     """tables.md의 머리에 적는 되풀이의 사실."""
     lines = [
-        f"- 되풀이: 단계 {found['stage']}. 설정의 칸 {found['planned_cells']}개, 되풀이한 칸 "
-        f"{found['repeated_cells']}개, 다시 성공한 칸 {found['succeeded_again']}개",
+        f"- 되풀이: 단계 {found['stage']}. 계획한 칸 {found['planned_cells']}개, 판정이 난 칸 "
+        f"{found['repeated_cells']}개, INVALID인 칸 {found['invalid_cells']}개, 다시 성공한 칸 "
+        f"{found['succeeded_again']}개",
         f"- 판정 설정 sha256: `{found['judgement_settings_sha256']}`",
         *(f"- 판정 결과 sha256: `{sha}`" for sha in found["judgement_results_sha256"]),
         f"- {found['diagnostic_run']}",

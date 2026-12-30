@@ -19,9 +19,10 @@ from experiments.p1.spk1.judge import overall, runs, stages, tables
 from experiments.p1.spk1.judge.cell import Cell
 from experiments.p1.spk1.judge.overall import REQUIRED_CELLS
 from tests.p1.test_overall_common import (
-    CALIBRATION, CRITERIA_NAME, JUDGED_WITH, NONE, PASSED, R, REPEATED_WITH, S, SPEC_NAME, command,
-    command_of_states, every, file_of, files_of, first_stage, identity, later, ol1, plan_of,
-    rank_site, records, repeat_file, result, second_stage, stage, states, worlds,
+    BASE_CTX, BASES, CALIBRATION, CRITERIA_NAME, INVALID, JUDGED_WITH, NONE, PASSED, R,
+    REPEATED_WITH, S, SPEC_NAME, U, command, command_of_states, every, file_of, files_of,
+    first_stage, identity, later, ol1, plan_of, rank_site, records, repeat_file, result,
+    second_stage, stage, states, worlds,
 )  # fmt: skip
 
 ONE, THREE = Cell("s135", 1), Cell("s135", 3)
@@ -714,3 +715,276 @@ def test_the_rulings_of_a_state_file_are_those_of_all_the_cells_of_the_base():
 def test_a_repeat_of_a_cell_that_did_not_succeed_is_a_conflict():
     given = {**{c: R for c in REQUIRED_CELLS}, later(10, augmentation="c"): (R, S)}
     assert "되풀이의 판정이 있다" in conflicts(given)[0]
+
+
+# 되풀이의 판정과, 그 단계의 끝나지 않은 칸
+
+TEN = Cell("s135", 10)
+SPLIT = "판정 불가(읽기 갈림)"
+AGAIN_THREE = (
+    "단계 1, 135M, 전 층 r8, 학습 없는 쓰기, 증강 없음, k = 3: 단계 1의 판정이 끝나지 않았는데 되풀이의 "
+    "판정이 있다: "
+)
+OPEN = [(cell, state) for cell in (TEN, BIG) for state in (NONE, INVALID, NINE)]
+SHOWN = {
+    TEN: "단계 1, 135M, 전 층 r8, 학습 없는 쓰기, 증강 없음, k = 10",
+    BIG: "단계 1, 360M, 전 층 r8, 학습 없는 쓰기, 증강 없음, k = 1",
+}
+FIRST_CELLS = [Cell(base, k) for base in BASES for k in (1, 3, 10)]
+
+
+def first_judged(changed=()) -> dict:
+    """135M의 k = 3이 성공이고 나머지가 반증인 단계 1. `changed`는 칸 -> 판정이다."""
+    results = first_stage(s135=(8, 10, 8))
+    for cell, state in dict(changed).items():
+        if state == NONE:
+            del results[cell]
+        else:
+            results[cell] = result({INVALID: 1, NINE: 9}[state])
+    return results
+
+
+@pytest.mark.parametrize(("cell", "state"), OPEN)
+@pytest.mark.parametrize("own", [(S, S), (S, R), (S, INVALID), (SPLIT, S)])
+def test_a_repeat_before_its_stage_was_judged_stops_by_hand(own, cell, state, tmp_path, capsys):
+    given = {**dict.fromkeys(FIRST_CELLS, R), THREE: own, cell: state}
+    record = states(given, NONE, ol1_measured=False)
+    code, found, _ = command_of_states(tmp_path, capsys, record)
+    refused(code, found)
+    assert found["stop"] == f"{AGAIN_THREE}{SHOWN[cell]} {state}"
+
+
+@pytest.mark.parametrize(("cell", "state"), OPEN)
+def test_a_repeat_before_its_stage_was_judged_stops_in_the_files(cell, state, tmp_path, capsys):
+    """판정 파일만 고친 것은 sha256의 대조가 함께 멈춘다. 고친 파일의 sha256을 적은 것은 이 대조만 멈춘다."""
+    why, repeats = f"{AGAIN_THREE}{SHOWN[cell]} {state}", {THREE: result(10)}
+    changed = first_judged({cell: state})
+    _, again = files_of(first_judged(), repeats)
+    code, found, _ = command(tmp_path, capsys, [file_of(changed), again], *NOT_YET)
+    refused(code, found, "적힌 판정 결과 파일을 함께 받지 않았다", why)
+    code, found, _ = command(tmp_path, capsys, files_of(changed, repeats), *NOT_YET)
+    refused(code, found)
+    assert found["stop"] == why
+
+
+def test_a_repeat_after_its_stage_was_judged_is_taken_in_both_ways(tmp_path, capsys):
+    given = {**dict.fromkeys(FIRST_CELLS, R), THREE: (S, S)}
+    results, repeats = first_judged(), {THREE: result(10)}
+    for code, found in both(tmp_path, capsys, results, repeats, given, measured=False):
+        assert code == 0 and found["whole"]["states"][overall.name(THREE)] == "확인된 성공"
+        assert found["hand_over"]["result"] == "넘긴다"
+
+
+def test_the_repeats_of_a_rehearsal_stop_only_because_nothing_succeeded(tmp_path, capsys):
+    """표본이 모자란 135M의 세 칸을 되풀이했고 360M은 돌지 않았다. 되풀이를 기다렸는지는 함께 적지 않는다."""
+    mine = [Cell("s135", k) for k in (1, 3, 10)]
+    names = [f"단계 1, 135M, 전 층 r8, 학습 없는 쓰기, 증강 없음, k = {k}" for k in (1, 3, 10)]
+    record = states(dict.fromkeys(mine, (U, U)), NONE, ol1_measured=False)
+    code, found, _ = command_of_states(tmp_path, capsys, record)
+    refused(code, found)
+    assert found["stop"] == "; ".join(
+        f"{name}: 판정이 판정 불가(표본)인데 되풀이의 판정이 있다" for name in names
+    )
+    low = {cell: result(2) for cell in mine}
+    code, found, _ = command(tmp_path, capsys, files_of(low, low), *NOT_YET)
+    refused(code, found)
+    assert found["stop"] == (
+        f"{names[0]}: 판정 세계의 판정이 판정 불가(표본)인데 되풀이의 판정이 판정 불가(표본)이다"
+    )
+
+
+# 관문의 사실과 선택 칸의 판정
+
+EXTRA = ol1(10)
+EXTRA_NAME = "단계 2, 135M, 전 층 r8, OL-1 소규모의 1차 근사, 증강 없음, k = 10"
+EXTRA_360 = "단계 2, 360M, 전 층 r8, OL-1 소규모의 1차 근사, 증강 없음, k = 10"
+EARLY = "시작 조건이 차지 않은 칸에 판정이 있다"
+NOT_AFTER = "base와 ctx로 정해지는 판정 불가라 돌리지 않는 뒤 단계의 칸에 판정이 있다"
+GATED = {"judgement": CALIBRATION, "calibration": ["천장이 낮다"], "flags": []}
+GATED_360 = {Cell("s360", k): GATED for k in (1, 3, 10)}
+
+
+def with_first(*orders: int) -> dict:
+    """135M의 단계 1의 칸들과, 관문에 걸린 360M."""
+    cells = [Cell("s135", k) for k in (1, 3, 10)]
+    return {**GATED_360, **{cell: result(n) for cell, n in zip(cells, orders, strict=False)}}
+
+
+def with_optional(tmp_path, capsys, results, extra=None, *, measured="no"):
+    files = [file_of(results)] + ([] if extra is None else [file_of(extra)])
+    given = ("--base", "s135", "--ol1-measured", measured)
+    return command(tmp_path, capsys, files, *given)[:2]
+
+
+def test_an_optional_cell_alone_does_not_say_that_the_gate_was_passed(tmp_path, capsys):
+    unrun = {EXTRA: {"judgement": NONE, "flags": []}}
+    for extra in (unrun, None):
+        code, found = with_optional(tmp_path, capsys, GATED_360, extra)
+        assert code == 0 and found["whole"]["states_by_base"]["s360"]["판정 불가"] == 29
+        assert [found["steps"][overall.name(Cell("s135", k))] for k in (1, 3, 10)] == [
+            {"action": "기다림", "why": "보정 단계의 관문을 보지 않았다"}
+        ] * 3
+        assert found["measurement"]["action"] == "기다림"
+        code, found = with_optional(tmp_path, capsys, GATED_360, extra, measured="yes")
+        refused(code, found)
+        assert found["stop"] == "관문을 통과한 기반이 없는데 OL-1의 측정이 있다"
+
+
+OPTIONAL_STOPS = {
+    "관문을 보지 않은 기반": (
+        GATED_360, {EXTRA: result(10, rho=F(1))},
+        f"{EXTRA_NAME}: {EARLY}(보정 단계의 관문을 보지 않았다)",
+    ),
+    "관문을 보지 않은 기반의 보정 단계": (
+        GATED_360, {EXTRA: GATED}, f"{EXTRA_NAME}: {EARLY}(보정 단계의 관문을 보지 않았다)",
+    ),
+    "관문에 걸린 기반": (
+        with_first(8, 8, 8), {ol1(10, "s360"): result(8, rho=F(0))},
+        f"{EXTRA_360}: {EARLY}(보정 단계의 관문에 걸렸다: 천장이 낮다)",
+    ),
+    "단계 1이 끝나지 않은 기반": (
+        with_first(8, 8), {EXTRA: result(10, rho=F(1))},
+        f"{EXTRA_NAME}: {EARLY}(그 기반의 단계 1의 판정 세계가 끝나지 않았다: {SHOWN[TEN]} NOT RUN)",
+    ),
+    "뒤 단계를 돌리지 않는 기반": (
+        with_first(5, 5, 5), {EXTRA: result(10, rho=F(1))}, f"{EXTRA_NAME}: {NOT_AFTER}",
+    ),
+    "걸리지 않은 기반의 보정 단계": (
+        with_first(8, 8, 8), {EXTRA: GATED},
+        f"{EXTRA_NAME}: 판정 불가(보정 단계)라고 적혀 있지만 그 조건이 아니다",
+    ),
+    "INVALID인 선택 칸": (
+        with_first(5, 5, 5), {EXTRA: result(1)}, f"{EXTRA_NAME}: {NOT_AFTER}",
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", OPTIONAL_STOPS)
+def test_an_optional_cell_waits_as_its_required_pair_does(case, tmp_path, capsys):
+    results, extra, why = OPTIONAL_STOPS[case]
+    code, found = with_optional(tmp_path, capsys, results, extra)
+    refused(code, found)
+    assert found["stop"] == why
+
+
+def test_an_optional_cell_of_a_later_stage_waits_for_that_stage(tmp_path, capsys):
+    """단계 1만 돈 때의 단계 3의 k = 10. 단계 2까지 모두 돌았으면 받는다."""
+    third = later(10, method="ol1-first")
+    code, found = with_optional(tmp_path, capsys, first_stage(), {third: result(8)})
+    refused(code, found, "단계 3, 135M", f"{EARLY}(단계 2까지의 판정 세계가 끝나지 않았다: ")
+    results = {**first_stage(), **second_stage()}
+    assert with_optional(tmp_path, capsys, results, {third: result(8)}, measured="yes")[0] == 0
+
+
+@pytest.mark.parametrize(
+    ("orders", "one", "shown"),
+    [
+        ((8, 8, 8), result(10, rho=F(1)), S),
+        ((5, 5, 5), {"judgement": BASE_CTX, "flags": []}, BASE_CTX),
+    ],
+)
+def test_an_optional_cell_that_could_run_or_was_ruled_is_taken(
+    orders, one, shown, tmp_path, capsys
+):
+    code, found = with_optional(tmp_path, capsys, with_first(*orders), {EXTRA: one})
+    assert code == 0 and found["whole"]["optional"] == [{"cell": vars(EXTRA), "judged": shown}]
+
+
+def test_an_optional_cell_of_a_base_stopped_at_the_gate_is_ruled_too(tmp_path, capsys):
+    extra = {ol1(10, "s360"): GATED}
+    code, found = with_optional(tmp_path, capsys, with_first(8, 8, 8), extra)
+    assert code == 0 and found["whole"]["optional"][0]["judged"] == CALIBRATION
+
+
+# base와 ctx로 정해지는 판정 불가를 적지 않은 상태
+
+RULED_FIRST = {
+    ONE: "판정 불가(바닥이 높다)", THREE: "판정 불가(분모 없음)", TEN: "판정 불가(천장이 낮다)",
+}  # fmt: skip
+NOT_WRITTEN = (
+    "135M: 단계 1의 세 칸이 모두 순서 3, 5, 6의 판정인데 뒤 단계의 칸 26개가 판정 불가(base·ctx)로 적혀 "
+    "있지 않다"
+)
+MINE_360 = [cell for cell in REQUIRED_CELLS if cell.base == "s360"]
+
+
+@pytest.mark.parametrize(
+    "others",
+    [
+        dict.fromkeys(MINE_360, CALIBRATION),
+        {cell: R if stage(cell) < 3 else NONE for cell in MINE_360},
+    ],
+    ids=["360M은 관문에 걸림", "360M은 단계 2까지 반증"],
+)
+def test_the_later_cells_of_a_ruled_base_are_written_so(others, tmp_path, capsys):
+    record = states({**RULED_FIRST, **others}, NONE)
+    code, found, _ = command_of_states(tmp_path, capsys, record)
+    refused(code, found)
+    assert found["stop"] == NOT_WRITTEN
+
+
+def test_the_ruled_base_beside_a_base_that_went_on_stops_too(tmp_path, capsys):
+    given = {**RULED_FIRST, **dict.fromkeys(MINE_360, R)}
+    refused(*command_of_states(tmp_path, capsys, states(given, NONE))[:2], NOT_WRITTEN)
+    # 뒤 단계의 칸에 판정이 있으면 다른 글이다.
+    given = {**RULED_FIRST, **dict.fromkeys(MINE_360, CALIBRATION), ol1(1): R}
+    code, found, _ = command_of_states(tmp_path, capsys, states(given, NONE))
+    refused(code, found, f"135M: {NOT_AFTER}")
+    assert "적혀 있지 않다" not in found["stop"]
+
+
+def test_the_files_write_the_later_cells_of_a_ruled_base(tmp_path, capsys):
+    code, found = with_optional(tmp_path, capsys, with_first(3, 5, 6), measured="yes")
+    assert code == 0 and found["whole"]["text"] == "판정 불가"
+    assert found["whole"]["states_by_base"]["s135"]["판정 불가"] == 29
+    assert found["hand_over"]["result"] == "넘길 칸 없음"
+
+
+# 손으로 적은 상태의 OL-1 미분 방식
+
+ONE_OF_TWO = "ol1-one"
+FIRST_WAY, SECOND_WAY = "ol1-first", "ol1-second"
+WAYS = {
+    ONE_OF_TWO: "OL-1 소규모(미분 방식 하나)(ol1-one)",
+    FIRST_WAY: "OL-1 소규모의 1차 근사(ol1-first)",
+    SECOND_WAY: "OL-1 소규모의 2차 미분(ol1-second)",
+}
+
+
+def with_methods(method, default=R) -> dict:
+    """단계 3·4의 OL-1 칸 여덟에 `method(칸)`을 적은 상태 파일."""
+    record, count = states(default=default), 0
+    for one in record["cells"]:
+        if one["cell"]["write_method"] == ONE_OF_TWO:
+            one["cell"] = {**one["cell"], "write_method": method(Cell(**one["cell"]))}
+            count += 1
+    assert count == 8
+    return record
+
+
+MIXED = {
+    "기반마다": (lambda c: FIRST_WAY if c.base == "s135" else SECOND_WAY, (FIRST_WAY, SECOND_WAY)),
+    "단계마다": (
+        lambda c: FIRST_WAY if c.augmentation == "b" else SECOND_WAY, (FIRST_WAY, SECOND_WAY),
+    ),
+    "하나만 적음": (
+        lambda c: FIRST_WAY if (c.base, c.k, c.augmentation) == ("s360", 3, "c") else ONE_OF_TWO,
+        (FIRST_WAY, ONE_OF_TWO),
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", MIXED)
+def test_the_later_ol1_cells_written_by_hand_have_one_method(case, tmp_path, capsys):
+    method, mixed = MIXED[case]
+    code, found, _ = command_of_states(tmp_path, capsys, with_methods(method))
+    refused(code, found)
+    assert found["stop"] == (
+        f"단계 3·4의 OL-1 칸들의 미분 방식이 섞여 있다: {', '.join(WAYS[one] for one in mixed)}"
+    )
+
+
+@pytest.mark.parametrize("method", WAYS)
+def test_one_method_for_all_the_later_cells_is_taken(method, tmp_path, capsys):
+    code, found, _ = command_of_states(tmp_path, capsys, with_methods(lambda _: method))
+    assert code == 0 and found["whole"]["text"] == "반증(장난감 세계)"
