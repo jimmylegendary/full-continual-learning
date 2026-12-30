@@ -19,7 +19,8 @@
 - `batch/`, `repeat-1/`, `repeat-2/`: `fcl eval`의 run과 보고서
 - `session/`, `without/`: ⑥과 ⑦의 run 둘과, 철회할 조각만 없는 세계
 
-종료 코드: 0 모두 PASS, 1 FAIL이 있다, 2 거부(인자나 시작 조건), 4 FAIL은 없지만 NOT RUN이 있다.
+종료 코드: 0 모두 PASS, 1 FAIL이 있다, 2 거부(인자가 틀렸거나 시작 조건이 PASS가 아니다), 4 FAIL은 없지만
+NOT RUN이 있다. 끝난 결과 폴더는 `gate_judge.py <결과 폴더>`로 다시 판정한다.
 """
 
 from __future__ import annotations
@@ -58,8 +59,7 @@ from fcl.runtime.code_state import code_root, read_code_state  # noqa: E402
 from fcl.runtime.manifest import hash_outputs, sha256_file  # noqa: E402
 from fcl.runtime.paths import RESULTS_DIR_ENV, check_under_results, real_path  # noqa: E402
 
-SCHEMA_VERSION = "fcl.gate-result/v0"
-EXIT_PASS, EXIT_FAIL, EXIT_REFUSED, EXIT_NOT_RUN = 0, 1, 2, 4
+SCHEMA_VERSION = "fcl.gate-result/v1"
 GROUP = "transformer"
 SPLIT = "dev"
 SESSION_ARM = judging.CONTEXT_ARM
@@ -171,15 +171,18 @@ class Gate:
             [_program(program), *arguments], cwd=self.code, env=self.environ, check=False,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )  # fmt: skip
+        seconds = round(time.monotonic() - started, 2)
+        left, after_kill = self._end_left()
         record = {
             "name": name,
             "order": len(self._names()) + 1,
             "argv": self.masked([program, *arguments]),
             "exit_code": ended.returncode,
-            "seconds": round(time.monotonic() - started, 2),
+            "seconds": seconds,
             "output": self.masked(_parsed(ended.stdout)),
             "stderr": self.masked(ended.stderr.decode(errors="replace"))[-_STDERR_KEPT:],
-            "processes_left": self._end_left(),
+            "processes_left": left,
+            "processes_after_kill": after_kill,
             **facts,
         }
         self.write(f"{judging.COMMANDS}/{name}.json", record)
@@ -189,15 +192,20 @@ class Gate:
     def _names(self) -> list[str]:
         return os.listdir(self / judging.COMMANDS)
 
-    def _end_left(self) -> int:
-        """명령이 끝난 뒤에 남은 자손의 수. 유료 인스턴스에 남지 않게 끝낸다."""
-        limit = time.monotonic() + 5
-        while (left := _marked(self.mark)) and time.monotonic() < limit:
-            time.sleep(0.1)
+    def _end_left(self) -> tuple[int, int]:
+        """(명령이 끝난 뒤에 남은 자손의 수, 그것을 끝낸 뒤에 다시 센 수). 유료 인스턴스에 남지 않게 끝낸다."""
+        left = self._wait_for_none()
         for pid in left:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
-        return len(left)
+        return len(left), len(self._wait_for_none()) if left else 0
+
+    def _wait_for_none(self) -> list[int]:
+        """남은 자손이 없어지기를 5초까지 기다리고, 그래도 남은 것을 돌려준다."""
+        limit = time.monotonic() + 5
+        while (left := _marked(self.mark)) and time.monotonic() < limit:
+            time.sleep(0.1)
+        return left
 
     def script(self, name: str, lines: Sequence, **facts) -> dict:
         """명령의 줄을 파일로 쓰고 `fcl script`로 돈다."""
@@ -221,6 +229,7 @@ class Gate:
         self.plan = {
             "rehearsal": self.options.rehearsal, "base": self.options.base,
             "scope": {name: list(values) for name, values in self.scope.items()},
+            "world_given": self.options.world_dir is not None,
             **self.surroundings(),
         }  # fmt: skip
         self.write(judging.PLAN_FILE, self.plan)
@@ -252,6 +261,8 @@ class Gate:
         if self.options.world_dir is None:
             seeds = self.command("world-seeds", "python", "-m", "fcl.bench.data", "seeds",
                                  "--split", SPLIT, "--count", 1)  # fmt: skip
+            if seeds["exit_code"] != 0:  # 그 출력은 seed가 아니다
+                return
             made = self.command("world-generate", "python", "-m", "fcl.bench.data", "generate",
                                 "--split", SPLIT, "--seed", str(seeds["output"]).strip(),
                                 "--tokenizer", self.tokenizer, "--out", world)  # fmt: skip
@@ -327,13 +338,12 @@ class Gate:
 
         resume = ("session", "resume", *on, "--run", run, "--model-dir", self.model)
         model_id = self.options.base.partition("@")[0]
-        before = hash_outputs(run)
         others = [
             _refused(REVISION_MISMATCH, *resume, "--base", base)
             for base in (f"{model_id}-another", f"{model_id}@{'1' * 40}")
         ]
-        self.script("other-base", others, session_before=_digest(before))
-        self.add("other-base", session_after=_digest(hash_outputs(run)))
+        self.script("other-base", others, session_before=_digest(run=run, state=state))
+        self.add("other-base", session_after=_digest(run=run, state=state))
 
         second = self.script("session-second", [
             (*resume, "--base", self.options.base, "--on-stop", "close"),
@@ -414,9 +424,13 @@ def _refused(code: str, *argv: object) -> dict:
     return {"argv": argv, "expect_error": code}
 
 
-def _digest(outputs: tuple[dict, list]) -> dict:
-    hashes, irregular = outputs
-    return {"files": hashes, "irregular": irregular}
+def _digest(**folders: Path) -> dict:
+    """폴더마다의 파일별 sha256과 그 수. 아무것도 hash하지 않은 대조는 수가 0이라 드러난다."""
+    found = {}
+    for name, folder in folders.items():
+        hashes, irregular = hash_outputs(folder)
+        found[name] = {"count": len(hashes), "files": hashes, "irregular": irregular}
+    return found
 
 
 def _first_of_each_type(world: gate_world.World) -> list[str]:
@@ -485,20 +499,15 @@ def run(options, out: Path, stages: Sequence[Callable[[Gate], None]] = STAGES) -
                 errors.append(f"{stage.__name__}: {type(error).__name__}: {error}")
         facts = judging.Facts(out)
         steps += judging.judge(facts, later)
-        with contextlib.suppress(Exception):  # 판정에 들지 않는 값이다. 조건이 까닭을 적었다
+        try:  # 판정에 들지 않는 값이다. 구하지 못했으면 까닭의 종류를 남긴다
             values = judging.retraction_values(facts)
+        except Exception as error:
+            values = {"error": type(error).__name__}
 
-    status = judging.FAIL if errors else judging.overall(steps)
-    code = EXIT_REFUSED if refused else _EXITS[status]
-    full = gate.scope is judging.SCOPE
     source = gate.plan.get("code", {}).get("source")
     record = {
         "schema_version": SCHEMA_VERSION,
-        "status": status,
-        "exit_code": code,
-        "rehearsal": options.rehearsal,
-        "full_scope": full,
-        "counts_as_exit_gate": code == EXIT_PASS and full and not options.rehearsal,
+        **judging.conclude(steps, errors, gate.scope, options.rehearsal),
         "base": options.base,
         "place": list(gate.place),
         "scope": gate.plan.get("scope"),
@@ -514,18 +523,10 @@ def run(options, out: Path, stages: Sequence[Callable[[Gate], None]] = STAGES) -
     return record
 
 
-_EXITS = {judging.PASS: EXIT_PASS, judging.FAIL: EXIT_FAIL, judging.NOT_RUN: EXIT_NOT_RUN}
-
-
 def _tell(record: dict) -> None:
     for step in record["steps"]:
         print(f"{step['status']:8}{step['step']} {step['title']}")
-        for row in step["conditions"]:
-            if row["status"] != judging.PASS:
-                told = json.dumps(row["evidence"]["values"], ensure_ascii=False)[:500]
-                print(f"        {row['status']} {row['name']}: {told}", file=sys.stderr)
-    for error in record["errors"]:
-        print(f"        error {error}", file=sys.stderr)
+    judging.tell_steps(record["steps"], record["errors"])
     note = " (리허설, 종료 gate가 아니다)" if record["rehearsal"] else ""
     print(f"gate: {record['status']}, exit {record['exit_code']} after {record['elapsed_s']} s{note}")
 
@@ -542,7 +543,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (ContractError, OSError, ValueError) as error:
         told = error if isinstance(error, ContractError) else type(error).__name__
         print(f"refused: {told}", file=sys.stderr)
-        return EXIT_REFUSED
+        return judging.EXIT_REFUSED
     record = run(options, out)
     _tell(record)
     return record["exit_code"]
