@@ -483,6 +483,11 @@ WRONG_SHAPES = [  # (식별 값, 옛 값 -> 꼴이 틀린 값, 까닭의 글)
         lambda old: {**old, CRITERIA_NAME: "d"},
         f"견줄 값의 꼴이 틀리다: 등록 문서의 sha256({CRITERIA_NAME})",
     ),
+    (
+        "documents",
+        lambda old: {**old, "another.md": NINES},
+        "견줄 값의 꼴이 틀리다: 등록 문서의 sha256(another.md)",
+    ),
     ("documents", lambda _: "9" * 64, "견줄 값의 꼴이 틀리다: 등록 문서의 sha256 '999"),
     ("base_revision", lambda _: "", "견줄 값이 없다: 기반의 revision"),
     ("base_revision", lambda _: " ", "견줄 값의 꼴이 틀리다: 기반의 revision ' '"),

@@ -370,7 +370,8 @@ FACTS = {
                 "`--expect judge/result.json`을 주지 않는다"],
     ),
     "an invalid shard of a repeat": (
-        "(j)", ["OK로 끝나지 않은 것", "그 shard만 다시 돌고", "`result.json` 하나만"],
+        "(j)", ["실행 단위가 OK로 끝나지 않은 것(끊김, 실패)은 같은 설정으로 남은 실행 단위만 다시 돈다.",
+                "그 shard만 다시 돌고", "`result.json` 하나만"],
     ),
     "an invalid cell of finished shards": (
         "(j)", ["순서 1", "그 shard만 바꿔 돌 수 없다", "`--remaining-from`에 나오지 않고",
@@ -418,8 +419,9 @@ FACTS = {
                 "누적 가지의 쓴 조각이 그 판독의 목록과 차례까지 같은지는 배선 검사가 본다."],
     ),
     "a finished shard that is INVALID when it is read": (
-        "(j)", ["되풀이뿐 아니라 보정(종료 코드 1)과 판정(순서 1)에서도, 실행 단위는 OK로 끝났는데 읽을 때 순서 "
-                "1이 된 것은 도구로 그 shard만 바꿔 돌 수 없다.",
+        "(j)", ["실행 단위는 OK로 끝났는데 읽을 때 3절의 순서 1이 된 것은 그 실행 단위만 바꿔 도는 길을 두지 않는다: "
+                "멈추고 까닭을 보고한다.",
+                "되풀이뿐 아니라 보정(종료 코드 1)과 판정(순서 1)에서도 도구로 그 shard만 바꿔 돌 수 없다.",
                 "INVALID로 닫힌 shard를 같은 설정으로 다시 돌아도 같은 값이면 멈추고 보고한다."],
     ),
     "a repeat is collected with its own judgement": (
@@ -430,6 +432,25 @@ FACTS = {
     "a stop without its reason": (
         "(j)", ["단계 계획의 명령이 종료 코드 1인데 표준 출력에 멈춤의 까닭이 없으면 도구의 오류다: 표준 오류의 글과 "
                 "함께 보고한다."],
+    ),
+    "the settings of a repeat are given its own runs": (
+        "(j)", ["되풀이 설정에는 되풀이의 run 폴더를 준다.",
+                "표 D의 칸이 모두 NOT RUN이면 폴더를 잘못 준 것이다."],
+    ),
+    "a repeat on another instance": (
+        "(j)", ["새 인스턴스에서 같은 커밋으로 `prepare`를 먼저 부르고", "`--remaining-from`에 주는 폴더는 (f)와 "
+                "(g)의 「주는 run 폴더」대로 고른다.", "`<results>/.partial/<repeat-id>/results`"],
+    ),
+    "where the settings are made": (
+        "(d)", ["보정 설정과 되풀이 설정은 그 설정으로 돌 인스턴스에서 만든다.",
+                "라이브러리 판본과 GPU가 설정에 들어가고, 다르면 실행 준비가 거부한다.",
+                "거부의 글이 다른 값을 적는다."],
+    ),
+    "where the times are": (
+        SCOPE, ["시간과 금액: README.md 8절에 있다. 이 문서에는 적지 않는다."],
+    ),
+    "what the first measurement decides": (
+        "(a)", ["`--procs`와 `--threads`를 정한다", "시간과 금액의 상한은 README.md 8절에 있다."],
     ),
     "the wiring in the report": (
         "(h)", ["`rehearse --wiring`", "본 행의 수(`checked_rows`)", "어긋난 행의 수(`misrouted`)"],
@@ -442,6 +463,22 @@ def test_the_runbook_states_the_fact_in_one_paragraph(fact):
     title, words = FACTS[fact]
     found = [one for one in paragraphs(title) if all(word in one for word in words)]
     assert len(found) == 1, f"{title}: {words}"
+
+
+def test_the_two_cases_of_an_invalid_repeat_have_the_words_of_the_criteria():
+    criteria = (ROOT / "experiments/p1/spk1/criteria.md").read_text(encoding="utf-8")
+    for said in (
+        "실행 단위가 OK로 끝나지 않은 것(끊김, 실패)은 같은 설정으로 남은 실행 단위만 다시 돈다. ",
+        "실행 단위는 OK로 끝났는데 읽을 때 3절의 순서 1이 된 것은 그 실행 단위만 바꿔 도는 길을 두지 않는다: 멈추고 "
+        "까닭을 보고한다.",
+    ):
+        assert (text().count(said), criteria.count(said)) == (1, 1)
+    assert "아래의 3절은 criteria.md의 것이다" in sections()["j"]
+    assert "다시 돌지 않고 까닭을 적어 멈추고 보고한다" not in text()
+
+
+def test_the_table_of_the_steps_does_not_ask_a_person_for_the_budget():
+    assert "`--procs`와 `--threads` 정하기 |" in text() and "예산 정하기" not in text()
 
 
 def test_the_general_text_step_checks_the_committed_file():
@@ -572,7 +609,8 @@ def test_the_runbook_has_no_host_value_and_no_money():
     assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", body)
     assert "/home/" not in body and "/mnt/" not in body and "~/" not in body
     assert not re.search(r"\$\s?\d|USD|달러", body)
-    assert "첫 실측 뒤 채운다" in body and "SPK-1 전체를 말하지 않는다" in body
+    assert "첫 실측 뒤 채운다" not in body and "SPK-1 전체를 말하지 않는다" in body
+    assert "시간과 금액: README.md 8절에 있다. 이 문서에는 적지 않는다." in body
     for link in re.findall(r"\]\(([^)]*)\)", text()):
         assert link.startswith(LINK_ROOT) and (ROOT / link.removeprefix(LINK_ROOT)).is_file()
     for label, target in re.findall(r"\[([^\]]+)\]\(([^)]*)\)", text()):

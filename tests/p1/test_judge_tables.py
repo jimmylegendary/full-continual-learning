@@ -18,6 +18,7 @@ from experiments.p1.spk1.judge.cell import Cell, observe
 from experiments.p1.spk1.judge.runs import CellOutcome, Runs
 from experiments.p1.spk1.judge.settings import Settings
 from tests.p1.test_judge_common import Sheet
+from tests.p1.test_judge_score import token_ids
 
 SPK1 = codehash.REPO_ROOT / "experiments/p1/spk1"
 README = (SPK1 / "README.md").read_text(encoding="utf-8")
@@ -173,6 +174,39 @@ def test_a_reading_without_a_question_that_all_answered_is_undefined():
             sheet.missing |= {(question, "v6", "write") for question in world.asked["v6", kind]}
     _, found = rows([outcome(sheet)])
     assert found["C"][0][column] == "NOT RUN / NOT RUN / NOT RUN"
+
+
+def test_a_first_token_without_a_vocabulary_to_rank_is_undefined():
+    """본 판정 질문의 어휘 둘에 모두 첫 token이 같은 값이 있다. 답은 네 조건에 다 있다."""
+    data = Sheet(GOOD).build()
+    found = {}
+    for name, same in (
+        ("both", {"red": "blue", "baker": "barber"}), ("one", {"red": "blue"}), ("ids", None),
+    ):  # fmt: skip
+        data.value_token_ids = None if same is None else token_ids(**same)
+        observed = observe(data)
+        one = CellOutcome(
+            Cell("s135", 1), "0.1", rules.judge_cell(observed), readings.readings(observed), ["r"]
+        )
+        found[name] = rows([one])[1]["C"][0]["첫 token 후보 순위"]
+    assert found == {
+        "both": "정의되지 않음 / 정의되지 않음 / 정의되지 않음 / 정의되지 않음",
+        "one": "0.000 / 0.000 / 0.000 / 0.000",
+        "ids": "NOT RUN",  # 값의 첫 token id를 모른다
+    }
+
+
+def test_a_column_with_rho_says_only_that_it_is_undefined():
+    """같은 표면과 누적의 다른 표면의 반은 `ctx`만, 나머지 반은 `write`만 답했다."""
+    sheet = Sheet(GOOD, aux=True)
+    for world in sheet.worlds.values():
+        for reading, kind in (("solo", "same"), ("v5", "diff")):
+            asked = world.asked[reading, kind]
+            for n, question in enumerate(asked):
+                condition = "ctx" if n < len(asked) // 2 else "write"
+                sheet.missing.add((question, reading, condition))
+    row = rows([outcome(sheet)])[1]["C"][0]
+    assert row["같은 표면 acc(ρ)"] == row["누적 다른 표면 acc(ρ_판정)"] == "정의되지 않음"
 
 
 def test_only_values_of_batched_auxiliary_generations_carry_the_mark():

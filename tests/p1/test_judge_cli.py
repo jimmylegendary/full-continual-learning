@@ -535,6 +535,32 @@ def test_another_text_is_order_1_only_where_a_write_was_started(stage, tmp_path)
     assert record["cells"][0]["order"] == 1 and why in record["cells"][0]["problems"]
 
 
+@pytest.mark.parametrize(
+    "part, name, why",
+    [
+        ("documents", settings.CRITERIA, "criteria.md이(가) 설정에 등록한 것과 다르다"),
+        ("documents", settings.SPEC, "toy_world_spec.md이(가) 설정에 등록한 것과 다르다"),
+        ("word_lists", "words.txt", "낱말 목록이(가) 설정에 등록한 것과 다르다"),
+    ],
+)
+def test_another_document_or_word_list_is_a_problem_without_a_write(
+    part, name, why, stage, tmp_path
+):
+    """설정의 sha256 하나만 실제 파일과 다르다. 두 기반 모두 쓰기를 시작한 칸이 없다."""
+    record = json.loads(stage.settings.read_bytes())
+    record[part][name] = "9" * 64
+    path, run, out = save(tmp_path / "settings.json", record), tmp_path / "run", tmp_path / "out"
+    maker = Maker(path)
+    for world in (None, *MAIN):
+        maker.shard(run, "s135", world)
+    argv = stage.argv(out, [run])
+    argv[argv.index(str(stage.settings))] = str(path)
+    assert command.main(argv) == 0
+    record = json.loads((out / "result.json").read_bytes())
+    assert [cell["judgement"] for cell in record["cells"]] == ["NOT RUN"] * 6
+    assert record["problems"] == [why]
+
+
 def test_an_invalid_control_of_a_base_without_a_write_is_only_unfinished(stage, tmp_path):
     broken = tmp_path / "broken"
     done = Maker(stage.settings).shard(broken, "s360", MAIN[0], invalid="it failed")

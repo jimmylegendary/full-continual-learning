@@ -308,6 +308,22 @@ def test_auxiliary_readings_use_the_questions_that_every_run_condition_answered(
     assert found["answered"] == {"base": 2400, "ctx": 2399, "write": 2400, "wrong": 0}
 
 
+def test_the_answers_that_were_not_generated_are_counted_as_rows():
+    """발산한 조각 하나의 `write` 20행은 생성하지 않은 행이다. 다른 조각의 세 행은 아예 없다."""
+    sheet = Sheet(GOOD, aux=True)
+    dead, alive = (sheet.pieces(pair)[0] for pair in sheet.pairs[:2])
+    sheet.diverged.add(dead)
+    gone = sheet.questions(alive, "same")[:3]
+    sheet.missing |= {(question, "solo", "write") for question in gone}
+    data = sheet.build()
+    asked = set(sheet.questions(dead, "same"))
+    kinds = [row["not_generated"] for row in data.worlds[0].answers if row["question_id"] in asked]
+    assert kinds == ["diverged-write"] * 20
+    found = readings.same_surface(observe(data))
+    # 120조각 × 20문항 = 2400. 없는 세 행만 빠진다.
+    assert found["answered"] == {"base": 2400, "ctx": 2400, "write": 2397, "wrong": 0}
+
+
 def test_a_reading_that_was_left_out_is_not_run():
     observed = observe(Sheet(GOOD).build())
     found = readings.readings(observed)
@@ -441,6 +457,21 @@ def test_the_first_token_accuracy_of_the_main_questions():
     row["first_logits_finite"] = False
     found = readings.first_token(observe(data))
     assert (found["questions"], found["accuracy"]["write"]) == (1200, F(390, 1200))
+
+
+def test_the_first_token_counts_the_answers_and_the_questions_apart():
+    """답 행은 조건마다 세고, `questions`는 순위를 낼 수 있는 어휘의 함께 답한 문항만 센다."""
+    sheet = Sheet(GOOD)
+    kinds = {"JOB": [], "COLOR": []}
+    for question in sheet.questions(sheet.pieces(sheet.pairs[0])[0]):
+        kinds[sheet.worlds[2000].oracle[question]["vocab"]].append(question)
+    sheet.missing.add((kinds["JOB"][0], "solo", "ctx"))
+    sheet.missing |= {(question, "solo", "wrong") for question in kinds["COLOR"][:2]}
+    data = sheet.build()
+    data.value_token_ids = token_ids(red="blue")  # COLOR의 순위는 낼 수 없다
+    found = readings.first_token(observe(data))
+    assert found["answered"] == {"base": 2400, "ctx": 2399, "write": 2400, "wrong": 2398}
+    assert found["questions"] == 1199  # JOB 1200문항에서 하나를 뺐다
 
 
 def test_the_first_token_of_a_nonfinite_or_skipped_answer_is_a_miss():

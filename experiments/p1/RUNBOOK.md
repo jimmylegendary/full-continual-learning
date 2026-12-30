@@ -10,7 +10,7 @@
 - 되풀이의 라이브러리 판본과 GPU는 되풀이 설정을 만든 기계의 것이다. 판정의 것과 견주지 않고 함께 적는다.
 - 세계 만들기 (b)와 커밋된 일반 글 파일의 확인 (c)는 감독 세션의 일이고, (d)의 보정보다 먼저 끝낸다. 그러니 판정 세계를 모델에 처음 묻는 (f)보다도 먼저다. 일반 글 파일과 그것을 만드는 스크립트는 판정 코드와 같은 commit에 이미 있다.
 - 보정, 판정, 이어 돌기는 모두 같은 GPU 상품과 같은 이미지에서 돈다. 보정 설정(`settings-calibration.json`)이 그때의 라이브러리 판본(`libraries`)과 GPU 이름(`gpu`)을 고정하고 판정 설정이 그것을 물려받는다. 하나라도 다르면 실행기가 모델에 묻기 전에 거부한다(종료 코드 2). 설정과 견주는 라이브러리는 python, torch, transformers, safetensors의 넷이다. 그 밖의 판본은 uv.lock으로 고정되고 실행 단위의 manifest에 적히지만 설정과 견주지 않는다. 이미지 자체를 견주는 도구는 없다.
-- 시간과 금액: 첫 실측 뒤 채운다. 이 문서에는 적지 않는다.
+- 시간과 금액: README.md 8절에 있다. 이 문서에는 적지 않는다.
 
 ## 표기
 
@@ -84,7 +84,7 @@
 - 사람이 하는 일:
   - 첫 run에서 `nvidia-smi`의 compute 앱 목록에 실측 프로세스가 보이는지 확인한다. 보이지 않으면 GPU 메모리 칸은 근거가 아니다.
   - 인스턴스 이미지에 `HF_HUB_CACHE`가 미리 잡혀 있으면 모델이 `<s135-model>` 자리 밖에 받아져 `prepare`의 모델 확인이 실패한다. 그러면 진행하지 않는다.
-  - `n2.json`의 `counts_as_evidence`를 보고, `plan --measurement`의 어림과 M5의 처리량으로 `--procs`, `--threads`, 단계 1의 시간과 금액 상한을 정한다(README.md 8절).
+  - `n2.json`의 `counts_as_evidence`를 보고, `plan --measurement`의 어림과 M5의 처리량으로 `--procs`와 `--threads`를 정한다. 시간과 금액의 상한은 README.md 8절에 있다.
 
 ## (b) 실제 tokenizer로 세계를 만든다
 
@@ -119,6 +119,7 @@ sha256sum experiments/p1/spk1/general_text/general_text.jsonl
 
 - 입력: (b)의 세계, (c)의 파일, 커밋된 깨끗한 트리.
 - 하는 일: 인스턴스를 유료 실행에 쓸 커밋(리허설을 돌린 커밋)으로 다시 맞춘 뒤 보정 설정을 만들고 보정 run을 돈다. 판정 세계를 묻지 않는다.
+- 설정을 만드는 곳: 보정 설정과 되풀이 설정은 그 설정으로 돌 인스턴스에서 만든다. 라이브러리 판본과 GPU가 설정에 들어가고, 다르면 실행 준비가 거부한다. 거부의 글이 다른 값을 적는다.
 - 호출 수: `plan`의 `calibration`에 적힌 수다(기반이 둘이고 η가 7개면 쓰기 1,960 step, 생성 9,200, 일반 글 forward 5,376, 9개면 2,520 step, 11,600, 6,912). 빈 가지의 일반 글 forward(기반마다 32)와 함수 보존 점검은 따로다. 좁히기로 돈 η만큼 는다.
 - 출력: `<results>/<cal-settings-id>/results/settings-calibration.json`, `<results>/<cal-id>/results/`에 shard 폴더, `calibration.json`, `stage.json`.
 
@@ -325,7 +326,7 @@ host에서 `runner plan --settings <되풀이 설정>`으로 수를 보고 실�
 
 - 같은 인스턴스이고 앞 run이 done인데 OK가 아니면 새 run id로 `--resume-run <앞 repeat-id>`를 더해 띄운다.
 - lost나 invalid면 「원격 run 하나를 다루는 법」의 (2)다.
-- 인스턴스가 바뀌면 아래 명령이 낸 shard만 `--shards <id> <id> ...`로 돈다. 거두지 못한 run은 `<results>/.partial/<repeat-id>/results`를 준다(끝난 shard만 센다). 되풀이 설정을 다시 만들지 않는다(한 단계의 되풀이는 설정 하나다). 새 인스턴스에서는 (라)의 되풀이 세계를 같은 seed로 다시 만들어 sha256이 설정의 `worlds`와 같은지 본다. 이 부분 실행에는 `--expect judge/result.json`을 주지 않는다((f)처럼 다 모이지 않은 run은 채점하지 않는다).
+- 인스턴스가 바뀌면 새 인스턴스에서 같은 커밋으로 `prepare`를 먼저 부르고, 아래 명령이 낸 shard만 `--shards <id> <id> ...`로 돈다. `--remaining-from`에 주는 폴더는 (f)와 (g)의 「주는 run 폴더」대로 고른다. 거두지 못한 run은 `<results>/.partial/<repeat-id>/results`를 준다(끝난 shard만 센다). 되풀이 설정을 다시 만들지 않는다(한 단계의 되풀이는 설정 하나다). 새 인스턴스에서는 (라)의 되풀이 세계를 같은 seed로 다시 만들어 sha256이 설정의 `worlds`와 같은지 본다. 이 부분 실행에는 `--expect judge/result.json`을 주지 않는다((f)처럼 다 모이지 않은 run은 채점하지 않는다).
 - 같은 GPU 상품과 이미지를 구하지 못해 실행기가 거부하면 멈추고 보고한다.
 
 ```bash
@@ -334,7 +335,7 @@ host에서 `runner plan --settings <되풀이 설정>`으로 수를 보고 실�
 
 ### (아) 거둔 폴더로 다시 채점하고 판정하고 배선을 본다
 
-(g)의 명령에 되풀이 설정과 되풀이 세계를 준다. 인스턴스의 것과 다시 낸 것이 같아야 한다. 인스턴스가 바뀌어 폴더가 여럿이면 인스턴스의 판정이 없으므로 (g)처럼 run 폴더들을 나란히 주고 서로 다른 새 `--out`으로 두 번 판정해 견준다. 모델 폴더는 (g)처럼 설정의 기반 전부를 준다(칸이 없는 기반의 것도 준다). 배선 검사의 종료 코드와 출력은 (g)처럼 본다.
+(g)의 명령에 되풀이 설정과 되풀이 세계를 준다. 인스턴스의 것과 다시 낸 것이 같아야 한다. 인스턴스가 바뀌어 폴더가 여럿이면 인스턴스의 판정이 없으므로 (g)처럼 run 폴더들을 나란히 주고 서로 다른 새 `--out`으로 두 번 판정해 견준다. 모델 폴더는 (g)처럼 설정의 기반 전부를 준다(칸이 없는 기반의 것도 준다). 배선 검사의 종료 코드와 출력은 (g)처럼 본다. 되풀이 설정에는 되풀이의 run 폴더를 준다. 표 D의 칸이 모두 NOT RUN이면 폴더를 잘못 준 것이다.
 
 ```bash
 .venv/bin/python -m experiments.p1.spk1.judge score --worlds-dir <results>/<repeat-world-id>/results/worlds --out <results>/repeat-scores.jsonl <results>/<repeat-id>/results
@@ -370,17 +371,17 @@ diff <results>/<repeat-id>/results/judge/result.json <results>/repeat-rejudge/re
 sha256sum experiments/p1/spk1/settings/settings-judgement.json experiments/p1/spk1/settings/settings-repeat.json experiments/p1/spk1/settings/result-judgement.json <results>/<repeat-id>/results/judge/result.json <results>/<repeat-id>/results/judge/tables.md <results>/repeat-scores.jsonl
 ```
 
-되풀이 칸이 INVALID면 두 경우를 가른다.
+되풀이 칸이 INVALID면 두 경우를 가른다(criteria.md 5.3절의 「한 번에」와 같다. 아래의 3절은 criteria.md의 것이다).
 
-- 실행 단위(shard)가 OK로 끝나지 않은 것은 `plan --settings <되풀이 설정> --remaining-from …`에 나온다. 같은 설정으로 그 shard만 다시 돌고((사)), 다시 판정한 되풀이의 `result.json` 하나만 (자)에 준다. 앞의 INVALID가 든 결과 파일을 함께 주면 한 칸의 결과가 둘이라 멈춘다.
-- 되풀이뿐 아니라 보정(종료 코드 1)과 판정(순서 1)에서도, 실행 단위는 OK로 끝났는데 읽을 때 순서 1이 된 것은 도구로 그 shard만 바꿔 돌 수 없다. 끝난 shard는 `--remaining-from`에 나오지 않고 `--resume-run`이 그대로 복사하며, 따로 돈 폴더를 함께 주면 「finished twice」로 멈춘다. 다시 돌지 않고 까닭을 적어 멈추고 보고한다. INVALID로 닫힌 shard를 같은 설정으로 다시 돌아도 같은 값이면 멈추고 보고한다.
+- 실행 단위가 OK로 끝나지 않은 것(끊김, 실패)은 같은 설정으로 남은 실행 단위만 다시 돈다. 남은 실행 단위(shard)는 `plan --settings <되풀이 설정> --remaining-from …`이 낸다. 그 shard만 다시 돌고((사)), 다시 판정한 되풀이의 `result.json` 하나만 (자)에 준다. 앞의 INVALID가 든 결과 파일을 함께 주면 한 칸의 결과가 둘이라 멈춘다.
+- 실행 단위는 OK로 끝났는데 읽을 때 3절의 순서 1이 된 것은 그 실행 단위만 바꿔 도는 길을 두지 않는다: 멈추고 까닭을 보고한다. 되풀이뿐 아니라 보정(종료 코드 1)과 판정(순서 1)에서도 도구로 그 shard만 바꿔 돌 수 없다. 끝난 shard는 `--remaining-from`에 나오지 않고 `--resume-run`이 그대로 복사하며, 따로 돈 폴더를 함께 주면 「finished twice」로 멈춘다. INVALID로 닫힌 shard를 같은 설정으로 다시 돌아도 같은 값이면 멈추고 보고한다.
 
 ## 사람이 하는 일과 도구가 하는 일
 
 | 단계 | 사람(감독 세션) | 도구 |
 |---|---|---|
 | 리허설 | 부르고 `rehearsal.json`을 본다 | 명령 실행과 대조 |
-| (a) | 인스턴스 만들고 접속 정보 주기, 메모리·GPU 확인, 예산 정하기 | 환경 설치, 모델 받기, 실측, 표 |
+| (a) | 인스턴스 만들고 접속 정보 주기, 메모리·GPU 확인, `--procs`와 `--threads` 정하기 | 환경 설치, 모델 받기, 실측, 표 |
 | (b) | 종료 코드와 `piece_tokens` 보기, 넘으면 명세 고치기 | 세계 만들기와 점검 |
 | (c) | 파일의 sha256을 README.md 7절의 값과 견주기 | sha256 셈하기, 형식과 길이 검사(실행 때) |
 | (d) | `stopped_at_gate` 보기 | 관문과 η 고르기 |
