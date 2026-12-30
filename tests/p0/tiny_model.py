@@ -12,7 +12,11 @@
 
 같은 seed, 같은 말뭉치, 같은 판의 라이브러리면 파일의 bytes가 같다.
 
-    python -m tests.p0.tiny_model --out <폴더> --seed 0 [--corpus <글 파일>]
+    python -m tests.p0.tiny_model --out <폴더> --seed 0 [--corpus <글 파일> | --world-names]
+
+`--world-names`는 합성 세계를 만들 때 쓰는 짝이다: 말뭉치에 생성기의 세 분할 음절과 값 어휘를
+더하고 어휘를 4,096으로 키운다. 기본 어휘로는 세계 하나의 사람 이름이 token 수 검사에 걸려 모자란다. 실제
+tokenizer에서 이름이 통과한다는 뜻은 아니다.
 """
 
 from __future__ import annotations
@@ -34,9 +38,13 @@ from transformers import (
     PreTrainedTokenizerFast,
 )
 
+from fcl.bench.data.names import INVENTORY
+from fcl.contracts import vocab
+
 MARKER_NAME = "RANDOM_INIT.json"
 MARKER_NOTE = "무작위 초기화 소형 모델, 종료 gate의 근거 아님"
 VOCAB_SIZE = 1536
+WORLD_VOCAB_SIZE = 4096  # 합성 세계의 이름을 만드는 tokenizer(`world_corpus`)
 MAX_POSITIONS = 8192
 # 초기값(표준편차 0.02) 그대로면 층이 더하는 값이 embedding에 견주어 너무 작다. 출력 embedding이
 # 입력과 같은 행렬이라 마지막 token이 답을 정하고, 어떤 글을 넣어도 답이 같다. 그러면 문맥을 잘못
@@ -99,6 +107,32 @@ def default_corpus() -> list[str]:
         )
         for _ in range(6000)
     ]
+
+
+def world_corpus() -> list[str]:
+    """기본 말뭉치에 세 분할의 음절과 닫힌 값 어휘(직책, 결과, 색)를 더한 것.
+
+    음절은 두 음절 이름이 2~4 token이 되게 한다. 값 어휘는 실제 tokenizer에서처럼 값들의 token
+    수가 서로 비슷하게 한다: 빼면 직책 여섯이 1~5 token으로 갈려, token 수 차가 1 이하인 선택지
+    넷이 하나도 없다. 음절을 여덟 번 되풀이하는 것은 값 어휘가 더해져도 음절의 조각이 어휘에 남게
+    하려는 것이다: 네 번이면 sealed의 이름이 세계 하나에 약 250명에서 멈춘다.
+    """
+    generator = random.Random(1)
+    every = [
+        onset + vowel + coda
+        for inventory in INVENTORY.values()
+        for onset in inventory.onsets
+        for vowel in inventory.vowels
+        for coda in ("", *inventory.codas)
+    ]
+    lines = [
+        f"{syllable.capitalize()} met {generator.choice(every)} near the {syllable} mill."
+        for _ in range(8)
+        for syllable in every
+    ]
+    values = [*vocab.ROLES, *vocab.OUTCOMES, *vocab.OUTCOMES.values(), *vocab.COLORS]
+    lines += [f"The {value} note says {value}." for _ in range(20) for value in values]
+    return default_corpus() + lines
 
 
 def build_tiny_tokenizer(corpus: Iterable[str], out_dir: str | Path, vocab_size: int) -> Path:
@@ -168,14 +202,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tests.p0.tiny_model", description=MARKER_NOTE)
     parser.add_argument("--out", required=True)
     parser.add_argument("--seed", required=True, type=int)
-    parser.add_argument("--corpus", help="tokenizer를 학습할 글 파일(한 줄에 글 하나)")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--corpus", help="tokenizer를 학습할 글 파일(한 줄에 글 하나)")
+    source.add_argument(
+        "--world-names", action="store_true", help="합성 세계의 이름을 만들 수 있는 tokenizer"
+    )
     options = parser.parse_args(argv)
-    if options.corpus is None:
+    vocab_size = VOCAB_SIZE
+    if options.world_names:
+        corpus, vocab_size = world_corpus(), WORLD_VOCAB_SIZE
+    elif options.corpus is None:
         corpus = default_corpus()
     else:
         corpus = Path(options.corpus).read_text(encoding="utf-8").splitlines()
     with tempfile.TemporaryDirectory(prefix="fcl-tiny-tokenizer-") as work:
-        build_tiny_tokenizer(corpus, work, VOCAB_SIZE)
+        build_tiny_tokenizer(corpus, work, vocab_size)
         build_tiny_model(work, options.out, options.seed)
     print(f"{MARKER_NOTE}: seed {options.seed}")
     return 0

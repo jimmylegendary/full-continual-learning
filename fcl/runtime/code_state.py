@@ -8,7 +8,8 @@
 - `bootstrap`: git이 없는 원격 인스턴스. bootstrap이 남긴 `SYNC.json`과 파일을 다시 대조하고,
   다르면 dirty다. `diff_sha256`은 다른 점의 목록의 hash다.
 
-둘 다 없으면 무엇이 도는지 알 수 없으므로 오류다. dirty인 run은 끝낼 때 `DONE`이 INVALID다.
+둘 다 없거나, git이 실패하거나 경고를 냈으면(표준 오류에 한 글자라도) 무엇이 도는지 알 수 없으므로
+오류다. dirty인 run은 끝낼 때 `DONE`이 INVALID다.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import fcl
 from fcl.contracts.canon import json_bytes, sha256_hex
 from fcl.contracts.errors import INTERNAL, ContractError
 from fcl.runtime.manifest import sha256_file
+from fcl.runtime.paths import real_path
 from fcl.runtime.remote import codecheck
 
 LOCK_FILE = "uv.lock"
@@ -29,7 +31,10 @@ LOCK_FILE = "uv.lock"
 
 def code_root() -> Path:
     """`fcl` package가 든 폴더."""
-    return Path(fcl.__file__).resolve().parents[1]
+    try:
+        return real_path(fcl.__file__).parents[1]
+    except (OSError, ValueError):
+        raise ContractError(INTERNAL, "the code folder cannot be resolved") from None
 
 
 def lock_sha256(root: Path | None = None) -> str:
@@ -47,7 +52,8 @@ def _git(root: Path, *arguments: str) -> bytes:
         ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root), *arguments],
         capture_output=True, env=environ, check=False,
     )  # fmt: skip
-    if result.returncode:
+    # git은 열지 못한 폴더를 경고만 하고 0으로 끝난다: 낸 목록에 그 폴더가 없다.
+    if result.returncode or result.stderr:
         raise ContractError(INTERNAL, f"git {arguments[0]} failed; the code state is unknown")
     return result.stdout
 

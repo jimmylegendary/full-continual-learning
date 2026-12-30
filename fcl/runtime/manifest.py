@@ -1053,14 +1053,30 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def may_exist(path: str | os.PathLike) -> bool:
+    """그 이름이 있는가. link를 따라가지 않으므로 대상이 없는 link도 있는 것이다.
+
+    거짓은 없다는 답(FileNotFoundError)을 받은 때뿐이다. 다른 오류면 있는지 알 수 없고, 있는 것으로 본다.
+    """
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def write_manifest(run_dir: str | os.PathLike, manifest: Mapping) -> str:
-    """실행 전에 `manifest.json`을 쓰고 봉인한다. 파일의 sha256을 돌려준다. v1만 쓴다."""
+    """실행 전에 `manifest.json`을 쓰고 봉인한다. 파일의 sha256을 돌려준다. v1만 쓴다.
+
+    `DONE`이 있으면 끝난 run이라 쓰지 않는다. 있는지 알 수 없어도 같다.
+    """
     validate_manifest(manifest)
     if manifest["schema_version"] != MANIFEST_SCHEMA_VERSION:
         raise ManifestError("manifest: a new record is written as v1")
     run_dir = Path(run_dir)
-    # link를 따라가지 않는다. 대상이 없는 link라도 그 이름은 이미 쓰인 것이다.
-    if os.path.lexists(run_dir / DONE_NAME):
+    if may_exist(run_dir / DONE_NAME):
         raise ManifestError("the run already ended; its manifest cannot be written")
     # 계약의 직렬화는 `_canonical`과 같은 bytes를 내고 긴 정수에도 한도가 없다.
     payload = canon.json_bytes(dict(manifest)) + b"\n"
@@ -1184,12 +1200,10 @@ def hash_outputs(
     outputs: dict[str, str] = {}
     irregular: list[dict] = []
 
-    def relative(path: str | os.PathLike | None) -> str | None:
-        if path is None:
-            return None
+    def relative(path: Path) -> str | None:
         try:
-            return check_relpath(Path(path).relative_to(root).as_posix())
-        except ValueError:  # 결과 폴더 밖, 결과 폴더 자체, 나쁜 이름(ManifestError)
+            return check_relpath(path.relative_to(root).as_posix())
+        except ManifestError:  # 결과 폴더 자체, 나쁜 이름
             return None
 
     def note(path: str | None, kind: str, error: OSError | None = None) -> None:
@@ -1197,19 +1211,24 @@ def hash_outputs(
         if error is not None and on_error is not None:
             on_error(path, error)
 
-    def walk_failed(error: OSError) -> None:
-        note(relative(error.filename), "unreadable", error)
-
     def walk() -> None:
-        for directory, subdirectories, files in os.walk(root, onerror=walk_failed):
-            for name in sorted(subdirectories + files):
-                path = Path(directory) / name
+        # 종류는 아래의 lstat에만 묻는다: `os.walk`는 묻지 못한 폴더를 폴더가 아닌 것으로 읽고 지나간다
+        folders = [root]
+        for folder in folders:
+            try:
+                with os.scandir(folder) as entries:
+                    names = sorted(entry.name for entry in entries)
+            except OSError as error:
+                note(relative(folder), "unreadable", error)
+                continue
+            for name in names:
+                path = folder / name
                 shown = relative(path)
                 try:
                     mode = os.lstat(path).st_mode
                     if stat.S_ISDIR(mode):
-                        continue
-                    if shown is None:
+                        folders.append(path)
+                    elif shown is None:
                         note(None, "bad-name")
                     elif stat.S_ISLNK(mode):
                         note(shown, "link")

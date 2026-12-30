@@ -1,0 +1,572 @@
+"""BS-1(천장)과 BS-2(바닥): 근거를 주었을 때와 주지 않았을 때의 정답률.
+
+모델은 제품의 어댑터로만 부르고 채점은 제품의 함수로만 한다. 채점의 단위(호출)는 (세계, 줄, 읽기 방식)
+하나다. 줄은 다섯이다.
+
+- `evidence`: BS-1의 본줄. 문항의 근거 글 하나만 준다. revise는 고쳐진 옛 문장까지 준다
+- `evidence-min`: BS-1의 곁줄. revise에 옛 문장을 빼고 준다
+- `no-evidence`: BS-2 (가). 정보 없이 묻는다
+- `unrelated`: BS-2 (나). 근거와 무관한 조각만 같은 수로 준다
+- `prior-only`: BS-2 (다). (가)의 답에 든 사전 점수만으로 고른다. 모델을 더 부르지 않는다
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+
+from experiments.p0.spike import worlds as materials
+from experiments.p0.spike.records import reason_text
+from experiments.p0.spike.stats import INTERVAL_NOTE, interval, number, pool, table
+from experiments.p0.spike.worlds import RENDERING, TIER, TYPES, World
+from fcl.bench.arms.adapter import TransformerAdapter
+from fcl.bench.data.replay import ReplayError
+from fcl.contracts import scoring
+from fcl.contracts.adapter import Answer, Meter, SessionSpec, SourcePiece
+from fcl.contracts.canon import root_id, sha256_hex
+from fcl.contracts.files import ItemRecord, Question
+from fcl.contracts.scoring import Prediction, RunState, Scored, choice_pmi_pick
+
+MODES = ("gen", "choice-pmi")
+GROUP = "transformer"
+EVIDENCE, EVIDENCE_MIN = "evidence", "evidence-min"
+NO_EVIDENCE, UNRELATED, PRIOR_ONLY = "no-evidence", "unrelated", "prior-only"
+NOTHING_ASKED = "물은 문항 없음"
+NOT_PICKED = "고르지 못함"
+ALL_TYPES = "전체"
+REVISE_MIN = "revise(옛 문장 없음)"
+CHANCE = "1/5"  # 후보 다섯에서 아무거나 고를 때. choice-pmi의 줄에만 적는다
+
+Asked = tuple[ItemRecord, Answer]
+
+
+# --- 묻기 ---------------------------------------------------------------------------
+
+
+def ask(
+    backend, meter: Meter, arm: str, pieces: Iterable[SourcePiece], question: Question, mode: str
+) -> Answer:
+    """새 세션에 조각을 넣고 한 번 묻는다."""
+    place = backend.spec
+    session = SessionSpec(
+        group=GROUP, base=f"local:{place.model_id}", arm=arm, state_dir="", run_dir="",
+        device=place.device, dtype=place.dtype, served_w=place.served_w, seeds={}, budget={},
+    )  # fmt: skip
+    adapter = TransformerAdapter()
+    adapter.open_session(session, backend, meter)
+    for piece in pieces:
+        adapter.feed_piece(piece)
+    with meter.using(item_or_piece_id=question.item_id):
+        return adapter.ask(question, mode)
+
+
+def text_piece(text: str) -> SourcePiece:
+    return SourcePiece(root_id(None, text), RENDERING, text)
+
+
+def ask_with_text(context, item_id: str, world: World, text: str, mode: str) -> Answer:
+    """글 하나만 조각으로 주고 묻는다."""
+    question = world.question(item_id, mode)
+    return ask(context.backend, context.meter, "ctx-full", [text_piece(text)], question, mode)
+
+
+# --- 채점 ---------------------------------------------------------------------------
+
+
+def to_prediction(item_id: str, answer: Answer) -> Prediction:
+    record = answer.to_record()
+    return Prediction.from_record(
+        {
+            "item_id": item_id,
+            "tier": TIER,
+            **{
+                name: record[name]
+                for name in ("raw_text", "retry_texts", "response_kind", "logprobs_by_option",
+                             "ask_back_struct")
+            },
+        }  # fmt: skip
+    )
+
+
+def score_call(world: World, line: str, mode: str, asked: Sequence[Asked]) -> dict:
+    """한 세계의 한 줄을 한 읽기 방식으로 물은 것의 채점."""
+    call = {"seed": world.seed, "line": line, "mode": mode, "asked": len(asked)}
+    if not asked:
+        return {**call, "note": NOTHING_ASKED, "result": None, "predictions": []}
+    # 판정하지 않는다: status와 grade가 그 자리다
+    state = RunState(
+        run_id=f"{world.seed}-{line}-{mode}", mode=mode, rendering=RENDERING, status="NOT RUN",
+        grade=0, world_hash=world.world_hash,
+    )  # fmt: skip
+    predictions = [to_prediction(item.item_id, answer) for item, answer in asked]
+    scored = [
+        Scored(item, given, scoring.match_prediction(item, given, world.person_names, state))
+        for (item, _), given in zip(asked, predictions, strict=True)
+    ]
+    result = scoring.aggregate(state, scored, required={TIER: [item.item_id for item, _ in asked]})
+    return {
+        **call, "note": None, "result": result,
+        "predictions": [given.to_record() for given in predictions],
+    }  # fmt: skip
+
+
+def prior_only(answer: Answer) -> Answer:
+    """사전 점수가 가장 큰 후보를 고르게 바꾼 답. 채점은 조건부에서 사전을 뺀 값이 큰 것을 고른다."""
+    if answer.logprobs_by_option is None:
+        return answer
+    scores = [
+        {**entry, "ll_cond_sum": entry["ll_prior_sum"], "ll_prior_sum": 0.0}
+        for entry in answer.logprobs_by_option
+    ]
+    return replace(answer, logprobs_by_option=scores)
+
+
+# --- 무관한 조각 고르기 ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Pick:
+    """고른 조각의 id(원래 순서). 받은 묶음이 없으면 None이다."""
+
+    piece_ids: tuple[str, ...] | None
+    discarded: int  # 버린 묶음의 수
+
+
+def pick_unrelated(
+    item: ItemRecord,
+    pieces: Sequence[tuple[str, Collection[str]]],
+    answer_from: Callable[[Sequence[str]], str | None],
+) -> Pick:
+    """근거 조각과 같은 수의 무관한 조각.
+
+    `pieces`는 in 칸의 (조각 id, 문장 id들)이고 `answer_from`은 문장들만 알 때의 답이다(정해지지 않으면
+    None). 근거, 고쳐진 문장, 옛 값을 떠올리는 문장이 든 조각을 뺀 뒤 문항마다 정해진 차례로 묶어, 답을
+    정하지 못하는 첫 묶음을 받는다. 근거가 없어도 다른 문장이 같은 답을 정할 수 있기 때문이다.
+    """
+    evidence = set(item.evidence_stmts)
+    related = evidence | {*item.superseded_stmts, *item.anti_stmts}
+    size = sum(bool(evidence & set(stmts)) for _, stmts in pieces)
+    if not size:
+        raise ValueError(f"item {item.item_id}: no piece of the cell holds its evidence")
+    places = [place for place, (_, stmts) in enumerate(pieces) if not related & set(stmts)]
+    places.sort(key=lambda place: sha256_hex(f"{item.item_id}\n{pieces[place][0]}".encode()))
+    discarded = 0
+    for start in range(0, len(places) - size + 1, size):
+        group = sorted(places[start : start + size])
+        try:
+            decided = answer_from([stmt for place in group for stmt in pieces[place][1]])
+        except ReplayError:
+            decided = True
+        if decided is None:
+            return Pick(tuple(pieces[place][0] for place in group), discarded)
+        discarded += 1
+    return Pick(None, discarded)
+
+
+# --- 재기 ---------------------------------------------------------------------------
+
+
+def measure_evidence(context) -> dict:
+    """BS-1의 자식 하나."""
+    quick = context.child.stage == "quick"
+    context.open("float32")
+    calls, pairs, without_old, same_text = [], 0, 0, 0
+    for world in context.worlds:
+        lines: dict[str, list[tuple[ItemRecord, str]]] = {EVIDENCE: [], EVIDENCE_MIN: []}
+        for item in world.chosen(first_only=quick):
+            least, with_old = world.evidence(item.item_id)
+            text = least
+            if item.type == "revise":
+                without_old += with_old is None
+                text = least if with_old is None else with_old
+                same_text += text == least  # 옛 문장이 근거 문장과 한 조각에 있으면 두 글이 같다
+                if not quick:
+                    lines[EVIDENCE_MIN].append((item, least))
+            lines[EVIDENCE].append((item, text))
+        for line, given in lines.items():
+            pairs += len(given)
+            for mode in MODES if given else ():
+                asked = [
+                    (item, ask_with_text(context, item.item_id, world, text, mode))
+                    for item, text in given
+                ]
+                calls.append(score_call(world, line, mode, asked))
+        print(f"world {world.seed}: done", flush=True)
+    return {
+        "pairs": pairs,
+        "revise_without_old_text": without_old,
+        "revise_same_text": same_text,
+        "scored_calls": calls,
+    }
+
+
+def measure_floor(context) -> dict:
+    """BS-2의 자식 하나: 근거 없음(과 정답 prior), 또는 무관한 조각만."""
+    context.open("float32")
+    calls, picks = [], []
+    for world in context.worlds:
+        items = world.chosen()
+        if context.child.config == NO_EVIDENCE:
+            calls += _no_evidence(context, world, items)
+        else:
+            calls += _unrelated(context, world, items, picks)
+        print(f"world {world.seed}: done", flush=True)
+    return {"scored_calls": calls, "picks": picks or None}
+
+
+def _no_evidence(context, world: World, items: Sequence[ItemRecord]) -> list[dict]:
+    calls = []
+    for mode in MODES:
+        asked = [
+            (item, ask(context.backend, context.meter, "base", [],
+                       world.question(item.item_id, mode), mode))
+            for item in items
+        ]  # fmt: skip
+        calls.append(score_call(world, NO_EVIDENCE, mode, asked))
+    # 마지막에 물은 것이 choice-pmi다
+    weighed = [(item, prior_only(answer)) for item, answer in asked]
+    calls.append(score_call(world, PRIOR_ONLY, "choice-pmi", weighed))
+    return calls
+
+
+def _unrelated(
+    context, world: World, items: Sequence[ItemRecord], picks: list[dict]
+) -> list[dict]:
+    held = [(piece.piece_id, world.stmts[piece.piece_id]) for piece in world.pieces]
+    given: list[tuple[ItemRecord, list[SourcePiece]]] = []
+    for item in items:
+        found = pick_unrelated(
+            item, held, lambda stmts, item_id=item.item_id: world.answer_from(item_id, stmts)
+        )
+        picks.append(
+            {
+                "seed": world.seed, "item_id": item.item_id,
+                "piece_ids": None if found.piece_ids is None else list(found.piece_ids),
+                "discarded": found.discarded,
+                "note": NOT_PICKED if found.piece_ids is None else None,
+            }  # fmt: skip
+        )
+        if found.piece_ids is not None:
+            chosen = set(found.piece_ids)
+            pieces = [
+                SourcePiece.from_payload({"kind": RENDERING, **piece.to_record()})
+                for piece in world.pieces
+                if piece.piece_id in chosen
+            ]
+            given.append((item, pieces))
+    return [
+        score_call(
+            world, UNRELATED, mode,
+            [(item, ask(context.backend, context.meter, "ctx-full", pieces,
+                        world.question(item.item_id, mode), mode)) for item, pieces in given],
+        )
+        for mode in MODES
+    ]  # fmt: skip
+
+
+# --- 계획 ---------------------------------------------------------------------------
+
+
+def bs1_configs(stage: str, small: bool) -> tuple[str, ...]:
+    return ("first",) if stage == "quick" else ("all",)
+
+
+def bs1_counts(stage: str, config: str, small: bool) -> dict:
+    n_worlds, per_type = materials.world_count(small), materials.items_per_type(small)
+    if stage == "quick":
+        return {"pairs": n_worlds * len(TYPES)}
+    return {"pairs": n_worlds * per_type * (len(TYPES) + 1)}  # 더한 하나는 revise의 곁줄
+
+
+def bs2_configs(stage: str, small: bool) -> tuple[str, ...]:
+    return () if stage == "quick" else (NO_EVIDENCE, UNRELATED)
+
+
+def bs2_counts(stage: str, config: str, small: bool) -> dict:
+    return {"items": materials.world_count(small) * materials.items_per_type(small) * len(TYPES)}
+
+
+# --- 합 -----------------------------------------------------------------------------
+
+
+def tally(calls: Sequence[Mapping], types: Sequence[str]) -> dict:
+    """한 줄, 한 읽기 방식의 호출들(세계마다 하나)에서 그 종류들의 합."""
+    per_world, counts = [], dict.fromkeys(("format_fail", "hold_spurious", "unavailable"), 0)
+    retried = asked = 0
+    for call in calls:
+        if call["result"] is None:
+            per_world.append((0, 0))
+            continue
+        by_type = call["result"]["tiers"][TIER]["by_type"]
+        per_world.append(
+            (sum(by_type[t]["correct"] for t in types), sum(by_type[t]["scored"] for t in types))
+        )
+        for name in counts:
+            counts[name] += sum(by_type[t]["categories"][name] for t in types)
+        items = [item for item in call["result"]["items"] if item["type"] in types]
+        asked += len(items)
+        retried += sum(item["retried"] for item in items)
+    without = sum(call["result"] is None for call in calls)
+    return {
+        **pool(per_world), "asked": asked, "retried": retried, **counts,
+        "worlds_without_questions": without,
+    }  # fmt: skip
+
+
+def _calls(value: Mapping, line: str, mode: str) -> list[Mapping]:
+    return [c for c in value["scored_calls"] if (c["line"], c["mode"]) == (line, mode)]
+
+
+def _groups() -> list[tuple[str, tuple[str, ...]]]:
+    return [*((kind, (kind,)) for kind in TYPES), (ALL_TYPES, TYPES)]
+
+
+def _categories(value: Mapping, line: str, mode: str) -> dict[tuple[int, str], Mapping]:
+    """(세계, 문항) → 그 문항의 결과."""
+    return {
+        (call["seed"], item["item_id"]): item
+        for call in _calls(value, line, mode)
+        if call["result"] is not None
+        for item in call["result"]["items"]
+    }
+
+
+def paired_difference(first: Mapping, second: Mapping, types: Sequence[str]) -> dict:
+    """두 쪽에서 모두 채점된 같은 문항만으로 낸 비율의 차(앞 − 뒤)."""
+    excluded = ("unavailable", "INVALID")
+    pairs = [
+        (first[key]["category"] == "correct", second[key]["category"] == "correct")
+        for key in sorted(first.keys() & second.keys())
+        if first[key]["type"] in types
+        and first[key]["category"] not in excluded
+        and second[key]["category"] not in excluded
+    ]
+    right = [sum(side) for side in zip(*pairs, strict=True)] if pairs else [0, 0]
+    return {
+        "pairs": len(pairs),
+        "bs1_correct": right[0],
+        "bs2_correct": right[1],
+        "difference": (right[0] - right[1]) / len(pairs) if pairs else None,
+    }
+
+
+def compare_answers(quick: Mapping, long: Mapping, mode: str) -> dict:
+    """빠른 단계와 긴 단계가 같은 문항에 낸 답을 견준 수와 달라진 수.
+
+    choice-pmi의 답에는 글이 없으므로 고른 후보의 번호로 견준다.
+    """
+
+    def answers(value: Mapping) -> dict:
+        found = {}
+        for call in _calls(value, EVIDENCE, mode):
+            for record in call["predictions"]:
+                given = Prediction.from_record(record)
+                scores = given.logprobs_by_option
+                picked = None if scores is None else choice_pmi_pick(scores)
+                answer = given.final_text if mode == "gen" else picked
+                found[call["seed"], given.item_id] = (given.response_kind == "unavailable", answer)
+        return found
+
+    before, after = answers(quick), answers(long)
+    same = before.keys() & after.keys()
+    return {"compared": len(same), "changed": sum(before[key] != after[key] for key in same)}
+
+
+# --- 결과 파일의 몸 --------------------------------------------------------------------
+
+
+def absent(part: Mapping | None) -> str | None:
+    """그 part에서 값을 쓰지 못하는 까닭. 쓸 수 있으면 None이다."""
+    if part is None:
+        return "돌지 않음"
+    if part["outcome"] != "ok":
+        return f"{part['outcome']}: {reason_text(part['reason'])}"
+    return None
+
+
+def _rows(value: Mapping, line: str, mode: str, groups, against: Mapping | None = None) -> list:
+    rows = []
+    for name, types in groups:
+        row = {
+            "line": line, "mode": mode, "type": name,
+            "chance": CHANCE if mode == "choice-pmi" else None,
+            **tally(_calls(value, line, mode), types),
+        }  # fmt: skip
+        if against is not None:
+            row["against_bs1"] = paired_difference(
+                against, _categories(value, line, mode), types
+            )
+        rows.append(row)
+    return rows
+
+
+def summarize_bs1(results, stage: str) -> dict:
+    """모델 → 줄들. 빠른 단계의 것에는 곁줄과 견줌이 없다."""
+    found = {}
+    for label in results.labels:
+        part = results.part(label, f"{stage}.BS-1.{'first' if stage == 'quick' else 'all'}")
+        missing = absent(part)
+        body: dict = {"no_value": missing, "rows": None}
+        if missing is None:
+            value = part["value"]
+            counted = ("pairs", "revise_without_old_text", "revise_same_text")
+            body |= {name: value[name] for name in counted}
+            body["rows"] = [
+                row for mode in MODES for row in _rows(value, EVIDENCE, mode, _groups())
+            ]
+            if stage == "long":
+                side = [(REVISE_MIN, ("revise",))]
+                body["rows"] += [
+                    row for mode in MODES for row in _rows(value, EVIDENCE_MIN, mode, side)
+                ]
+        if stage == "long":
+            quick = results.part(label, "quick.BS-1.first")
+            for name, side_missing in (("긴 단계", missing), ("빠른 단계", absent(quick))):
+                if side_missing is not None:
+                    body["quick_and_long"] = dict.fromkeys(MODES)
+                    body["quick_and_long_reason"] = f"{name}: {side_missing}"
+                    break
+            else:
+                body["quick_and_long"] = {
+                    mode: compare_answers(quick["value"], part["value"], mode) for mode in MODES
+                }
+                body["quick_and_long_reason"] = None
+        found[label] = body
+    return {"models": found}
+
+
+def summarize_bs2(results, stage: str) -> dict:
+    found = {}
+    for label in results.labels:
+        ceiling = results.part(label, "long.BS-1.all")
+        no_ceiling = absent(ceiling)
+        body: dict = {
+            "no_value": {}, "rows": [], "picks": None,
+            "against_bs1_reason": None if no_ceiling is None else f"BS-1: {no_ceiling}",
+        }  # fmt: skip
+        for config, lines in (
+            (NO_EVIDENCE, [(NO_EVIDENCE, MODES), (PRIOR_ONLY, ("choice-pmi",))]),
+            (UNRELATED, [(UNRELATED, MODES)]),
+        ):
+            part = results.part(label, f"long.BS-2.{config}")
+            if (missing := absent(part)) is not None:
+                body["no_value"][config] = missing
+                continue
+            for line, modes in lines:
+                for mode in modes:
+                    against = None
+                    if no_ceiling is None:
+                        against = _categories(ceiling["value"], EVIDENCE, mode)
+                    rows = _rows(part["value"], line, mode, _groups(), against)
+                    body["rows"] += [{"against_bs1": None, **row} for row in rows]
+            if config == UNRELATED:
+                picks = part["value"]["picks"]
+                body["picks"] = {
+                    "items": len(picks),
+                    "not_picked": sum(pick["piece_ids"] is None for pick in picks),
+                    "discarded_groups": sum(pick["discarded"] for pick in picks),
+                }
+        found[label] = body
+    return {"models": found}
+
+
+# --- 표 -----------------------------------------------------------------------------
+
+
+def _counted(row: Mapping) -> list[str]:
+    """맞은 수부터 unavailable까지의 칸. 두 표가 같이 쓴다."""
+    left_out = row["worlds_without_score"]
+    worlds = f"세계 {row['worlds_in_mean']}개" + (f", 채점된 문항 없음 {left_out}개" if left_out else "")
+    return [
+        f"{row['correct']} / {row['scored']} {interval(row['wilson95'])}",
+        f"{number(row['world_mean'])} ({worlds})",
+        *(str(row[name]) for name in ("format_fail", "retried", "hold_spurious", "unavailable")),
+        row["chance"] or "-",
+    ]
+
+
+_COUNTED = (
+    "맞은 수 / 채점된 수 [95% 구간] (이 실험의 집계)", "세계 평균", "형식 실패", "재질문", "보류",
+    "unavailable", "무작위 기준",
+)  # fmt: skip
+
+
+def render_bs1(body: Mapping) -> list[str]:
+    models = body["models"]
+    lines = table(
+        ("모델", "읽기 방식", "종류", *_COUNTED),
+        (
+            (label, row["mode"], row["type"], *_counted(row))
+            for label, found in models.items()
+            for row in found["rows"] or ()
+        ),
+    )
+    lines += ["", f"- {INTERVAL_NOTE}"]
+    lines.append(
+        "- revise 줄과 전체 줄은 고쳐진 옛 문장까지 준 값이다. 곁줄은 옛 문장을 빼고 준 것이고 "
+        "전체에 들지 않는다"
+    )
+    for label, found in models.items():
+        if found["no_value"] is not None:
+            lines.append(f"- {label}: 값 없음 ({found['no_value']})")
+        elif found["revise_same_text"]:
+            lines.append(
+                f"- {label}: 옛 문장까지 준 글과 뺀 글이 같은 revise 문항 {found['revise_same_text']}개"
+                f"(그 가운데 옛 문장의 글이 따로 없는 것 {found['revise_without_old_text']}개)"
+            )
+        if "quick_and_long" not in found:
+            continue
+        if found["quick_and_long_reason"] is not None:
+            reason = found["quick_and_long_reason"]
+            lines.append(f"- {label}: 빠른 단계와 긴 단계의 답을 견주지 않음 ({reason})")
+            continue
+        told = "; ".join(
+            f"{mode} {pair['compared']}개 가운데 {pair['changed']}개가 다름"
+            for mode, pair in found["quick_and_long"].items()
+        )
+        lines.append(f"- {label}: 빠른 단계와 긴 단계의 답: {told}")
+    return lines
+
+
+_CONTROLS = {
+    NO_EVIDENCE: "근거 없음", UNRELATED: "무관한 조각만", PRIOR_ONLY: "정답 prior만",
+}  # fmt: skip
+
+
+def _against(pair: Mapping | None) -> str:
+    if pair is None:
+        return "-"
+    if not pair["pairs"]:
+        return "짝 0"
+    counts = f"{pair['bs1_correct']} − {pair['bs2_correct']}, 짝 {pair['pairs']}"
+    return f"{pair['difference']:+.3f} ({counts})"
+
+
+def render_bs2(body: Mapping) -> list[str]:
+    models = body["models"]
+    lines = table(
+        ("모델", "대조", "읽기 방식", "종류", *_COUNTED, "BS-1 − BS-2"),
+        (
+            (label, _CONTROLS[row["line"]], row["mode"], row["type"], *_counted(row),
+             _against(row["against_bs1"]))
+            for label, found in models.items()
+            for row in found["rows"]
+        ),
+    )  # fmt: skip
+    lines += ["", f"- {INTERVAL_NOTE}"]
+    lines.append(
+        "- BS-1 − BS-2는 두 쪽에서 모두 채점된 같은 문항의 비율의 차이고, 괄호는 두 쪽의 맞은 수와 짝의 "
+        "수다"
+    )
+    lines.append("- 정답 prior만은 근거 없음의 choice-pmi 답에 든 사전 점수로 고른 것이다(호출을 더하지 않음)")
+    for label, found in models.items():
+        for config, reason in found["no_value"].items():
+            lines.append(f"- {label}, {_CONTROLS[config]}: 값 없음 ({reason})")
+        if found["against_bs1_reason"] is not None:
+            lines.append(f"- {label}: BS-1과의 차를 내지 않음 ({found['against_bs1_reason']})")
+        if (picks := found["picks"]) is not None:
+            lines.append(
+                f"- {label}: 무관한 조각을 고르지 못한 문항 {picks['not_picked']}개(전체 "
+                f"{picks['items']}개), 버린 묶음 {picks['discarded_groups']}개"
+            )
+    return lines

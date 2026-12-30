@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib
 import json
 import os
@@ -47,6 +48,7 @@ from fcl.contracts.vocab import BUDGET_KEYS, TIERS
 from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig, read_config
 from fcl.runtime.manifest import read_done
+from fcl.runtime.recorder import append_run_line
 from fcl.runtime.server import claim_stdout, serve
 
 HASH = "a" * 64
@@ -560,6 +562,18 @@ def failing_restore(
     return FailingRestoreAdapterDouble
 
 
+class NestedAdapterDouble(DriftingAdapterDouble):
+    """조각은 저장본의 아래 폴더 `deep`에, 그 수는 맨 위의 `count.txt`에 쓴다."""
+
+    def save(self, directory):
+        (directory / "count.txt").write_text(f"{len(self.pieces)}\n")
+        (directory / "deep").mkdir()
+        super().save(directory / "deep")
+
+    def restore(self, directory):
+        return super().restore(directory / "deep")
+
+
 def drift(client, act=note) -> str:
     """status가 digest를 준 바로 뒤에 `act`를 한다. 그 digest를 돌려준다."""
     DriftingAdapterDouble.after.append(("state_digest", act))
@@ -606,6 +620,113 @@ class DyingAdapterDouble(AdapterDouble):
 def table(adapter: type[AdapterDouble]) -> dict[str, str]:
     """`serve`의 `groups`에 넘기는 등록표."""
     return {"transformer": f"{adapter.__module__}:{adapter.__qualname__}"}
+
+
+# --- 저장 장치의 한때의 실패 ------------------------------------------------------------------
+
+
+class Fault:
+    """경로 하나에 하는 일을 세고, 그 가운데 `number`번째 한 번만 OSError(EIO)로 끝낸다.
+
+    `number`가 0이면 세기만 하고 None이면 늘 실패한다. `met`은 그 일을 한 횟수, `failed`는 실패한
+    횟수다. 폴더의 file descriptor로 여는 것(`shutil.rmtree`)은 세지 않는다.
+    """
+
+    def __init__(self, path, number: int | None):
+        self.path, self.number = str(path), number
+        self.met = self.failed = 0
+
+    def meet(self, path) -> None:
+        if isinstance(path, int) or os.fsdecode(path) != self.path:
+            return
+        self.met += 1
+        if self.number is None or self.number == self.met:
+            self.failed += 1
+            raise OSError(errno.EIO, "the disk broke")
+
+
+def _fault(monkeypatch, path, number, owner, *names) -> Fault:
+    fault = Fault(path, number)
+
+    def wrap(call):
+        def wrapped(path=".", *args, **kwargs):
+            fault.meet(path)
+            return call(path, *args, **kwargs)
+
+        return wrapped
+
+    for name in names:
+        monkeypatch.setattr(owner, name, wrap(getattr(owner, name)))
+    return fault
+
+
+def fault_on_open(monkeypatch, folder, number) -> Fault:
+    """그 폴더를 여는 일. 구현이 `os.scandir`과 `os.listdir` 가운데 어느 것을 쓰든 걸린다."""
+    return _fault(monkeypatch, folder, number, os, "scandir", "listdir")
+
+
+def fault_on_read(monkeypatch, path, number) -> Fault:
+    """그 파일을 `Path.read_bytes`로 읽는 일."""
+    return _fault(monkeypatch, path, number, Path, "read_bytes")
+
+
+def fault_on_lstat(monkeypatch, path, number) -> Fault:
+    """그 이름이 있는지 묻는 일(`os.lstat`). 열 때 경로를 푸는 `real_path`의 것도 든다."""
+    return _fault(monkeypatch, path, number, os, "lstat")
+
+
+def fault_on_readlink(monkeypatch, path, number) -> Fault:
+    """그 link가 가리키는 것을 읽는 일."""
+    return _fault(monkeypatch, path, number, os, "readlink")
+
+
+class _Entry:
+    """`os.DirEntry`의 자리. 종류를 묻는 일만 `fault`가 센다."""
+
+    def __init__(self, entry, fault):
+        self._entry, self._fault = entry, fault
+
+    def __getattr__(self, name):
+        if name in ("is_dir", "is_file", "is_symlink"):
+            self._fault.meet(self._entry.path)
+        return getattr(self._entry, name)
+
+
+class _Entries:
+    """`os.scandir`이 준 것의 자리."""
+
+    def __init__(self, entries, fault):
+        self._entries, self._fault = entries, fault
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        self._entries.close()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return _Entry(next(self._entries), self._fault)
+
+
+def fault_on_kind(monkeypatch, path, number) -> Fault:
+    """`os.scandir`이 준 그 항목에 종류를 묻는 일. 폴더를 읽을 때 종류를 주지 않는 파일 시스템의 실패다."""
+    fault, scandir = Fault(path, number), os.scandir
+    monkeypatch.setattr(os, "scandir", lambda folder=".": _Entries(scandir(folder), fault))
+    return fault
+
+
+def every_time(story) -> None:
+    """`story(0)`은 실패 없이 돌고 그 일을 한 횟수를 준다. 그 횟수까지 k번째만 실패하는 `story(k)`를 돌린다.
+
+    한 번도 하지 않은 일이면 시험이 보는 것이 없으므로 실패다.
+    """
+    met = story(0)
+    assert met > 0
+    for number in range(1, met + 1):
+        story(number)
 
 
 # --- 요청 -----------------------------------------------------------------------------------
@@ -784,6 +905,41 @@ def invalid(root: Path) -> list[str]:
     end = done(root)
     assert end["status"] == "INVALID"
     return end["reason"].split("; ")
+
+
+def ended_ok(root: Path) -> None:
+    """run이 OK로 닫혔고 장부에 붙는 줄도 OK다."""
+    end = done(root)
+    assert (end["status"], end["reason"]) == ("OK", None)
+    line = append_run_line(root / "ledger.tsv", root / "runs/r1", phase="P0-1")
+    assert line["status"] == "OK"
+
+
+def go_on_and_close(client: Client, root: Path) -> None:
+    """칸이 하나인 중단된 run을 잇고, 저장본을 복원하고, 질문 하나를 한 다음 OK로 닫는다."""
+    client.ok("session_start", start_payload(root))
+    client.ok("restore")
+    client.ok("end_feed")
+    client.ask("i2")
+    client.ok("shutdown")
+    ended_ok(root)
+
+
+def end_well(client: Client, root: Path, config: RunConfig, **arguments) -> None:
+    """칸이 하나인 run의 투입을 끝내고 질문 하나를 한 다음 shutdown한다. 그 run은 OK로 닫힌다.
+
+    `config`는 그 세션의 설정이다. 중단 설정이면 여기서 중단되고, 닫는 설정의 다른 세션이 이어서
+    닫는다. `arguments`는 그 세션의 `running`에 준다.
+    """
+    client.ok("end_feed")
+    client.ask("i1")
+    client.ok("shutdown")
+    if config.on_shutdown == "suspend":
+        assert events(root)[-1]["event"] == "suspend"
+        with running(config=replace(config, on_shutdown="close"), **arguments) as other:
+            go_on_and_close(other, root)
+    else:
+        ended_ok(root)
 
 
 def tree(folder: Path) -> dict[str, bytes | None]:

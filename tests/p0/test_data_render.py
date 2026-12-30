@@ -231,6 +231,27 @@ def test_piece_limits(worlds):
         piece([base], family="F3")
 
 
+def test_a_piece_with_an_earlier_event_is_refused():
+    """조각의 날짜보다 앞선 날의 문장. 뒤의 날짜만 막아서는 잡히지 않는다."""
+    bank = banks.bank("train")
+    today, yesterday = _inst(day=4), _inst(stmt="S91", day=3)
+    render.render_piece([today], family="F1", day=4, bank=bank, variants=[0])
+    with pytest.raises(ValueError, match="on the piece's day"):
+        render.render_piece([today, yesterday], family="F1", day=4, bank=bank, variants=[0, 0])
+
+
+@pytest.mark.parametrize(
+    "change", [{"place": "Ormic"}, {"context": "c2"}], ids=["place", "context"]
+)
+def test_a_piece_with_two_places_or_contexts_is_refused(change):
+    """장소만 다른 것과 context만 다른 것."""
+    bank = banks.bank("train")
+    with pytest.raises(ValueError, match="one context"):
+        render.render_piece(
+            [_inst(), _inst(stmt="S91", **change)], family="F1", day=4, bank=bank, variants=[0, 0]
+        )
+
+
 # --- 문서 -------------------------------------------------------------------------
 
 
@@ -280,6 +301,19 @@ def test_f2_document_sections(worlds):
     assert made.text.startswith(f"Roll of {place} house\nEntered on Day ")
 
 
+def test_an_event_line_carries_the_day_of_its_statement():
+    """문서의 날짜(9)가 아니라 사건마다의 날짜(4와 7)가 줄 앞에 온다."""
+    first, second = _inst(stmt="S1", day=4), _inst(stmt="S2", day=7)
+    revision = _statement(
+        "REV-CELL", "S3", "c1", 8, place="Vell", role="keeper", verb="blenk",
+        old_outcome="glowed", new_outcome="froze",
+    )  # fmt: skip
+    made = _document([first, second, revision], "F1", day=9)
+    dated = [line.split(": ", 1)[0] for line in made.text.split("\n") if ": " in line]
+    assert dated == ["Day 4", "Day 7", "Day 8"]
+    assert "Entered on Day 9." in made.text
+
+
 def test_document_date_is_not_before_its_events(worlds):
     context = [s for s in worlds["F1"]["statements"] if s["context"] == "c1"]
     last = max(s["day"] for s in context if s["day"])
@@ -311,6 +345,19 @@ def test_only_news_mixes_two_contexts():
         )  # fmt: skip
     with pytest.raises(ValueError):
         _document([first], "F1", notices={"S404"}, day=9)
+
+
+def test_a_rule_cannot_be_news_of_two_houses():
+    """규칙 문장에는 장소가 없어 두 집의 소식 가운데 어느 쪽에도 넣을 수 없다."""
+    rule = _statement("RULE-INHERIT", "R", None, None)
+    first = _statement("REV-EDGE", "S1", "c1", 9, place="Sarn", person="Mirru",
+                       old_superior="Dexil", new_superior="Sunel")  # fmt: skip
+    second = {**first, "stmt": "S2", "context": "c2", "slots": {**first["slots"], "place": "Jule"}}
+    assert _document([first, second], "F2", day=9).text.startswith("Gazette\n")
+    with pytest.raises(ValueError, match="names no place"):
+        _document([rule, first, second], "F2", notices={"R"}, day=9)
+    # 한 집의 문서에서는 소식에 실을 수 있다
+    assert _document([rule, first], "F2", notices={"R"}, day=9).text.startswith("Roll of Sarn")
 
 
 def test_document_needs_a_place():

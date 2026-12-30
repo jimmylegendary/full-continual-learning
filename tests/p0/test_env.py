@@ -60,15 +60,15 @@ def test_isolation_is_applied_before_test_modules_import_libraries():
     assert str(Path.home()).startswith(root + os.sep)
 
 
-@pytest.mark.parametrize("command", ["fcl", "fcl-eval"])
-@pytest.mark.parametrize("args", [[], ["--help"]])
-def test_console_script_places_exit_2_with_notice(command, args):
+@pytest.mark.parametrize("args", [["--help"], ["eval", "--help"]])
+def test_console_script_help_exits_0_without_a_notice(args):
     result = subprocess.run(
-        [str(VENV_BIN / command), *args], capture_output=True, text=True, timeout=60
+        [str(VENV_BIN / "fcl"), *args], capture_output=True, text=True, timeout=60
     )
-    assert result.returncode == 2
-    assert "아직 구현되지 않았다" in result.stderr
-    assert result.stdout == ""
+    assert (result.returncode, result.stderr) == (0, "")
+    assert "eval" in result.stdout
+    for notice in ("구현되지 않았다", "not implemented", "아직 없다"):
+        assert notice not in result.stdout
 
 
 # --- run manifest와 DONE -----------------------------------------------------

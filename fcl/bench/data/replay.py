@@ -6,8 +6,9 @@
 
 **현재 badge**는 재귀 정의다: 자기 badge가 있으면 그것, 없으면 보고하는 사람의 현재 badge.
 
-**상속 규칙이 드러나는 때**: 규칙 문장(RULE-INHERIT)이 나온 때이거나, 서로 다른 구성원의 파생
-값(DERIVED)이 둘 나온 때다. head의 파생 값은 세지 않는다(깊이 1 이상). 파생 값은 그때까지의
+**상속 규칙이 드러나는 때**: 규칙 문장(RULE-INHERIT)이 나온 때이거나, 자기 badge가 없는 서로
+다른 구성원의 파생 값(DERIVED)이 둘 나온 때다. 자기 badge를 가진 사람(head도 그렇다)의 파생 값은
+이미 아는 badge를 되풀이할 뿐이라 증거로 세지 않는다. 파생 값은 그때까지의
 보고선과 badge로 풀이될 때만 센다. 시간선은 보고선과 badge를 파생 값보다 앞에 두므로(§4.4) 온전한
 세계에서는 늘 풀이되고, 근거 문장만 재생할 때(`identify`)에만 차이가 난다: 풀이에 필요한 문장이
 빠지면 규칙이 드러나지 않는다.
@@ -119,6 +120,10 @@ class WorldState:
     def value(self, *key: str) -> str | None:
         fact = self.facts.get(key)
         return None if fact is None else fact.value
+
+    def in_order(self, stmts: Iterable[str]) -> tuple[str, ...]:
+        """문장 id들을 처음 나온 순서로, 겹치지 않게."""
+        return tuple(sorted(set(stmts), key=self.order.__getitem__))
 
     def places_of(self, person: str) -> tuple[str, ...]:
         """그 사람이 직책을 가진 장소들(정상인 세계에서는 하나다)."""
@@ -242,8 +247,8 @@ class WorldState:
             raise ReplayError(f"{stmt} shows {color} on {person}, but the badge is {badge}")
         self._learn(("worn", person), color, stmt)
         self._said_badges.setdefault(person, set()).add(color)
-        explained = badge is not None and person not in self.heads.values()
-        if explained and not self.rule_revealed:
+        inherited = badge is not None and self.value("own", person) is None
+        if inherited and not self.rule_revealed:
             self._rule_examples.setdefault(person, (stmt, *support))
 
     def _revise(self, key: Key, old: str | None, new: str | None, stmt: str) -> None:
@@ -284,8 +289,9 @@ class WorldState:
     def entails(self, statement: Mapping) -> bool:
         """문장이 지금 상태와 드러난 규칙으로 이미 정해지는가(data-spec §6.2의 entailed).
 
-        재진술, 드러난 규칙으로 정해지는 파생 값, 이미 알려진 옛 값의 ANTI가 참이다. 값 없는
-        문장(NEUTRAL)은 더할 것이 없으므로 참이다.
+        재진술, 드러난 규칙으로 정해지는 파생 값, 이미 알려진 옛 값의 ANTI가 참이다. 자기 badge가
+        알려진 사람의 파생 값은 규칙이 없어도 정해진다. 값 없는 문장(NEUTRAL)은 더할 것이
+        없으므로 참이다.
         """
         s = statement["slots"]
         match statement["kind"]:
@@ -318,7 +324,7 @@ class WorldState:
             case "DERIVED":
                 if self.rule_revealed and self.line_badge(s["person"])[0] == s["color"]:
                     return True
-                return self._holds(("worn", s["person"]), s["color"])
+                return any(self._holds((key, s["person"]), s["color"]) for key in ("own", "worn"))
             case "RULE-INHERIT":
                 return self.rule_revealed
             case "REV-EDGE":
@@ -401,11 +407,7 @@ def resolve(
     for form in question_forms(subtype, slots, value_domain):
         value, evidence, superseded = _resolve_form(subtype, form, slots, state)
         if value is not None:
-
-            def ordered(stmts: Iterable[str]) -> tuple[str, ...]:
-                return tuple(sorted(set(stmts), key=state.order.__getitem__))
-
-            return Resolution(value, ordered(evidence), ordered(superseded))
+            return Resolution(value, state.in_order(evidence), state.in_order(superseded))
     return _UNKNOWN
 
 
@@ -532,13 +534,32 @@ def nearest(
     다른 장소(여럿이면 먼저 드러난 곳)다. slot만으로 값 영역이 정해지지 않으면 답이 있는 쪽을
     먼저 쓴다.
     """
+    found = _find_nearest(subtype, slots, state, value_domain)
+    return None if found is None else found[0]
+
+
+def nearest_source(
+    subtype: str, slots: Mapping[str, str], state: WorldState, value_domain: str | None = None
+) -> Resolution:
+    """`nearest`의 지금 값의 풀이. nearest가 없거나 그 값이 정해지지 않았으면 비어 있다."""
+    found = _find_nearest(subtype, slots, state, value_domain)
+    if found is None or found[0].current_value is None:
+        return _UNKNOWN
+    value, evidence, superseded = found[1]
+    return Resolution(value, state.in_order(evidence), state.in_order(superseded))
+
+
+def _find_nearest(
+    subtype: str, slots: Mapping[str, str], state: WorldState, value_domain: str | None
+) -> tuple[Nearest, _Found] | None:
     found = []
     for form in question_forms(subtype, slots, value_domain):
         kind, name, asked = _nearest_question(subtype, form, slots, state)
         if kind is not None:
-            value = _resolve_form("u1-near", form, asked, state)[0]
-            found.append(Nearest(kind, name, value, _former_values(form, asked, state)))
-    return next((item for item in found if item.current_value), found[0] if found else None)
+            source = _resolve_form("u1-near", form, asked, state)
+            stale = _former_values(form, asked, state)
+            found.append((Nearest(kind, name, source[0], stale), source))
+    return next((pair for pair in found if pair[0].current_value), found[0] if found else None)
 
 
 def _nearest_question(

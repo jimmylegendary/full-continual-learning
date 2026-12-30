@@ -35,11 +35,13 @@ P_OWN_WITH_EDGE = 0.5
 
 @dataclass(frozen=True)
 class F2Params:
-    """data-spec §3.3의 기본값. 수는 값 하나나 [아래, 위] 범위로 준다."""
+    """data-spec §3.3의 기본값(p_own은 그 범위 안에서 0.2보다 올린 값이다). 수는 값 하나나
+    [아래, 위] 범위로 준다.
+    """
 
     n_member: Count = 6
     depth_max: int = 3
-    p_own: float = 0.2
+    p_own: float = 0.35  # 한 집에 색이 셋쯤 있어야 함께 나온 색만으로 정답이 정해지지 않는다
     p_rewire: float = 0.5
     p_ownrev: float = 0.2  # 자기 badge 하나마다
     p_derived: float = 0.4
@@ -274,7 +276,10 @@ def propose_own_revision(
     after: Sequence[Revision] = (),
     p_anti: float = F2Params.p_anti,
 ) -> Revision:
-    """자기 badge의 수정(REV-OWN): 다른 색으로 바꾸거나 반납한다(반반). head는 바꾸기만 한다."""
+    """자기 badge의 수정(REV-OWN): 다른 색으로 바꾸거나 반납한다(반반). head는 바꾸기만 한다.
+
+    그 집에서 쓰지 않은 색이 없으면 반납이고, 반납할 수 없는 head면 ValueError다.
+    """
     lines = lines_of(context, after)
     old = lines.own[person]
     if old is None:
@@ -286,7 +291,10 @@ def propose_own_revision(
         for revision in after
         if revision.statement["kind"] == "REV-OWN"
     ]
-    new = None if returned else rng.choice(_unused_colors(lines, *past))
+    unused = _unused_colors(lines, *past)
+    if not unused and lines.superior[person] is None:
+        raise ValueError(f"{context.context} has no unused color left for its head {person}")
+    new = None if returned or not unused else rng.choice(unused)
     now = Lines(lines.superior, {**lines.own, person: new})
     return _revision(
         rng, context, after, p_anti, "REV-OWN",

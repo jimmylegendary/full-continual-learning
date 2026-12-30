@@ -179,6 +179,8 @@ def render_document(
     mixed = len(places) > 1
     if len(places) > 2 or (mixed and any(section != news for section in sections)):
         raise ValueError(f"only {news} may mix contexts, and at most two")
+    if mixed and (lost := [s["stmt"] for s in statements if "place" not in s["slots"]]):
+        raise ValueError(f"a mixed document sorts by place, but {lost} names no place")
 
     rendered = [
         render_statement(statement, bank, variant, family=family)

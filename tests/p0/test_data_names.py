@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import random
 from itertools import combinations
 from pathlib import Path
 
@@ -62,17 +61,12 @@ def _syllables(inventory: N.Syllables) -> list[str]:
 
 
 def build_test_counter(folder: Path) -> TokenCounter:
-    """시험용 소형 tokenizer. 말뭉치에 세 분할의 음절을 더해, 두 음절 이름이 2~4 token이 되게
-    한다. 실제 tokenizer에서의 통과를 말하지 않는다.
+    """시험용 소형 tokenizer: `python -m tests.p0.tiny_model --world-names`의 것과 같다. 실제
+    tokenizer에서의 통과를 말하지 않는다.
     """
-    generator = random.Random(1)
-    every = [syllable for inventory in N.INVENTORY.values() for syllable in _syllables(inventory)]
-    lines = [
-        f"{syllable.capitalize()} met {generator.choice(every)} near the {syllable} mill."
-        for _ in range(4)
-        for syllable in every
-    ]
-    tiny_model.build_tiny_tokenizer(tiny_model.default_corpus() + lines, folder, 4096)
+    tiny_model.build_tiny_tokenizer(
+        tiny_model.world_corpus(), folder, tiny_model.WORLD_VOCAB_SIZE
+    )
     return TokenCounter(folder)
 
 
@@ -218,6 +212,7 @@ def test_name_shape(kind, name, ok):
         ((" Torvane",), False),  # 1 token
         ((" Tor", "vane"), True),  # 2
         ((" To", "rv", "an"), True),  # ' To', 'rv', 'an', 'e' = 4
+        ((" To", "rv"), False),  # ' To', 'rv', 'a', 'n', 'e' = 5
         ((" To",), False),  # ' To' r v a n e = 6
     ],
 )
@@ -319,6 +314,15 @@ def test_check6_options(tmp_path):
     assert N.check_options(values, long) is False  # token 차 0, 글자 7 대 4
     with pytest.raises(ValueError):
         N.check_options(["glowed", "froze", "shrank"], counter)
+
+
+def test_check6_refuses_a_token_spread_of_two(tmp_path):
+    """글자 수는 모두 6이고 token 수만 1, 2, 3으로 다르다."""
+    counter = hand_counter(tmp_path / "t", (" glowed", " shra", "nk", " di", "mm", "ed"))
+    assert [counter.count(f" {value}") for value in ("glowed", "shrank", "dimmed")] == [1, 2, 3]
+    assert N.check_options(["glowed", "shrank", "glowed", "shrank"], counter) is True  # 차 1
+    assert N.check_options(["shrank", "dimmed", "shrank", "dimmed"], counter) is True  # 차 1
+    assert N.check_options(["glowed", "dimmed", "glowed", "dimmed"], counter) is False  # 차 2
 
 
 def test_failed_name_check_reports_the_first_reason(tmp_path):

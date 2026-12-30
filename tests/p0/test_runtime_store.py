@@ -872,6 +872,40 @@ def test_a_restore_that_the_group_fails_ends_the_session(
 
 
 @pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+@pytest.mark.parametrize("applied", [True, False])  # 거짓이면 군의 state는 복원 앞의 것이다
+@pytest.mark.parametrize(
+    "earlier", [True, False], ids=["after a restore to an ended feed", "first restore"]
+)
+def test_a_restore_that_ends_outside_the_contract_ends_the_session(
+    tmp_path, monkeypatch, earlier, applied, on_shutdown
+):
+    """군의 restore가 계약의 오류가 아닌 예외를 올린다. 둘 다 과제 뒤의 복원이다."""
+    adapter = doubles.failing_restore(
+        monkeypatch, 1 + earlier, RuntimeError(GAVE_UP), applied=applied
+    )
+    with running(config=world_config(1, on_shutdown=on_shutdown), adapter=adapter) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("save", {"snapshot": "empty"})
+        client.feed(1)
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "full"})
+        client.ask("i1")
+        if earlier:
+            client.ok("restore", {"snapshot": "full", "reopen": True})
+        error = client.send("restore", {"snapshot": "empty", "reopen": True}).error
+        assert (error.code, error.message) == (INTERNAL, "RuntimeError")
+        called = list(adapter.called)
+        assert client.refused("end_feed") == INTERNAL
+        assert client.refused("ask", {**question("i2"), "mode": "gen"}) == INTERNAL
+        assert adapter.called == called  # 군에 가지 않았다
+        client.ok("shutdown")
+    assert len(events(tmp_path, "restore")) == earlier
+    assert "restore failed with RuntimeError" in doubles.invalid(tmp_path)
+    line = recorder.append_run_line(tmp_path / "ledger.tsv", tmp_path / "runs/r1", phase="P0-1")
+    assert line["status"] == "INVALID"
+
+
+@pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
 @pytest.mark.parametrize("goes_on", [True, False])
 @pytest.mark.parametrize("applied", [True, False])
 def test_a_restore_that_the_group_fails_before_any_feed_ends_the_session(
@@ -1759,6 +1793,53 @@ def test_a_start_that_fails_after_the_lock_lets_it_go(tmp_path, monkeypatch, bro
         play_to_the_end(client, tmp_path)
 
 
+@pytest.mark.parametrize("fails", ["the next look at the folder", "the backend"])
+@pytest.mark.parametrize("found", [{"lock": b"1234\n"}, None])
+def test_a_lock_that_may_have_been_there_is_not_deleted(tmp_path, monkeypatch, found, fails):
+    """`lock`이 있었는지 묻는 일이 실패한 시작이 다른 까닭으로 실패한다.
+
+    `found`는 상태 폴더에 있던 것이다: 조각을 받기 앞에 죽은 세션의 것이거나, 폴더가 없었다. 없던
+    `lock`은 그 시작이 만든 것이지만 그것을 알 수 없으므로 폴더와 함께 남는다. 다음 시작이 그대로 쓴다.
+    """
+    folder = tmp_path / "state/r1"
+    if found is not None:
+        folder.mkdir(parents=True)
+        for name, data in found.items():
+            (folder / name).write_bytes(data)
+    opener = OpenBackendDouble()
+    if fails == "the backend":
+        opener = OpenBackendDouble(record={"revision": "e" * 40})
+    with running(config=world_config(1), open_backend=opener) as client:
+        with monkeypatch.context() as patch:
+            asked = doubles.fault_on_lstat(patch, folder / "lock", 1)
+            if fails != "the backend":  # 잠근 뒤에 폴더를 여는 일이다. 있던 폴더는 그 앞에 한 번 연다
+                opened = doubles.fault_on_open(patch, folder, 1 + (found is not None))
+            code = client.refused("session_start", start_payload(tmp_path))
+        assert asked.failed == 1
+        if fails == "the backend":
+            assert code == REVISION_MISMATCH and len(opener.backends) == 1
+        else:
+            assert (code, opened.failed) == (INTERNAL, 1)
+        assert doubles.tree(folder) == (found or {"lock": b""}) and locks_open(folder) == 0
+        assert not (tmp_path / "runs/r1").exists()
+    with running(config=world_config(1)) as client:
+        play_to_the_end(client, tmp_path)
+
+
+@pytest.mark.parametrize("found", [{"lock": b"1234\n"}, None])
+def test_a_start_goes_on_when_only_the_question_about_the_lock_fails(
+    tmp_path, monkeypatch, found
+):
+    folder = tmp_path / "state/r1"
+    if found is not None:
+        folder.mkdir(parents=True)
+        (folder / "lock").write_bytes(found["lock"])
+    asked = doubles.fault_on_lstat(monkeypatch, folder / "lock", 1)
+    with running(config=world_config(1)) as client:
+        play_to_the_end(client, tmp_path)
+    assert asked.failed == 1
+
+
 def test_a_dangling_source_ledger_does_not_keep_the_folder_locked(tmp_path):
     folder = tmp_path / "state/r1"
     folder.mkdir(parents=True)
@@ -1901,7 +1982,10 @@ def test_a_start_that_fails_after_the_seal_leaves_nothing(tmp_path, monkeypatch,
 
 
 def leave_while_opening(monkeypatch, run, mine):
-    """군이 여는 중에 run 폴더를 만들고 `mine`을 둔다(값이 None이면 폴더다). 그런 군이다."""
+    """군이 여는 중에 run 폴더를 만들고 `mine`을 둔다(값이 None이면 폴더다). 그런 군이다.
+
+    파일은 다른 이름으로 쓰고 옮긴다: 묻지 못하는 이름은 정답 폴더의 장치가 열어 주지 않는다.
+    """
 
     def leave(adapter):
         run.mkdir(parents=True)
@@ -1909,7 +1993,8 @@ def leave_while_opening(monkeypatch, run, mine):
             if data is None:
                 (run / name).mkdir()
             else:
-                (run / name).write_bytes(data)
+                (run / "written").write_bytes(data)
+                (run / "written").rename(run / name)
 
     monkeypatch.setattr(doubles.ReachingAdapterDouble, "where", "open_session")
     monkeypatch.setattr(doubles.ReachingAdapterDouble, "reach", leave)
@@ -1959,6 +2044,32 @@ def test_a_record_that_is_there_before_the_seal_stops_the_start(
         assert not state.exists() and locks_open(state) == 0
         (run / name).unlink()
         monkeypatch.setattr(adapter, "where", None)
+        play_to_the_end(client, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "there, seen", [(True, True), (True, False), (False, False)],
+    ids=["there", "there, not seen", "not there, not seen"],
+)  # fmt: skip
+def test_a_start_does_not_seal_a_folder_that_may_have_a_done(tmp_path, monkeypatch, there, seen):
+    """군이 여는 중에 `DONE`을 둔다. `seen`이 거짓이면 그 시작 동안 그 이름을 묻는 일이 늘 실패한다."""
+    run, state = tmp_path / "runs/r1", tmp_path / "state/r1"
+    mine = {"DONE": b"theirs\n"} if there else {}
+    adapter = doubles.ReachingAdapterDouble
+    if there:
+        leave_while_opening(monkeypatch, run, mine)
+    with running(config=world_config(1), adapter=adapter) as client:
+        with monkeypatch.context() as patch:
+            asked = doubles.fault_on_lstat(patch, run / "DONE", 0 if seen else None)
+            error = client.send("session_start", start_payload(tmp_path)).error
+        assert (error and error.code, error and error.message) == (INTERNAL, "ManifestError")
+        assert asked.met > 0 and asked.failed == (0 if seen else asked.met)
+        assert client.ok("status")["state"] == "before_session"
+        assert run.exists() == there and doubles.tree(run) == mine
+        assert not state.exists() and locks_open(state) == 0
+        if there:
+            (run / "DONE").unlink()
+            monkeypatch.setattr(adapter, "where", None)
         play_to_the_end(client, tmp_path)
 
 
@@ -2019,3 +2130,320 @@ def test_the_last_save_is_compared_after_the_older_checks(session, tmp_path, cha
     assert (error.code, error.message) == (LEDGER_MISMATCH, message)
     path.write_bytes(kept)
     assert session.ok("restore", {"snapshot": "s1"})["pieces"] == 2
+
+
+# --- 저장할 때의 읽기와 훑기의 실패 ---------------------------------------------------------------------
+
+ON_SHUTDOWN = pytest.mark.parametrize("on_shutdown", ["close", "suspend"])
+Nested = doubles.NestedAdapterDouble
+
+
+@ON_SHUTDOWN
+@pytest.mark.parametrize("leftover", [False, True])
+def test_a_save_that_cannot_list_its_own_files_is_not_a_save(
+    tmp_path, monkeypatch, leftover, on_shutdown
+):
+    """새 판의 임시 폴더를 여는 첫 번이 실패한다. 파일이 빠진 저장본이 게시되면 안 된다.
+
+    `leftover`는 앞의 저장이 죽으며 남긴 manifest의 임시 파일이다. 저장본이 아니라서 실패한 저장이 함께
+    치운다.
+    """
+    folder, config = tmp_path / "state/r1", world_config(1, on_shutdown=on_shutdown)
+    with running(config=config) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        if leftover:
+            (folder / "snapshots").mkdir()
+            (folder / "snapshots/.s1.json.partial").write_bytes(b"half")
+        before = doubles.tree(folder)
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_open(patch, folder / "versions/v000001.partial", 1)
+            assert client.refused("save", {"snapshot": "s1"}) == INTERNAL
+        assert fault.failed == 1
+        before.pop("snapshots/.s1.json.partial", None)
+        assert doubles.tree(folder) == before and events(tmp_path, "save") == []
+        saved = client.ok("save", {"snapshot": "s1"})
+        assert list(manifest_of(folder, "s1")["content_hashes"]) == ["parts.jsonl"]
+        assert version_of(folder, "s1") == 2  # 실패한 저장이 낸 번호는 다시 쓰지 않는다
+        restored = client.ok("restore", {"snapshot": "s1"})
+        assert restored["state_digest"] == saved["state_digest"]
+        doubles.end_well(client, tmp_path, config)
+
+
+@ON_SHUTDOWN
+def test_a_save_that_cannot_list_the_manifests_deletes_no_version(
+    tmp_path, monkeypatch, on_shutdown
+):
+    """run 이름이 같은 다른 실행의 s1이 manifest만 옮겨져 있고, 이 run의 s0과 같은 판을 가리킨다.
+
+    옛 판을 고르면서 `snapshots`를 여는 두 번째가 실패한다. s0을 못 보면 그 판 폴더를 지운다.
+    """
+    twin, folder = tmp_path / "twin", tmp_path / "state/r1"
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(twin))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+    config = world_config(1, on_shutdown=on_shutdown)
+    with running(config=config) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        first = client.ok("save", {"snapshot": "s0"})
+        shutil.copyfile(twin / "state/r1/snapshots/s1.json", folder / "snapshots/s1.json")
+        assert version_of(folder, "s0") == version_of(folder, "s1") == 1
+        before = doubles.tree(folder)
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_open(patch, folder / "snapshots", 2)
+            assert client.refused("save", {"snapshot": "s1"}) == INTERNAL
+        assert fault.failed == 1
+        assert doubles.tree(folder) == before and versions(folder) == ["v000001"]
+        assert len(events(tmp_path, "save")) == 1
+        restored = client.ok("restore", {"snapshot": "s0"})
+        assert restored["state_digest"] == first["state_digest"]
+        client.ok("save", {"snapshot": "s1"})
+        assert versions(folder) == ["v000001", "v000003"]  # 실패한 저장의 번호는 쓰지 않는다
+        client.ok("restore", {"snapshot": "s1"})
+        client.ok("restore", {"snapshot": "s0"})
+        doubles.end_well(client, tmp_path, config)
+
+
+@ON_SHUTDOWN
+@pytest.mark.parametrize(
+    "place", ["versions", "snapshots", "versions/v000003.partial", "versions/v000003.partial/deep"]
+)
+def test_a_save_that_cannot_open_a_folder_changes_nothing(
+    tmp_path, monkeypatch, place, on_shutdown
+):
+    """같은 이름을 다시 저장하면서 그 폴더를 여는 k번째만 실패한다. 몇 번째든 같다."""
+    config, group = world_config(2, on_shutdown=on_shutdown), {"adapter": Nested}
+    doubles.drifting(monkeypatch)
+
+    def story(number):
+        root = tmp_path / str(number)
+        folder = root / "state/r1"
+        with running(config=config, **group) as client:
+            client.ok("session_start", start_payload(root))
+            client.feed(1)
+            client.ok("save", {"snapshot": "s0"})
+            client.ok("save", {"snapshot": "s1"})
+            client.feed(2)
+            before = doubles.tree(folder)
+            with monkeypatch.context() as patch:
+                fault = doubles.fault_on_open(patch, folder / place, number)
+                error = client.send("save", {"snapshot": "s1"}).error
+            if number == 0:
+                assert error is None and versions(folder) == ["v000001", "v000003"]
+                return fault.met
+            assert (error and error.code, fault.failed) == (INTERNAL, 1), number
+            assert doubles.tree(folder) == before and len(events(root, "save")) == 2
+            assert client.ok("restore", {"snapshot": "s1"})["pieces"] == 1
+            client.feed(2)
+            client.ok("save", {"snapshot": "s1"})
+            assert version_of(folder, "s1") > 2  # 번호를 세다가 실패했으면 낸 번호가 없다
+            assert client.ok("restore", {"snapshot": "s1"})["pieces"] == 2
+            doubles.end_well(client, root, config, **group)
+
+    doubles.every_time(story)
+
+
+@pytest.mark.parametrize(
+    "place", ["versions", "snapshots", "versions/v000002.partial", "versions/v000002.partial/deep"]
+)
+def test_a_suspension_whose_own_save_cannot_open_a_folder_ends_the_run(
+    tmp_path, monkeypatch, place
+):
+    """마지막 저장본이 지금 state의 것이 아니라 shutdown이 스스로 저장한다."""
+    doubles.drifting(monkeypatch)
+
+    def story(number):
+        root = tmp_path / str(number)
+        folder = root / "state/r1"
+        with running(config=world_config(1, on_shutdown="suspend"), adapter=Nested) as client:
+            client.ok("session_start", start_payload(root))
+            client.ok("save", {"snapshot": "s0"})
+            client.feed(1)
+            client.ok("end_feed")
+            client.ask("i1")
+            before = doubles.tree(folder)
+            with monkeypatch.context() as patch:
+                fault = doubles.fault_on_open(patch, folder / place, number)
+                client.ok("shutdown")
+        if number == 0:
+            assert events(root)[-1]["event"] == "suspend"
+            return fault.met
+        assert fault.failed == 1
+        assert doubles.invalid(root)[0] == "shutdown failed with OSError", number
+        assert doubles.tree(folder) == before and len(events(root, "save")) == 1
+
+    doubles.every_time(story)
+
+
+# --- 복원할 때의 읽기와 훑기의 실패 ---------------------------------------------------------------------
+
+
+def check_a_broken_restore(client, root, monkeypatch, fault, payload=None):
+    """`fault`가 거는 실패가 그 복원 하나를 INTERNAL로 끝낸다. 군도 세션도 두 폴더도 그 앞과 같다."""
+    called = doubles.DriftingAdapterDouble.called
+    before, status, restored = doubles.tree(root), client.ok("status"), called.count("restore")
+    with monkeypatch.context() as patch:
+        broken = fault(patch)
+        code = client.send("restore", payload).error
+    assert (code and code.code, broken.failed) == (INTERNAL, 1)
+    assert called.count("restore") == restored
+    assert doubles.tree(root) == before and client.ok("status") == status
+
+
+@pytest.mark.parametrize("change", ["a replaced piece", "another piece"])
+def test_a_restore_without_a_name_never_takes_an_older_snapshot(
+    tmp_path, monkeypatch, group, change
+):
+    """가장 나중 저장본의 manifest를 읽는 첫 번이 실패한다. 앞의 저장본으로 돌아가면 안 된다."""
+    newest = tmp_path / "state/r1/snapshots/s2.json"
+    replaced = change == "a replaced piece"
+    with running(config=world_config(1 if replaced else 2), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        if replaced:
+            client.ok("source_replace", {"root_id": ROOTS[1], "text": "Another."})
+        else:
+            client.feed(2)
+        saved = client.ok("save", {"snapshot": "s2"})
+        check_a_broken_restore(
+            client, tmp_path, monkeypatch, lambda patch: doubles.fault_on_read(patch, newest, 1)
+        )
+        restored = client.ok("restore")
+        assert (restored["snapshot"], restored["state_digest"]) == ("s2", saved["state_digest"])
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    doubles.ended_ok(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "place", ["snapshots", "snapshots/s1.json", "snapshots/s2.json", "snapshots/s3.json"]
+)
+def test_a_restore_without_a_name_needs_every_manifest(tmp_path, monkeypatch, group, place):
+    """manifest 셋 가운데 하나를 읽는 k번째, 또는 폴더를 여는 k번째만 실패한다. 나중 것은 s1이다."""
+    path = tmp_path / "state/r1" / place
+    broken = doubles.fault_on_read if path.suffix else doubles.fault_on_open
+    with running(config=world_config(3), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        for number, name in enumerate(["s2", "s3", "s1"], 1):
+            client.feed(number)
+            client.ok("save", {"snapshot": name})
+
+        def story(number):
+            if number:
+                check_a_broken_restore(
+                    client, tmp_path, monkeypatch, lambda patch: broken(patch, path, number)
+                )
+            with monkeypatch.context() as patch:
+                fault = broken(patch, path, 0)
+                assert client.ok("restore")["snapshot"] == "s1"
+            return fault.met
+
+        doubles.every_time(story)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    doubles.ended_ok(tmp_path)
+
+
+@pytest.mark.parametrize("place", ["versions/v000001", "versions/v000001/deep"])
+def test_a_restore_that_cannot_open_a_folder_does_not_say_it_differs(
+    tmp_path, monkeypatch, place
+):
+    """이름을 준 복원이 판 폴더나 그 아래 폴더를 여는 k번째만 실패한다."""
+    path, named = tmp_path / "state/r1" / place, {"snapshot": "s1"}
+    doubles.drifting(monkeypatch)
+    with running(config=world_config(2), adapter=Nested) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", named)
+        client.feed(2)
+        client.ok("save", {"snapshot": "s2"})
+
+        def story(number):
+            if number:
+                check_a_broken_restore(
+                    client, tmp_path, monkeypatch,
+                    lambda patch: doubles.fault_on_open(patch, path, number), named,
+                )  # fmt: skip
+            with monkeypatch.context() as patch:
+                fault = doubles.fault_on_open(patch, path, 0)
+                assert client.ok("restore", named)["pieces"] == 1
+            return fault.met
+
+        doubles.every_time(story)
+        client.feed(2)
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    doubles.ended_ok(tmp_path)
+
+
+@pytest.mark.parametrize("place", ["versions/v000001", "versions/v000001/deep"])
+def test_a_suspension_that_cannot_read_its_snapshot_again_ends_the_run(
+    tmp_path, monkeypatch, place
+):
+    """마지막 저장본이 지금 state의 것이라 저장하지 않고 다시 읽어 견준다."""
+    doubles.drifting(monkeypatch)
+
+    def story(number):
+        root = tmp_path / str(number)
+        with running(config=world_config(1, on_shutdown="suspend"), adapter=Nested) as client:
+            client.ok("session_start", start_payload(root))
+            client.feed(1)
+            client.ok("end_feed")
+            client.ok("save", {"snapshot": "s1"})
+            client.ask("i1")
+            with monkeypatch.context() as patch:
+                fault = doubles.fault_on_open(patch, root / "state/r1" / place, number)
+                client.ok("shutdown")
+        if number == 0:
+            assert events(root)[-1]["snapshot"] == "s1"
+            return fault.met
+        assert fault.failed == 1
+        reason = "the snapshot in the state folder is not the one that was saved"
+        assert doubles.invalid(root) == [reason], number
+
+    doubles.every_time(story)
+
+
+# 저장본이 될 수 없는 `*.json`. 읽을 수 없는 것이 아니라, 읽었거나 읽을 파일이 아니다
+NO_SNAPSHOTS = {
+    "bytes": lambda path: path.write_bytes(b"\xff{"),
+    "a version in text": lambda path: path.write_text('{"version": "9"}'),
+    "no object": lambda path: path.write_text("[9]"),
+    "a folder": lambda path: path.mkdir(),
+    "a dangling link": lambda path: path.symlink_to(path.with_name("nowhere")),
+}
+
+
+def test_what_is_no_snapshot_does_not_hide_the_last_one(session, tmp_path):
+    folder = tmp_path / "state/r1/snapshots"
+    for name in ("s2", "s1"):
+        session.ok("save", {"snapshot": name})
+    for number, make in enumerate(NO_SNAPSHOTS.values()):
+        make(folder / f"other-{number}.json")
+        assert session.ok("restore")["snapshot"] == "s1"
+
+
+@pytest.mark.parametrize("make", NO_SNAPSHOTS.values(), ids=NO_SNAPSHOTS)
+def test_what_is_no_snapshot_is_never_the_last_one(tmp_path, group, make):
+    folder = tmp_path / "state/r1/snapshots"
+    with running(config=world_config(1), adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        folder.mkdir()
+        nothing = client.send("restore").error  # `*.json`이 없을 때의 답이다
+        make(folder / "other.json")
+        before, status = doubles.tree(tmp_path), client.ok("status")
+        error = client.send("restore").error
+        assert (error.code, error.message) == (nothing.code, nothing.message)
+        assert error.code == BAD_REQUEST and "restore" not in group.called
+        assert doubles.tree(tmp_path) == before and client.ok("status") == status
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    doubles.ended_ok(tmp_path)

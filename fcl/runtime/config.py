@@ -10,6 +10,7 @@ JSON 객체 하나이고 모르는 key는 거부한다.
 | `tiers` | `[{"tier": "in", "pieces": 12}, …]`. 작은 칸부터, `pieces`는 그 칸까지의 누적 조각 수 |
 | `readout_mode` | run의 읽기 방식(`gen`, `choice-gen`, `choice-pmi`). run manifest에 봉인되고 다른 방식의 질문은 거부된다. 없으면 봉인하지 않고 어느 방식이든 받는다 |
 | `world` | `generator_version`, `world_sha256`, `split_id`, `seal_manifest_sha256`(null 가능), `reference_tokenizer_sha256` |
+| `flags` | 세션을 연 명령의 인자에서 run manifest의 허용 목록에 있는 것(`manifest.select_flags`가 준 객체: `{"--arm": "ctx-full", …}`). 봉인할 때 `environment.flags`가 된다 |
 
 `world`가 있으면 `rendering`과 `tiers`도 있어야 하고, 없으면 둘 다 없어야 한다. 세계가 없는
 세션은 칸이 `in` 하나이고 조각 수의 경계가 없다.
@@ -19,6 +20,9 @@ JSON 객체 하나이고 모르는 key는 거부한다.
 전제를 스스로 확인하지 못한다. 전제가 깨진 run은 닫을 때의 자기 점검(`recorder`)이 INVALID로
 만든다. 새 조각이 없는 칸은 `pieces`가 앞 칸과 같다.
 
+`flags`는 여기서도 같은 허용 목록과 형식으로 다시 본다. 목록에 없는 이름과 형식에 맞지 않는 값은
+거부한다.
+
 정답 폴더를 적는 자리는 없다. 세계의 hash는 받은 값을 그대로 적고, 맞는지는 채점이 세계 폴더와
 견준다.
 """
@@ -27,7 +31,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +45,7 @@ from fcl.contracts.canon import (
     pattern,
 )
 from fcl.contracts.errors import FormatError
-from fcl.runtime.manifest import MANIFEST_SCHEMA_V0
+from fcl.runtime.manifest import MANIFEST_SCHEMA_V0, ManifestError, select_flags
 
 ON_SHUTDOWN = ("close", "suspend")
 
@@ -74,6 +78,7 @@ _CONFIG = compile_schema(
                     "reference_tokenizer_sha256": _SHA256,
                 }
             ),
+            "flags": {"type": "object", "additionalProperties": {"type": ["string", "boolean"]}},
         },
     )
 )
@@ -95,6 +100,7 @@ class RunConfig:
     tiers: tuple[Tier, ...] = (Tier("in", None),)
     world: Mapping[str, str | None] | None = None
     readout_mode: str | None = None
+    flags: Mapping[str, str | bool] = field(default_factory=dict)
 
     @classmethod
     def from_record(cls, record: Any) -> RunConfig:
@@ -108,7 +114,18 @@ class RunConfig:
             world = given["world"]
             if world["split_id"] == "sealed" and world["seal_manifest_sha256"] is None:
                 raise FormatError("config: the sealed split needs its seal manifest hash")
+        try:
+            known = select_flags(flag_arguments(given.get("flags", {})))
+        except ManifestError as error:
+            raise FormatError(f"config: {error}") from None
+        if known != given.get("flags", {}):
+            raise FormatError("config: flags has a name outside the run manifest's allowlist")
         return cls(**given)
+
+
+def flag_arguments(flags: Mapping[str, str | bool]) -> list[str]:
+    """`select_flags`가 준 객체를 그 함수가 다시 읽을 명령 인자로."""
+    return [name if value is True else f"{name}={value}" for name, value in flags.items()]
 
 
 def _check_tiers(tiers: tuple[Tier, ...]) -> None:

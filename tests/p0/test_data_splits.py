@@ -77,6 +77,27 @@ def test_split_of_seed_and_check_seed():
         splits.check_seed("sealed", 0)
 
 
+@pytest.mark.parametrize("seed", [True, False])
+def test_check_seed_refuses_a_boolean(seed):
+    """bool은 int라서 그냥 두면 True와 False가 train의 seed 1과 0으로 통과한다."""
+    assert splits.check_seed("train", int(seed)) == "train"
+    with pytest.raises(ValueError, match="integer"):
+        splits.check_seed("train", seed)
+
+
+def test_first_seeds_of_a_band():
+    """값은 docs/18 §3.6의 범위에서 손으로 읽었다."""
+    assert splits.first_seeds("dev", 5) == (1_000_000, 1_000_001, 1_000_002, 1_000_003, 1_000_004)
+    assert splits.first_seeds("dev", 2, "dev-B") == (2_000_000, 2_000_001)
+    assert splits.first_seeds("train", 3) == (0, 1, 2)
+    for split, count, band in (
+        ("sealed", 1, None), ("train", 1, "dev-A"), ("dev", 1, "train"), ("dev", 0, None),
+        ("train", 1_000_001, None),
+    ):  # fmt: skip
+        with pytest.raises(ValueError):
+            splits.first_seeds(split, count, band)
+
+
 # --- 봉인 ---------------------------------------------------------------------------
 
 

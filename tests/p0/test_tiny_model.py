@@ -19,6 +19,7 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from tests.p0 import tiny_model
+from tests.p0.test_data_names import build_test_counter
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -50,6 +51,16 @@ def _run(*arguments: str) -> subprocess.CompletedProcess:
     )
 
 
+@pytest.fixture(scope="module")
+def world_built(tmp_path_factory) -> Path:
+    """`--world-names`로 만든 짝: 합성 세계의 이름을 만들 수 있는 tokenizer와 무작위 초기화 모델."""
+    out = tmp_path_factory.mktemp("tiny-world") / "model"
+    result = _run("--out", str(out), "--seed", "0", "--world-names")
+    assert result.returncode == 0, result.stderr
+    assert "무작위 초기화 소형 모델, 종료 gate의 근거 아님" in result.stdout
+    return out
+
+
 def _hashes(folder: Path) -> dict[str, str]:
     return {
         path.relative_to(folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -73,6 +84,42 @@ def loaded(built):
     model = AutoModelForCausalLM.from_pretrained(built, local_files_only=True)
     model.eval()
     return tokenizer, model
+
+
+@pytest.fixture(scope="module")
+def world_loaded(world_built):
+    tokenizer = AutoTokenizer.from_pretrained(world_built, local_files_only=True)
+    model = AutoModelForCausalLM.from_pretrained(world_built, local_files_only=True)
+    model.eval()
+    return tokenizer, model
+
+
+def test_the_world_pair_fits_together_and_keeps_the_marker(built, world_built, world_loaded):
+    """무작위 초기화 소형 모델. 어휘 4,096의 tokenizer와 그 크기의 모델이 한 폴더에 있다."""
+    tokenizer, model = world_loaded
+    assert len(tokenizer) == model.config.vocab_size == 4096
+    marker = json.loads((world_built / "RANDOM_INIT.json").read_text(encoding="utf-8"))
+    assert marker == {"seed": 0, "note": "무작위 초기화 소형 모델, 종료 gate의 근거 아님"}
+    assert set(_hashes(world_built)) == set(_hashes(built))
+    assert _hashes(world_built)["tokenizer.json"] != _hashes(built)["tokenizer.json"]
+
+
+def test_the_world_pair_has_the_same_bytes_every_time(world_built, tmp_path):
+    result = _run("--out", str(tmp_path / "again"), "--seed", "0", "--world-names")
+    assert result.returncode == 0, result.stderr
+    assert _hashes(tmp_path / "again") == _hashes(world_built)
+    # 시험이 이름과 세계를 만들 때 쓰는 tokenizer와 같은 것이다
+    counter = build_test_counter(tmp_path / "tokenizer")
+    assert counter.sha256 == _hashes(world_built)["tokenizer.json"]
+
+
+def test_the_corpus_and_the_world_option_exclude_each_other(tmp_path):
+    corpus = tmp_path / "corpus.txt"
+    corpus.write_text("zebra\n", encoding="utf-8")
+    result = _run("--out", str(tmp_path / "m"), "--seed", "0", "--world-names",
+                  "--corpus", str(corpus))  # fmt: skip
+    assert result.returncode == 2
+    assert not (tmp_path / "m").exists()
 
 
 def test_command_writes_a_random_init_llama_with_tokenizer_and_marker(built, loaded):
@@ -210,9 +257,10 @@ def test_greedy_generation_repeats_the_same_token_ids(loaded):
     assert runs[0] == runs[1]
 
 
-def test_the_answer_depends_on_the_prompt(loaded):
+@pytest.mark.parametrize("pair", ["loaded", "world_loaded"])
+def test_the_answer_depends_on_the_prompt(pair, request):
     """무작위 초기화 소형 모델. 답이 문맥을 타지 않으면 문맥을 잘못 넣는 결함이 시험을 지나간다."""
-    tokenizer, model = loaded
+    tokenizer, model = request.getfixturevalue(pair)
     prompts = list(dict.fromkeys(tiny_model.default_corpus()))[:16]
     assert len(prompts) == 16
     outputs = set()

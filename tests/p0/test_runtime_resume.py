@@ -28,6 +28,7 @@ from fcl.contracts.errors import (
 from fcl.contracts.ledger import asked_items, check_metrics, tier_values
 from fcl.contracts.vocab import HOLD_ANSWER
 from fcl.runtime import manifest as records
+from fcl.runtime import session as sessions
 from fcl.runtime.recorder import append_run_line
 from fcl.runtime.session import Session
 from tests.p0 import runtime_doubles as doubles
@@ -51,6 +52,7 @@ from tests.p0.runtime_doubles import (
     world_config,
     write_config,
 )
+from tests.p0.test_runtime_records import GOING_ON, holding, is_locked, not_failed
 
 OTHER_HASH = "b" * 64
 OTHER_REVISION = "e" * 40
@@ -965,6 +967,113 @@ def test_a_resumed_start_that_fails_at_its_end_deletes_nothing(tmp_path, monkeyp
     assert events(tmp_path)[-1]["event"] == "suspend"
 
 
+# --- 이을 때의 읽기와 훑기의 실패 -------------------------------------------------------------------
+
+
+def suspend_with_a_folder(root):
+    """칸이 하나인 run을 과제 뒤에 중단한다. 중단 저장본은 판 2이고 파일이 아래 폴더에도 있다."""
+    with running(config=suspending(2), adapter=doubles.NestedAdapterDouble) as client:
+        client.ok("session_start", start_payload(root))
+        client.feed(1, 2)
+        client.ok("save", {"snapshot": "s1"})
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    name = events(root)[-1]["snapshot"]
+    record = json.loads((root / f"state/r1/snapshots/{name}.json").read_bytes())
+    assert name != "s1" and record["version"] == 2
+
+
+@pytest.mark.parametrize(
+    "place", ["versions", "snapshots", "versions/v000002", "versions/v000002/deep"]
+)
+def test_a_resumed_start_that_cannot_open_a_folder_leaves_the_run_suspended(
+    tmp_path, monkeypatch, place
+):
+    """그 폴더를 여는 k번째만 실패한다. 판의 번호를 셀 때든 중단 저장본을 읽을 때든 같다."""
+    doubles.drifting(monkeypatch)
+
+    def story(number):
+        root = tmp_path / str(number)
+        suspend_with_a_folder(root)
+        before = doubles.tree(root)
+        with running(config=world_config(2), adapter=doubles.NestedAdapterDouble) as client:
+            with monkeypatch.context() as patch:
+                fault = doubles.fault_on_open(patch, root / "state/r1" / place, number)
+                error = client.send("session_start", start_payload(root)).error
+            if number == 0:
+                assert error is None
+                return fault.met
+            assert (error and error.code, fault.failed) == (INTERNAL, 1), number
+            assert client.ok("status")["state"] == "before_session"
+            assert doubles.tree(root) == before
+            doubles.go_on_and_close(client, root)
+
+    doubles.every_time(story)
+
+
+def test_a_resumed_start_that_does_not_know_of_the_lock_leaves_it(tmp_path, monkeypatch):
+    """`lock`을 묻는 일과, 잠근 뒤에 상태 폴더를 여는 일(두 번째다)이 함께 실패한다."""
+    suspend_with_a_folder(tmp_path)
+    state = tmp_path / "state/r1"
+    before = doubles.tree(tmp_path)
+    assert before["state/r1/lock"] is not None
+    with running(config=world_config(2), adapter=doubles.NestedAdapterDouble) as client:
+        with monkeypatch.context() as patch:
+            asked = doubles.fault_on_lstat(patch, state / "lock", 1)
+            opened = doubles.fault_on_open(patch, state, 2)
+            assert client.refused("session_start", start_payload(tmp_path)) == INTERNAL
+        assert asked.failed == opened.failed == 1
+        assert doubles.tree(tmp_path) == before
+        doubles.go_on_and_close(client, tmp_path)
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_run_that_may_have_a_done_is_not_continued(tmp_path, monkeypatch, there):
+    """`DONE`이 있는지 묻는 일이 한 번 실패한다. `there`면 다른 실행의 것이 정말로 있다."""
+    suspend_with_a_folder(tmp_path)
+    path = tmp_path / "runs/r1/DONE"
+    if there:
+        path.write_bytes(b"theirs\n")
+    before = doubles.tree(tmp_path)
+    with running(config=world_config(2), adapter=doubles.NestedAdapterDouble) as client:
+        with monkeypatch.context() as patch:
+            asked = doubles.fault_on_lstat(patch, path, 1)
+            error = client.send("session_start", start_payload(tmp_path)).error
+        assert asked.failed == 1
+        assert error is not None and (error.code, error.message) == (BAD_REQUEST, USED)
+        assert client.ok("status")["state"] == "before_session"
+        assert doubles.tree(tmp_path) == before
+        if there:
+            path.unlink()
+        doubles.go_on_and_close(client, tmp_path)
+
+
+def test_the_first_restore_goes_by_the_name_of_the_suspension(tmp_path, monkeypatch):
+    """중단 저장본 s1보다 나중에 저장한 s2가 있다. 이름을 주지 않아도 s1이고 s2는 읽지 않는다."""
+    with running(config=suspending(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("save", {"snapshot": "s1"})
+        client.ok("save", {"snapshot": "s2"})
+        client.ok("restore", {"snapshot": "s1"})
+        client.ok("shutdown")
+    assert events(tmp_path)[-1]["snapshot"] == "s1"
+    other = tmp_path / "state/r1/snapshots/s2.json"
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        with monkeypatch.context() as patch:
+            fault = doubles.fault_on_read(patch, other, None)
+            assert client.ok("restore")["snapshot"] == "s1"
+            assert fault.met == 0
+            with pytest.raises(OSError):  # 읽었으면 실패했다
+                other.read_bytes()
+        client.ok("end_feed")
+        client.ask("i1")
+        client.ok("shutdown")
+    doubles.ended_ok(tmp_path)
+
+
 WORLD = dict(world_config(2, 3).world)
 
 
@@ -1510,6 +1619,66 @@ def test_only_one_process_continues_a_run(tmp_path):
         assert contents(tmp_path) == before  # 복원하기 전에 죽은 프로세스는 흔적이 없다
         second.ok("session_start", payload)
         assert second.ok("restore")["pieces"] == 1
+
+
+def test_a_suspended_run_is_free_until_it_goes_on(tmp_path):
+    """중단하면 run 폴더의 잠금이 풀리고, 다른 프로세스가 이으면 그 프로세스가 끝날 때까지 쥔다."""
+    suspend_mid_feed(tmp_path)
+    run, ledger = tmp_path / "runs/r1", tmp_path / "ledger.tsv"
+    assert not is_locked(run)
+    payload = start_payload(tmp_path)
+    payload["base"] += "@" + doubles.REVISION
+    argv = [*DOUBLE_RUNTIME, "--config", write_config(tmp_path, 2, 3)]
+    with child(argv, tmp_path) as client:
+        client.ok("session_start", payload)
+        not_failed(ledger, run, BAD_REQUEST, GOING_ON)  # 마지막 이벤트는 아직 `suspend`다
+        client.ok("restore")
+        not_failed(ledger, run, BAD_REQUEST, GOING_ON)
+        doubles.kill(client)
+        assert not is_locked(run)
+        row = append_run_line(ledger, run, phase="P0-1", failed=True)
+        assert (row["run_id"], row["status"]) == ("r1", "FAILED")
+
+
+def test_a_run_folder_that_is_held_is_not_continued(tmp_path):
+    """상태 폴더는 비어 있는데 run 폴더의 잠금만 다른 쪽이 쥐고 있다."""
+    suspend_mid_feed(tmp_path)
+    run, before = tmp_path / "runs/r1", contents(tmp_path)
+    with running(config=world_config(2, 3)) as client:
+        with holding(run):
+            assert client.refused("session_start", start_payload(tmp_path)) == STATE_LOCKED
+            assert contents(tmp_path) == before
+        client.ok("session_start", start_payload(tmp_path))
+        assert client.ok("restore")["pieces"] == 1
+
+
+def test_the_lock_is_held_before_the_suspension_is_read(tmp_path, monkeypatch):
+    suspend_mid_feed(tmp_path)
+    run, seen = tmp_path / "runs/r1", []
+    read_suspension = sessions.read_suspension
+
+    def read(folder):
+        seen.append(is_locked(run))
+        return read_suspension(folder)
+
+    monkeypatch.setattr(sessions, "read_suspension", read)
+    with running(config=world_config(2, 3)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        assert seen == [True]
+        client.ok("shutdown")  # 이어받지 않고 끝난다. run은 중단된 그대로다
+        assert not is_locked(run)
+
+
+def test_a_refused_start_on_a_used_run_folder_lets_it_go(tmp_path):
+    """읽어 보고 거부한 폴더(끝난 run)와, 폴더가 아닌 것. 거부의 코드는 잠금이 없을 때와 같다."""
+    suspend_mid_feed(tmp_path)
+    run = tmp_path / "runs/r1"
+    (run / "DONE").write_bytes(b"{}")
+    (tmp_path / "runs/r2").write_bytes(b"")
+    with running(config=world_config(2, 3)) as client:
+        assert client.refused("session_start", start_payload(tmp_path)) == BAD_REQUEST
+        assert not is_locked(run)
+        assert client.refused("session_start", start_payload(tmp_path, run_id="r2")) == BAD_REQUEST
 
 
 # --- 이은 프로세스의 장부 --------------------------------------------------------------

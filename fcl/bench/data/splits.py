@@ -51,10 +51,24 @@ def split_of_seed(
 
 def check_seed(split: str, seed: int) -> str:
     """seed가 그 분할의 범위에 있으면 대역 이름을 돌려준다. sealed에는 고정 범위가 없다."""
+    if type(seed) is not int:  # bool도 int이므로 형까지 본다
+        raise ValueError(f"a seed is an integer, not {seed!r}")
     for span in SEED_RANGES[split]:
         if span.first <= seed <= span.last:
             return span.name
     raise ValueError(f"seed {seed} is not in a {split} seed range")
+
+
+def first_seeds(split: str, count: int, band: str | None = None) -> tuple[int, ...]:
+    """분할의 대역에서 작은 것부터 seed `count`개. `band`가 없으면 그 분할의 첫 대역이다."""
+    spans = {span.name: span for span in SEED_RANGES[split]}
+    if not spans:
+        raise ValueError(f"the {split} split has no seed range")
+    if (span := spans.get(band or next(iter(spans)))) is None:
+        raise ValueError(f"the {split} split has no band {band!r}; it has {list(spans)}")
+    if not 1 <= count <= span.last - span.first + 1:
+        raise ValueError(f"count must be between 1 and {span.last - span.first + 1}")
+    return tuple(range(span.first, span.first + count))
 
 
 def sealed_seed(
