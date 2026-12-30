@@ -94,13 +94,18 @@ def _stream(root: Path, rendering: str, statements, labels, cuts) -> Stream:
 
 @dataclass(frozen=True)
 class AuditWorld:
-    """세계 폴더 하나. `basis`는 {문항 id: 바탕}이고 읽지 못했으면 None이다."""
+    """세계 폴더 하나. `basis`는 {문항 id: 바탕}이고 읽지 못했으면 None이다.
+
+    `questions`(선택형)와 `cuts`는 learner의 파일 그대로다.
+    """
 
     root: Path
     manifest: Mapping
     world: Mapping
     items: tuple[files.ItemRecord, ...]
     streams: Mapping[str, Stream]
+    questions: tuple[files.Question, ...]
+    cuts: Mapping[str, Mapping[str, Mapping]]
     basis: Mapping[str, ItemBasis] | None = None
 
     @property
@@ -138,5 +143,7 @@ def load_world(root: str | os.PathLike, basis: Mapping[str, ItemBasis] | None = 
             rendering: _stream(root, rendering, statements, labels, cuts)
             for rendering in vocab.RENDERINGS
         },
+        questions=tuple(files.read_questions(root / files.QUESTION_FILES["choice"], "choice")),
+        cuts=cuts,
         basis=basis,
     )

@@ -8,7 +8,8 @@
 `--out`에 쓰는 것:
 
 - `worlds/<분할>-<seed>/`: 만든 세계
-- `audit/<분할>-<seed>.json`, `audit/splits.json`: `python -m fcl.bench.audit`과 같은 결과
+- `audit/<분할>-<seed>.json`, `audit/splits.json`: `python -m fcl.bench.audit`과 같은 결과. 세계의
+  것에는 `asked-for`(세계가 청한 분할, seed, 생성기 판의 것인가)와 `untouched`가 더 있다
 - `summary.json`: 세계마다의 판정과 걸린 시간, 합친 세계의 L3, 전체의 종료 코드
 
 종료 코드는 `fcl.bench.audit.report`와 같다: 0 전부 통과, 1 어긋난 것이 있거나 세계를 만들지 못했다,
@@ -23,9 +24,9 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from fcl.bench.audit import report
+from fcl.bench.audit import limits, report
 from fcl.bench.audit.heuristics import check_heuristics
-from fcl.bench.audit.splits import OPEN_SPLITS, audit_splits
+from fcl.bench.audit.splits import OPEN_SPLITS, audit_splits, load_banks
 from fcl.bench.audit.worlds import WorldAudit, audit_world
 from fcl.bench.data import writer
 from fcl.bench.data.names import NameSupplyError
@@ -52,10 +53,26 @@ def _parser() -> StrictParser:
     return parser
 
 
+def _asked_for(audit: WorldAudit, split: str, seed: int) -> report.Check:
+    """세계의 manifest가 청한 세계의 것인가. 폴더의 이름은 이 스크립트가 붙인 것이라 보지 않는다."""
+    wanted = {"split": split, "seed": seed, "generator_version": writer.GENERATOR_VERSION}
+    if audit.manifest is None:
+        found = [f"{files.WORLD_MANIFEST_NAME} cannot be read"]
+    else:
+        found = [
+            f"{key} is {audit.manifest[key]!r}, not {value!r}"
+            for key, value in wanted.items() if audit.manifest[key] != value
+        ]  # fmt: skip
+    return report.zero("asked-for", "the split, seed and generator version asked for", found)
+
+
 def _one_world(
     materials: SplitMaterials, seed: int, counter: TokenCounter, out: Path
 ) -> tuple[dict, WorldAudit | None]:
-    """세계 하나를 만들고 감사한다. (요약의 한 줄, 감사)를 돌려준다."""
+    """세계 하나를 만들고 감사한다. (요약의 한 줄, 합친 모집단에 넣을 감사)를 돌려준다.
+
+    만들지 못했거나 청한 세계가 아니면 넣을 감사가 None이다.
+    """
     name = f"{materials.split}-{seed}"
     root, started = out / "worlds" / name, time.monotonic()
     row: dict = {"world": name, "split": materials.split, "seed": seed}
@@ -67,7 +84,8 @@ def _one_world(
         return row, None
     made = time.monotonic()
     audit = audit_world(root, counter)
-    checks = list(audit.checks)
+    asked = _asked_for(audit, materials.split, seed)
+    checks = [*audit.checks, asked]
     changed = [] if files.world_hash(root) == written else ["the world hash changed"]
     checks.append(report.zero("untouched", "the audit leaves the world as it was", changed))
     record = report.document("world", checks, tokenizer=counter.record(), **audit.about())
@@ -79,14 +97,15 @@ def _one_world(
         "generate_s": round(made - started, 2),
         "audit_s": round(time.monotonic() - made, 2),
     }
-    return row, audit
+    return row, audit if asked.status == report.PASS else None
 
 
 def _surface(audits: Sequence[WorldAudit], split: str) -> list[report.Check]:
     """합친 세계의 L3. dev에서만 판정하고, 세계가 모자라면 판정하지 못한 것으로 드러낸다."""
     worlds = [audit.world for audit in audits if audit.world is not None]
     if not worlds:
-        return [report.not_run("L3", f"no {split} world could be read", required=True)]
+        reason = f"no {split} world that was asked for could be read"
+        return [report.not_run("L3", reason, required=True)]
     enough = len(worlds) >= JUDGED_WORLDS
     checks = check_heuristics(worlds, judged=split == "dev" and enough)
     if split == "dev" and not enough:
@@ -112,8 +131,9 @@ def run(tokenizer: Path, seeds: int, out: Path, seal=None, seal_file=None) -> di
 
     made = [out / "worlds" / row["world"] for row in rows if "world_sha256" in row]
     between = audit_splits(made, counter, seal=seal, seal_file=seal_file)
+    known = limits.between_splits(load_banks(seal, seal_file))
     record = report.document("splits", between, tokenizer=counter.record(),
-                             worlds=[root.name for root in made])  # fmt: skip
+                             worlds=[root.name for root in made], known_limits=known)  # fmt: skip
     report.write(out / "audit" / "splits.json", record)
 
     surface = {split: _surface(audits[split], split) for split in OPEN_SPLITS}

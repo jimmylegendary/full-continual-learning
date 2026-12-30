@@ -9,10 +9,15 @@
 - REPORT: 판정하지 않고 값만 낸다
 - NOT RUN: 돌리지 않았다. `reason`이 까닭을 말한다. 통과가 아니다
 
-`reason`과 `findings`(어긋난 것의 앞 20개)는 있을 때만 있다. `value`가 어긋난 것의 전체 수다.
+`reason`과 `findings`(어긋난 것의 앞 20개)는 있을 때만 있다. `value`가 어긋난 것의 전체 수다. 재지
+못한 것, 비어 있는 것, 읽지 못한 것은 PASS로 적지 않는다.
+
+`checks` 옆의 `known_limits`는 판정하지 않는 값이다(`limits`). 상태가 없고 `failed`와 종료 코드에 들지
+않는다. 세계를 읽지 못했으면 null이다.
 
 종료 코드: 0 = 어긋난 것이 없다, 1 = FAIL이 있거나 읽지 못했다, 2 = 잘못된 인자나 거부, 4 = FAIL은
-없지만 그 명령이 해야 하는 비교 하나가 돌지 않았다(`required`인 NOT RUN. 봉인이 없는 sealed의 비교).
+없지만 그 명령이 해야 하는 비교 하나가 돌지 않았다(`required`인 NOT RUN. 봉인이 없는 sealed의 비교, 다른
+tokenizer로 나눈 세계의 칸).
 """
 
 from __future__ import annotations

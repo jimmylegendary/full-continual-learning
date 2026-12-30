@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from fcl.bench.audit import __main__ as command
-from fcl.bench.audit import report, splits
+from fcl.bench.audit import limits, report, splits
 from fcl.bench.audit.exposure import check_exposure
 from fcl.bench.audit.grounds import History, answer_ground, nearest_names
 from fcl.bench.audit.load import load_world
@@ -29,11 +29,12 @@ from fcl.bench.audit.measures import (
     new_name_rule,
     session_starts,
 )
+from fcl.bench.audit.oracle_min import _owners
 from fcl.bench.audit.worlds import audit_world
 from fcl.bench.data.banks import bank
 from fcl.bench.data.basis import ITEM_BASIS_FILE, read_item_basis
 from fcl.bench.data.latent import make_statement
-from fcl.bench.data.names import edit_distance
+from fcl.bench.data.names import KINDS, NameProvider, NameSupplyError, edit_distance
 from fcl.bench.data.replay import question_forms
 from fcl.contracts import files, vocab
 from fcl.contracts.errors import SealError
@@ -159,8 +160,9 @@ def test_the_world_command_writes_every_check_and_leaves_the_world(
     assert {n for n, c in checks.items() if c["status"] == "PASS"} == {
         "contract", "replay", "item-basis-file", "item-basis", "needs", "valid-cells",
         "gold-by-cell", "gold-from-needs", "nearest", "band", "unanchored-ask-back", "L12",
-        "near-names", "L11", "cuts", "V0-36", "L4",
+        "oracle-min", "near-names", "L11", "cuts", "V0-36", "L4",
     }  # fmt: skip
+    assert record["known_limits"] == json.loads(json.dumps(limits.of_world(load_world(world))))
     assert (record["exit_code"], record["failed"]) == (0, [])
     assert record["world"]["example"] is False
 
@@ -228,6 +230,25 @@ def test_the_contract_is_checked_first(copy, counter):  # noqa: F811
     rest = {check.name: check.status for check in checks[1:]}
     assert rest.pop("V0-36") == report.PASS
     assert set(rest.values()) == {report.NOT_RUN}
+
+
+def test_a_world_that_was_not_measured_has_no_known_limits(copy, counter):  # noqa: F811
+    """계약을 어겼거나 재생되지 않으면 null이다. 재지 못한 것이 0으로 보이지 않는다."""
+    record = json.loads((copy / files.WORLD_FILE).read_text("utf-8"))
+    revised = next(s for s in record["statements"] if s["kind"] == "REV-CELL")
+    revised["slots"]["old_outcome"] = next(
+        o for o in vocab.OUTCOMES if o not in revised["slots"].values()
+    )
+    files.write_world(copy / files.WORLD_FILE, record)
+    broken = audit_world(copy, counter)
+    assert broken.checks[0].status == report.FAIL
+    assert broken.about()["known_limits"] is None
+    rehash(copy)
+    unplayable = audit_world(copy, counter)
+    assert failed({check.name: check for check in unplayable.checks}) == {"replay"}
+    assert unplayable.about()["known_limits"] is None
+    (copy / files.WORLD_MANIFEST_NAME).unlink()
+    assert audit_world(copy, counter).about() == {"world": None, "known_limits": None}
 
 
 # --- 유효한 칸과 정답(기준 3) -------------------------------------------------------------
@@ -507,6 +528,110 @@ def test_a_cell_that_could_hold_one_more_piece(copy, counter):  # noqa: F811
     assert checked.findings == ("obs/in: one more piece still fits",)
 
 
+def test_cuts_that_were_not_measured_are_told(
+    copy, tmp_path, tokenizer, capsys  # noqa: F811
+):
+    """같은 token으로 나누지만 파일의 hash가 다른 tokenizer다. 칸 말고는 모두 그대로 통과한다."""
+    other = tmp_path / "other-tokenizer"
+    other.mkdir()
+    data = (Path(tokenizer) / "tokenizer.json").read_bytes()
+    (other / "tokenizer.json").write_bytes(data + b"\n")
+
+    def audited(world: Path, folder, name: str) -> tuple[int, dict, str]:
+        out = tmp_path / name
+        args = ["world", "--world", str(world), "--tokenizer", str(folder), "--out", str(out)]
+        capsys.readouterr()
+        code = command.main(args)
+        record = json.loads(out.read_text("utf-8"))
+        assert record["exit_code"] == code
+        checks = {check["name"]: check["status"] for check in record["checks"]}
+        return code, {**checks, "failed": record["failed"]}, capsys.readouterr().err
+
+    code, checks, told = audited(copy, other, "a.json")
+    assert (code, checks["cuts"], checks["failed"]) == (4, "NOT RUN", [])
+    assert "NOT RUN cuts" in told
+
+    rehash(copy, tokenizer=None)
+    code, checks, told = audited(copy, tokenizer, "b.json")
+    assert (code, checks["cuts"], checks["failed"]) == (1, "FAIL", ["cuts"])
+    assert "FAIL cuts" in told
+
+    for number, write in enumerate((write_ex_f1, write_ex_f2)):
+        example = tmp_path / f"example-{number}"
+        write(example)
+        code, checks, told = audited(example, tokenizer, f"example-{number}.json")
+        assert checks["cuts"] == "NOT RUN"
+        assert code != report.EXIT_INCOMPLETE and "cuts" not in told
+
+
+# --- 최소 근거 글 ------------------------------------------------------------------------
+
+
+def _change_min(root: Path, item_id: str, rendering: str, change: Callable[[str], str]) -> None:
+    record = files.read_oracle_ctx(root / files.oracle_ctx_file(item_id))
+    record[rendering]["min"] = change(record[rendering]["min"])
+    files.write_oracle_ctx(root, record)
+    rehash(root)
+    assert files.validate_world_dir(root) == []
+
+
+def _without_a_line(text: str) -> str:
+    """제목이나 날짜가 아닌 마지막 줄(근거 문장) 하나를 뺀다."""
+    return "\n".join(text.split("\n")[:-1])
+
+
+@pytest.mark.parametrize(
+    ("answerable", "rendering", "change"),
+    [
+        (True, "obs", lambda text: "[Day 1] Nothing of note."),
+        (True, "doc", _without_a_line),
+        (False, "obs", lambda text: "Dexil came by."),
+        (False, "doc", lambda text: "Dexil came by."),
+    ],
+)
+def test_a_minimal_context_that_is_not_the_recomputed_one(
+    copy, counter, answerable, rendering, change  # noqa: F811
+):
+    item = the_item(copy, lambda i: i.answerable is answerable and i.type != "recall")
+    _change_min(copy, item.item_id, rendering, change)
+    audit = audit_world(copy, counter)
+    checks = {check.name: check for check in audit.checks}
+    assert failed(checks) == {"oracle-min"}
+    assert checks["oracle-min"].value == 1
+    assert checks["oracle-min"].findings[0].startswith(f"{item.item_id} {rendering}: ")
+    assert report.exit_code(audit.checks) == report.EXIT_FAIL
+
+
+def test_the_minimal_contexts_of_healthy_worlds(worlds, pair, counter):  # noqa: F811
+    for root in (*(folder.path for folder in worlds.values()), pair[1]):
+        checked = found(root, counter)["oracle-min"]
+        assert (checked.status, checked.value) == (report.PASS, 0)
+
+
+def test_a_document_line_without_an_owner_is_not_a_pass(copy, counter):  # noqa: F811
+    """근거 문장의 줄이 틀에서 나올 수 없는 글이면, 적힌 근거 글이 그 줄을 그대로 실어도 어긋남이다."""
+    item = the_item(copy, lambda i: i.subtype == "r-bind")
+    line = files.read_oracle_ctx(copy / files.oracle_ctx_file(item.item_id))["doc"]["min"]
+    line = line.split("\n")[-1]
+    path = copy / files.STREAM_FILES["doc"]
+    path.write_text(path.read_text("utf-8").replace(line, "Unheard of words."), "utf-8")
+    _change_min(copy, item.item_id, "doc", lambda text: text.replace(line, "Unheard of words."))
+    checks = found(copy, counter)
+    assert "oracle-min" in failed(checks)
+    assert any(
+        told.startswith(f"{item.item_id} doc: cannot be made")
+        for told in checks["oracle-min"].findings
+    )
+
+
+def test_the_owner_of_a_line_by_hand():
+    """b는 둘째 줄에만 맞으므로 첫 줄은 a다. c와 d는 두 줄 가운데 어느 쪽인지 정할 수 없다."""
+    texts = {"a": {"x", "y"}, "b": {"y"}, "c": {"z", "w"}, "d": {"z", "w"}}
+    assert _owners(["x", "y", "z", "w", "v"], texts) == [
+        {"a"}, {"b"}, {"c", "d"}, {"c", "d"}, set(),
+    ]  # fmt: skip
+
+
 # --- 모호한 문항과 표지 비노출(기준 5) ------------------------------------------------------
 
 
@@ -586,6 +711,31 @@ def test_an_oracle_value_in_a_learner_file(copy, counter, change, finding):  # n
     assert all(told.startswith(f"{_OBS}:1: ") for told in checks["V0-36"].findings)
 
 
+@pytest.mark.parametrize(
+    ("name", "change"),
+    [
+        *((name, "missing") for name in (
+            *files.STREAM_FILES.values(), *files.QUESTION_FILES.values(), files.CUTS_FILE,
+        )),
+        *((name, "empty") for name in (
+            *files.STREAM_FILES.values(), *files.QUESTION_FILES.values(),
+        )),
+    ],
+)  # fmt: skip
+def test_a_missing_or_empty_learner_file_is_a_finding(copy, counter, name, change):  # noqa: F811
+    healthy = found(copy, counter)["V0-36"]
+    assert healthy.value == {"violations": 0, "premise_questions_with_gold": 7}
+    if change == "missing":
+        (copy / name).unlink()
+    else:
+        (copy / name).write_bytes(b"")
+    rehash(copy)
+    checked = found(copy, counter)["V0-36"]
+    assert checked.status == report.FAIL and checked.value["violations"] == 1
+    told = "the file is missing" if change == "missing" else "no records"
+    assert checked.findings == (f"{name}: {told}",)
+
+
 def test_a_question_that_says_its_gold(copy, counter):  # noqa: F811
     """정답의 원형(bloom)이 질문에 있어도 정답을 말한 것이다. 세 파일의 질문을 같게 고친다."""
     item = the_item(copy, lambda i: i.type == "combine" and i.value_domain == "outcome")
@@ -638,6 +788,9 @@ def test_two_splits_share_nothing(pair, tmp_path, tokenizer, capsys):  # noqa: F
         "L5-first-token": "REPORT", "L10": "PASS", "L10-context-overlap": "REPORT",
         "sealed-materials": "NOT RUN",
     }  # fmt: skip
+    known = record["known_limits"]
+    assert (known["splits"], known["not_compared"]) == (["train", "dev"], ["sealed"])
+    assert list(known["shared_phrases"]) == ["train and dev"]
 
     path, digest = _seal(tmp_path)
     sealed = ["--seal-file", str(path), "--expected-seal", digest]
@@ -646,9 +799,88 @@ def test_two_splits_share_nothing(pair, tmp_path, tokenizer, capsys):  # noqa: F
     checks = {check["name"]: check for check in record["checks"]}
     assert checks["L4"]["value"] == {"violations": 0, "splits": ["dev", "sealed", "train"]}
     assert checks["L5"]["value"]["names"]["sealed"] > 200
+    known = record["known_limits"]
+    assert (known["splits"], known["not_compared"]) == (["train", "dev", "sealed"], [])
+    assert set(known["shared_phrases"]) == {"train and dev", "train and sealed", "dev and sealed"}
     other = ["--seal-file", str(path), "--expected-seal", "0" * 64]
     assert command.main([*args, str(tmp_path / "c.json"), *other]) == report.EXIT_REFUSED
     assert not (tmp_path / "c.json").exists()
+
+
+def test_the_splits_command_tells_a_world_it_cannot_read(
+    pair, tmp_path, tokenizer, capsys  # noqa: F811
+):
+    root = tmp_path / "dev-again"
+    shutil.copytree(pair[0], root)
+    path = root / ITEM_BASIS_FILE
+    path.write_bytes(path.read_bytes()[:-1])
+    rehash(root)
+    assert files.validate_world_dir(root) == []
+    out = tmp_path / "a.json"
+    args = ["splits", "--worlds", str(root), str(pair[1]), "--tokenizer", tokenizer]
+    assert command.main([*args, "--out", str(out)]) == report.EXIT_FAIL
+    assert "FAIL read:dev-again" in capsys.readouterr().err
+    record = json.loads(out.read_text("utf-8"))
+    assert record["failed"] == ["read:dev-again"]
+    assert {check["name"]: check["status"] for check in record["checks"]} == {
+        "read:dev-again": "FAIL",
+        **dict.fromkeys(("seeds", "F3-in-train", "L4", "L5", "L10", "sealed-materials"), "NOT RUN"),
+    }
+
+
+def _sealed_materials(record: dict) -> dict:
+    (check,) = [check for check in record["checks"] if check["name"] == "sealed-materials"]
+    return check
+
+
+@pytest.mark.parametrize("lost", [*((kind,) for kind in KINDS), KINDS])
+def test_sealed_names_that_run_out_fail(
+    pair, tmp_path, tokenizer, monkeypatch, capsys, lost  # noqa: F811
+):
+    """이름 공급이 첫 요청부터 끊긴 종류가 있으면 견준 것이 없는 종류가 있다."""
+    path, digest = _seal(tmp_path)
+    args = ["splits", "--worlds", *map(str, pair), "--tokenizer", tokenizer,
+            "--seal-file", str(path), "--expected-seal", digest]  # fmt: skip
+    names = load_world(pair[0]).names
+    asked = {kind: len(names[kind]) for kind in KINDS}
+    assert min(asked.values()) > 0
+
+    assert command.main([*args, "--out", str(tmp_path / "a.json")]) == report.EXIT_OK
+    whole = _sealed_materials(json.loads((tmp_path / "a.json").read_text("utf-8")))
+    assert whole["status"] == "REPORT"
+    assert whole["value"] == {"names": sum(asked.values()), "asked": asked, "made": asked}
+
+    def none_left(self):
+        raise NameSupplyError("no names are left")
+
+    for kind in lost:
+        monkeypatch.setattr(NameProvider, kind, none_left)
+    capsys.readouterr()
+    assert command.main([*args, "--out", str(tmp_path / "b.json")]) == report.EXIT_FAIL
+    assert "FAIL sealed-materials" in capsys.readouterr().err
+    record = json.loads((tmp_path / "b.json").read_text("utf-8"))
+    assert record["failed"] == ["sealed-materials"]
+    short = _sealed_materials(record)
+    made = {kind: 0 if kind in lost else count for kind, count in asked.items()}
+    assert short["value"] == {"names": sum(made.values()), "asked": asked, "made": made}
+    assert [told.split(":")[0] for told in short["findings"]] == [k for k in KINDS if k in lost]
+
+
+def test_a_name_of_two_sealed_worlds_is_not_missing(
+    pair, worlds, tmp_path, counter, monkeypatch  # noqa: F811
+):
+    """두 세계의 이름을 같은 seed로 짓게 했다. 서로 다른 이름은 청한 수의 절반이지만 모자란 것은 없다."""
+    path, digest = _seal(tmp_path)
+    first = splits.sealed_seed(path, digest, 0)
+    monkeypatch.setattr(splits, "sealed_seed", lambda *_: first)
+    roots = [*(folder.path for folder in list(worlds.values())[:2]), pair[1]]
+    checks = _named(
+        splits.audit_splits(roots, counter, seal=verify_seal(path, digest), seal_file=path)
+    )
+    checked = checks["sealed-materials"]
+    assert checked.status == report.REPORT
+    assert checked.value["made"] == checked.value["asked"]
+    assert 2 * checked.value["names"] == sum(checked.value["asked"].values())
 
 
 def test_one_split_is_not_a_comparison(pair, counter):  # noqa: F811
@@ -791,7 +1023,7 @@ def test_a_hand_made_example(tmp_path, counter, write):  # noqa: F811
     assert audit.about()["world"]["example"] is True
     assert checks["L4"].status == report.REPORT and checks["L4"].value > 0
     for name in ("item-basis-file", "needs", "valid-cells", "gold-by-cell", "gold-from-needs",
-                 "nearest", "unanchored-ask-back", "L12"):  # fmt: skip
+                 "nearest", "unanchored-ask-back", "L12", "oracle-min"):  # fmt: skip
         assert checks[name].status == report.NOT_RUN
         assert ITEM_BASIS_FILE in checks[name].reason
     for name in ("contract", "V0-36", "near-names"):

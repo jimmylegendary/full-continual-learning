@@ -73,7 +73,12 @@ def test_five_worlds_of_two_splits_pass(whole):
         assert files.world_hash(out / "worlds" / row["world"]) == row["world_sha256"]
         audit = json.loads((out / "audit" / f"{row['world']}.json").read_text("utf-8"))
         assert audit["world"]["world_sha256"] == row["world_sha256"]
-        assert {c["name"] for c in audit["checks"] if c["status"] == "PASS"} >= {"untouched"}
+        assert {c["name"] for c in audit["checks"] if c["status"] == "PASS"} >= {
+            "untouched", "asked-for", "oracle-min",
+        }  # fmt: skip
+        assert set(audit["known_limits"]["cells"]) == set(files.CELLS)
+    between = json.loads((out / "audit" / "splits.json").read_text("utf-8"))
+    assert between["known_limits"]["splits"] == ["train", "dev", "sealed"]
 
 
 def test_the_surface_rules_stay_under_their_limits(whole):
@@ -155,6 +160,77 @@ def test_a_broken_world_fails(quick, whole):
     assert code == report.EXIT_FAIL
     failed = {row["world"]: row["failed"] for row in summary["worlds"]}
     assert failed == {"train-0": ["item-basis-file"], "dev-1000000": []}
+
+
+def test_a_world_that_is_not_the_one_asked_for_fails(quick, preflight, whole, monkeypatch):
+    """dev 자리에 train 세계를, train 자리에 dev 세계를 두었다. 폴더의 이름은 맞다."""
+    monkeypatch.setattr(preflight, "JUDGED_WORLDS", 1)
+    other = {"dev-1000000": "train-0", "train-0": "dev-1000000"}
+
+    def swap(root):
+        shutil.rmtree(root)
+        shutil.copytree(whole[1] / "worlds" / other[root.name], root)
+
+    code, summary = quick(*whole[2], spoil=swap)
+    assert code == summary["exit_code"] == report.EXIT_FAIL
+    assert [row["failed"] for row in summary["worlds"]] == [["asked-for"]] * 2
+    for checks in summary["merged"].values():  # 합칠 세계가 없다
+        assert [(c["name"], c["status"]) for c in checks] == [("L3", "NOT RUN")]
+    assert summary["splits"]["failed"] == []  # 분할 감사는 manifest가 말하는 분할로 견준다
+
+
+@pytest.mark.parametrize(
+    ("changed", "told"),
+    [
+        ({"split": "train"}, "split is 'train', not 'dev'"),
+        ({"seed": 1000001}, "seed is 1000001, not 1000000"),
+        ({"generator_version": "fcl-world-0.1"}, "generator_version is 'fcl-world-0.1', not"),
+    ],
+)
+def test_each_part_of_what_was_asked_for_is_compared(
+    quick, preflight, whole, monkeypatch, tmp_path, changed, told
+):
+    monkeypatch.setattr(preflight, "JUDGED_WORLDS", 1)
+
+    def spoil(root):
+        if root.name.startswith("dev"):
+            rehash(root, **changed)
+
+    code, summary = quick(*whole[2], spoil=spoil)
+    assert code == report.EXIT_FAIL
+    # 분할이 다르면 그 분할의 틀에서 나올 수 없는 줄이라 최소 근거 글도 다시 만들지 못한다
+    others = ["oracle-min"] if "split" in changed else []
+    assert {row["world"]: row["failed"] for row in summary["worlds"]} == {
+        "train-0": [], "dev-1000000": [*others, "asked-for"],
+    }  # fmt: skip
+    audit = json.loads((tmp_path / "out" / "audit" / "dev-1000000.json").read_text("utf-8"))
+    (check,) = [c for c in audit["checks"] if c["name"] == "asked-for"]
+    assert len(check["findings"]) == 1 and check["findings"][0].startswith(told)
+    assert [c["status"] for c in summary["merged"]["dev"]] == ["NOT RUN"]
+    assert {c["status"] for c in summary["merged"]["train"]} == {"REPORT"}
+
+
+def test_a_basis_file_that_cannot_be_read_still_gives_a_summary(
+    quick, whole, tmp_path, capsys
+):
+    def spoil(root):
+        if root.name.startswith("dev"):
+            path = root / ITEM_BASIS_FILE
+            path.write_bytes(path.read_bytes()[:-1])
+            rehash(root)
+
+    code, summary = quick(*whole[2], spoil=spoil)
+    assert code == summary["exit_code"] == report.EXIT_FAIL
+    assert {row["world"]: row["failed"] for row in summary["worlds"]} == {
+        "train-0": [], "dev-1000000": ["item-basis-file"],
+    }  # fmt: skip
+    assert summary["splits"]["failed"] == ["read:dev-1000000"]
+    between = json.loads((tmp_path / "out" / "audit" / "splits.json").read_text("utf-8"))
+    status = {check["name"]: check["status"] for check in between["checks"]}
+    assert status.pop("read:dev-1000000") == "FAIL"
+    assert set(status) == {"seeds", "F3-in-train", "L4", "L5", "L10", "sealed-materials"}
+    assert set(status.values()) == {"NOT RUN"}
+    assert "FAIL read:dev-1000000" in capsys.readouterr().err
 
 
 def test_a_world_that_cannot_be_made_fails(

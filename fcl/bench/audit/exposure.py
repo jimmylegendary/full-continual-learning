@@ -1,7 +1,8 @@
 """learner 파일에 정답 쪽의 것이 보이는가: V0-36(docs/18 §3.9, §7.1).
 
-계약의 검사를 지나지 못한 폴더에도 걸 수 있게 learner 파일을 JSON 그대로 읽는다. 보는 것은 넷이다.
+계약의 검사를 지나지 못한 폴더에도 걸 수 있게 learner 파일을 JSON 그대로 읽는다. 보는 것은 다섯이다.
 
+- 파일: 닫힌 목록의 파일 다섯이 다 있고 레코드가 하나라도 있다. 없는 것에서는 아무것도 보지 못했다
 - 키: learner 파일의 닫힌 목록에 없는 키. 정답 폴더의 키이면 그렇다고 적는다
 - 메타 값(조각 id, 세션, 문항 id): 문장·context·schema의 id나 표지 값이 0건
 - 글(본문, 질문, 선택지): 문장·context·schema의 id와, 낱말이 아닌 표지 값(`lure-context`,
@@ -10,6 +11,9 @@
 
 본문에 정답 값이 나오는 것과 선택지에 정답이 있는 것은 위반이 아니다. `recall`이나 `form` 같은
 흔한 낱말의 표지 값은 글에서 찾지 않는다(본문의 낱말일 수 있다). 메타 값에서는 찾는다.
+
+한계: 메타 값이 id나 표지 값의 조각이거나 괄호만 뺀 것인지는 보지 않는다. 질문에 나온 값이 어느 자리에
+쓰였는지도 보지 않는다(전제에 든 정답 색은 수로만 적는다).
 """
 
 from __future__ import annotations
@@ -96,12 +100,16 @@ def check_exposure(root: str | os.PathLike) -> Check:
     } - {vocab.HOLD_ANSWER}  # fmt: skip
     found: list[str] = []
     premises: set[str] = set()
-    folder = root / "learner"
-    for name in sorted(f"learner/{entry}" for entry in os.listdir(folder)):
+    there = sorted(f"learner/{entry}" for entry in os.listdir(root / "learner"))
+    found += [f"{name}: the file is missing" for name in LEARNER_KEYS if name not in there]
+    for name in there:
         if name not in LEARNER_KEYS:
             found.append(f"{name}: not a learner file")
             continue
-        for number, record in enumerate(_read(root / name), start=1):
+        records = _read(root / name)
+        if not any(records):
+            found.append(f"{name}: no records")
+        for number, record in enumerate(records, start=1):
             where = f"{name}:{number}"
             for key, value in _walk(record):
                 if value is None and key not in LEARNER_KEYS[name]:
@@ -122,6 +130,7 @@ def check_exposure(root: str | os.PathLike) -> Check:
                         found.append(f"{where}: the question says the gold")
     return zero(
         "V0-36",
+        "every learner file is there and has records; "
         "0 oracle keys, label values or statement ids in learner files; "
         "0 questions that say their gold (premise questions are counted apart)",
         found,

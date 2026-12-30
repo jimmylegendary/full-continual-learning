@@ -17,8 +17,12 @@
 고르지 못하면 후보에서 아무거나 고른 값(넷이면 0.25)이다. 정답이 후보에 없는 문항(되묻기)은 무엇을
 골라도 0이고, `always-hold`만 1이다.
 
-모집단은 렌더링마다, 칸마다, 과제 종류마다 그 칸의 유효 문항이다. 기준은 값 선택지 넷을 후보로 한
-점수에만 건다. 값 영역 전체를 후보로 한 점수는 함께 내기만 한다.
+모집단은 렌더링마다, 칸마다, 과제 종류마다 그 칸의 유효 문항이다. 판정할 때는 서른(렌더링 둘, 칸 셋,
+과제 종류 다섯) 모두에 문항이 있어야 한다: 빈 모집단에서는 아무것도 재지 못했다. 기준은 값 선택지 넷을
+후보로 한 점수에만 건다. 값 영역 전체를 후보로 한 점수는 함께 내기만 한다.
+
+통과는 규칙 일곱이 기준 안이라는 뜻이지 정보 없이 풀리는 길이 없다는 뜻이 아니다. 알려진 다른 길은
+`limits`가 값으로 낸다.
 """
 
 from __future__ import annotations
@@ -45,7 +49,9 @@ LIMITS = (
 )
 CRITERION = (
     "last-mention <= 0.60 on revise; cue-co-occurrence <= 0.40 on combine, transfer, revise; "
-    "freq-D <= 0.35 on every answerable type; in each (rendering, cell, task type)"
+    "freq-D <= 0.35 on every answerable type; in each (rendering, cell, task type), "
+    "and none of these is empty. A pass does not mean that nothing is solvable without the "
+    "information: read it together with known_limits"
 )
 _WORD = re.compile(r"[a-z]+")
 _FORMS = {
@@ -160,6 +166,15 @@ def over_limits(scores: Mapping[Population, Mapping[str, Fraction]]) -> list[str
     ]
 
 
+def empty_populations(found: Mapping[Population, Sequence[Asked]]) -> list[str]:
+    """문항이 하나도 없는 모집단."""
+    return [
+        f"{rendering}/{tier} {task}: no items"
+        for rendering in vocab.RENDERINGS for tier in vocab.TIERS for task in vocab.TASK_TYPES
+        if not found.get((rendering, tier, task))
+    ]  # fmt: skip
+
+
 def _table(scores: Mapping[Population, Mapping[str, Fraction]], sizes=None) -> dict:
     table: dict = {}
     for (rendering, tier, task), found in scores.items():
@@ -171,11 +186,13 @@ def _table(scores: Mapping[Population, Mapping[str, Fraction]], sizes=None) -> d
 
 
 def check_heuristics(worlds: Sequence[AuditWorld], *, judged: bool) -> list[Check]:
-    """L3. `judged`가 거짓이면(세계 하나, 예시, train) 점수만 낸다."""
+    """L3. `judged`가 거짓이면(세계 하나, 예시, train) 점수와 빈 모집단의 수만 낸다."""
     found = populations(worlds)
     scores = {key: score(population) for key, population in found.items()}
-    over = over_limits(scores)
-    status = REPORT if not judged else FAIL if over else PASS
+    over, empty = over_limits(scores), empty_populations(found)
+    status = REPORT if not judged else FAIL if over or empty else PASS
+    # 빈 모집단은 많아야 서른이라 모두 이름을 적는다
+    findings = (*(empty if judged else ()), *over[:FINDINGS_MAX])
     sizes = {key: len(population) for key, population in found.items()}
     wide = {
         key: score(population)
@@ -183,8 +200,10 @@ def check_heuristics(worlds: Sequence[AuditWorld], *, judged: bool) -> list[Chec
     }
     return [
         Check(
-            "L3", {"over": len(over), "worlds": len(worlds), "scores": _table(scores, sizes)},
-            CRITERION, status, findings=tuple(over[:FINDINGS_MAX]),
+            "L3",
+            {"over": len(over), "empty": len(empty), "worlds": len(worlds),
+             "scores": _table(scores, sizes)},
+            CRITERION, status, findings=findings,
         ),
         Check(
             "L3-whole-domain", {"scores": _table(wide)},

@@ -5,7 +5,8 @@
 
 결과의 모양과 종료 코드는 `report`에 있다. 결과 파일은 읽는 폴더들의 밖에만 새로 만든다. sealed
 세계는 `--seal-file`과 `--expected-seal`로 봉인을 확인한 뒤에만 연다. `splits`에서 그 인자가 없으면
-sealed의 재료를 견주지 못하므로 종료 코드가 4다.
+sealed의 재료를 견주지 못하므로 종료 코드가 4다. `world`에 세계를 만든 것이 아닌 tokenizer를 주면 칸을
+재지 못하므로 역시 4다.
 """
 
 from __future__ import annotations
@@ -14,8 +15,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from fcl.bench.audit import report
-from fcl.bench.audit.splits import audit_splits
+from fcl.bench.audit import limits, report
+from fcl.bench.audit.splits import audit_splits, load_banks
 from fcl.bench.audit.worlds import audit_world
 from fcl.bench.data.tokens import TokenCounter
 from fcl.contracts.errors import ContractError
@@ -59,6 +60,7 @@ def _run(parser: StrictParser, args) -> int:
     else:
         checks = audit_splits(worlds, counter, seal=seal, seal_file=seal_file)
         about["worlds"] = [Path(world).name for world in worlds]
+        about["known_limits"] = limits.between_splits(load_banks(seal, seal_file))
     record = report.document(args.command, checks, **about)
     report.write(out, record)
     for check in checks:

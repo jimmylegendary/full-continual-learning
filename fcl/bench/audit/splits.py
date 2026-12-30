@@ -7,20 +7,25 @@
 
 sealed는 재료만 견준다: 봉인 파일과 기대 hash가 있으면 sealed의 틀 묶음과, 봉인에서 나온 seed로 지은
 이름을 다른 분할과 견주고 세계는 만들지 않는다. 봉인이 없으면 그 비교는 돌지 않고, 그 사실이 종료
-코드에 드러난다(`report.EXIT_INCOMPLETE`).
+코드에 드러난다(`report.EXIT_INCOMPLETE`). sealed의 이름은 종류마다 청한 수를 다 지어야 한다: 모자라면
+견준 것이 적으므로 어긋난 것이다.
+
+세계를 다시 읽지 못하면 그 세계의 `read:<폴더>`가 FAIL이고 나머지 비교는 돌지 않는다.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from fcl.bench.audit import split_text
 from fcl.bench.audit.load import AuditWorld, load_world
 from fcl.bench.audit.measures import new_names
-from fcl.bench.audit.report import FAIL, Check, not_run, report, zero
+from fcl.bench.audit.report import FAIL, REPORT, Check, not_run, report, zero
 from fcl.bench.audit.worlds import contract_check
+from fcl.bench.data.banks import TemplateBank
 from fcl.bench.data.basis import ITEM_BASIS_FILE, read_item_basis
 from fcl.bench.data.canonical import (
     context_overlap,
@@ -30,6 +35,7 @@ from fcl.bench.data.canonical import (
 )
 from fcl.bench.data.names import KINDS, NameSupplyError
 from fcl.bench.data.splits import load_split, sealed_seed, split_of_seed
+from fcl.contracts.errors import ContractError
 from fcl.contracts.seal import Seal, derive_sealed_seed
 
 OPEN_SPLITS = ("train", "dev")
@@ -125,6 +131,26 @@ def check_families(worlds: Sequence[AuditWorld]) -> Check:
     return zero("F3-in-train", "0 items of the family F3 in train worlds", found)
 
 
+@dataclass(frozen=True)
+class SealedNames:
+    """지은 이름(서로 다른 것)과, 종류마다 청한 수와 지은 수.
+
+    지은 수는 이름을 받아 낸 횟수다. 세계마다 따로 지으므로 두 세계의 이름이 같을 수 있고, 그것은
+    모자란 것이 아니다.
+    """
+
+    names: tuple[str, ...]
+    asked: Mapping[str, int]
+    made: Mapping[str, int]
+
+    @property
+    def short(self) -> list[str]:
+        return [
+            f"{kind}: {self.made[kind]} of the {asked} names could be made"
+            for kind, asked in self.asked.items() if self.made[kind] < asked
+        ]  # fmt: skip
+
+
 def sealed_names(
     seal_file: str | os.PathLike,
     expected: str,
@@ -132,19 +158,22 @@ def sealed_names(
     *,
     worlds: int,
     per_kind: Mapping[str, int],
-) -> tuple[str, ...]:
+) -> SealedNames:
     """봉인에서 나온 seed로 지은 sealed의 이름. 세계 `worlds`개에 해당하는 만큼이다."""
     materials = load_split("sealed", seal_path=seal_file, expected_hash=expected)
     found: dict[str, None] = {}
+    made = dict.fromkeys(per_kind, 0)
     for index in range(worlds):
         provider = materials.name_provider(sealed_seed(seal_file, expected, index), counter)
         for kind, count in per_kind.items():
             for _ in range(count):
                 try:
                     found[getattr(provider, kind)()] = None
-                except NameSupplyError:  # 이 분할의 이름이 다했다
+                except NameSupplyError:  # 이 분할의 이름이 다했다. 모자란 수로 드러난다
                     break
-    return tuple(found)
+                made[kind] += 1
+    asked = {kind: worlds * count for kind, count in per_kind.items()}
+    return SealedNames(tuple(found), asked, made)
 
 
 def _load(root: Path) -> AuditWorld:
@@ -159,6 +188,17 @@ def names_of(world: AuditWorld) -> set[str]:
     return {name for names in world.names.values() for name in names} | new_names(world)
 
 
+def load_banks(
+    seal: Seal | None = None, seal_file: str | os.PathLike | None = None
+) -> dict[str, TemplateBank]:
+    """견줄 분할의 틀 모음. sealed의 것은 확인한 봉인이 있을 때만 든다."""
+    banks = {split: load_split(split).bank for split in OPEN_SPLITS}
+    if seal is not None:
+        sealed = load_split("sealed", seal_path=seal_file, expected_hash=seal.manifest_sha256)
+        banks["sealed"] = sealed.bank
+    return banks
+
+
 def audit_splits(
     roots: Sequence[Path],
     counter,
@@ -167,17 +207,22 @@ def audit_splits(
     seal_file: str | os.PathLike | None = None,
 ) -> list[Check]:
     """세계 폴더들의 분할 사이 점검. `seal`은 `seal_file`을 기대 hash로 확인한 것이다."""
-    checks, worlds = [], []
+    checks, worlds, reason = [], [], "a world broke the contract"
     for root in roots:
         check = contract_check(root, seal)
         if check.status == FAIL:
             checks.append(Check(f"contract:{root.name}", check.value, check.criterion, FAIL,
                                 findings=check.findings))  # fmt: skip
-        else:
+            continue
+        try:
             worlds.append(_load(root))
+        except (OSError, ContractError, ValueError, LookupError) as error:
+            reason = "a world could not be read"
+            told = f"stopped at {type(error).__name__}: {error}"
+            checks.append(zero(f"read:{root.name}", "the world can be read again", [told]))
     if checks:
         names = ("seeds", "F3-in-train", "L4", "L5", "L10", SEALED)
-        return checks + [not_run(name, "a world broke the contract") for name in names]
+        return checks + [not_run(name, reason) for name in names]
     checks.append(zero("contract", "0 violations of the world folder contract", ()))
     if lost := [w.manifest["world_id"] for w in worlds if w.basis is None and not w.example]:
         checks.append(zero("item-basis-file", f"{ITEM_BASIS_FILE} is there", lost))
@@ -185,24 +230,16 @@ def audit_splits(
     by_split: dict[str, list[AuditWorld]] = {}
     for world in worlds:
         by_split.setdefault(world.manifest["split"], []).append(world)
-    splits = [*OPEN_SPLITS, *(("sealed",) if seal else ())]
-    banks = {
-        split: load_split(
-            split,
-            seal_path=seal_file if split == "sealed" else None,
-            expected_hash=seal.manifest_sha256 if split == "sealed" else None,
-        ).bank
-        for split in splits
-    }
     checks += [
         check_seeds([world.manifest for world in worlds]),
         check_families(worlds),
-        check_banks(banks),
+        check_banks(load_banks(seal, seal_file)),
     ]
     names = {
         split: set().union(*(names_of(world) for world in found))
         for split, found in by_split.items()
     }
+    made = None
     lost = [split for split in OPEN_SPLITS if split not in by_split]
     if lost:
         reason = f"no world of the {' and '.join(lost)} split was given"
@@ -213,7 +250,7 @@ def audit_splits(
             per_kind = {kind: len(largest.names[kind]) for kind in KINDS}
             made = sealed_names(seal_file, seal.manifest_sha256, counter,
                                 worlds=len(by_split["dev"]), per_kind=per_kind)  # fmt: skip
-            names["sealed"] = names.get("sealed", set()).union(made)
+            names["sealed"] = names.get("sealed", set()).union(made.names)
         checks += check_split_names({split: sorted(found) for split, found in names.items()},
                                     counter)  # fmt: skip
         checks += check_structures(
@@ -223,8 +260,16 @@ def audit_splits(
         reason = "the templates and names of the sealed split need a seal and its expected hash"
         checks.append(not_run(SEALED, reason, "part of L4 and L5", required=True))
     else:
+        value, short = {"names": len(names.get("sealed", ()))}, []
+        if made is not None:
+            value |= {"asked": dict(made.asked), "made": dict(made.made)}
+            short = made.short
         checks.append(
-            report(SEALED, {"names": len(names.get("sealed", ()))},
-                   "compared in L4 and L5; no sealed world is made, so L10 leaves it out")
+            Check(
+                SEALED, value,
+                "every name that was asked for is made; compared in L4 and L5; "
+                "no sealed world is made, so L10 leaves it out",
+                FAIL if short else REPORT, findings=tuple(short),
+            )
         )  # fmt: skip
     return checks

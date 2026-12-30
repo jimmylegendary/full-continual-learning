@@ -1,16 +1,18 @@
 """유효한 칸, 정답, 가장 가까운 것, 식별 가능성(data-spec §5.6~§5.8, docs/18 §3.6 L12).
 
 문항마다 `grounds`가 정한 바탕에서 다시 계산해 문항 레코드와 `oracle/item_basis.jsonl`에 적힌 값과
-견준다. 한 문항이 여러 렌더링에서 어긋나면 렌더링마다 하나씩 센다.
+견준다. 한 문항이 여러 렌더링에서 어긋나면 렌더링마다 하나씩 센다. 최소 근거 글(`oracle-min`)은
+`oracle_min`이 다시 만든 글과 글자로 견준다.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 from fcl.bench.audit.grounds import Finder, Grounds, NoGround
 from fcl.bench.audit.load import AuditWorld
+from fcl.bench.audit.oracle_min import Excerpts
 from fcl.bench.audit.report import Check, report, zero
 from fcl.bench.data.basis import ItemBasis
 from fcl.bench.data.identify import identify
@@ -22,11 +24,12 @@ from fcl.bench.data.replay import (
     question_forms,
 )
 from fcl.contracts import files, vocab
+from fcl.contracts.errors import ContractError
 from fcl.contracts.files import ItemRecord
 
 BASIS_CHECKS = (
     "item-basis", "needs", "valid-cells", "gold-by-cell", "gold-from-needs", "nearest", "band",
-    "unanchored-ask-back", "L12", "settled-before-first-valid-cell",
+    "unanchored-ask-back", "L12", "oracle-min", "settled-before-first-valid-cell",
 )  # fmt: skip
 
 
@@ -52,7 +55,7 @@ def _answer(basis: ItemBasis, state: WorldState) -> str | None:
 def check_validity(world: AuditWorld) -> list[Check]:
     """바탕 파일에 기대는 점검 전부. `world.basis`가 있어야 한다."""
     faults: dict[str, list[str]] = {name: [] for name in BASIS_CHECKS}
-    finder = Finder(world)
+    finder, excerpts = Finder(world), Excerpts(world)
     early = {key: Counter() for key in vocab.RENDERINGS}
     for item in world.items:
         basis = world.basis[item.item_id]
@@ -73,6 +76,7 @@ def check_validity(world: AuditWorld) -> list[Check]:
                 )
             _check_cells(item, basis, rendering, stream, ground, faults, early[rendering])
         _check_item(item, found, faults)
+        faults["oracle-min"] += _bad_minimal(world, item, found, excerpts)
     return [
         zero("item-basis", "0 lines whose query is not of their item", faults["item-basis"]),
         zero("needs", "0 items whose needed statements differ from the audit's", faults["needs"]),
@@ -86,6 +90,8 @@ def check_validity(world: AuditWorld) -> list[Check]:
         zero("unanchored-ask-back", "0 ask-back items without an anchor outside band 0",
              faults["unanchored-ask-back"]),
         zero("L12", "0 items that their evidence does not identify", faults["L12"]),
+        zero("oracle-min", "0 minimal contexts that differ from the ones made from the evidence",
+             faults["oracle-min"]),
         report(
             "settled-before-first-valid-cell",
             {key: _by_type(counter) for key, counter in early.items()},
@@ -93,6 +99,30 @@ def check_validity(world: AuditWorld) -> list[Check]:
             "by task type and by the band of that first cell",
         ),
     ]  # fmt: skip
+
+
+def _bad_minimal(
+    world: AuditWorld, item: ItemRecord, found: Mapping[str, Grounds], excerpts: Excerpts
+) -> Iterator[str]:
+    """적힌 최소 근거 글이 다시 만든 것과 다른 렌더링. 만들지 못한 것도 다른 것이다."""
+    try:
+        written = files.read_oracle_ctx(world.root / files.oracle_ctx_file(item.item_id))
+    except (OSError, ContractError) as error:
+        yield f"{item.item_id}: cannot be read ({type(error).__name__})"
+        return
+    for rendering, stream in world.streams.items():
+        where = f"{item.item_id} {rendering}"
+        if item.answerable and rendering not in found:
+            yield f"{where}: the evidence is not known"
+            continue
+        evidence = found[rendering].evidence if item.answerable else ()
+        try:
+            made = excerpts.minimal(stream, evidence)
+        except (ContractError, ValueError, LookupError) as error:
+            yield f"{where}: cannot be made ({error})"
+            continue
+        if made != written[rendering]["min"]:
+            yield f"{where}: the minimal context is not the one of its evidence"
 
 
 def _by_type(counter: Counter) -> dict:

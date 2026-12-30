@@ -69,10 +69,18 @@ def check_option_lengths(world: AuditWorld, counter) -> Check:
 
 
 def check_cuts(world: AuditWorld, counter) -> Check:
-    """칸이 목표 token을 넘지 않는 가장 큰 조각 수인가. 다른 tokenizer로는 돌지 않는다."""
+    """칸이 목표 token을 넘지 않는 가장 큰 조각 수인가. 다른 tokenizer로는 재지 못한다.
+
+    재지 못한 것은 종료 코드에 드러난다. 손으로 만든 예시 세계는 tokenizer로 나눈 칸이 아니라 원래 잴
+    수 없다.
+    """
+    criterion = "0 cells that are not the longest prefix within their tokens"
     recorded = world.manifest["tokenizer"]
+    if recorded is None and not world.example:
+        return zero("cuts", criterion, ["the manifest does not name the tokenizer of the cells"])
     if recorded is None or recorded["sha256"] != counter.sha256:
-        return not_run("cuts", "the world was not cut with this tokenizer")
+        reason = "the world was not cut with this tokenizer"
+        return not_run("cuts", reason, criterion, required=not world.example)
     found = []
     for rendering, stream in world.streams.items():
         for tier, count in stream.counts.items():
@@ -84,7 +92,7 @@ def check_cuts(world: AuditWorld, counter) -> Check:
                 more = counter.count(stream_text(world, rendering, count + 1))
                 if more <= target:
                     found.append(f"{rendering}/{tier}: one more piece still fits")
-    return zero("cuts", "0 cells that are not the longest prefix within their tokens", found)
+    return zero("cuts", criterion, found)
 
 
 def stream_text(world: AuditWorld, rendering: str, count: int) -> str:

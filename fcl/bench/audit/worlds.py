@@ -2,6 +2,8 @@
 
 첫 점검은 계약의 폴더 검사다. 그것이 어긋나면 뒤의 점검이 읽을 레코드가 없으므로 표지 비노출(V0-36)만
 JSON 그대로 돌리고 나머지는 까닭과 함께 NOT RUN으로 적는다.
+
+점검과 따로 `known_limits`(limits)를 함께 낸다. 판정에 들지 않는 값이다.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from fcl.bench.audit import exposure, measures, validity
+from fcl.bench.audit import exposure, limits, measures, validity
 from fcl.bench.audit.heuristics import check_heuristics
 from fcl.bench.audit.load import AuditWorld, check_seal, is_example, load_world
 from fcl.bench.audit.report import FAIL, Check, not_run, not_run_here, zero
@@ -30,18 +32,21 @@ _BASIS_FILE_CHECK = "item-basis-file"
 
 @dataclass(frozen=True)
 class WorldAudit:
-    """`world`는 계약의 검사를 지난 세계의 것이다. 지나지 못했으면 None이다."""
+    """`world`는 계약의 검사를 지나고 재생되는 세계의 것이다. 아니면 None이고 `known_limits`도 그렇다."""
 
     manifest: Mapping | None
     checks: tuple[Check, ...]
     world: AuditWorld | None
+    known_limits: Mapping | None = None
 
     def about(self) -> dict:
+        """결과 파일의 맨 위에 점검과 나란히 적는 것."""
         if self.manifest is None:
-            return {"world": None}
+            return {"world": None, "known_limits": None}
         told = {key: self.manifest[key] for key in
                 ("world_id", "split", "seed", "generator_version", "world_sha256")}
-        return {"world": {**told, "example": is_example(self.manifest)}}  # fmt: skip
+        return {"world": {**told, "example": is_example(self.manifest)},
+                "known_limits": self.known_limits}  # fmt: skip
 
 
 def contract_check(root: Path, seal: Seal | None = None) -> Check:
@@ -140,7 +145,7 @@ def audit_world(root: str | os.PathLike, counter, *, seal: Seal | None = None) -
         *_run("reported", lambda: measures.reported_values(world, counter)),
         *not_run_here(),
     ]
-    return WorldAudit(manifest, tuple(checks), world)
+    return WorldAudit(manifest, tuple(checks), world, limits.of_world(world))
 
 
 def failures(checks: Iterable[Check]) -> list[str]:
