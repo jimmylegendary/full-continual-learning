@@ -829,8 +829,8 @@ def test_a_value_that_makes_no_sense_is_refused(name, pair):
     record, found = pair
     change, why = REFUSED[name]
     change(found)
-    (problem,) = compare(record, found)
-    assert why in problem
+    problems = compare(record, found)
+    assert len(problems) == 1 and why in problems[0]
 
 
 def test_the_place_of_a_repeated_step_size_does_not_change_the_reason(pair):

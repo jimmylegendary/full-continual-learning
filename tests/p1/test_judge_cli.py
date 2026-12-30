@@ -930,7 +930,7 @@ def test_a_step_size_outside_the_procedure_is_shown_and_not_chosen(calibrating, 
     maker.shard(runs, "s135", CAL, k=3, eta="7", counts=(4, 32, 32, 0))
     out = tmp_path / "calibration.json"
     code, after = call(capsys, "--out", out)
-    assert code == 0 and after["bases"]["s135"].pop("unplanned") == {"3": ["7"]}
+    assert code == 0 and after["bases"]["s135"].pop("unplanned", None) == {"3": ["7"]}
     assert after == before
     assert after["bases"]["s135"]["eta"] == {"1": "0.1", "3": "0.1", "10": "0.1"}
     steps = json.loads(out.read_bytes())["bases"]["s135"]["k"]
