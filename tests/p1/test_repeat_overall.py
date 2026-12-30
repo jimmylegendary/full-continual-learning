@@ -748,7 +748,7 @@ def test_the_file_of_the_repeat_and_the_whole_count_the_same_cells(tmp_path, cap
         *first, last = files_of(judged, again)
         record = json.loads(last)["repeat_run"]
         names = ("planned_cells", "repeated_cells", "invalid_cells", "succeeded_again")
-        assert [record[name] for name in names] == [3, 1, 1, 1]
+        assert [record.get(name) for name in names] == [3, 1, 1, 1]
         code, found, _ = command(tmp_path, capsys, [*first, last], *NOT_YET)
         assert code == 0 and found["whole"]["repeats"]["1"] == {"repeated": 1, "succeeded": 1}
 

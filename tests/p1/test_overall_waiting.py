@@ -56,7 +56,7 @@ def test_a_result_of_a_cell_that_had_to_wait_stops_the_plan():
     # 돌 칸이면 그 단계의 나머지 칸의 판정도 나온 뒤에 되풀이한다.
     repeats = {R4: result(10), FIRST_360: result(8)}
     stop = plan_of(results, repeats, measured=True).stop
-    assert stop.startswith(
+    assert stop is not None and stop.startswith(
         f"{overall.name(R4)}: 단계 2의 판정이 끝나지 않았는데 되풀이의 판정이 있다: "
     )
     assert named(rank_site(3), NONE) in stop and named(SEVEN, NONE) in stop

@@ -549,7 +549,7 @@ def test_an_invalid_cell_is_counted_apart(repeated, tmp_path):
     assert [one["judgement"] for one in record["repeats"]] == ["성공", "INVALID", "NOT RUN"]
     found = record["repeat_run"]
     names = ("planned_cells", "repeated_cells", "invalid_cells", "succeeded_again")
-    assert [found[name] for name in names] == [3, 1, 1, 1]
+    assert [found.get(name) for name in names] == [3, 1, 1, 1]
     text = (tmp_path / "out/tables.md").read_text(encoding="utf-8")
     assert (
         "- 되풀이: 단계 1. 계획한 칸 3개, 판정이 난 칸 1개, INVALID인 칸 1개, 다시 성공한 칸 1개\n" in text
