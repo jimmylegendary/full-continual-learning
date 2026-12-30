@@ -21,7 +21,7 @@ from experiments.p1.spk1.judge import __main__ as command
 from experiments.p1.spk1.judge import eta, runs, score, tables
 from experiments.p1.spk1.judge.cell import Cell, WorldInput, observe_world
 from experiments.p1.spk1.toy_world import files
-from tests.p1.test_judge_common import text_rows, total_for
+from tests.p1.test_judge_common import text_rows, total_for, value_or_error
 from tests.p1.test_judge_files import (
     CAL,
     FACTS,
@@ -1451,3 +1451,286 @@ def test_snapshots_that_all_diverged_give_zero_of_800_and_not_not_run(wrong_rows
     (row,) = table(text, "C")
     column = list(tables.HEADERS["C"]).index("누적 다른 표면 acc(ρ_판정)")
     assert row[column].startswith("0.000 (")
+
+
+# --- base의 답을 만드는 자리(README.md 6.1절) -----------------------------------------------------
+
+
+def asked_at(world: str, reading: str, kind: str) -> list[str]:
+    """이 자리에서 묻는 질문 id(차례대로)."""
+    return sorted(
+        row["question_id"] for row in real_world(world)["questions.jsonl"]
+        if row["question_id"].endswith(f"/{kind}") and reading in row["pieces"]
+    )  # fmt: skip
+
+
+def of_base(found: Files, *places: tuple[str, str]) -> list[dict]:
+    """W의 이 자리들의 질문마다 `base`의 답 하나. 답에는 값이 없다."""
+    return [
+        plain_row(found, question, reading, "base", None, "nothing to say")
+        for reading, kind in places
+        for question in asked_at(W, reading, kind)
+    ]
+
+
+def base_lines(found: Files, folder: Path, change: Callable[[Path], None]) -> list[dict]:
+    """`score`가 고친 control 하나에서 적은 `base`의 줄."""
+    out = folder / "scores.jsonl"
+    runs_of = found.edited(folder / "scored", {CONTROL: change})
+    argv = ["score", "--worlds-dir", found.worlds, "--out", out, *runs_of]
+    assert command.main(list(map(str, argv))) == 0
+    lines = [json.loads(line) for line in out.read_bytes().splitlines()]
+    return [row for row in lines if row["shard_id"] == CONTROL and row["condition"] == "base"]
+
+
+@pytest.mark.parametrize("name", ["judge", "score"])
+@pytest.mark.parametrize(
+    "reading, kind, number", [("v5", "diff", 800), ("v6", "revise", 80), ("v6", "keep", 80)]
+)
+def test_base_answers_where_they_are_used_again_are_not_judged(
+    reading, kind, number, name, main, tmp_path, capsys
+):
+    """`v5`는 조각 직후의 `base` 행 800개의 판독을 모두 바꾼 것이고, `v6`은 질문마다 행을 더한 것이다."""
+    if reading == "v5":
+        moved = {"base": {"reading": "v5"}}
+        change = edit(
+            ANSWERS, lambda rows: [{**row, **moved.get(row["condition"], {})} for row in rows]
+        )
+    else:
+        more = of_base(main, (reading, kind))
+        assert len(more) == number
+        change = appended(*more)
+    error = stopped(main, tmp_path, capsys, name, control=change)
+    assert error.startswith(f"RunError: {CONTROL}: base is not asked for {W}/")
+    assert error.endswith(f"/{kind} in {reading}\n")
+
+
+def test_the_calibration_stops_at_a_base_answer_where_it_is_not_made(cal, tmp_path, capsys):
+    question = asked_at(CAL, "v5", "diff")[0]
+    row = plain_row(cal, question, "v5", "base", None, "nothing to say")
+    error = stopped(cal, tmp_path, capsys, "eta", control=appended(row))
+    assert error == f"RunError: {CAL_CONTROL}: base is not asked for {question} in v5\n"
+
+
+def test_the_base_answers_of_the_runner_are_judged_as_before(main, tmp_path):
+    """실행기가 만드는 1,800행(800 + 800 + 200)이면 본 판정의 값이 800행일 때와 같다."""
+    more = of_base(main, ("solo", "same"), ("v5", "hop2"))
+    assert len(more) == 800 + 200
+    before, after = main.judge(tmp_path / "before"), main.judge(tmp_path, control=appended(*more))
+    valid(after)
+    assert set(after) == set(before)
+    assert {n for n in after if after[n] != before[n]} == {"readings", "nonfinite_aux"}
+    assert after["nonfinite_aux"]["asked"] == 1000 and after["nonfinite_aux"]["generations"] == 0
+    assert after["readings"]["same_surface"]["answered"]["base"] == 800
+    lines = base_lines(main, tmp_path, appended(*more))
+    # 1,800행과, 다시 쓴 누적 다른 표면 800, 정정 80, 보존 80, 조각 직후 2-hop 80
+    assert len(lines) == 1800 + 1040
+    assert sum(row["label"] == "correct" for row in lines if row["reading"] == "solo") == 80
+
+
+def test_the_two_hops_of_the_piece_are_accepted_without_the_cumulative_readings(main, tmp_path):
+    more = of_base(main, ("solo", "hop2"))
+    assert len(more) == 80
+    cell = main.judge(tmp_path, control=appended(*more))
+    valid(cell)
+    assert cell["readings"]["hop2_solo"]["answered"]["base"] == 80
+    # 다른 표면 800과, 다시 쓴 누적 다른 표면 800, 정정 80, 보존 80, 누적 2-hop 가운데 본문이 같은 80
+    assert len(base_lines(main, tmp_path, appended(*more))) == 800 + 80 + 1040
+
+
+@pytest.mark.parametrize("name", ["judge", "score"])
+@pytest.mark.parametrize("first, second", [("solo", "v5"), ("v5", "solo")])
+def test_two_base_answers_of_one_text_are_not_judged(first, second, name, main, tmp_path, capsys):
+    """조각 직후 2-hop과 누적 2-hop은 만드는 자리지만, 본문이 같은 질문에는 하나만 있어야 한다."""
+    question = asked_at(W, "solo", "hop2")[0]
+    more = [
+        plain_row(main, question, reading, "base", None, "nothing to say")
+        for reading in (first, second)
+    ]
+    error = stopped(main, tmp_path, capsys, name, control=appended(*more))
+    assert error == (
+        f"RunError: {CONTROL}: two answers for {question}, {second}, base: "
+        f"the same text as {question}, {first}\n"
+    )
+
+
+def test_a_second_base_answer_in_the_cumulative_reading_is_not_judged(main, tmp_path, capsys):
+    question = f"{W}/c0/e00/cloak/diff"
+    row = plain_row(main, question, "v5", "base", None, "nothing to say")
+    error = stopped(main, tmp_path, capsys, "judge", control=appended(row))
+    assert error == f"RunError: {CONTROL}: base is not asked for {question} in v5\n"
+
+
+# --- 있을 수 없는 수 -----------------------------------------------------------------------
+
+
+def at_windows(branch: str | None, values: dict[int, dict]) -> Callable[[Path], None]:
+    """한 가지의 일반 글 행 가운데 이 구간들을 고친다."""
+    return edit(
+        GENERAL,
+        lambda rows: [
+            {**row, **values.get(row["window"], {})} if row["branch_id"] == branch else row
+            for row in rows
+        ],
+    )
+
+
+@pytest.mark.parametrize("numbers", [(-1e308, -1e308), (-1.0,)], ids=["two", "one"])
+@pytest.mark.parametrize("part", ["text", "write"])
+def test_a_negative_sum_of_nll_cannot_be_read(part, numbers, main, tmp_path):
+    branch = {"text": None, "write": main.branch(f"{W}/c0/p1")}[part]
+    change = at_windows(branch, {n: {"nll_sum": value} for n, value in enumerate(numbers)})
+    where = {"text": TEXT, "write": WRITE}[part]
+    invalid(main.judge(tmp_path, **{part: change}), f"{where}: 일반 글 행을 읽을 수 없다")
+
+
+@pytest.mark.parametrize("part", ["text", "write"])
+def test_a_sum_of_nll_of_zero_is_read(part, main, tmp_path):
+    branch = {"text": None, "write": main.branch(f"{W}/c0/p1")}[part]
+    change = at_windows(branch, {n: {"nll_sum": 0.0} for n in range(32)})
+    valid(main.judge(tmp_path, **{part: change}))
+
+
+def with_logprob(number: float) -> Callable[[Path], None]:
+    """첫 답의 값 하나의 log-prob을 바꾼다."""
+
+    def change(rows: list[dict]) -> list[dict]:
+        rows[0]["value_logprobs"]["red"]["lower"] = number
+        return rows
+
+    return edit(ANSWERS, change)
+
+
+def test_the_calibration_stops_at_a_log_probability_above_zero(cal, tmp_path, capsys):
+    error = stopped(cal, tmp_path / "bad", capsys, "eta", write=with_logprob(1.0))
+    assert "value_logprobs.red.lower" in error
+    code, shown = cal.eta(tmp_path / "good", capsys, write=with_logprob(0.0))
+    assert code == 3 and shown["bases"]["s135"]["to_run"] == {"1": ["0.01", "1", "10", "100"]}
+
+
+@pytest.mark.parametrize("part", ["control", "write"])
+def test_a_log_probability_above_zero_is_not_judged(part, main, tmp_path, capsys):
+    error = stopped(main, tmp_path / "bad", capsys, "judge", **{part: with_logprob(1.0)})
+    assert "value_logprobs.red.lower" in error
+    valid(main.judge(tmp_path / "good", **{part: with_logprob(0.0)}))
+
+
+NOT_FINITE = {"nll_sum": None, "nll_sum_nonfinite": True}
+
+
+@pytest.mark.parametrize(
+    "part, values, number",
+    [
+        ("text", {3: {"tokens": 254}}, 1),
+        ("text", {3: {"tokens": 254}, 7: NOT_FINITE}, 1),
+        ("write", {3: {"tokens": 254}}, 1),
+        ("write", {3: {"tokens": 254}, 7: NOT_FINITE}, 1),
+        ("write", {3: {"tokens": 254}, 31: {"tokens": 256}}, 2),
+    ],
+)
+def test_every_window_has_255_counted_tokens(part, values, number, main, tmp_path):
+    branch = {"text": None, "write": main.branch(f"{W}/c0/p1")}[part]
+    cell = main.judge(tmp_path, **{part: at_windows(branch, values)})
+    assert (cell["order"], cell["judgement"]) == (1, "INVALID")
+    where, name = {"text": (TEXT, "빈 가지"), "write": (WRITE, branch)}[part]
+    why = f"{where}: {name}: 일반 글 구간의 센 token 수가 255가 아니다({number}구간)"
+    assert why in cell["problems"]
+
+
+@pytest.mark.parametrize("part", ["text", "write"])
+def test_the_calibration_chooses_nothing_with_another_number_of_tokens(
+    part, chosen, tmp_path, capsys
+):
+    """고칠 것이 없으면 η를 고르는 보정이다."""
+    branch = {"text": None, "write": chosen.branch(f"{CAL}/c0/p1")}[part]
+    where, name = {"text": (TEXT, "빈 가지"), "write": (CAL_WRITE, branch)}[part]
+    out = tmp_path / "calibration.json"
+    found = chosen.edited(tmp_path / "run", {where: at_windows(branch, {3: {"tokens": 254}})})
+    capsys.readouterr()
+    code = command.main(chosen.argv("eta", found, "--out", out))
+    shown = json.loads(capsys.readouterr().out)
+    assert (code, shown["state"]) == (1, "stopped") and not out.exists()
+    assert shown["problems"] == [
+        f"{where}: {name}: 일반 글 구간의 센 token 수가 255가 아니다(1구간)"
+    ]
+
+
+# --- 비율의 합과 묶음과 표 C -------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def low(tmp_path_factory) -> Files:
+    """쌍마다 `write`가 40문항 가운데 8개를 맞힌다. ρ_판정이 0이라 순서 8이다."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(shard, "_facts", lambda: FACTS)
+        return Files(tmp_path_factory.mktemp("low"), counts=(4, 32, 8, 4))
+
+
+@pytest.mark.parametrize(
+    "name, order, judgement", [("main", 11, "예비 중간"), ("low", 8, "예비 반증")]
+)
+def test_the_mean_of_ratios_beyond_float64_is_infinite(
+    name, order, judgement, request, tmp_path
+):
+    """두 가지의 NLL 합이 8,160 × 709.5다. 비율은 저마다 유한하고(약 1.36e308) 합이 float64를 넘는다."""
+    found = request.getfixturevalue(name)
+    large = {0: {"nll_sum": 8160 * 709.5}}
+    branches = [found.branch(f"{W}/{piece}") for piece in ("c0/p1", "c2/p3")]
+    change = both(*(at_windows(one, large) for one in branches))
+    cell = value_or_error(found.judge, tmp_path, write=change)
+    assert isinstance(cell, dict), cell
+    assert (cell["order"], cell["judgement"], cell["problems"]) == (order, judgement, [])
+    assert cell["ppl"]["mean_ratio"] == cell["ppl"]["delta"] == "+∞"
+    assert cell["ppl"]["nonfinite_branches"] == 0 and cell["ppl"]["averaged"] == 24
+
+
+@pytest.mark.parametrize(
+    "name, group, shown",
+    [
+        ("low", ("NOT RUN", None), "NOT RUN; 재지 않은 k: 3, 10; 리허설(근거 아님)"),
+        (
+            "main", ("예비 성공", 1),
+            "예비 성공(가장 작은 k = 1); 재지 않은 k: 3, 10; 리허설(근거 아님)",
+        ),
+    ],
+)  # fmt: skip
+def test_the_steps_that_the_settings_left_out_were_not_run(name, group, shown, request, tmp_path):
+    """k가 1뿐인 리허설 설정이다(criteria.md 5.1절)."""
+    cell = request.getfixturevalue(name).judge(tmp_path)
+    assert cell["order"] == {"low": 8, "main": 10}[name]
+    record = json.loads((tmp_path / "out/result.json").read_bytes())
+    found = record["groups"]["s135"]
+    assert (found["result"], found["k"], found["not_run"]) == (*group, [3, 10])
+    text = (tmp_path / "out/tables.md").read_text(encoding="utf-8")
+    assert table(text, "E")[0][1] == shown
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_a_cumulative_reading_without_a_common_question(written, main, tmp_path):
+    """세계마다 800문항 가운데 `ctx`는 앞의 400에만, `write`는 뒤의 400에만 답했다."""
+    changes = {}
+    for world in MAIN:
+        asked = asked_at(world, "v5", "diff")
+        assert len(asked) == 800
+        ctx = [plain_row(main, q, "v5", "ctx", None, "nothing to say") for q in asked[:400]]
+        changes[f"spk1_s135_{world}_control"] = appended(*ctx)
+        if written:
+            write = [
+                plain_row(main, q, "v5", "write", ids.parse_question_id(q).context,
+                          "nothing to say")
+                for q in asked[400:]
+            ]  # fmt: skip
+            made = [snapshot(main, f"{world}/c{c}", "v5") for c in range(8)]
+            changes[f"spk1_s135_{world}_write_k1"] = both(*made, appended(*write))
+    runs_of = main.edited(tmp_path / "run", changes)
+    assert command.main(main.argv("judge", runs_of, "--out", tmp_path / "out")) == 0
+    (cell,) = json.loads((tmp_path / "out/result.json").read_bytes())["cells"]
+    valid(cell)
+    chain = cell["readings"]["cumulative"]
+    assert chain["answered"] == {
+        "base": 2400, "ctx": 1200, "write": 1200 if written else 0, "wrong": 0,
+    }  # fmt: skip
+    assert chain["accuracy"]["write"] is None and chain["questions"] == (0 if written else 1200)
+    (row,) = table((tmp_path / "out/tables.md").read_text(encoding="utf-8"), "C")
+    column = list(tables.HEADERS["C"]).index("누적 다른 표면 acc(ρ_판정)")
+    assert row[column] == ("정의되지 않음" if written else "NOT RUN")

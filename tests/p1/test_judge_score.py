@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import re
 from fractions import Fraction as F
 
@@ -21,6 +22,7 @@ from tests.p1.test_judge_common import (
     output_of,
     text_rows,
     total_for,
+    value_or_error,
 )
 from tests.p1.test_world_common import world as real_world
 
@@ -170,6 +172,41 @@ def test_every_question_of_a_real_world_gets_a_base_answer_from_the_eighteen_hun
     assert len(grades) == sum(len(questions) for questions in model.asked.values())
 
 
+@pytest.mark.parametrize(
+    "reading, kind, made",
+    [
+        ("solo", "diff", True), ("solo", "same", True), ("v5", "hop2", True),
+        ("solo", "hop2", True), ("v5", "diff", False), ("v6", "revise", False),
+        ("v6", "keep", False),
+    ],
+)  # fmt: skip
+def test_a_base_answer_is_accepted_only_where_it_is_made(reading, kind, made):
+    """README.md 6.1절. 조각 직후의 2-hop은 누적 판독을 뺀 실행이 만든다."""
+    model = World(real_world("toy1-main-2000"))
+    question = model.asked[reading, kind][0]
+    row = answer(question, reading, "base", None, "x")
+    if made:
+        assert (question, reading, "base") in score.grade(model, [row])
+        return
+    with pytest.raises(ValueError, match=f"base is not asked for {question} in {reading}"):
+        score.grade(model, [row])
+
+
+def test_the_places_where_base_is_made_are_these_four():
+    assert score.BASE_MADE == {
+        ("solo", "diff"): None, ("solo", "same"): None, ("v5", "hop2"): None,
+        ("solo", "hop2"): ("v5", "hop2"),
+    }  # fmt: skip
+
+
+def test_two_base_answers_of_one_text_are_refused():
+    model = World(real_world("toy1-main-2000"))
+    question = model.asked["solo", "hop2"][0]
+    pair = [answer(question, reading, "base", None, "x") for reading in ("solo", "v5")]
+    with pytest.raises(ValueError, match=f"two answers for {question}, v5, base.*{question}, solo"):
+        score.grade(model, pair)
+
+
 def test_an_answer_that_is_not_asked_is_refused():
     model = World(make_records(2000))
     question = model.asked["solo", "same"][0]
@@ -267,6 +304,8 @@ def test_auxiliary_readings_use_the_questions_that_every_run_condition_answered(
     assert (found["planned"], found["questions"]) == (2400, 2399)
     assert found["labels"]["wrong"] is None and found["accuracy"]["wrong"] is None
     assert found["accuracy"]["write"] == found["rho"] == F(2395, 2399)
+    # 함께 답한 문항이 아니라 조건마다의 답 행 수다.
+    assert found["answered"] == {"base": 2400, "ctx": 2399, "write": 2400, "wrong": 0}
 
 
 def test_a_reading_that_was_left_out_is_not_run():
@@ -485,6 +524,20 @@ def test_the_perplexity_of_the_cumulative_branches_is_reported_apart():
         "branches": 24, "mean_ratio": pytest.approx(1.48),
     }  # fmt: skip
     assert judge_cell(observed)["ppl"]["mean_ratio"] == 1.0
+
+
+def test_the_mean_of_the_cumulative_branches_beyond_float64_is_infinite():
+    """NLL 합이 8,160 × 709.5이면 비율은 약 1.36e308이다. 하나는 유한하고 둘의 합은 float64를 넘는다."""
+    sheet = Sheet(GOOD, aux=True)
+    data, found = sheet.build(), []
+    for seed, source in zip(sheet.seeds, data.worlds[:2]):
+        branch = sheet.branch(seed, source.world.contexts[0], "v5")
+        source.general_text = [*source.general_text, *text_rows(branch, 8160 * 709.5)]
+        found.append(value_or_error(readings.cumulative_text, observe(data)))
+    assert found == [
+        {"branches": 1, "mean_ratio": pytest.approx(1.355e308, rel=1e-3)},
+        {"branches": 2, "mean_ratio": math.inf},
+    ]
 
 
 def test_the_synthetic_labels_come_back_from_the_scorer():

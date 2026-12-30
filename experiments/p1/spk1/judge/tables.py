@@ -284,11 +284,12 @@ def _span(point, interval: Mapping) -> str:
 
 
 def _measured(reading: Mapping, condition: str, values: Mapping | None = None) -> str:
-    """보조 판독의 조건 하나의 값(기본은 정답률): 재지 않았으면 NOT RUN."""
+    """보조 판독의 조건 하나의 값(기본은 정답률). 값이 없을 때 답 행이 없으면 NOT RUN, 있으면 함께 답한
+    문항이 없어 「정의되지 않음」이다."""
     if condition in reading["partial_worlds"]:
         return PARTIAL
     value = (reading["accuracy"] if values is None else values)[condition]
-    return NOT_RUN if value is None else number(value)
+    return NOT_RUN if value is None and not reading["answered"][condition] else number(value)
 
 
 def _four(reading: Mapping) -> str:
@@ -397,7 +398,7 @@ def _world_rows(cells: Iterable[Mapping]) -> list[list[str]]:
 def _pair(reading: Mapping, rho) -> str:
     """`쓰기`의 정답률과 ρ. ρ는 그 판독의 조건이 모두 있어야 나온다."""
     write, partial = _measured(reading, "write"), reading["partial_worlds"]
-    if write in (NOT_RUN, PARTIAL):
+    if write in (NOT_RUN, PARTIAL, UNDEFINED):
         return write
     return f"{write} ({PARTIAL if partial else number(rho)})"
 

@@ -193,6 +193,33 @@ def test_an_answer_of_a_judgement_world_in_a_repeat_is_not_judged(
         assert (code, error) == (0, "") and out.exists()
 
 
+@pytest.mark.parametrize("reading, kind", [("v5", "diff"), ("v6", "revise"), ("v6", "keep")])
+@pytest.mark.parametrize("name", ["judge", "score"])
+def test_a_base_answer_where_it_is_not_made_stops_a_repeat_too(
+    name, reading, kind, sources, tmp_path, capsys
+):
+    """다시 쓰는 자리의 `base` 행이다. 만드는 자리(누적 2-hop)의 것은 위의 시험대로 순서 1이다."""
+    worlds, text = sources["repeat"]
+    record = make_settings(worlds, text, rehearsal=True, bases=["s135"], k=[1])
+    path = save(tmp_path / "settings.json", with_cells(record, one_cell("s135", 1)))
+    one = aux_row(REPEATED[0], reading, kind, "base", None)
+    maker, run, out = Maker(path), tmp_path / "run", tmp_path / "out"
+    given = {"config": {"phase": "repeat"}}
+    for n, world in enumerate(REPEATED):
+        more = {} if n else {"rewrite": lambda listed: [*listed, one]}
+        maker.shard(run, "s135", world, **given, **more)
+        maker.shard(run, "s135", world, k=1, **given)
+    maker.shard(run, "s135", None, **given)
+    argv = [name, "--worlds-dir", str(worlds), "--out", str(out), str(run)]
+    if name == "judge":
+        argv += ["--settings", str(path), "--general-text", str(text)]
+    capsys.readouterr()
+    code, error = command.main(argv), capsys.readouterr().err
+    why = f"base is not asked for {one['question_id']} in {reading}"
+    where = f"spk1_s135_{REPEATED[0]}_control"
+    assert code == 2 and error == f"RunError: {where}: {why}\n" and not out.exists()
+
+
 def snapshot_meta(maker: Maker, results: Path, world: str) -> None:
     name = maker.branch("s135", 1, "0.1", f"{world}/c0", "v1")
     folder = results / "branches" / name

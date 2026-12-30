@@ -42,7 +42,7 @@ from pathlib import Path
 from experiments.p1.spk1.common import ids, shard
 from experiments.p1.spk1.judge import eta as eta_rules
 from experiments.p1.spk1.judge import limits
-from experiments.p1.spk1.judge.score import ASKED, MAIN
+from experiments.p1.spk1.judge.score import ASKED, BASE_MADE, MAIN
 from experiments.p1.spk1.judge.settings import CALIBRATION, JUDGEMENT, REPEAT
 from experiments.p1.spk1.toy_world import bank
 
@@ -63,14 +63,10 @@ PER_CONTEXT = {
     ("v6", "revise"): 10,
     ("v6", "keep"): 10,
 }
-# base의 답은 본문이 같은 질문에 한 번만 만든다. 2-hop은 누적의 것을 조각 직후가 다시 쓴다.
-BASE_ORDER = sorted(PER_CONTEXT, key=lambda place: place == ("solo", "hop2"))
-# base가 새로 답하지 않는 자리 -> 그 답을 이미 낸 자리
-_REUSED = {
-    ("v5", "diff"): MAIN,
-    ("v6", "revise"): MAIN,
-    ("v6", "keep"): MAIN,
-    ("solo", "hop2"): ("v5", "hop2"),
+# control이 묻는 조건 -> 자리의 차례. base는 답을 만드는 자리만이다(`BASE_MADE`).
+CONTROL_ORDER = {
+    "base": tuple(BASE_MADE),
+    "ctx": tuple(sorted(PER_CONTEXT, key=lambda place: place == ("solo", "hop2"))),
 }
 
 # 센 것 -> 실측 파일의 item
@@ -139,12 +135,13 @@ def shard_counts(shard_id: str, phase: str, *, skip: int = 0, size: Size | None 
         )
 
     if found.kind == "control":
-        reused = sum(
+        made = sum(
             PER_CONTEXT[place]
-            for place, source in _REUSED.items()
-            if asks(phase, place, "base", skip) and asks(phase, source, "base", skip)
+            for place, earlier in BASE_MADE.items()
+            if asks(phase, place, "base", skip)
+            and not (earlier and asks(phase, earlier, "base", skip))
         )
-        counts["generations"] = questions("base", "ctx") - size.contexts * reused
+        counts["generations"] = size.contexts * made + questions("ctx")
         return counts
     pieces = size.contexts * ids.ORIGINAL_PIECES
     counts["generations"] = questions("write", "wrong")

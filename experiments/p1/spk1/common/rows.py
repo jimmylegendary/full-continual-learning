@@ -17,6 +17,7 @@
   있고 2-hop 질문에는 없으며 나머지는 null이어도 된다.
 - 답 행의 `stop_reason`은 `eos`(종료 token) 또는 `length`(token 상한)다.
   `value_logprobs`는 값 24개마다 `{"lower": .., "capital": ..}`다.
+- log-prob은 0 이하이고 일반 글 구간의 NLL 합은 0 이상이다. 조각의 재현의 수에는 이 검사가 없다.
 - 유한하지 않을 수 있는 수는 `X`와 `X_nonfinite`의 짝으로 적는다. `X_nonfinite`가 참이면
   `X`는 null이고, 거짓이면 유한한 수다. `value_logprobs`는 사전 전체에 표시 하나를
   두고, 원소 가운데 null이 있을 때만 참이다.
@@ -342,6 +343,8 @@ def _check_answer(row) -> None:
                 nulls += 1
             elif type(number) not in (int, float) or not math.isfinite(number):
                 raise RowError(f"value_logprobs.{value}.{form}: a finite number or null")
+            elif number > 0:
+                raise RowError(f"value_logprobs.{value}.{form}: a log-prob is 0 or less")
     _flag(row["value_logprobs_nonfinite"], "value_logprobs_nonfinite")
     if row["value_logprobs_nonfinite"] != bool(nulls):
         raise RowError("value_logprobs: null and the nonfinite flag go together")
@@ -353,6 +356,8 @@ def _check_general_text(row) -> None:
         _id(ids.parse_branch_id, row["branch_id"], "branch_id")
     _count(row["window"], "window")
     _marked(row["nll_sum"], row["nll_sum_nonfinite"], "nll_sum")
+    if not row["nll_sum_nonfinite"] and row["nll_sum"] < 0:
+        raise RowError("nll_sum: a sum of NLL is 0 or more")
     _count(row["tokens"], "tokens", 1)
 
 

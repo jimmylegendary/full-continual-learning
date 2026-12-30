@@ -287,6 +287,44 @@ def test_the_other_question_kinds_are_accepted(kind_row):
     rows.check_row("oracle", row)
 
 
+# --- 부호 ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("number, normal", [(-1.0, False), (-1e308, False), (0.0, True), (3.5, True)])
+def test_a_sum_of_nll_is_not_negative(number, normal, tmp_path):
+    row, path = general_text(), tmp_path / "general_text.jsonl"
+    row["nll_sum"] = number
+    path.write_text(json.dumps(row) + "\n")
+    written = tmp_path / "written.jsonl"
+    if normal:
+        assert rows.read_rows(path, "general_text") == [row]
+        rows.write_rows(written, "general_text", [row])
+        return
+    with pytest.raises(rows.RowError, match="nll_sum"):
+        rows.read_rows(path, "general_text")
+    with pytest.raises(rows.RowError, match="nll_sum"):
+        rows.write_rows(written, "general_text", [row])
+    assert not written.exists()
+
+
+@pytest.mark.parametrize("form", ["lower", "capital"])
+@pytest.mark.parametrize("number, normal", [(1.0, False), (5e-324, False), (0.0, True), (0, True)])
+def test_a_log_probability_of_a_value_is_not_positive(number, normal, form, tmp_path):
+    row, path = answer(), tmp_path / "answers.jsonl"
+    row["value_logprobs"]["red"][form] = number
+    path.write_text(json.dumps(row) + "\n")
+    written = tmp_path / "written.jsonl"
+    if normal:
+        assert rows.read_rows(path, "answer") == [row]
+        rows.write_rows(written, "answer", [row])
+        return
+    with pytest.raises(rows.RowError, match=rf"value_logprobs\.red\.{form}"):
+        rows.read_rows(path, "answer")
+    with pytest.raises(rows.RowError, match=rf"value_logprobs\.red\.{form}"):
+        rows.write_rows(written, "answer", [row])
+    assert not written.exists()
+
+
 # --- 유한하지 않은 수 -----------------------------------------------------------
 
 BAD_NUMBERS = [float("nan"), float("inf"), float("-inf")]

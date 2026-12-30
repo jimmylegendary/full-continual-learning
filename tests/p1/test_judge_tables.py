@@ -153,6 +153,27 @@ def test_measurements_that_were_left_out_are_not_run():
     assert found["A"][0]["예비 판정과 표시"] == "예비 성공"
 
 
+def test_a_reading_without_a_question_that_all_answered_is_undefined():
+    """누적 정정의 반은 `ctx`만, 나머지 반은 `write`만 답했다."""
+    sheet = Sheet(GOOD, aux=True)
+    for world in sheet.worlds.values():
+        for kind in ("revise", "keep"):
+            asked = world.asked["v6", kind]
+            for n, question in enumerate(asked):
+                sheet.missing.add((question, "v6", "ctx" if n < len(asked) // 2 else "write"))
+    record, found = rows([outcome(sheet)])
+    column = "정정: 새 값 / 옛 값 / 보존"
+    assert found["C"][0][column] == "정의되지 않음 / 정의되지 않음 / 정의되지 않음"
+    corrections = record["cells"][0]["readings"]["corrections"]
+    assert corrections["revise"]["answered"] == {"base": 240, "ctx": 120, "write": 120, "wrong": 0}
+    # `write`의 답이 하나도 없으면 재지 않은 것이다.
+    for world in sheet.worlds.values():
+        for kind in ("revise", "keep"):
+            sheet.missing |= {(question, "v6", "write") for question in world.asked["v6", kind]}
+    _, found = rows([outcome(sheet)])
+    assert found["C"][0][column] == "NOT RUN / NOT RUN / NOT RUN"
+
+
 def test_only_values_of_batched_auxiliary_generations_carry_the_mark():
     mark = "[직렬과의 동등성 미확인]"
     sheet = Sheet(GOOD, aux=True)

@@ -10,8 +10,8 @@
   넣지 않으므로 양옆의 글자가 붙는다(6.4절 1번). 저장한 출력은 이미 special token을 뗀 글이라 남은
   것이 있을 때만 듣는다.
 - 문장 부호는 Unicode 분류가 P나 S인 글자다. 낱말은 글자까지 같아야 값이다(`bakers`는 아니다).
-- `base`의 답은 같은 (질문, 판독)의 것이 있으면 그것을, 없으면 본문이 같은 질문의 것을 쓴다.
-  본문이 같은 답이 여럿이면 (질문 id, 판독) 순으로 앞의 것이다.
+- `base`의 답 행은 만드는 자리(`BASE_MADE`)에만 있고 본문마다 하나다. 나머지 자리는 본문이 같은
+  질문의 답을 쓴다. 아니면 `ValueError`다(`base_answers`).
 - `piece-rule`이 든 겹침은 조각 직후에서만 겹침이다. 누적에서는 그것을 뺀 나머지가 둘 이상일
   때만 겹침으로 센다.
 - 첫 token 후보 순위는 정답의 log-prob이 나머지 일곱보다 클 때만 맞힌 것이다(같으면 아니다).
@@ -47,6 +47,14 @@ ASKED = {
     ("v6", "keep"): ("base", "ctx", "write"),
 }
 MAIN = ("solo", "diff")
+# base가 답을 만드는 자리(만드는 차례) -> 그 본문을 앞에서 이미 답하는 자리. 앞의 자리를 묻는 실행에서는
+# 새로 만들지 않는다: 조각 직후의 2-hop은 누적 판독을 뺀 실행에서만 만든다(README.md 6.1절, 8절).
+BASE_MADE = {
+    MAIN: None,
+    ("solo", "same"): None,
+    ("v5", "hop2"): None,
+    ("solo", "hop2"): ("v5", "hop2"),
+}
 
 SPECIAL_TOKENS = (
     "<|endoftext|>", "<|im_start|>", "<|im_end|>", "<repo_name>", "<reponame>", "<file_sep>",
@@ -167,14 +175,32 @@ def _grade(world: World, question: str, reading: str, row: Mapping) -> Grade:
     )
 
 
-def _reused(world: World, base: Mapping[tuple[str, str], Mapping]) -> Iterator[tuple]:
+def base_answers(world: World, rows: Iterable[Mapping]) -> dict[str, Mapping]:
+    """질문의 본문 -> `base`의 답 행. `rows`의 다른 조건은 보지 않는다.
+
+    만드는 자리가 아닌 곳의 행이 있거나 본문이 글자까지 같은 질문의 행이 둘이면 `ValueError`다.
+    """
+    found: dict[str, Mapping] = {}
+    for row in rows:
+        if row["condition"] != "base":
+            continue
+        question, reading = row["question_id"], row["reading"]
+        if (reading, question.rpartition("/")[2]) not in BASE_MADE:
+            raise ValueError(f"base is not asked for {question} in {reading}")
+        first = found.setdefault(world.questions[question]["text"], row)
+        if first is not row:
+            raise ValueError(
+                f"two answers for {question}, {reading}, base: the same text as "
+                f"{first['question_id']}, {first['reading']}"
+            )
+    return found
+
+
+def _reused(world: World, by_text: Mapping[str, Mapping]) -> Iterator[tuple]:
     """base가 도는 (질문, 판독)마다 쓸 행."""
-    by_text: dict[str, Mapping] = {}
-    for key in sorted(base):
-        by_text.setdefault(world.questions[key[0]]["text"], base[key])
     for (reading, _), questions in world.asked.items():
         for question in questions:
-            row = base.get((question, reading), by_text.get(world.questions[question]["text"]))
+            row = by_text.get(world.questions[question]["text"])
             if row is not None:
                 yield question, reading, row
 
@@ -188,22 +214,19 @@ def check_asked(world: World, row: Mapping) -> None:
 
 def grade(world: World, rows: Iterable[Mapping]) -> dict[tuple[str, str, str], Grade]:
     """(질문 id, 판독, 조건) -> `Grade`. `base`의 답은 본문이 같은 질문마다 자기 정답으로 채점한다."""
-    base: dict[tuple[str, str], Mapping] = {}
+    rows = list(rows)
     grades: dict[tuple[str, str, str], Grade] = {}
     for row in rows:
         check_asked(world, row)
         question, reading, condition = row["question_id"], row["reading"], row["condition"]
+        if condition == "base":
+            continue
         if condition not in ASKED[reading, question.rpartition("/")[2]]:
             raise ValueError(f"{condition} is not asked for {question} in {reading}")
-        if (question, reading, condition) in grades or (
-            condition == "base" and (question, reading) in base
-        ):
+        if (question, reading, condition) in grades:
             raise ValueError(f"two answers for {question}, {reading}, {condition}")
-        if condition == "base":
-            base[question, reading] = row
-        else:
-            grades[question, reading, condition] = _grade(world, question, reading, row)
-    for question, reading, row in _reused(world, base):
+        grades[question, reading, condition] = _grade(world, question, reading, row)
+    for question, reading, row in _reused(world, base_answers(world, rows)):
         grades[question, reading, "base"] = _grade(world, question, reading, row)
     return grades
 

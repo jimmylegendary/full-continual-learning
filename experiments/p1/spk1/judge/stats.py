@@ -10,13 +10,13 @@
 - 유효한 쌍이 하나도 없는 세계는 다시 뽑지 않고 건너뛴다(뽑을 것이 없다). 그런 입력은 순서 2에
   걸리므로 구간은 참고로만 나온다.
 - 일반 글의 NLL 합은 저장된 구간별 합을 구간 번호 순으로 float64에 더한다.
-- perplexity가 float64를 넘으면 유한하지 않은 것으로 본다.
+- perplexity가 float64를 넘으면 유한하지 않은 것으로 본다. 비율의 합이 넘으면 비율 평균은 +∞다.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 
@@ -199,6 +199,14 @@ def ppl_ratio(total: float, empty_total: float) -> float:
     return written / perplexity(empty_total) if math.isfinite(written) else math.inf
 
 
+def mean_ratio(ratios: Collection[float]) -> float:
+    """비율의 평균. 유한한 비율들의 합이 float64의 범위를 넘으면 +∞다."""
+    try:
+        return math.fsum(ratios) / len(ratios)
+    except OverflowError:
+        return math.inf
+
+
 @dataclass(frozen=True)
 class PplSummary:
     ratios: dict[str, float]  # 평균에 드는 가지 -> 비율
@@ -224,5 +232,5 @@ def ppl_summary(ratios: Mapping[str, float | None]) -> PplSummary:
     measured = {branch: ratio for branch, ratio in ratios.items() if ratio is not None}
     mean = None
     if measured and not unmeasured:
-        mean = math.fsum(measured.values()) / len(measured)
+        mean = mean_ratio(measured.values())
     return PplSummary(measured, unmeasured, mean)

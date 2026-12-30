@@ -386,7 +386,7 @@ OL-1의 칸도 가지 id의 `i<init_seed>` 자리에 그 세계의 init_seed를 
 | `worlds/<세계>/oracle.jsonl` | 질문 id, 정답, 값 어휘, `rival`, `stale`, `old_rival`, `lure-condition`, `piece-rule`의 값(그 종류에 없는 것은 null), `label_overlap`, 묶음 id(조각 × 관계), 질문 틀의 번호(5.2절의 (1)이나 (2). 틀이 하나면 1, 같은 표면 질문은 null. CK-11이 쓴다), 근거 문장, `diag_same_surface` | 채점 프로세스만 |
 | `worlds/<세계>/world.json` | seed 다섯(8절), 이름 묶음 번호(보정 세계는 null), 규칙표, context의 조건, 이웃 목록, 비슷한 이름 쌍, 쓰기 순서 둘, 정정 목록, 정정의 관계별 배정(4.2절), 이름 목록 파일의 sha256 | 채점 프로세스만. 쓰기 순서와 틀린 조각의 짝은 실행 설정으로 따로 뽑아 준다 |
 | `worlds/<세계>/checks.json` | 7절의 결과, 종류별 겹친 질문 수(6.4절) | 감사 |
-| `answers/<실행 단위>.jsonl` | 질문 id, 판독, 조건, 가지 id(`base`와 `ctx`는 null), 출력, 「첫 답 자리 logit이 유한한가」(참·거짓. 그 자리의 logit이 모두 유한하면 참이다), 첫 답 자리에서 값 24개의 첫 token log-prob(소문자 꼴과 첫 글자 대문자 꼴. 앞에 공백을 붙이지 않는다). 정답은 적지 않는다 | 채점 프로세스 |
+| `answers/<실행 단위>.jsonl` | 질문 id, 판독, 조건, 가지 id(`base`와 `ctx`는 null), 출력, 「첫 답 자리 logit이 유한한가」(참·거짓. 그 자리의 logit이 모두 유한하면 참이다), 첫 답 자리에서 값 24개의 첫 token log-prob(소문자 꼴과 첫 글자 대문자 꼴. 앞에 공백을 붙이지 않는다). 낱말의 log-prob은 0 이하다. 정답은 적지 않는다 | 채점 프로세스 |
 | `branches/<가지>/branch.safetensors` | 쓰는 행렬마다 A(rank × 그 행렬의 입력 차원)와 B(그 행렬의 출력 차원 × rank), fp32. 텐서의 이름은 아래에 있다. 아래에 정한 가지만 저장한다 | 뒤 실험 |
 | `branches/<가지>/meta.json` | 가지 id, 기반의 revision과 가중치 sha256, 자리와 rank, 쓰는 행렬의 목록(모듈 경로, 입력 차원, 출력 차원, rank), k, 쓰기 설정 전체(9.3절의 여덟 항목)와 그 hash, init_seed, A0의 sha256(내는 법은 아래), 쓴 조각 id의 순서 있는 목록, 부모 가지 id, step마다의 손실과 clip 비율, 쓰기 단계의 발산 표시(발산했는가, 발산한 step. 조각의 마지막 step 뒤에 하는 A·B 유한성 검사의 결과를 포함한다), 「보조 생성의 비유한 수」(criteria.md 3절), 텐서 내용의 sha256(내는 법은 아래), 복원 검사의 결과(텐서를 저장하지 않는 가지는 null), 코드 경로의 내용 hash(README.md 7절)와 실행 때의 commit | 채점 프로세스(쓰기 단계의 발산 표시), 뒤 실험, 감사 |
 

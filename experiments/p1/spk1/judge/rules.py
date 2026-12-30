@@ -31,6 +31,7 @@ from experiments.p1.spk1.judge.cell import (
 )
 from experiments.p1.spk1.judge.divergence import DIVERGED, FINITE, UNSEEN
 from experiments.p1.spk1.judge.score import CORRECT, FORMAT_FAIL, MAIN
+from experiments.p1.spk1.judge.settings import STEPS
 
 SUCCESS, REFUTED, MIDDLE, INVALID = "성공", "반증", "중간", "INVALID"
 UNDECIDED, NOT_RUN = "판정 불가", "NOT RUN"
@@ -430,13 +431,17 @@ def preliminary(judgement: str) -> str:
 
 
 def group_base(results: Mapping[int, Mapping]) -> dict:
-    """한 기반의 k마다의 결과를 묶는다. 재지 않은 칸이 남아 있으면 예비 성공이 아닌 한 NOT RUN이다."""
-    kinds = {k: kind_of(results[k]["judgement"]) for k in sorted(results)}
+    """한 기반의 k마다의 결과를 묶는다. 재지 않은 칸이 남아 있으면 예비 성공이 아닌 한 NOT RUN이다.
+
+    등록한 k(`STEPS`) 가운데 `results`에 없는 것(k를 줄인 리허설)도 재지 않은 것이다.
+    """
+    kinds = dict.fromkeys(STEPS, NOT_RUN)
+    kinds |= {k: kind_of(found["judgement"]) for k, found in results.items()}
     missing = [k for k, kind in kinds.items() if kind == NOT_RUN]
     successes = [k for k, kind in kinds.items() if kind == SUCCESS]
     if successes:
         result = preliminary(SUCCESS)
-    elif missing or not kinds:
+    elif missing:
         result = NOT_RUN
     elif {UNDECIDED, INVALID} & set(kinds.values()):
         result = UNDECIDED

@@ -14,7 +14,8 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
     recall.jsonl          조각의 재현. write shard. 없어도 된다
 
 그 세계가 묻지 않는 (질문, 판독)의 답 행이 있으면 행의 가지와 조건이 무엇이든 `RunError`로 멈춘다.
-되풀이에서 그 세계에 있는 질문의 다른 판독은 멈추지 않고 순서 1로 보낸다(아래).
+되풀이에서 그 세계에 있는 질문의 다른 판독은 멈추지 않고 순서 1로 보낸다(아래). `base`의 답 행이 만드는
+자리가 아닌 곳에 있거나 본문이 같은 것이 둘일 때(`score.base_answers`)는 되풀이에서도 멈춘다.
 
 **순서 1로 가는 것**(쓰는 칸의 `problems`에 든다).
 
@@ -29,8 +30,9 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
     - 답 행이 그 shard의 조건(control은 base와 ctx, write는 write와 wrong, 보정의 write는 write만)이
       아니다. 답 행의 가지가 그 (질문, 판독, 조건)이 읽을 가지가 아니다. 생성하지 않았다고 적은 행도
       견준다
-    - 일반 글 행을 읽을 수 없다(같은 구간이 두 번인 것도 든다). 그 shard의 가지가 아닌 것의 행이
-      있다. 행이 있는 가지에 32구간이 한 번씩 있지 않다. 일반 글 shard에 빈 가지의 행이 없다
+    - 일반 글 행을 읽을 수 없다(같은 구간이 두 번인 것과 NLL 합이 음수인 것도 든다). 그 shard의 가지가
+      아닌 것의 행이 있다. 행이 있는 가지에 32구간이 한 번씩 있지 않다. 일반 글 shard에 빈 가지의 행이
+      없다. 구간의 센 token 수가 255가 아니다
     - meta.json의 기반 가중치가 등록한 `.safetensors` 파일 전부의 이름과 sha256이 아니다. 기반의
       revision, 쓰기 설정, 코드가 설정과 다르다. `diverged`가 참도 거짓도 아니다
     - meta.json의 쓴 조각(`source_root_ids`)이 없거나 가지의 id가 뜻하는 조각의 목록과 다르다. 쓰기
@@ -215,7 +217,7 @@ def _rows(results: Path, name: str, kind: str) -> list[dict]:
 
 
 def _answers(results: Path, world: World | None, *, main_only: bool = False) -> list[dict]:
-    """shard의 답 행 전부. 세계를 주면 그 세계가 묻지 않는 행에서 멈춘다.
+    """shard의 답 행 전부. 세계를 주면 그 세계가 묻지 않는 행과 `base`의 자리가 아닌 행에서 멈춘다.
 
     `main_only`(되풀이)이면 그 세계에 있는 질문의 다른 판독은 `_own_answers`가 문제로 낸다.
     """
@@ -229,6 +231,7 @@ def _answers(results: Path, world: World | None, *, main_only: bool = False) -> 
             for row in found:
                 if not (main_only and row["question_id"] in world.questions):
                     score.check_asked(world, row)
+            score.base_answers(world, found)
         except ValueError as error:
             raise RunError(f"{results.parent.name}: {error}") from error
     return found
@@ -359,7 +362,7 @@ def _own_answers(
 ) -> tuple[list[dict], list[str]]:
     """(이 shard의 답 행, 아닌 행의 까닭). `own`은 (context id, 가지의 판독) -> 가지 id다.
 
-    `answers`는 `_answers`가 준 것이다. 묻지 않는 (질문, 판독)의 행에서는 거기서 이미 멈췄다.
+    `answers`는 `_answers`가 준 것이다. 멈출 행에서는 거기서 이미 멈췄다.
     `main_only`(되풀이)이면 본 판정 질문의 답만 이 shard의 것이다.
     """
     kept, wrong = [], Counter()
@@ -396,6 +399,9 @@ def _own_text(
         kept += listed
         if sorted(row["window"] for row in listed) != list(range(limits.WINDOWS)):
             problems.append(f"일반 글: {name}에 {limits.WINDOWS}구간이 한 번씩 있지 않다")
+        counted = limits.WINDOW_TOKENS - 1
+        if other := sum(row["tokens"] != counted for row in listed):
+            problems.append(f"{name}: 일반 글 구간의 센 token 수가 {counted}가 아니다({other}구간)")
     return kept, problems
 
 

@@ -15,7 +15,14 @@ from experiments.p1.spk1.common import ids
 from experiments.p1.spk1.judge import eta
 from experiments.p1.spk1.judge.score import World
 from tests.p1 import test_judge_common as common
-from tests.p1.test_judge_common import CAL_SEEDS, answer, make_world, output_of, text_rows
+from tests.p1.test_judge_common import (
+    CAL_SEEDS,
+    answer,
+    make_world,
+    output_of,
+    text_rows,
+    value_or_error,
+)
 
 INF = math.inf
 
@@ -297,6 +304,17 @@ def test_a_calibration_branch_that_diverged_in_a_written_answer():
 
 def test_a_nonfinite_text_of_a_calibration_branch_is_an_infinite_ratio():
     found = eta.candidate(**written(ratios=(1.0, INF, 1.0, 1.0)))
+    assert (found.mean_ratio, found.diverged, found.passed) == (INF, (), False)
+
+
+def test_ratios_whose_sum_is_beyond_float64_have_an_infinite_mean():
+    given = written()
+    large = {given["branches"][piece] for piece in CAL.plan["general_text_pieces"][:2]}
+    for row in given["general_text"]:
+        if row["branch_id"] in large and row["window"] == 0:
+            row["nll_sum"] = 8160 * 709.5  # 비율 약 1.36e308
+    found = value_or_error(eta.candidate, **given)
+    assert isinstance(found, eta.Candidate), found
     assert (found.mean_ratio, found.diverged, found.passed) == (INF, (), False)
 
 

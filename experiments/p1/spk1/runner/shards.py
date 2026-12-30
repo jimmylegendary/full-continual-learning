@@ -160,8 +160,8 @@ class Body:
     def control(self) -> None:
         """`base`와 `ctx`. `base`는 본문이 같은 질문에 한 번만 답한다."""
         answered: set[str] = set()
-        for condition in ("base", "ctx"):
-            for reading, kind in plan.BASE_ORDER:
+        for condition, places in plan.CONTROL_ORDER.items():
+            for reading, kind in places:
                 if not plan.asks(self.phase, (reading, kind), condition, self.skip):
                     continue
                 questions = self.world.asked_everywhere(reading, kind)

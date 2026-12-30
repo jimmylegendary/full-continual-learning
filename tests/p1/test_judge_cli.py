@@ -361,7 +361,9 @@ def test_a_rehearsal_is_marked_and_is_no_evidence(tmp_path):
     assert code == 0 and record["counts_as_evidence"] is False
     assert record["mark"] == "리허설(근거 아님)"
     assert table(shown, "A")[0][22] == "예비 성공; 리허설(근거 아님)"
-    assert table(shown, "E")[0][1] == "예비 성공(가장 작은 k = 1); 리허설(근거 아님)"
+    assert table(shown, "E")[0][1] == (
+        "예비 성공(가장 작은 k = 1); 재지 않은 k: 3, 10; 리허설(근거 아님)"
+    )
     assert [row[1] for row in table(shown, "E")[1:]] == ["NOT RUN", "NOT RUN"]
     assert "**리허설(근거 아님).**" in shown
     assert record["weights_compared"] == {"s135": "shard의 기록"}

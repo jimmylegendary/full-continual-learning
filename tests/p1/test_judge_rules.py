@@ -676,6 +676,24 @@ def test_the_three_steps_of_a_base_are_grouped(judgements, result, k, not_run):
     assert rules.group_base(results) == {"result": result, "k": k, "not_run": not_run}
 
 
+@pytest.mark.parametrize(
+    "judgements, result, k, not_run",
+    [
+        ({1: R}, "NOT RUN", None, [3, 10]),
+        ({1: M}, "NOT RUN", None, [3, 10]),
+        ({1: U}, "NOT RUN", None, [3, 10]),
+        ({1: S}, "예비 성공", 1, [3, 10]),
+        ({3: S, 10: R}, "예비 성공", 3, [1]),
+        ({1: R, 3: R}, "NOT RUN", None, [10]),
+        ({}, "NOT RUN", None, [1, 3, 10]),
+    ],
+)
+def test_a_registered_step_that_the_settings_left_out_was_not_run(judgements, result, k, not_run):
+    """criteria.md 5.1절. 등록한 k는 1, 3, 10이다."""
+    results = {step: {"judgement": found} for step, found in judgements.items()}
+    assert rules.group_base(results) == {"result": result, "k": k, "not_run": not_run}
+
+
 def test_only_the_three_verdicts_become_preliminary():
     assert [rules.preliminary(j) for j in (S, R, M)] == ["예비 성공", "예비 반증", "예비 중간"]
     for judgement in (U, I, N, rules.AT_CALIBRATION):

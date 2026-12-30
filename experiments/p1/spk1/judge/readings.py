@@ -12,6 +12,8 @@ NOT RUN이 된다. 일부 세계만 잰 조건의 값도 None이고 표에서는
   `partial_worlds`(조건 -> 세계 id들)에 적는다. 첫 token 후보 순위도 이 규칙을 따른다.
 - 되풀이(`main_only`)는 본 판정 질문만 묻는다. 채점은 `base`의 답을 본문이 같은 보조 질문에도 다시 쓰지만,
   되풀이에서는 보조 판독을 재지 않은 것이라 네 조건이 모두 돌지 않은 조건이다.
+- 조건마다의 답 행 수(`answered`)를 함께 싣는다. 생성하지 않은 행과 다시 쓴 `base`의 답도 센다. 답 행이
+  있는데 값이 없으면 정의되지 않은 것이고, 없으면 재지 않은 것이다.
 - 조각의 재현은 쓰기 전과 후의 행이 둘 다 있고 손실이 둘 다 유한한 조각의 평균이다. 유한하지
   않은 조각의 수를 따로 적는다.
 - 첫 token 후보 순위에서 발산한 가지와 유한하지 않은 자리의 질문은 틀린 것으로 센다.
@@ -47,6 +49,18 @@ def worlds_with_rows(observed: Observed, reading: str, kind: str) -> dict[str, l
             )
         ]
         for condition in ASKED[reading, kind]
+    }
+
+
+def _answer_rows(observed: Observed, reading: str, kind: str) -> dict[str, int]:
+    """조건 -> 이 칸이 읽는 세계 모두에서 그 조건의 답 행의 수."""
+    return {
+        condition: sum(
+            (question, reading, condition) in world.grades
+            for world in observed.worlds
+            for question in world.world.asked[reading, kind]
+        )
+        for condition in ids.CONDITIONS
     }
 
 
@@ -96,6 +110,7 @@ def tally(observed: Observed, reading: str, kind: str) -> dict:
     asked = list(_answered(observed, reading, kind, run)) if run else []
     found = {
         "planned": sum(len(world.world.asked[reading, kind]) for world in observed.worlds),
+        "answered": _answer_rows(observed, reading, kind),
         **_tally(asked, run),
         "accuracy": {},
         "partial_worlds": partial,
@@ -189,7 +204,7 @@ def cumulative_text(observed: Observed) -> dict | None:
                 ratios[branch] = stats.ppl_ratio(total, empty)
     if not ratios:
         return None
-    return {"branches": len(ratios), "mean_ratio": math.fsum(ratios.values()) / len(ratios)}
+    return {"branches": len(ratios), "mean_ratio": stats.mean_ratio(ratios.values())}
 
 
 def first_token(observed: Observed) -> dict | None:
@@ -214,6 +229,7 @@ def first_token(observed: Observed) -> dict | None:
         "vocabs": sorted(vocabs),
         "accuracy": {c: score.share(*counts[c]) if c in counts else None for c in ids.CONDITIONS},
         "questions": max((total for _, total in counts.values()), default=0),
+        "answered": _answer_rows(observed, *MAIN),
         "partial_worlds": partial,
     }
 

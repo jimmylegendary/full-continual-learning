@@ -17,6 +17,7 @@ import torch
 from experiments.p1.spk1.common import ids, lm, rows, shard
 from experiments.p1.spk1.common.codehash import REPO_ROOT
 from experiments.p1.spk1.judge import __main__ as judge_command
+from experiments.p1.spk1.judge import score
 from experiments.p1.spk1.runner import __main__ as command
 from experiments.p1.spk1.runner import plan, shards
 from experiments.p1.spk1.runner.world import World
@@ -36,6 +37,7 @@ from tests.p1.test_runner_files import (
     driver,
     environment,
     keep_memory,
+    reduce,
     results,
 )
 from tests.p1.test_world_common import table
@@ -124,6 +126,50 @@ def test_the_conditions_of_every_reading_are_those_of_the_readme(full):
     keys = [(r["question_id"], r["reading"], r["condition"]) for n in (CONTROL, WRITE)
             for r in answers(out, n)]  # fmt: skip
     assert len(set(keys)) == len(keys)
+
+
+def in_order(found) -> list[tuple]:
+    """(판독, 종류, 조건, 이어진 답의 수): 답 행의 차례."""
+    listed = []
+    for row in found:
+        place = (row["reading"], kind(row), row["condition"])
+        if not listed or listed[-1][0] != place:
+            listed.append([place, 0])
+        listed[-1][1] += 1
+    return [(*place, count) for place, count in listed]
+
+
+def test_the_control_asks_the_eighteen_hundred_base_questions_in_this_order(full):
+    """`base` 1,800개를 묻고 나서 `ctx` 2,840개를 묻는다. 조각 직후의 2-hop은 끝에 있다."""
+    _, out = full
+    assert in_order(answers(out, CONTROL)) == [
+        ("solo", "diff", "base", 800), ("solo", "same", "base", 800), ("v5", "hop2", "base", 200),
+        ("solo", "diff", "ctx", 800), ("solo", "same", "ctx", 800), ("v5", "diff", "ctx", 800),
+        ("v5", "hop2", "ctx", 200), ("v6", "revise", "ctx", 80), ("v6", "keep", "ctx", 80),
+        ("solo", "hop2", "ctx", 80),
+    ]  # fmt: skip
+
+
+def test_the_control_without_the_cumulative_readings_makes_the_two_hops_of_the_piece(
+    small, tmp_path
+):
+    """context 둘로 줄인 세계에서 누적 판독까지 뺀 것. `base` 2-hop을 조각 직후의 자리에서 만들고, 채점은
+    그 행을 받는다."""
+    left = Recorded(*small, tmp_path / "run", [CONTROL], skip=3)
+    assert left.outcomes[CONTROL].status == "OK"
+    found = answers(left.out, CONTROL)
+    assert in_order(found) == [
+        ("solo", "diff", "base", 200), ("solo", "hop2", "base", 20), ("solo", "diff", "ctx", 200),
+        ("solo", "hop2", "ctx", 20),
+    ]  # fmt: skip
+    world = score.World(reduce(MAIN, PAIR))
+    grades = score.grade(world, found)
+    made = [key for key in grades if key[2] == "base" and key[1] == "solo"]
+    assert len(made) == 220
+
+
+def test_the_runner_and_the_scoring_use_one_list_of_the_places_of_base():
+    assert plan.CONTROL_ORDER["base"] == tuple(score.BASE_MADE)
 
 
 def test_the_limit_of_new_tokens_is_the_same_everywhere(full):

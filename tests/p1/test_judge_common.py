@@ -326,6 +326,14 @@ class Sheet:
         )
 
 
+def value_or_error(call, *arguments, **named):
+    """부른 값. 셈하다 넘치면 그 예외의 이름이다(시험이 단언에서 실패하게 한다)."""
+    try:
+        return call(*arguments, **named)
+    except ArithmeticError as error:
+        return type(error).__name__
+
+
 def judge(sheet: Sheet) -> dict:
     return judge_cell(observe(sheet.build()))
 

@@ -10,7 +10,7 @@ import pytest
 
 from experiments.p1.spk1.judge import stats
 from experiments.p1.spk1.judge.cell import observe
-from tests.p1.test_judge_common import SEEDS, Sheet, flags, judge, text_rows
+from tests.p1.test_judge_common import SEEDS, Sheet, flags, judge, text_rows, value_or_error
 
 NAMES = ("d", "d_name", "rho", "rho_content", "rho_name", "rho_judged", "relation")
 
@@ -273,6 +273,13 @@ def test_a_perplexity_beyond_float64_is_infinite():
     assert stats.perplexity(8160 * 1000.0) == math.inf
     assert stats.ppl_ratio(8160 * 1000.0, 0.0) == math.inf
     assert stats.ppl_ratio(math.inf, 0.0) == math.inf
+
+
+def test_a_sum_of_ratios_beyond_float64_makes_the_mean_infinite():
+    summary = value_or_error(stats.ppl_summary, {"a": 1e308, "b": 1e308, "c": 1.0})
+    assert summary == stats.PplSummary({"a": 1e308, "b": 1e308, "c": 1.0}, (), math.inf)
+    assert summary.passed is False
+    assert stats.ppl_summary({"a": 1e308, "b": 1.0}).mean == 5e307
 
 
 def test_the_mean_of_the_ratios_is_one_exact_sum_and_one_comparison():
