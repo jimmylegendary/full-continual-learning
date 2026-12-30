@@ -222,9 +222,9 @@ def _ppl(observed: Observed) -> tuple[stats.PplSummary, dict]:
     return summary, record
 
 
-def empty_text_problem(observed: Observed) -> str | None:
-    """빈 가지의 일반 글 perplexity가 유한하지 않은가(순서 1)."""
-    total = None if observed.empty_text is None else stats.nll_total(observed.empty_text)
+def empty_text_problem(rows: Sequence[Mapping] | None) -> str | None:
+    """빈 가지의 일반 글 행의 perplexity가 유한하지 않은가(순서 1). 재는 실행 단위도 이것으로 INVALID가 된다."""
+    total = None if rows is None else stats.nll_total(rows)
     if total is None or stats.perplexity(total) != float("inf"):
         return None
     return "빈 가지의 일반 글 perplexity가 유한하지 않다"
@@ -309,7 +309,7 @@ def judge_cell(observed: Observed) -> dict:
     }
     summary, ppl = _ppl(observed)
     problems = [*observed.problems]
-    if text := empty_text_problem(observed):
+    if text := empty_text_problem(observed.empty_text):
         problems.append(text)
     status = observed.status
     lost = {

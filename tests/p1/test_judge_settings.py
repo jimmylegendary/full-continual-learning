@@ -989,6 +989,38 @@ def test_a_calibration_without_its_models_is_refused(pair):
     assert len(compare(record, found)) == 4  # 두 기반의 revision과 파일
 
 
+def shard_record(record: dict, **libraries) -> tuple[dict, dict]:
+    """설정과 같은 값을 적은 shard의 (config, manifest). manifest에는 견주는 자리만 있다."""
+    base, documents = record["bases"]["s135"], record["documents"]
+    config = {
+        "settings_sha256": "5" * 64, "code_sha256": record["code_sha256"],
+        "criteria_sha256": documents["experiments/p1/spk1/criteria.md"],
+        "toy_world_spec_sha256": documents["experiments/p1/spk1/toy_world_spec.md"],
+        "model": {
+            "id": base["model_id"], "revision": base["revision"], "files": base["files"],
+            "chat_template_sha256": base["chat_template_sha256"], "dtype": "float32",
+        },
+    }  # fmt: skip
+    found = {name: value for name, value in {**record["libraries"], **libraries}.items() if value}
+    return config, {"environment": {"libraries": found, "gpu_model": record["gpu"]}}
+
+
+@pytest.mark.parametrize(
+    "libraries, problems",
+    [
+        ({}, []),
+        ({"tokenizers": "0.22.1"}, []),
+        ({"tokenizers": "0.22.1", "torch": "2.0.0"}, ["라이브러리 판본"]),
+        ({"safetensors": None}, ["라이브러리 판본"]),
+    ],
+    ids=["same", "one more name", "another version", "a missing name"],
+)
+def test_only_the_registered_libraries_of_a_shard_are_compared(libraries, problems, record):
+    chosen = settings.Settings(record, "5" * 64)
+    found = settings.shard_problems(chosen, "s135", *shard_record(record, **libraries))
+    assert found == [f"{what}이(가) 설정에 등록한 것과 다르다" for what in problems]
+
+
 def test_the_write_hash_of_a_cell_has_its_step_size(record):
     digest = eta.write_hash(record["write_settings"], "0.3")
     assert digest == ids.write_settings_hash(ids.write_settings(eta=0.3))

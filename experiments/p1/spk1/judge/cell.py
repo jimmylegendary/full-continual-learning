@@ -230,15 +230,20 @@ def nonfinite_control(observed: ObservedWorld) -> Counter:
     return +found
 
 
+def nonfinite_problems(world_id: str, found: Mapping[str, int]) -> list[str]:
+    """그 수(조건 -> 수)가 순서 1인 까닭. 0인 조건에는 없다. 재는 실행 단위도 이것으로 INVALID가 된다."""
+    return [
+        f"{world_id}: {condition}의 본 판정 생성 {count}개에서 첫 답 자리 logit이 유한하지 않다"
+        for condition, count in sorted(found.items())
+        if count
+    ]
+
+
 def observe(data: CellInput) -> Observed:
     worlds = [observe_world(data.cell, source) for source in data.worlds]
     problems = list(data.problems)
     for observed in worlds:
-        for condition, count in sorted(nonfinite_control(observed).items()):
-            problems.append(
-                f"{observed.world.id}: {condition}의 본 판정 생성 {count}개에서 첫 답 자리 logit이 "
-                "유한하지 않다"
-            )
+        problems += nonfinite_problems(observed.world.id, nonfinite_control(observed))
     return Observed(data.cell, worlds, problems, data.empty_text, data.value_token_ids)
 
 

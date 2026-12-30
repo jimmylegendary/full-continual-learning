@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -15,18 +16,20 @@ from pathlib import Path
 
 import pytest
 
-from experiments.p1.spk1.common import shard
+from experiments.p1.spk1.common import rows, shard
 from experiments.p1.spk1.common.codehash import REPO_ROOT
 from experiments.p1.spk1.common.shard import ShardInvalid
 from experiments.p1.spk1.runner import __main__ as command
 from experiments.p1.spk1.runner import child, pool
 from tests.p1.test_runner_files import (
+    CAL,
     MAIN,
     Place,
     contents,
     counts,
     driver,
     environment,
+    results,
 )
 
 TEXT, CONTROL, WRITE = SHARDS = [
@@ -282,6 +285,114 @@ def test_a_run_that_is_stopped_leaves_no_child(number, code, place, tmp_path):
     process.communicate(timeout=30)
     assert process.returncode == code
     wait_until(lambda: all(map(gone, models)), 15)
+
+
+# --- 재는 쪽의 유한하지 않은 값 --------------------------------------------------------------
+
+
+def spoiled_child(method: str) -> str:
+    """`shards.Body`의 그 일에서 첫 forward 하나의 logit이 NaN인 자식."""
+    return altered(f"""
+original = shards.Body.{method}
+def spoiled(self):
+    def nan(model, arguments, output):
+        handle.remove()
+        output.logits.fill_(float('nan'))
+    handle = self.loaded.model.register_forward_hook(nan)
+    original(self)
+shards.Body.{method} = spoiled
+""")
+
+
+def kept_rows(run: Path, shard_id: str) -> int:
+    """닫힌 폴더에 남은 행의 수. 파일이 없으면 0이다."""
+    name, schema = f"answers/{shard_id}.jsonl", "answer"
+    if "general-text" in shard_id:
+        name, schema = "general_text.jsonl", "general_text"
+    path = results(run, shard_id) / name
+    return len(rows.read_rows(path, schema)) if path.is_file() else 0
+
+
+EMPTY = "빈 가지의 일반 글 perplexity가 유한하지 않다"
+ONE_BASE = "{}: base의 본 판정 생성 1개에서 첫 답 자리 logit이 유한하지 않다"
+
+
+@pytest.mark.parametrize(
+    "shard_id, method, why, kept",
+    [(TEXT, "empty_text", EMPTY, 32), (CONTROL, "control", ONE_BASE.format(MAIN), 1760)],
+    ids=["empty branch", "control"],
+)
+def test_a_judgement_shard_that_was_measured_wrong_is_run_again(
+    shard_id, method, why, kept, place, once, tmp_path, capsys
+):
+    """나머지 둘은 끝나 있다. 그 shard만 INVALID로 닫히고, 채점하지 않고, 이으면 그 shard만 다시 돈다."""
+    for name in SHARDS:
+        if name != shard_id:
+            shutil.copytree(once / name, tmp_path / "two" / name)
+    broken, last = tmp_path / "broken", tmp_path / "last"
+    given = [*SHORT, "--resume-run", "two"]
+    lines, _ = finish(start(place, broken, *given, patches=[spoiled_child(method)]), code=1)
+    assert ran(lines) == [shard_id]
+    done = json.loads((broken / shard_id / "DONE").read_bytes())
+    assert (done["status"], done["reason"]) == ("INVALID", why)
+    assert kept_rows(broken, shard_id) == kept
+    stage = json.loads((broken / "stage.json").read_bytes())
+    assert stage["failed"] == [f"{shard_id}: {why}"] and stage["remaining"] == [shard_id]
+    assert stage["scored"] is False and not (broken / "judge").exists()
+    # 그 폴더를 그대로 판정해도 순서 1이고 같은 까닭이다.
+    (cell,) = host_judge(place, tmp_path / "judged", broken)["cells"]
+    assert cell["order"] == 1 and any(one.endswith(why) for one in cell["problems"])
+
+    capsys.readouterr()
+    remaining = ["plan", "--settings", str(place.settings_file), "--remaining-from", str(broken)]
+    assert command.main(remaining) == 0 and capsys.readouterr().out.split() == [shard_id]
+    lines, _ = finish(start(place, last, *SHORT, "--resume-run", "broken"))
+    assert ran(lines) == [shard_id]
+    assert sorted(lines[0]["copied"]) == sorted(set(SHARDS) - {shard_id})
+    assert result(last / "judge") == result(once / "judge")
+
+
+CAL_SHARDS = {"empty_text": TEXT, "control": f"spk1_s135_{CAL}_control"}
+
+
+@pytest.mark.parametrize(
+    "method, why, kept",
+    [("empty_text", EMPTY, 32), ("control", ONE_BASE.format(CAL), 400)],
+    ids=["empty branch", "control"],
+)
+def test_a_calibration_shard_that_was_measured_wrong_stops_before_the_writes(
+    method, why, kept, place, tmp_path
+):
+    made = place.argv("settings", tmp_path / "set", "--phase", "calibration", "--k", 1,
+                      "--aux-batch", 8)  # fmt: skip
+    assert command.main(made) == 0
+
+    def calibrate(run: str, *more, patches=(), code=0) -> list[dict]:
+        argv = place.argv("calibrate", tmp_path / run, "--settings",
+                          tmp_path / "set/settings-calibration.json", "--procs", 2,
+                          *more)  # fmt: skip
+        process = subprocess.Popen(
+            [*driver(place, *patches), *argv], cwd=REPO_ROOT, env=environment(),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )  # fmt: skip
+        return finish(process, code)[0]
+
+    lines = calibrate("broken", patches=[spoiled_child(method)], code=1)
+    broken, shard_id = tmp_path / "broken", CAL_SHARDS[method]
+    done = json.loads((broken / shard_id / "DONE").read_bytes())
+    assert (done["status"], done["reason"]) == ("INVALID", why)
+    assert kept_rows(broken, shard_id) == kept
+    assert sorted(ran(lines)) == sorted(CAL_SHARDS.values())  # 쓰기 shard가 하나도 없다
+    assert {one.name for one in broken.iterdir()} == {*CAL_SHARDS.values(), "stage.json"}
+    stage = json.loads((broken / "stage.json").read_bytes())
+    assert stage["failed"] == [f"{shard_id}: {why}"] and stage["finished_shards"] == 1
+    if method == "control":
+        return  # 잇는 것은 한 번만 본다. 쓰기의 η를 끝까지 돈다.
+    lines = calibrate("last", "--resume-run", "broken")
+    (other,) = set(CAL_SHARDS.values()) - {shard_id}
+    assert lines[0]["copied"] == [other]
+    assert ran(lines)[0] == shard_id and other not in ran(lines)
+    assert (tmp_path / "last/calibration.json").is_file() and lines[-1]["failed"] == []
 
 
 # --- 정답이 있는 파일 ------------------------------------------------------------------------------

@@ -295,6 +295,10 @@ FACTS = {
         SCOPE, ["보정, 판정, 이어 돌기", "같은 GPU 상품과 같은 이미지", "settings-calibration.json",
                 "`libraries`", "`gpu`", "묻기 전에 거부"],
     ),
+    "the libraries that are compared": (
+        SCOPE, ["설정과 견주는 라이브러리는 python, torch, transformers, safetensors의 넷이다.",
+                "그 밖의 판본은 uv.lock으로 고정되고 실행 단위의 manifest에 적히지만 설정과 견주지 않는다."],
+    ),
     "one command at a time": (
         REMOTE, ["결과 폴더(`<results>`) 하나에", "한 번에 하나만", "`watch`가 도는 동안",
                  "`collect`를 따로 부르지 않는다"],
@@ -407,6 +411,16 @@ FACTS = {
     "the wiring check": (
         "(g)", ["`rehearse --wiring`", "채점에 준 run 폴더", "종료 코드가 0이 아니면",
                 "결과를 쓰지 않는다", "`shards_not_checked`"],
+    ),
+    "what the wiring check does not see": (
+        "(g)", ["배선 검사가 보지 않는 것은 실행 단위의 기반, 세계, 종류, k와 답 행의 대조, 그리고 control의 "
+                "행이다.", "그것은 `judge`가 읽을 때 종료 코드 2나 INVALID로 본다.",
+                "누적 가지의 쓴 조각이 그 판독의 목록과 차례까지 같은지는 배선 검사가 본다."],
+    ),
+    "a finished shard that is INVALID when it is read": (
+        "(j)", ["되풀이뿐 아니라 보정(종료 코드 1)과 판정(순서 1)에서도, 실행 단위는 OK로 끝났는데 읽을 때 순서 "
+                "1이 된 것은 도구로 그 shard만 바꿔 돌 수 없다.",
+                "INVALID로 닫힌 shard를 같은 설정으로 다시 돌아도 같은 값이면 멈추고 보고한다."],
     ),
     "a repeat is collected with its own judgement": (
         "(j)", ["되풀이의 결과 파일이 적은 판정 결과 파일의 sha256과 판정 설정의 sha256이 함께 모으는 판정 결과 파일의 "

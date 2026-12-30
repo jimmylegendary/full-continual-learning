@@ -22,6 +22,10 @@
   저장, 복원 검사, 발산의 처리)는 판정의 조각 직후와 같다.
 - 보조 생성의 묶음 크기가 1이면 본 판정과 같은 함수(`generate_one`)로 낸다.
 - 계획과 (한 것 + 하지 않은 것)이 다르면 INVALID다.
+- 재는 쪽의 유한하지 않은 값도 INVALID다: 빈 가지의 일반 글 perplexity와, 대조의 본 판정 생성의 첫 답 자리
+  logit. 조건과 까닭의 글은 판정의 순서 1과 같은 함수에서 나온다(`judge/rules.py`의 `empty_text_problem`,
+  `judge/cell.py`의 `nonfinite_problems`). 물을 것을 모두 묻고 행을 쓴 뒤에 닫는다. 보조 생성과 쓴 가지의
+  유한하지 않은 값은 결과이므로 닫지 않는다.
 """
 
 from __future__ import annotations
@@ -36,7 +40,9 @@ import torch
 
 from experiments.p1.spk1.common import ids, lm, rows, shard
 from experiments.p1.spk1.common.shard import Outcome, ShardInvalid
+from experiments.p1.spk1.judge import rules
 from experiments.p1.spk1.judge import settings as formats
+from experiments.p1.spk1.judge.cell import nonfinite_problems
 from experiments.p1.spk1.judge.score import ASKED
 from experiments.p1.spk1.runner import general_text, plan
 from experiments.p1.spk1.runner.world import World
@@ -69,6 +75,7 @@ class Body:
         self.world = runner.world(self.shard.world) if self.shard.world else None
         self.counters = lm.Counters()
         self.steps = Counter()  # done, skipped
+        self.nonfinite = Counter()  # 대조의 조건 -> 첫 답 자리 logit이 유한하지 않은 본 판정 생성의 수
         self.answers: list[dict] = []
         self.texts: list[dict] = []
         self.recalls: list[dict] = []
@@ -84,6 +91,8 @@ class Body:
                 self.shard.kind
             ]()
         self.finish()
+        if problems := self.measurement_problems():
+            raise ShardInvalid("; ".join(problems))
 
     def tokens(self, piece: str) -> list[int]:
         return self.runner.encode(self.world.pieces[piece])
@@ -170,7 +179,18 @@ class Body:
                     questions = [q for q in questions if texts[q] not in answered]
                     answered.update(texts.values())
                 if questions:
-                    self.ask(lm.QuestionGroup(reading, condition, kind), questions)
+                    group = lm.QuestionGroup(reading, condition, kind)
+                    found = self.ask(group, questions)
+                    self.nonfinite[condition] += found if group.is_main else 0
+
+    def measurement_problems(self) -> list[str]:
+        """재는 쪽의 유한하지 않은 값. 판정이 읽을 때 순서 1이 되는 것과 같은 조건이다."""
+        if self.shard.kind == "general-text":
+            problem = rules.empty_text_problem(self.texts)
+            return [] if problem is None else [problem]
+        if self.shard.kind == "control":
+            return nonfinite_problems(self.world.id, self.nonfinite)
+        return []
 
     # --- 쓰기 ----------------------------------------------------------------------
 

@@ -26,14 +26,17 @@
 - 본 판정 생성은 하나씩이다(generate 호출 수 = 질문 수). 보조 생성의 묶음 크기와 표시.
 - 쓰기가 들어갔다(쓴 뒤 조각 손실이 낮아진 가지, `base`와 다른 출력의 본 질문).
 - 답 행의 가지가 그 조건의 가지이고(쓰기는 자기 것, 틀린 조각은 이웃의 것), 그 가지에 쓴 조각이
-  meta.json에 그렇게 적혀 있다. 채점과 판정은 앞의 것(가지의 id)만 본다.
+  meta.json에 그렇게 적혀 있다. 누적 가지의 쓴 조각은 그 판독의 목록과 차례까지 같다.
 - 저장한 조각 직후 가지 하나를 새 프로세스에서 다시 올려 본 질문을 하나씩 다시 물으면 처음 답과
   token까지 같다.
 - 채점과 판정을 다시 하면 `result.json`이 같다. 판정마다 리허설 표시가 있고 SPK-1 전체와 표 D는
   NOT RUN이다.
 - 되풀이: 호출 수, 모든 shard의 OK, 답 행의 가지, 다시 판정한 것을 위와 같이 본다. 결과의 칸과
-  세계가 되풀이 설정의 것이고, 칸마다의 식별 값이 판정의 그 칸과 같다. 표 D에 판정이 있고 표 A ~ C와
-  SPK-1 전체는 NOT RUN이다. 되풀이 설정에서 나온 산출물마다 리허설 표시가 있다.
+  세계가 되풀이 설정의 것이고, INVALID인 칸이 없고, 칸마다의 식별 값이 판정의 그 칸과 같다. 표 D에
+  판정이 있고 표 A ~ C, 표 E의 결과와 SPK-1 전체는 NOT RUN이다. 되풀이 설정에서 나온 산출물마다 리허설
+  표시가 있다.
+- 다시 부른 리허설이 끝난 것으로 받은 run 폴더(보정, 판정, 되풀이)의 shard가 지금도 끝난 shard다. 파일이
+  바뀌었으면 그 폴더와 까닭을 적는다. 다시 돌지는 않는다.
 - `judge.stages --results`의 종료 코드와 멈춘 까닭이 그 규모의 기대(`expected_stop`)와 같다.
 
 `--world-seeds`, `--k`, `--skip-optional`은 시험이 규모를 줄이는 데만 쓴다. 줄였으면 결과에 적는다.
@@ -47,6 +50,10 @@
 - `rows_without_branch_record`: 가지의 meta.json이 없어 쓴 조각을 견주지 못한 행의 수. 가지의 id는
   보았다. 발산한 뒤의 만들지 않은 누적 가지에 「생성하지 않음」이라고 적은 행도 여기에 든다
 - `shards_not_checked`: 끝나지 않아(DONE이 없거나 출력이 DONE과 다르다) 보지 않은 shard의 이름
+
+배선 검사가 보지 않는 것과 그것을 보는 곳: 실행 단위의 기반, 세계, 종류, k와 답 행의 대조, control의 행,
+생성한 답이 있는 가지의 meta.json이 없는 것은 판정(`judge`)이 읽을 때 본다. 앞의 둘은 종료 코드 2나
+INVALID이고, 뒤의 것은 INVALID다.
 
 종료 코드: 0은 어긋난 것이 없다. 1은 있다. 2는 인자가 틀렸거나, 폴더나 파일을 읽지 못했거나, 같은
 shard가 두 폴더에서 끝나 있다.
@@ -71,7 +78,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from experiments.p1.spk1.common import codehash, ids, rows, shard
-from experiments.p1.spk1.judge import limits, runs
+from experiments.p1.spk1.judge import cell, limits, rules, runs
 from experiments.p1.spk1.judge import settings as formats
 from experiments.p1.spk1.judge import tables
 from experiments.p1.spk1.runner import plan, pool
@@ -257,6 +264,18 @@ def finished_run(out: Path, stem: str, done: Callable[[Path], bool]) -> Path | N
     return last[0] if last and done(last[0]) else None
 
 
+def changed_shards(run: Path) -> list[str]:
+    """끝난 것으로 받는 run 폴더에서 끝난 shard가 아닌 것과 까닭. 받는 쪽은 stage.json만 믿지 않는다."""
+    problems = [
+        f"{run.name}/{folder.name}: 끝난 shard가 아니다: {'; '.join(found)}"
+        for folder in shard_folders(run)
+        if (found := shard.shard_problems(folder))
+    ]
+    for problem in problems:  # 뒤의 명령이 이것 때문에 멈춰도 까닭이 보인다
+        say(f"어긋남: {problem}")
+    return problems
+
+
 def next_run(out: Path, stem: str) -> tuple[Path, list[str]]:
     """다음 run 폴더와 `--resume-run` 인자."""
     before = run_folders(out, stem)
@@ -359,10 +378,10 @@ def owner_of(world: World, branch_id: str, row: Mapping, sources: Sequence[str] 
             raise ValueError(f"{branch_id}: the branch was written with {sources}")
     else:
         where = branch.context
-        if branch.reading != row["reading"] or any(
-            ids.parse_piece_id(piece)[0] != where for piece in sources or ()
-        ):
+        if branch.reading != row["reading"]:
             raise ValueError(f"{branch_id}: not the snapshot of this reading")
+        if sources not in (None, cell.pieces_of_branch(world.plan, branch_id)):
+            raise ValueError(f"{branch_id}: the branch was written with {sources}")
     if (row["reading"] == "solo") != branch.reading.startswith("solo-"):
         raise ValueError(f"{branch_id}: not a branch of the reading {row['reading']}")
     return where if row["condition"] == "write" else world.neighbour(where)
@@ -702,13 +721,15 @@ def shown_table(text: str, name: str) -> list[list[str]]:
 
 
 def repeat_cell_problems(settings: Mapping, judged: Mapping, repeated: Mapping) -> list[str]:
-    """되풀이 결과의 칸과 세계가 설정의 것이고, 식별 값이 판정의 그 칸과 하나씩 같은가."""
+    """되풀이 결과의 칸과 세계가 설정의 것이고, INVALID가 없고, 식별 값이 판정의 그 칸과 같은가."""
     problems = []
     planned, found = settings["repeat"]["cells"], [one["cell"] for one in repeated["repeats"]]
     if found != planned:
         problems.append(f"되풀이 결과의 칸이 설정의 칸과 다르다: {found} != {planned}")
     for one in repeated["repeats"]:
         name = f"{one['cell']['base']}, k = {one['cell']['k']}"
+        if one["judgement"] == rules.INVALID:
+            problems.append(f"{name}: 되풀이의 판정이 INVALID다: {'; '.join(one['problems'])}")
         worlds = sorted(one.get("by_world", ()))
         if worlds != sorted(settings["worlds"]):
             problems.append(f"{name}: 되풀이가 쓴 세계가 설정의 세계가 아니다: {worlds}")
@@ -725,7 +746,7 @@ def repeat_cell_problems(settings: Mapping, judged: Mapping, repeated: Mapping) 
 
 
 def repeat_table_problems(name: str, record: Mapping, text: str) -> list[str]:
-    """`name`(판정 폴더)의 표 D에 판정이 있고, 표 A ~ C와 SPK-1 전체는 NOT RUN인가."""
+    """`name`(판정 폴더)의 표 D에 판정이 있고, 표 A ~ C, 표 E의 결과와 SPK-1 전체는 NOT RUN인가."""
     problems = []
     order = tables.HEADERS["D"].index("걸린 순서")
     verdict = tables.HEADERS["D"].index("되풀이의 판정과 표시")
@@ -737,6 +758,14 @@ def repeat_table_problems(name: str, record: Mapping, text: str) -> list[str]:
     for part in "ABC":
         if {value for row in shown_table(text, part) for value in row} != {tables.NOT_RUN}:
             problems.append(f"{name}: 표 {part}가 NOT RUN이 아니다")
+    target, result = (tables.HEADERS["E"].index(head) for head in ("대상", "결과"))
+    if not (groups := shown_table(text, "E")):
+        problems.append(f"{name}: 표 E에 줄이 없다")
+    problems += [
+        f"{name}: 표 E의 {row[target]}의 결과가 NOT RUN이 아니다: {row[result]}"
+        for row in groups
+        if row[result] != tables.NOT_RUN
+    ]
     if record["cells"] or record["groups"] or record["whole"]["result"] != tables.NOT_RUN:
         problems.append(f"{name}: 판정 세계의 칸이나 묶음이 있거나 SPK-1 전체가 NOT RUN이 아니다")
     told = record["repeat_run"]["diagnostic_run"], record["repeat_run"]["without_success"]
@@ -896,16 +925,16 @@ def show_plan(out: Path, stem: str, settings: Path, *more: object) -> dict:
     return json.loads(text)
 
 
-def scored_run(place: Place, name: str, settings: Path, *more: object) -> Path:
-    """`runner judge`나 `runner repeat`의 끝난 run 폴더. 끊긴 run이 있으면 잇는다."""
-    run = finished_run(place.out, name, judged)
-    if run is None:
-        run, resume = next_run(place.out, name)
-        command(
-            place.out, "experiments.p1.spk1.runner", name, "--settings", settings, *place.source,
-            *place.weights, *place.speed, *more, *resume, "--out", run,
-        )  # fmt: skip
-    return run
+def scored_run(place: Place, name: str, settings: Path, *more: object) -> tuple[Path, list[str]]:
+    """`runner judge`나 `runner repeat`의 끝난 run 폴더와 그 문제. 끊긴 run이 있으면 잇는다."""
+    if (run := finished_run(place.out, name, judged)) is not None:
+        return run, changed_shards(run)
+    run, resume = next_run(place.out, name)
+    command(
+        place.out, "experiments.p1.spk1.runner", name, "--settings", settings, *place.source,
+        *place.weights, *place.speed, *more, *resume, "--out", run,
+    )  # fmt: skip
+    return run, []
 
 
 def judge_again(place: Place, run: Path, settings: Path, calibration: Path, end: str = "") -> None:
@@ -1001,8 +1030,10 @@ def rehearse(options, argv: Sequence[str]) -> int:
         )  # fmt: skip
 
     say("보정과 관문")
-    calibration = finished_run(out, "calibrate", calibrated)
-    if calibration is None:
+    changed: list[str] = []  # 끝난 것으로 받은 폴더의 문제
+    if (calibration := finished_run(out, "calibrate", calibrated)) is not None:
+        changed += changed_shards(calibration)
+    else:
         calibration, resume = next_run(out, "calibrate")
         command(
             out, "experiments.p1.spk1.runner", "calibrate", "--settings", first, *source,
@@ -1026,14 +1057,15 @@ def rehearse(options, argv: Sequence[str]) -> int:
     planned = show_plan(out, "plan", chosen, *skip)["judgement"]
 
     say("판정 실행, 채점, 판정")
-    run = scored_run(place, "judge", chosen, *skip)
+    run, found = scored_run(place, "judge", chosen, *skip)
+    changed += found
     say("다시 채점하고 다시 판정")
     judge_again(place, run, chosen, second / "calibration.json")
     say("저장한 출력의 대조")
     record, problems = judgement_report(place, calibration, run, planned)
 
     record["repeat"], found = rehearse_repeat(place, chosen, run)
-    return finish(out, shape, reduced, record, problems + found)
+    return finish(out, shape, reduced, record, changed + problems + found)
 
 
 def rehearse_repeat(place: Place, judged_settings: Path, judged_run: Path) -> tuple[dict, list]:
@@ -1064,11 +1096,12 @@ def rehearse_repeat(place: Place, judged_settings: Path, judged_run: Path) -> tu
     say("되풀이의 계획")
     planned = show_plan(out, "repeat-plan", settings)["repeat"]
     say("되풀이 실행, 채점, 판정")
-    run = scored_run(place, "repeat", settings, "--calibration", calibration)
+    run, changed = scored_run(place, "repeat", settings, "--calibration", calibration)
     say("되풀이를 다시 채점하고 다시 판정")
     judge_again(place, run, settings, calibration, "-repeat")
     say("되풀이의 저장한 출력의 대조")
     record, problems = repeat_report(out, run, result, planned)
+    problems = changed + problems
 
     say("전체 판정(판정과 되풀이의 결과)")
     after = overall(out, "overall-repeat", [result, run / "judge" / "result.json"])

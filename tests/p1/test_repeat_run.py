@@ -263,13 +263,29 @@ def test_another_file_of_a_model_folder_is_refused(base, repeat_one, tmp_path):
     assert f"등록한 기반 파일과 다르다: {base}의 model.safetensors(sha256이 다르다)" in error
 
 
-@pytest.mark.parametrize("name, what", [("libraries", "라이브러리 판본"), ("gpu", "GPU")])
+def test_the_folder_of_a_base_that_was_left_out_is_compared_too(repeat, tmp_path):
+    folder = tmp_path / "model"
+    shutil.copytree(repeat.judged.folders["s360"], folder)
+    (folder / "model.safetensors").write_bytes(b"other weights")
+    error = repeat.refused("--bases", "s135", folders={**repeat.judged.folders, "s360": folder})
+    assert error == (
+        "error: Refused: s360의 가중치와 tokenizer 파일이(가) 설정에 등록한 것과 다르다; "
+        "등록한 기반 파일과 다르다: s360의 model.safetensors(sha256이 다르다)"
+    )
+
+
+@pytest.mark.parametrize(
+    "name, what",
+    [
+        ("libraries", "라이브러리 판본이(가) 설정에 등록한 것과 다르다(torch: 설정 2.9.1, 이 기계 2.0.0)"),
+        ("gpu", "GPU이(가) 설정에 등록한 것과 다르다(설정 Test GPU 24GB, 이 기계 Another GPU)"),
+    ],
+)
 def test_another_machine_is_refused(name, what, repeat):
     other = {"libraries": {**LIBRARIES, "torch": "2.0.0"}, "gpu": "Another GPU"}
     machine = {"libraries": LIBRARIES, "gpu": GPU, name: other[name]}
     repeat.patch.setattr(stages, "_machine", lambda: machine)
-    error = repeat.refused()
-    assert error == f"error: Refused: {what}이(가) 설정에 등록한 것과 다르다"
+    assert repeat.refused() == f"error: Refused: {what}"
 
 
 @pytest.mark.parametrize("more", [("--k", 3), ("--world-seeds", 2003, 2004, 2005)])

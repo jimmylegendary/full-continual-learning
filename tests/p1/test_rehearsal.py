@@ -407,6 +407,65 @@ def test_one_changed_value_of_the_repeat_is_seen(name, copied):
     assert all(part in one for part, one in zip(expected, problems, strict=True)), problems
 
 
+NAMES_OF_E = ("135M 첫 부분", "360M 첫 부분", "SPK-1 전체")
+
+
+def test_every_result_of_table_e_is_not_run(copied):
+    """고치지 않은 표에는 문제가 없다(`test_the_unchanged_copy_has_no_problem`). 결과 열을 하나씩, 그리고 모두."""
+    path = copied / "repeat-1/judge/tables.md"
+    before = path.read_text("utf-8")
+    told = [f"repeat-1/judge: 표 E의 {name}의 결과가 NOT RUN이 아니다: 성공" for name in NAMES_OF_E]
+    every = before
+    for name, problem in zip(NAMES_OF_E, told, strict=True):
+        row, changed = f"\n| {name} | NOT RUN |", f"\n| {name} | 성공 |"
+        assert before.count(row) == 1
+        path.write_text(before.replace(row, changed), "utf-8")
+        assert repeat_problems(copied) == [problem]
+        every = every.replace(row, changed)
+    path.write_text(every, "utf-8")
+    assert repeat_problems(copied) == told
+
+
+def test_a_table_e_that_is_missing_is_a_problem(copied):
+    path = copied / "repeat-1/judge/tables.md"
+    text = path.read_text("utf-8")
+    path.write_text(text.replace("**표 E. 묶은 결과**", "**표 F. 묶은 결과**"), "utf-8")
+    assert repeat_problems(copied) == ["repeat-1/judge: 표 E에 줄이 없다"]
+
+
+def judged_again(out: Path, name: str) -> None:
+    """사본의 되풀이 run을 지금의 파일로 판정해 `name` 폴더의 결과를 바꾼다."""
+    shutil.rmtree(out / name)
+    done = process(
+        "experiments.p1.spk1.judge", "judge",
+        "--settings", out / "settings-repeat/settings-repeat.json", "--worlds-dir", out / "worlds",
+        "--general-text", out / "general_text.jsonl",
+        "--calibration", out / "settings-judgement/calibration.json",
+        "--weights", f"s135={out / 'tiny'}", "--out", out / name, out / "repeat-1",
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_repeated_cell_that_is_invalid_is_a_problem(first, copied):
+    """되풀이 write shard에서 일반 글의 행 하나가 빠졌다. 봉인은 맞고 stage.json도 모두 OK다."""
+    shutil.copytree(first / "tiny", copied / "tiny")
+    shutil.copyfile(first / "general_text.jsonl", copied / "general_text.jsonl")
+    judged_again(copied, "repeat-1/judge")
+    assert repeat_problems(copied) == []  # 깨뜨리지 않으면 다시 판정해도 문제가 없다
+
+    path = copied / "repeat-1" / REPEATED_SHARD / "results/general_text.jsonl"
+    lines = path.read_bytes().splitlines(keepends=True)
+    path.write_bytes(b"".join(lines[:-1]))
+    reseal(copied / "repeat-1" / REPEATED_SHARD)
+    for name in BOTH:
+        judged_again(copied, name)
+    (cell,) = load(copied / "repeat-1/judge/result.json")["repeats"]
+    assert cell["order"] == 1 and cell["problems"]
+    assert repeat_problems(copied) == [
+        f"s135, k = 1: 되풀이의 판정이 INVALID다: {'; '.join(cell['problems'])}"
+    ]
+
+
 def test_every_identity_value_is_compared(copied):
     settings = load(copied / "settings-repeat/settings-repeat.json")
     judged = load(copied / "judge-1/judge/result.json")
@@ -528,8 +587,9 @@ def alive(pid: int) -> bool:
     return state != "Z"
 
 
-def interrupt_at_the_first_shard(out: Path, log: Path, step: str) -> None:
-    """리허설을 `step`이라고 말한 뒤 첫 shard가 끝나면 SIGKILL로 끊는다. 띄운 것만 끝낸다."""
+def interrupt_at_the_first_shard(out: Path, log: Path, step: str, named: str = "spk1_") -> None:
+    """리허설을 `step`이라고 말한 뒤 이름에 `named`가 있는 첫 shard가 끝나면 SIGKILL로 끊는다. 띄운 것만
+    끝낸다."""
     with open(log, "w") as sink:
         child = subprocess.Popen(
             [sys.executable, "-m", "experiments.p1.spk1.rehearse", "--out", str(out), *SHAPE],
@@ -540,7 +600,7 @@ def interrupt_at_the_first_shard(out: Path, log: Path, step: str) -> None:
         for line in child.stdout:
             sink.write(line)
             reached = reached or f"[rehearse] {step}" in line
-            if reached and '"shard_id"' in line:
+            if reached and '"shard_id"' in line and named in line:
                 break
         else:
             child.wait()
@@ -634,6 +694,60 @@ def test_a_repeat_that_was_interrupted_goes_on_to_the_same_result(first, tmp_pat
         before = first / "repeat-1" / name
         if before.is_file():
             assert (out / "repeat-2" / name).read_bytes() == before.read_bytes()
+
+
+def called_again(first: Path, out: Path, *without: str) -> Path:
+    """끝난 리허설에서 마지막 기록과 `without`이 없는 사본. 같은 명령을 다시 부를 수 있다."""
+    ended = "rehearsal.json", "SHA256SUMS", "commands.jsonl", "sessions.jsonl"
+    return shutil.copytree(first, out, ignore=shutil.ignore_patterns(*ended, *without))
+
+
+def test_a_calibration_that_was_interrupted_after_a_write_goes_on(first, tmp_path):
+    """보정에서 쓰기 shard가 하나 이상 끝난 뒤 끊고(`calibrate-1`) 같은 명령으로 잇는다(`calibrate-2`).
+
+    보정 결과가 byte까지 같으므로 뒤 단계의 것은 그대로 쓴다.
+    """
+    out = called_again(first, tmp_path / "run", "calibrate-1")
+    interrupt_at_the_first_shard(out, tmp_path / "log", "보정과 관문", "_write_")
+    assert not (out / "calibrate-1/calibration.json").exists()
+    done = process("experiments.p1.spk1.rehearse", "--out", out, *SHAPE)
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    record = load(out / "rehearsal.json")
+    assert record["problems"] == [] and record["calibration"]["run"] == "calibrate-2"
+    (copied,) = [json.loads(line)["copied"] for line in done.stdout.splitlines()
+                 if '"copied"' in line]  # fmt: skip
+    assert [name for name in copied if "_write_" in name]
+
+    before, after = first / "calibrate-1", out / "calibrate-2"
+    assert (after / "calibration.json").read_bytes() == (before / "calibration.json").read_bytes()
+    stages = [load(folder / "stage.json") for folder in (before, after)]
+    for name in ("finished_shards", "planned", "done", "not_done"):
+        assert stages[0][name] == stages[1][name], name
+    assert stages[1]["finished_shards"] == len(rehearse.shard_folders(after))
+
+
+@pytest.mark.parametrize("run", ["calibrate-1", "judge-1", "repeat-1"])
+def test_a_finished_run_whose_file_changed_is_not_taken_silently(run, first, tmp_path):
+    """끝난 run 폴더의 답 하나가 바뀌었다. 다시 부른 리허설은 그것을 다시 돌지 않고 말한다."""
+    out = called_again(first, tmp_path / "run")
+    path = sorted((out / run).glob("spk1_*_write_*/results/answers/*.jsonl"))[0]
+    before = path.read_bytes()
+    path.write_bytes(before.replace(b'"output":"', b'"output":" ', 1))
+    assert path.read_bytes() != before
+    done = process("experiments.p1.spk1.rehearse", "--out", out, *SHAPE)
+    assert done.returncode == 1, done.stdout[-3000:] + done.stderr[-3000:]
+    folder = path.parents[2].name
+    problems = load(out / "rehearsal.json")["problems"]
+    assert len([one for one in problems if one.startswith(f"{run}/{folder}: ")]) == 1, problems
+    assert "mismatched" in problems[0] and f"answers/{path.name}" in problems[0]
+    assert not list(out.glob("*-2"))  # 새 run 폴더가 없다
+
+
+def test_an_unchanged_rehearsal_called_again_passes(first, tmp_path):
+    out = called_again(first, tmp_path / "run")
+    done = process("experiments.p1.spk1.rehearse", "--out", out, *SHAPE)
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    assert load(out / "rehearsal.json")["problems"] == []
 
 
 def score(worlds: Path, out: Path, *runs: Path) -> subprocess.CompletedProcess:
@@ -756,6 +870,47 @@ def test_a_shard_whose_output_changed_is_not_judged(first, tmp_path):
 
 
 # --- 대조가 실제로 어긋남을 잡는가 ----------------------------------------------------------
+
+
+def branch_folder(run: Path, name: str, checked: bool, tensors: bool) -> None:
+    folder = run / WRITE_SHARD / "results/branches" / name
+    folder.mkdir(parents=True)
+    (folder / "meta.json").write_text(json.dumps({"restore_check": {} if checked else None}))
+    if tensors:
+        (folder / "branch.safetensors").write_bytes(b"")
+
+
+@pytest.mark.parametrize(
+    "tensors, planned, problems",
+    [
+        ((True, True), 2, []),
+        ((True, False), 2, ["텐서를 저장한 가지: 2, 파일 1, 계획 2"]),
+        ((True, True), 3, ["텐서를 저장한 가지: 2, 파일 2, 계획 3"]),
+    ],
+    ids=["as planned", "a missing file", "another number"],
+)
+def test_the_stored_branches_are_counted_by_hand(tensors, planned, problems, tmp_path):
+    """복원 검사를 적은 가지 둘과 적지 않은 가지 하나."""
+    for number, one in enumerate(tensors):
+        branch_folder(tmp_path, f"stored-{number}", True, one)
+    branch_folder(tmp_path, "not-stored", False, False)
+    report, found = rehearse.stored_report([tmp_path / WRITE_SHARD], planned)
+    assert found == problems and report == {"with_tensors": sum(tensors), "planned": planned}
+
+
+@pytest.mark.parametrize("calls", [4, 3])
+def test_the_main_generations_are_one_by_one_by_hand(calls, tmp_path):
+    """본 판정 질문 넷에 생성 호출이 넷이나 셋이다. 다른 수는 모두 계획과 같다."""
+    folder = tmp_path / WRITE_SHARD / "results"
+    folder.mkdir(parents=True)
+    done = {"done": {"generations": 4}, "not_done": {}, "planned": {"generations": 4}}
+    main = {"questions": 4, "generate_calls": calls, "forward_calls": 9}
+    (folder / "counts.json").write_text(json.dumps({**done, "counters": {"main": main}}))
+    (tmp_path / "stage.json").write_text(json.dumps({**done, "finished_shards": 1}))
+    planned = {"counts": {"generations": 4}, "outside": {}, "shard_count": 1,
+               "stored_branches": {"s135": 0}}  # fmt: skip
+    problems = rehearse.run_report(tmp_path, planned)[1]
+    assert problems == ([] if calls == 4 else ["본 판정 생성이 하나씩이 아니다"])
 
 
 def test_swapped_write_and_wrong_rows_are_seen(first):
@@ -902,6 +1057,41 @@ def test_the_wiring_of_the_cumulative_readings_is_checked(first, cumulative):
     found = report_of(wiring(first / "worlds", cumulative), 0)
     assert found["checked_rows"] == counted(cumulative) and found["misrouted"] == 0
     assert found["checked_rows"]["write"] > 880 and found["rows_without_branch_record"] == 0
+
+
+# 이름 -> v5 가지의 기록에 적힌 조각들에서 바꾼 것(번호는 1부터, 6은 정정이다)
+OTHER_PIECES = {
+    "one piece": lambda pieces: pieces[:1],
+    "the correction too": lambda pieces: pieces,
+    "no piece": lambda pieces: [],
+    "another order": lambda pieces: [pieces[1], pieces[0], *pieces[2:5]],
+}
+
+
+@pytest.mark.parametrize("name", OTHER_PIECES)
+def test_a_snapshot_recorded_with_other_pieces_is_misrouted(name, first, cumulative, tmp_path):
+    """v5의 행은 다섯 조각을 차례로 쓴 가지의 답이어야 한다. v6의 여섯 조각은 그대로 맞는다."""
+    run = copied_run(cumulative, tmp_path / "run")
+    branch_id = picked(run, "v5", "write")["branch_id"]
+    context = ids.parse_branch_id(branch_id).context
+    pieces = [f"{context}/{one}" for one in ("p1", "p2", "p3", "p4", "p5", "r1")]
+    path = branch_record(run, branch_id)
+    meta = load(path)
+    assert meta["source_root_ids"] == pieces[:5]
+    last = load(branch_record(run, branch_id.removesuffix("/v5") + "/v6"))
+    assert last["source_root_ids"] == pieces
+    asked = sum(row["branch_id"] == branch_id for row in rehearse.answers(run / WRITE_SHARD))
+    meta["source_root_ids"] = OTHER_PIECES[name](pieces)
+    path.write_text(json.dumps(meta))
+    reseal(run / WRITE_SHARD)
+    found = report_of(wiring(first / "worlds", run), 1)
+    assert found["misrouted"] == asked > 10 and found["rows_without_branch_record"] == 0
+    assert all(branch_id in one for one in found["first_misrouted"])
+
+    path.unlink()  # 기록이 없으면 앞처럼 센다
+    reseal(run / WRITE_SHARD)
+    found = report_of(wiring(first / "worlds", run), 0)
+    assert (found["misrouted"], found["rows_without_branch_record"]) == (0, asked)
 
 
 def other_context(row: dict) -> str:

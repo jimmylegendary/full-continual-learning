@@ -9,7 +9,7 @@
 - **첫 부분의 결과는 SPK-1 전체를 말하지 않는다.** 판정 명령의 결과 파일에서 「SPK-1 전체」는 언제나 NOT RUN이다. 첫 부분의 결과 파일은 표 D도 NOT RUN이고, 되풀이의 결과 파일은 표 D를 채운다. 전체 판정은 (i)의 명령이 낸다.
 - 되풀이의 라이브러리 판본과 GPU는 되풀이 설정을 만든 기계의 것이다. 판정의 것과 견주지 않고 함께 적는다.
 - 세계 만들기 (b)와 커밋된 일반 글 파일의 확인 (c)는 감독 세션의 일이고, (d)의 보정보다 먼저 끝낸다. 그러니 판정 세계를 모델에 처음 묻는 (f)보다도 먼저다. 일반 글 파일과 그것을 만드는 스크립트는 판정 코드와 같은 commit에 이미 있다.
-- 보정, 판정, 이어 돌기는 모두 같은 GPU 상품과 같은 이미지에서 돈다. 보정 설정(`settings-calibration.json`)이 그때의 라이브러리 판본(`libraries`)과 GPU 이름(`gpu`)을 고정하고 판정 설정이 그것을 물려받는다. 하나라도 다르면 실행기가 모델에 묻기 전에 거부한다(종료 코드 2). 이미지 자체를 견주는 도구는 없다.
+- 보정, 판정, 이어 돌기는 모두 같은 GPU 상품과 같은 이미지에서 돈다. 보정 설정(`settings-calibration.json`)이 그때의 라이브러리 판본(`libraries`)과 GPU 이름(`gpu`)을 고정하고 판정 설정이 그것을 물려받는다. 하나라도 다르면 실행기가 모델에 묻기 전에 거부한다(종료 코드 2). 설정과 견주는 라이브러리는 python, torch, transformers, safetensors의 넷이다. 그 밖의 판본은 uv.lock으로 고정되고 실행 단위의 manifest에 적히지만 설정과 견주지 않는다. 이미지 자체를 견주는 도구는 없다.
 - 시간과 금액: 첫 실측 뒤 채운다. 이 문서에는 적지 않는다.
 
 ## 표기
@@ -202,6 +202,8 @@ diff <results>/<judge-id>/results/judge/result.json <results>/rejudge/result.jso
 ```
 
 - 배선 검사: 마지막 명령(`rehearse --wiring`)은 답 행의 가지가 그 조건의 가지인지, 그 가지에 쓴 조각이 맞는지를 본다. 리허설의 끝에서 하는 검사와 같다. 채점에 준 run 폴더를 그대로 준다(여럿이면 나란히). 종료 코드가 0이 아니면 결과를 쓰지 않는다. 0이어도 `shards_not_checked`(끝나지 않아 보지 않은 shard)가 비어 있는지 본다. `rows_without_branch_record`는 가지의 기록이 없어 쓴 조각을 대조하지 못한 행의 수이고, 발산해 만들지 않은 가지의 행이 여기에 든다.
+
+  배선 검사가 보지 않는 것은 실행 단위의 기반, 세계, 종류, k와 답 행의 대조, 그리고 control의 행이다. 그것은 `judge`가 읽을 때 종료 코드 2나 INVALID로 본다. 누적 가지의 쓴 조각이 그 판독의 목록과 차례까지 같은지는 배선 검사가 본다.
 - 끊겼을 때: 채점 도구는 이미 있는 파일을 덮어쓰지 않는다. `score`의 `--out` 파일이 있거나 `judge`의 `--out` 폴더에 `result.json`이 있으면 `FileExistsError`(종료 코드 2)로 끝난다. 지우지 말고 새 이름(`<results>/scores-2.jsonl`, `<results>/rejudge-2`)을 `--out`에 준다.
 - 인스턴스가 바뀌어 폴더가 여럿이면 `results` 폴더(`<results>/<judge-id>/results <results-2>/<judge-id-2>/results`, lost나 invalid인 run은 `.partial` 아래의 것)를 끝에 나란히 준다. 그때는 인스턴스의 판정이 없으므로 다른 `--out`으로 두 번 판정해 견준다.
 - 사람이 하는 일: `tables.md`와 `result.json`이 모두 같아야 한다. 다른 값이 있으면 결과를 쓰지 않는다. 배선 검사의 종료 코드와 출력을 본다.
@@ -371,7 +373,7 @@ sha256sum experiments/p1/spk1/settings/settings-judgement.json experiments/p1/sp
 되풀이 칸이 INVALID면 두 경우를 가른다.
 
 - 실행 단위(shard)가 OK로 끝나지 않은 것은 `plan --settings <되풀이 설정> --remaining-from …`에 나온다. 같은 설정으로 그 shard만 다시 돌고((사)), 다시 판정한 되풀이의 `result.json` 하나만 (자)에 준다. 앞의 INVALID가 든 결과 파일을 함께 주면 한 칸의 결과가 둘이라 멈춘다.
-- 실행 단위는 OK로 끝났는데 판정이 그 칸을 순서 1로 낸 것은 도구로 그 shard만 바꿔 돌 수 없다. 끝난 shard는 `--remaining-from`에 나오지 않고 `--resume-run`이 그대로 복사하며, 따로 돈 폴더를 함께 주면 「finished twice」로 멈춘다. 다시 돌지 않고 까닭을 적어 멈추고 보고한다.
+- 되풀이뿐 아니라 보정(종료 코드 1)과 판정(순서 1)에서도, 실행 단위는 OK로 끝났는데 읽을 때 순서 1이 된 것은 도구로 그 shard만 바꿔 돌 수 없다. 끝난 shard는 `--remaining-from`에 나오지 않고 `--resume-run`이 그대로 복사하며, 따로 돈 폴더를 함께 주면 「finished twice」로 멈춘다. 다시 돌지 않고 까닭을 적어 멈추고 보고한다. INVALID로 닫힌 shard를 같은 설정으로 다시 돌아도 같은 값이면 멈추고 보고한다.
 
 ## 사람이 하는 일과 도구가 하는 일
 

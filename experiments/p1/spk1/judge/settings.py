@@ -60,6 +60,7 @@ Infinity와 float64에서 넘치는 수를 거부한다.
   것이다(순서 1). 적지 않은 shard는 견주지 않는다.
 - 판정 단계의 실제 설정은 두 기반, 세 판정 세계, k 셋을 모두 적는다. 리허설은 그 일부여도 된다.
 - 설정의 라이브러리 판본이나 GPU가 shard의 manifest와 다르면 설정이 등록한 것과 다른 것이다(순서 1).
+  견주는 라이브러리는 등록한 넷뿐이다(`registered_libraries`). 그 밖의 이름이 더 적힌 것은 문제가 아니다.
 - 일반 글의 출처는 README.md 7절의 두 권만 받는다. 리허설에서는 다른 글이어도 된다.
 - 리허설에서는 관문에 걸린 기반에도 η를 적는다(`eta.chosen_etas`의 까닭과 같다).
 """
@@ -618,6 +619,11 @@ def differs(what: str, registered, found) -> list[str]:
     return [] if registered == found else [f"{what}이(가) 설정에 등록한 것과 다르다"]
 
 
+def registered_libraries(found: Mapping[str, str | None]) -> dict[str, str | None]:
+    """설정과 견주는 라이브러리의 판본. 등록한 이름만 그 차례로 적고, 없으면 None이다."""
+    return {name: found.get(name) for name in LIBRARY_ALLOWLIST}
+
+
 def source_problems(
     settings: Mapping,
     worlds_dir: str | os.PathLike,
@@ -682,7 +688,11 @@ def shard_problems(settings: Settings, base: str, config: Mapping, manifest: Map
             record["generation"]["auxiliary_batch"],
             config.get("question_batch", 1),
         ),
-        ("라이브러리 판본", dict(record["libraries"]), environment["libraries"]),
+        (
+            "라이브러리 판본",
+            dict(record["libraries"]),
+            registered_libraries(environment["libraries"]),
+        ),
         ("GPU", record["gpu"], environment["gpu_model"]),
     ]
     evidence = not record["rehearsal"]

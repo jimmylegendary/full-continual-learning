@@ -25,6 +25,7 @@ from experiments.p1.spk1.runner import __main__ as command
 from experiments.p1.spk1.runner import plan, pool, stages
 from experiments.p1.spk1.toy_world import files
 from experiments.p1.spk1.toy_world.__main__ import make_world
+from fcl.runtime import facts
 from fcl.runtime.remote.codecheck import content_sha256
 from tests.p1 import tiny_model
 from tests.p1.test_common_shard import _git
@@ -66,6 +67,7 @@ REGISTERED_FILES = {
     ),
 }
 ORIGINAL_BASES = ids.BASES  # 바꿔치기하지 않은 등록 값
+ORIGINAL_MACHINE = stages._machine  # 바꿔치기하지 않은 것
 WRONG_SHARDS = "누적 판독의 틀린 조각"
 
 
@@ -414,6 +416,58 @@ def test_a_registered_run_needs_a_gpu(real, monkeypatch, tmp_path, capsys):
     assert command.main(argv) == 2 and "gpu" in capsys.readouterr().err
 
 
+class Cut(FakePool):
+    """둘째 묶음(쓰기)에서 shard 셋을 끝낸 뒤 자식이 죽는다."""
+
+    def __call__(self, job, shards, **more):
+        if not self.rounds:
+            return super().__call__(job, shards, **more)
+        super().__call__(job, shards[:3], **more)
+        raise pool.ChildDied("a model process ended")
+
+
+def test_a_calibration_that_was_cut_and_resumed_counts_every_shard_of_its_folder(
+    passed, elsewhere, tmp_path, monkeypatch, capsys
+):
+    """끊기지 않은 보정(`passed`)과 셈이 같고, 보정 결과는 byte까지 같다."""
+    given = "--settings", passed.settings
+    monkeypatch.setattr(pool, "run", Cut(elsewhere.code, scores()))
+    assert command.main(elsewhere.argv("calibrate", tmp_path / "run-1", *given)) == 1
+    assert not (tmp_path / "run-1/stage.json").exists()
+    fake = FakePool(elsewhere.code, scores())
+    monkeypatch.setattr(pool, "run", fake)
+    out = tmp_path / "run-2"
+    capsys.readouterr()
+    resumed = elsewhere.argv("calibrate", out, *given, "--resume-run", "run-1")
+    assert command.main(resumed) == 0
+    copied = json.loads(capsys.readouterr().out.splitlines()[0])["copied"]
+    assert [one for one in copied if "_write_" in one]
+    assert set(copied) - set(fake.ran)  # 옮겨 온 쓰기 shard는 다시 부르지 않는다
+    assert (out / "calibration.json").read_bytes() == passed.file.read_bytes()
+    stage = json.loads((out / "stage.json").read_bytes())
+    for name in ("finished_shards", "planned", "done", "not_done", "not_run"):
+        assert stage[name] == passed.stage[name], name
+    assert stage["finished_shards"] == len(list(out.glob("spk1_*")))
+
+
+def test_a_part_of_a_calibration_counts_a_shard_once(passed, elsewhere, tmp_path, monkeypatch):
+    monkeypatch.setattr(pool, "run", FakePool(elsewhere.code, scores()))
+    text, control = plan.base_shards("s135", [CAL])
+
+    def stage(run: str, *more) -> dict:
+        argv = elsewhere.argv("calibrate", tmp_path / run, "--settings", passed.settings, *more)
+        assert command.main(argv) == 0
+        return json.loads((tmp_path / run / "stage.json").read_bytes())
+
+    assert stage("run-1", "--shards", text)["finished_shards"] == 1
+    both = stage("run-2", "--resume-run", "run-1", "--shards", text, control)
+    assert both["finished_shards"] == 2
+    # 보정 세계의 base와 ctx는 200문항씩, 빈 가지의 일반 글은 32구간이다.
+    assert both["done"]["generations"] == 400 and both["done"]["empty_general_text"] == 32
+    other = stage("run-3", "--resume-run", "run-1", "--shards", control)
+    assert (other["finished_shards"], other["done"]) == (2, both["done"])
+
+
 # --- 판정 단계: 커밋된 설정 ------------------------------------------------------------------
 
 
@@ -652,6 +706,93 @@ def test_another_machine_than_the_registered_one_is_refused(
     assert code == 2 and f"{what}이(가) 설정에 등록한 것과 다르다" in error
 
 
+# 설정(LIBRARIES, GPU)과 다른 기계 -> 거부의 글. 이 기계의 값만 바꾼다.
+MACHINES = {
+    "one library": (
+        {"torch": "2.0.0"}, GPU,
+        "라이브러리 판본이(가) 설정에 등록한 것과 다르다(torch: 설정 2.9.1, 이 기계 2.0.0)",
+    ),
+    "two libraries": (
+        {"python": "3.12.9", "safetensors": "0.7.0"}, GPU,
+        "라이브러리 판본이(가) 설정에 등록한 것과 다르다(python: 설정 3.12.0, 이 기계 3.12.9, "
+        "safetensors: 설정 0.6.2, 이 기계 0.7.0)",
+    ),
+    "a library that is not installed": (
+        {"safetensors": None}, GPU,
+        "라이브러리 판본이(가) 설정에 등록한 것과 다르다(safetensors: 이 기계에 없음)",
+    ),
+    "only the GPU": (
+        {}, "Another GPU",
+        "GPU이(가) 설정에 등록한 것과 다르다(설정 Test GPU 24GB, 이 기계 Another GPU)",
+    ),
+    "no GPU": (
+        {}, None, "GPU이(가) 설정에 등록한 것과 다르다(설정 Test GPU 24GB, 이 기계 없음)",
+    ),
+    "both": (
+        {"torch": "2.0.0"}, "Another GPU",
+        "라이브러리 판본이(가) 설정에 등록한 것과 다르다(torch: 설정 2.9.1, 이 기계 2.0.0); "
+        "GPU이(가) 설정에 등록한 것과 다르다(설정 Test GPU 24GB, 이 기계 Another GPU)",
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", MACHINES)
+def test_the_refusal_names_what_differs_and_both_values(name, judging, monkeypatch, capsys):
+    """같은 라이브러리의 이름은 없다."""
+    _, call = judging
+    changed, gpu, why = MACHINES[name]
+    machine = {"libraries": {**LIBRARIES, **changed}, "gpu": gpu}
+    monkeypatch.setattr(stages, "_machine", lambda: machine)
+    code, error = call(capsys)
+    assert code == 2 and error.strip() == f"error: Refused: {why}"
+
+
+def test_a_name_on_one_side_only_is_told():
+    here = {"python": "3.12.0", "torch": "2.9.1"}
+    problems = stages.machine_problems(
+        {"libraries": {"python": "3.12.0", "transformers": "4.57.6"}, "gpu": None},
+        {"libraries": here, "gpu": "Test GPU 24GB"},
+    )
+    assert problems == [
+        "라이브러리 판본이(가) 설정에 등록한 것과 다르다"
+        "(transformers: 이 기계에 없음, torch: 설정에 없음)",
+        "GPU이(가) 설정에 등록한 것과 다르다(설정 없음, 이 기계 Test GPU 24GB)",
+    ]
+    machine = {"libraries": here, "gpu": None}
+    assert stages.machine_problems(machine, dict(machine)) == []
+
+
+def installed(patch: pytest.MonkeyPatch, **changes) -> None:
+    """tokenizers의 판본도 적는 기계. `_machine`은 원래의 것이다."""
+    libraries = {"tokenizers": "0.22.1", **LIBRARIES, **changes}
+    found = {"libraries": libraries, "gpus": [{"name": GPU}]}
+    patch.setattr(facts, "collect_facts", lambda: found)
+    patch.setattr(stages, "_machine", ORIGINAL_MACHINE)
+
+
+def test_only_the_registered_libraries_are_compared(judging, monkeypatch, capsys):
+    _, call = judging
+    installed(monkeypatch)
+    with pytest.raises(Asked):  # 모든 대조를 지나 자식을 띄우는 데까지 간다
+        call(capsys)
+    installed(monkeypatch, transformers="4.57.7")
+    code, error = call(capsys)
+    assert code == 2 and error.strip() == (
+        "error: Refused: 라이브러리 판본이(가) 설정에 등록한 것과 다르다"
+        "(transformers: 설정 4.57.6, 이 기계 4.57.7)"
+    )
+
+
+def test_the_settings_have_only_the_registered_libraries(elsewhere, tmp_path, monkeypatch):
+    installed(monkeypatch)
+    argv = elsewhere.argv("settings", tmp_path / "s", "--phase", "calibration")
+    assert command.main(argv) == 0
+    record = json.loads((tmp_path / "s/settings-calibration.json").read_bytes())
+    assert record["libraries"] == {
+        "python": "3.12.0", "torch": "2.9.1", "transformers": "4.57.6", "safetensors": "0.6.2",
+    }  # fmt: skip
+
+
 def test_a_changed_tracked_file_is_refused(judging, capsys):
     """설정과 무관한 문서라도 그렇다."""
     root, call = judging
@@ -747,6 +888,56 @@ def test_the_calibration_settings_are_not_made_from_other_base_files(
     assert command.main(argv) == 2
     assert capsys.readouterr().err.strip() == refusal(base, name, how, "Refused")
     assert not (tmp_path / "s").exists()
+
+
+@pytest.fixture(scope="module")
+def stopped_settings(one_stopped, tmp_path_factory) -> Path:
+    """s360이 보정에서 걸린 판정 설정을 커밋한 저장소."""
+    return commit_settings(one_stopped, tmp_path_factory.mktemp("stopped-settings"))
+
+
+def other_folder(name: str, how: str) -> str:
+    """설정의 files와도 등록 값과도 다른 s360의 폴더를 거부한 까닭의 전부."""
+    return (
+        "error: Refused: s360의 가중치와 tokenizer 파일이(가) 설정에 등록한 것과 다르다; "
+        f"등록한 기반 파일과 다르다: s360의 {name}({how})"
+    )
+
+
+@pytest.mark.parametrize("more", [(), ("--bases", "s135")], ids=["whole", "narrowed"])
+@pytest.mark.parametrize("how", SPOILED)
+def test_the_folder_of_a_stopped_base_is_compared_before_the_judgement(
+    how, more, stopped_settings, real, tmp_path, monkeypatch, capsys
+):
+    """s360은 보정에서 걸려 돌지 않는다. 그래도 받은 폴더가 다르면 돌지 않는다."""
+    here(monkeypatch, stopped_settings)
+    monkeypatch.setattr(pool, "run", never)
+    path, out = stopped_settings / SETTINGS / "settings-judgement.json", tmp_path / "run"
+    folders = spoiled(real, tmp_path, "s360", "model.safetensors", how)
+    argv = real.argv("judge", out, "--settings", path, *more, folders=folders)
+    assert command.main(argv) == 2
+    assert capsys.readouterr().err.strip() == other_folder("model.safetensors", how)
+    assert not out.exists()
+    with pytest.raises(Asked):  # 두 폴더가 모두 맞으면 앞과 같이 돈다
+        command.main(real.argv("judge", out, "--settings", path, *more))
+
+
+def test_the_folder_of_a_base_that_was_left_out_is_compared_too(
+    passed, judging, real, tmp_path, capsys
+):
+    """두 기반이 모두 도는 설정에서 `--bases`로 하나만 도는 판정과 보정."""
+    _, call = judging
+    folders = spoiled(real, tmp_path, "s360", "model.safetensors", "sha256이 다르다")
+    why = other_folder("model.safetensors", "sha256이 다르다")
+    code, error = call(capsys, "--bases", "s135", folders=folders)
+    assert (code, error.strip()) == (2, why)
+    text, _ = plan.base_shards("s135", [CAL])
+    out = tmp_path / "calibrate"
+    given = "--settings", passed.settings, "--bases", "s135", "--shards", text
+    assert command.main(real.argv("calibrate", out, *given, folders=folders)) == 2
+    assert capsys.readouterr().err.strip() == why and not out.exists()
+    with pytest.raises(Asked):
+        command.main(real.argv("calibrate", out, *given))
 
 
 def with_files(record: dict, base: str, found: dict[str, str]) -> dict:

@@ -5,7 +5,7 @@
 - 설정의 형식과 단계, 등록 문서·코드·낱말 목록·세계·일반 글·가중치의 sha256
 - 실제 기반: 모델 폴더의 파일이 등록한 값(README.md 7절 「등록한 기반 파일」, `ids.BASES`)과 같은가. 실행
   설정을 만들 때에도 견준다
-- 이 기계의 라이브러리 판본과 GPU(다르면 채점이 그 shard를 모두 INVALID로 본다)
+- 이 기계의 라이브러리 판본(등록한 넷)과 GPU(다르면 채점이 그 shard를 모두 INVALID로 본다)
 - 세계를 같은 seed로 다시 만들어 낸 hash, 세계의 점검 결과, 일반 글 구간의 길이
 - 실제 기반: 추적 파일이 바뀌지 않은 작업 트리. 판정과 되풀이에서는 설정과 보정 결과가 커밋된 파일인가
 - 판정과 되풀이: 설정의 η가 보정 결과에서 다시 셈한 것과 같은가
@@ -35,10 +35,14 @@
   목록, 일반 글, 모델 폴더가 그 값과 같은지 견준다. 칸은 판정 결과의 계획에서 나온다. 라이브러리 판본과
   GPU는 만드는 기계의 것을 적고 판정의 것과 견주지 않는다.
 - 되풀이(`repeat`)는 판정과 같은 길(`_judge`)로 돈다. 도는 shard는 설정의 칸에서 나온다. 칸이나 세계를
-  줄이는 `--k`와 `--world-seeds`는 받지 않는다. 받은 모델 폴더는 칸이 없는 기반의 것도 모델에 묻기 전에
-  견준다. stage.json에는 진단 실행을 돌지 않았다고 적는다(`diagnostic_run`).
+  줄이는 `--k`와 `--world-seeds`는 받지 않는다. stage.json에는 진단 실행을 돌지 않았다고 적는다
+  (`diagnostic_run`).
+- 받은 모델 폴더(`--base-dir`)는 이 실행에서 돌지 않는 기반의 것도 모델에 묻기 전에 견준다. 보정에서
+  걸렸거나, `--bases`로 뺐거나, 되풀이할 칸이 없는 기반이 그렇다.
 - 등록하지 않은 이름의 파일이 모델 폴더에 더 있는 것은 등록 값의 대조에 걸리지 않는다. 설정의 files에는
   폴더의 파일을 모두 적고, 그 뒤의 대조는 모두 그 files와 통째로 한다.
+- 보정의 stage.json은 이번 명령에서 돈 shard와 `--resume-run`이 옮겨 온 shard를 함께 센다. 판정과
+  되풀이는 계획한 shard를 모두 본다.
 - stage.json의 `not_run`은 끝난 shard 모두가 뺀 묶음이고, 일부만 뺀 묶음은 `not_run_in_some_shards`에
   뺀 shard의 이름과 함께 적는다. 옮겨 온 shard는 이번 명령과 다른 `--skip-optional`로 돌았을 수 있다.
 """
@@ -168,12 +172,42 @@ def tree_problems(root: Path) -> list[str]:
 
 
 def _machine() -> dict:
-    """이 기계의 라이브러리 판본과 GPU. shard의 manifest와 같은 곳에서 읽는다."""
+    """이 기계의 라이브러리 판본(등록한 이름만)과 GPU. shard의 manifest와 같은 곳에서 읽는다."""
     from fcl.runtime.facts import collect_facts
 
     facts = collect_facts()
     gpus = facts["gpus"]
-    return {"libraries": dict(facts["libraries"]), "gpu": gpus[0]["name"] if gpus else None}
+    libraries = formats.registered_libraries(facts["libraries"])
+    return {"libraries": libraries, "gpu": gpus[0]["name"] if gpus else None}
+
+
+def _library_differences(registered: Mapping, found: Mapping) -> list[str]:
+    """판본이 다른 라이브러리의 이름과 두 값. 값이 None인 것은 없는 것이다."""
+    different = []
+    for name in dict.fromkeys((*registered, *found)):
+        ours, here = registered.get(name), found.get(name)
+        if ours == here:
+            continue
+        if ours is None:
+            different.append(f"{name}: 설정에 없음")
+        elif here is None:
+            different.append(f"{name}: 이 기계에 없음")
+        else:
+            different.append(f"{name}: 설정 {ours}, 이 기계 {here}")
+    return different
+
+
+def machine_problems(record: Mapping, found: Mapping) -> list[str]:
+    """이 기계(`_machine`)가 설정에 적힌 기계와 다른 것. 까닭에 두 값을 적는다."""
+    values = {
+        "libraries": ", ".join(_library_differences(record["libraries"], found["libraries"])),
+        "gpu": f"설정 {record['gpu'] or '없음'}, 이 기계 {found['gpu'] or '없음'}",
+    }
+    return [
+        f"{one}({values[name]})"
+        for name, what in MACHINE.items()
+        for one in formats.differs(what, record[name], found[name])
+    ]
 
 
 def tokenizer_folders(record: Mapping, folders: Mapping[str, str]) -> dict[str, str]:
@@ -222,6 +256,7 @@ class Prepared:
     job: dict
     committed: str
     options: object
+    taken: list[str]  # `--resume-run`으로 이어받은, 끝난 shard의 이름
 
     @property
     def record(self) -> dict:
@@ -327,10 +362,9 @@ def prepare(options, phase: str) -> Prepared:
             problems += formats.committed_problems(pair, ROOT)
             committed = COMMIT_CHECKED
     problems += formats.source_problems(record, options.worlds_dir, options.general_text, ROOT)
-    for base in folders if repeating else bases:
-        problems += folder_problems(record, base, folders[base])
-    for name, found in _machine().items():
-        problems += formats.differs(MACHINE[name], record[name], found)
+    for base, folder in folders.items():  # 받은 것을 모두 본다. 돌지 않는 기반의 것도 그렇다
+        problems += folder_problems(record, base, folder)
+    problems += machine_problems(record, _machine())
     if problems:
         raise Refused("; ".join(problems))
     windows = general_text.read(options.general_text, rehearsal=options.rehearsal)
@@ -341,9 +375,11 @@ def prepare(options, phase: str) -> Prepared:
     out.mkdir(parents=True, exist_ok=True)
     if problems := world_problems(record, worlds, options.worlds_dir, folders, out):
         raise Refused("; ".join(problems))
+    taken = []
     if options.resume_run is not None:
         report = shard.copy_finished(results_dir, options.resume_run, run, subdir=subdir)
         print(json.dumps(vars(report)), flush=True)
+        taken = [*report.copied, *report.present]
 
     job = {
         "settings": str(Path(options.settings).resolve()),
@@ -354,7 +390,7 @@ def prepare(options, phase: str) -> Prepared:
         "skip": getattr(options, "skip_optional", 0),
     }
     return Prepared(chosen, out, {b: folders[b] for b in bases}, worlds, steps, job, committed,
-                    options)  # fmt: skip
+                    options, taken)  # fmt: skip
 
 
 # --- 요약 ----------------------------------------------------------------------------
@@ -435,10 +471,16 @@ def calibrate(options) -> int:
     result = prepared.out / CALIBRATION_NAME
     if result.exists():
         raise Refused(f"{CALIBRATION_NAME} is already in the output folder")
+    ran: list[str] = []
+
+    def summarize(**more) -> None:
+        """이 보정이 이 폴더에 쓴 shard를 센다: 이어받은 것과 이번에 돈 것. 이름마다 한 번이다."""
+        summary(prepared, dict.fromkeys((*prepared.taken, *ran)), **more)
+
     if options.shards:
-        shards = list(dict.fromkeys(options.shards))
-        failed = _failed(prepared.run(shards))
-        summary(prepared, shards, failed=failed)
+        ran += options.shards
+        failed = _failed(prepared.run(list(dict.fromkeys(ran))))
+        summarize(failed=failed)
         return 1 if failed else 0
     if set(prepared.folders) != set(prepared.record["bases"]) or (
         prepared.steps != prepared.record["k"]
@@ -446,16 +488,16 @@ def calibrate(options) -> int:
         raise Refused("the calibration runs every base and k of its settings (or give --shards)")
 
     (world,) = prepared.worlds
-    ran, state = [], {}
+    state = {}
     shards = [name for base in prepared.folders for name in plan.base_shards(base, [world])]
     while shards:
         ran += shards
         if failed := _failed(prepared.run(shards)):
-            summary(prepared, ran, failed=failed, bases=state.get("bases"))
+            summarize(failed=failed, bases=state.get("bases"))
             return 1
         code, state = _scores(prepared)
         if code == 1:
-            summary(prepared, ran, failed=state["problems"])
+            summarize(failed=state["problems"])
             return 1
         shards = _next(prepared, state)
     code, state = _scores(prepared, "--out", str(result))
@@ -463,7 +505,7 @@ def calibrate(options) -> int:
         raise RuntimeError(f"the calibration did not end: {state}")
     stopped = [b for b, found in state["bases"].items() if found["gate"]["conditions"]]
     note = PAST_THE_GATE if stopped and options.rehearsal else None
-    summary(prepared, ran, failed=[], bases=state["bases"], stopped_at_gate=stopped, note=note)
+    summarize(failed=[], bases=state["bases"], stopped_at_gate=stopped, note=note)
     return 0
 
 

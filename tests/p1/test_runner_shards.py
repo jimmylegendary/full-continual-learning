@@ -17,7 +17,7 @@ import torch
 from experiments.p1.spk1.common import ids, lm, rows, shard
 from experiments.p1.spk1.common.codehash import REPO_ROOT
 from experiments.p1.spk1.judge import __main__ as judge_command
-from experiments.p1.spk1.judge import score
+from experiments.p1.spk1.judge import cell, rules, score
 from experiments.p1.spk1.runner import __main__ as command
 from experiments.p1.spk1.runner import plan, shards
 from experiments.p1.spk1.runner.world import World
@@ -41,6 +41,7 @@ from tests.p1.test_runner_files import (
     results,
 )
 from tests.p1.test_world_common import table
+from tests.p1.test_world_common import world as real_world
 
 README = (REPO_ROOT / "experiments/p1/spk1/README.md").read_text(encoding="utf-8")
 CONTROL, WRITE = f"spk1_s135_{MAIN}_control", f"spk1_s135_{MAIN}_write_k1"
@@ -684,6 +685,134 @@ def test_a_function_check_that_fails_makes_the_shard_invalid(small, tmp_path, mo
     outcome = runner.run(TEXT)
     assert (outcome.status, outcome.reason) == ("INVALID", "함수 보존 점검이 실패했다")
     assert shard.shard_problems(tmp_path / "run" / TEXT)
+
+
+# --- 재는 쪽의 유한하지 않은 값 --------------------------------------------------------------
+
+
+def canned(patch: pytest.MonkeyPatch, spoiled=(), nll=lambda window: 700.0) -> None:
+    """모델에 묻는 자리를 정해 둔 답으로 바꾼다. `spoiled`는 첫 답 자리가 유한하지 않은
+    (질문, 판독, 조건)이고, `nll`은 일반 글 구간마다의 NLL 합이다."""
+    flat = {value: {"lower": -3.0, "capital": -4.0} for value in rows.VALUES}
+
+    def one(model, prompt, *, question_id, group, stop_ids, counters, phase, **_):
+        counters.add(phase, group.category, questions=1, generate_calls=1, forward_calls=1)
+        finite = (question_id, group.reading, group.condition) not in spoiled
+        return lm.Generation(question_id, (stop_ids[0],), "eos", finite, flat)
+
+    def batch(model, items, *, batch_size, pad_id, **more):
+        return {q: one(model, prompt, question_id=q, **more) for q, prompt in items}
+
+    def window(model, tokens, *, counters, phase):
+        counters.add(phase, "general-text", forward_calls=1)
+        window.number += 1
+        return nll((window.number - 1) % 32), 255
+
+    window.number = 0
+    patch.setattr(lm, "generate_one", one)
+    patch.setattr(lm, "generate_batch", batch)
+    patch.setattr(lm, "window_nll", window)
+
+
+def ran_once(small, out: Path, name: str) -> shard.Outcome:
+    place, path = small
+    runner = shards.Runner(
+        settings=path, out=out, worlds_dir=place.worlds, general_text=place.text,
+        base_dirs={"s135": str(place.tiny)},
+    )  # fmt: skip
+    return runner.run(name)
+
+
+def judged_rows(control=(), texts=None) -> tuple[int, list[str]]:
+    """그 행들을 읽은 판정의 (순서, 까닭). 쓰기의 행이 없으므로 순서 1이 아니면 순서 2(표본)다."""
+    source = cell.WorldInput(score.World(real_world(MAIN)), 0, "0" * 12, control=control)
+    observed = cell.observe(cell.CellInput(cell.Cell("s135", 1), [source], empty_text=texts))
+    found = rules.judge_cell(observed)
+    return found["order"], found["problems"]
+
+
+EMPTY = "빈 가지의 일반 글 perplexity가 유한하지 않다"
+# exp가 float64를 넘는 곳은 token마다의 평균 NLL 709.7827…이다. 구간의 합은 255 token의 것이다.
+TEXTS = {
+    "every window": (lambda window: 700.0, True),
+    "one window is not a number": (lambda window: float("nan") if window == 31 else 700.0, False),
+    "one window is infinite": (lambda window: float("inf") if window == 0 else 700.0, False),
+    "just inside the range": (lambda window: 709.78 * 255, True),
+    "just outside the range": (lambda window: 709.79 * 255, False),
+    "one large window": (lambda window: 1e300 if window == 5 else 0.0, False),
+}
+
+
+@pytest.mark.parametrize("name", TEXTS)
+def test_the_text_of_the_empty_branch_is_invalid_when_the_judgement_would_say_so(
+    name, small, tmp_path, monkeypatch
+):
+    nll, good = TEXTS[name]
+    canned(monkeypatch, nll=nll)
+    outcome = ran_once(small, tmp_path / "run", TEXT)
+    assert (outcome.status, outcome.reason) == (("OK", None) if good else ("INVALID", EMPTY))
+    # 행과 수의 기록이 남아 있다. 그 행을 읽은 판정이 같은 말을 한다.
+    path = results(tmp_path / "run", TEXT) / "general_text.jsonl"
+    assert path.is_file()
+    texts = rows.read_rows(path, "general_text")
+    assert len(texts) == 32 and counts(tmp_path / "run", TEXT)["done"]["general_text"] == 32
+    assert judged_rows(texts=texts) == ((2, []) if good else (1, [EMPTY]))
+
+
+NOT_FINITE = "의 본 판정 생성 {}개에서 첫 답 자리 logit이 유한하지 않다"
+# (판독, 종류, 조건) -> 유한하지 않은 생성의 수, 그리고 닫힌 까닭들. 비어 있으면 OK다.
+SPOILED_ANSWERS = {
+    "none": ({}, []),
+    "one of base": ({("solo", "diff", "base"): 1}, [f"{MAIN}: base" + NOT_FINITE.format(1)]),
+    "three of ctx": ({("solo", "diff", "ctx"): 3}, [f"{MAIN}: ctx" + NOT_FINITE.format(3)]),
+    "both": (
+        {("solo", "diff", "base"): 200, ("solo", "diff", "ctx"): 2},
+        [f"{MAIN}: base" + NOT_FINITE.format(200), f"{MAIN}: ctx" + NOT_FINITE.format(2)],
+    ),
+    "only the auxiliary readings": (
+        {("solo", "same", "base"): 5, ("solo", "same", "ctx"): 5, ("v5", "hop2", "base"): 5,
+         ("v5", "diff", "ctx"): 200, ("solo", "hop2", "ctx"): 5}, [],
+    ),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", SPOILED_ANSWERS)
+def test_the_control_is_invalid_when_the_judgement_would_say_so(name, small, tmp_path, monkeypatch):
+    chosen, why = SPOILED_ANSWERS[name]
+    world = World(small[0].worlds / MAIN)
+    spoiled = {
+        (question, reading, condition)
+        for (reading, what, condition), number in chosen.items()
+        for question in world.asked_everywhere(reading, what)[:number]
+    }
+    canned(monkeypatch, spoiled)
+    outcome = ran_once(small, tmp_path / "run", CONTROL)
+    expected = ("INVALID", "; ".join(why)) if why else ("OK", None)
+    assert (outcome.status, outcome.reason) == expected
+    # 물을 것을 모두 묻고 닫는다.
+    assert (results(tmp_path / "run", CONTROL) / "answers" / f"{CONTROL}.jsonl").is_file()
+    found = answers(tmp_path / "run", CONTROL)
+    assert len(found) == 450 + 710
+    assert sum(not row["first_logits_finite"] for row in found) == len(spoiled)
+    assert judged_rows(control=found) == ((1, why) if why else (2, []))
+
+
+def test_a_written_branch_with_values_that_are_not_finite_is_a_result(
+    small, tmp_path, monkeypatch
+):
+    world = World(small[0].worlds / MAIN)
+    everything = {
+        (question, "solo", condition)
+        for question in world.asked_everywhere("solo", "diff")
+        for condition in ("write", "wrong")
+    }
+    canned(monkeypatch, everything, nll=lambda window: float("nan"))
+    outcome = ran_once(small, tmp_path / "run", WRITE)
+    assert (outcome.status, outcome.reason) == ("OK", None)
+    texts = rows.read_rows(results(tmp_path / "run", WRITE) / "general_text.jsonl", "general_text")
+    assert texts and all(row["nll_sum_nonfinite"] for row in texts)
+    spoiled = [row for row in answers(tmp_path / "run", WRITE) if not row["first_logits_finite"]]
+    assert len(spoiled) == 400
 
 
 def _left_out(original, body, group, questions) -> int:
