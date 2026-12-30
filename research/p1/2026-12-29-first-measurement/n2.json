@@ -1,0 +1,8467 @@
+{
+ "schema_version": "fcl.n2-first-measurement/v0",
+ "description": "이 측정은 SPK-1 단계 2의 OL-1 측정을 대신하지 않는다.",
+ "note": "이 측정은 SPK-1 단계 2의 OL-1 측정을 대신하지 않는다.",
+ "written_at": "2026-12-28T23:05:04Z",
+ "rehearsal": false,
+ "gpu_class": "24",
+ "run_id": "n2-24g-01",
+ "counts_as_evidence": true,
+ "settings": {
+  "seed": 0,
+  "warmup": 1,
+  "call_repeats": 50,
+  "bundle_repeats": 3,
+  "lengths": [
+   1,
+   16,
+   64,
+   256,
+   1024
+  ],
+  "question_batches": [
+   1,
+   8,
+   32
+  ],
+  "question_tokens": 120,
+  "piece_tokens": 256,
+  "write_eta": 0.1,
+  "norm_clip": 1.0,
+  "m5": {
+   "procs": [
+    1,
+    2,
+    4,
+    8,
+    12
+   ],
+   "units": 20,
+   "write_steps": 3,
+   "questions": 20,
+   "reduced_note": null
+  },
+  "m6": {
+   "pieces": [
+    3,
+    1
+   ],
+   "write_steps": 3,
+   "question_tokens": 128,
+   "answer_tokens": 8,
+   "general_tokens": 256,
+   "inner_step_size": 0.1,
+   "kl_weight": 1.0,
+   "outer_learning_rate": 0.001,
+   "outer_steps": 10
+  }
+ },
+ "environment": {
+  "libraries": {
+   "python": "3.12.3",
+   "torch": "2.9.1+cu128",
+   "transformers": "4.57.6",
+   "safetensors": "0.6.2"
+  },
+  "torch_cuda": "12.8",
+  "cuda_available": true,
+  "gpus": [
+   {
+    "name": "NVIDIA GeForce RTX 4090",
+    "memory_bytes": 25280839680,
+    "compute_capability": "8.9"
+   }
+  ],
+  "gpu_driver": "610.57.04",
+  "vcpu": 48,
+  "memory_total_bytes": 270099951616,
+  "bf16_supported": true,
+  "sdpa_backends": {
+   "flash": true,
+   "mem_efficient": true,
+   "math": true
+  },
+  "status": "ok",
+  "error": null,
+  "discarded": false,
+  "discard_reason": null,
+  "run_id": "n2-24g-01"
+ },
+ "input_sha256": {
+  "s135": {
+   "forward": "cca0bb322017d3d1d2604c52280d4aa63a7f84a62681f45244c50a085e2181cd",
+   "questions": "e2f8fd5232275be35e8811c85060f205a01dafddd38c7470b3fc750db4770741",
+   "next": "f0865ddd2f2c7883dd1f2c5dd6d1d7bb1f54933618fb0e1be16d91fb25899a5e",
+   "pieces": "df1fb813c7590ccb21a720a89ca4cc4358a271de5e1b31e1c531940818d49f89",
+   "episode_question": "221cecebc2602ff3a5dbfae2a915956e9df5ffc4e87e1707d37ffb1d044d5d20",
+   "general": "5ae70345bb47b78567bc5da5908bab7c86d4c439dfd6263b925479347657ee37"
+  },
+  "s360": {
+   "forward": "cca0bb322017d3d1d2604c52280d4aa63a7f84a62681f45244c50a085e2181cd",
+   "questions": "e2f8fd5232275be35e8811c85060f205a01dafddd38c7470b3fc750db4770741",
+   "next": "f0865ddd2f2c7883dd1f2c5dd6d1d7bb1f54933618fb0e1be16d91fb25899a5e",
+   "pieces": "df1fb813c7590ccb21a720a89ca4cc4358a271de5e1b31e1c531940818d49f89",
+   "episode_question": "221cecebc2602ff3a5dbfae2a915956e9df5ffc4e87e1707d37ffb1d044d5d20",
+   "general": "5ae70345bb47b78567bc5da5908bab7c86d4c439dfd6263b925479347657ee37"
+  }
+ },
+ "items": [
+  {
+   "key": "m1",
+   "kind": "m1",
+   "base": null,
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:05:29Z",
+    "host": {
+     "load_average": [
+      0.66357421875,
+      0.5830078125,
+      0.322265625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.73,
+      "memory": 0.0,
+      "io": 1.22
+     },
+     "mem_available_bytes": 255780556800
+    },
+    "gpu": {
+     "clock_mhz": 210.0,
+     "temperature_c": 35.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:05:38Z",
+    "host": {
+     "load_average": [
+      0.7158203125,
+      0.59716796875,
+      0.330078125
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.62,
+      "memory": 0.0,
+      "io": 0.69
+     },
+     "mem_available_bytes": 255757209600
+    },
+    "gpu": {
+     "clock_mhz": 210.0,
+     "temperature_c": 35.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 0.0,
+    "peak_reserved_gib": 0.0,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": null
+   },
+   "gpu_smi_gib": null
+  },
+  {
+   "key": "m2_s135",
+   "kind": "m2",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:05:38Z",
+    "host": {
+     "load_average": [
+      0.7158203125,
+      0.59716796875,
+      0.330078125
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.51,
+      "memory": 0.0,
+      "io": 0.75
+     },
+     "mem_available_bytes": 255770288128
+    },
+    "gpu": {
+     "clock_mhz": 210.0,
+     "temperature_c": 35.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:05:51Z",
+    "host": {
+     "load_average": [
+      0.7529296875,
+      0.60986328125,
+      0.33740234375
+     ],
+     "psi_some_avg10": {
+      "cpu": 20.78,
+      "memory": 0.0,
+      "io": 0.22
+     },
+     "mem_available_bytes": 255847526400
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 38.0,
+     "utilization_percent": 6.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 0.5873517990112305,
+    "peak_reserved_gib": 0.609375,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.083984375
+   },
+   "gpu_smi_gib": 1.083984375
+  },
+  {
+   "key": "m2_s360",
+   "kind": "m2",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:05:51Z",
+    "host": {
+     "load_average": [
+      0.7529296875,
+      0.60986328125,
+      0.33740234375
+     ],
+     "psi_some_avg10": {
+      "cpu": 20.78,
+      "memory": 0.0,
+      "io": 0.22
+     },
+     "mem_available_bytes": 255812956160
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 38.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:06:02Z",
+    "host": {
+     "load_average": [
+      0.80859375,
+      0.6298828125,
+      0.34912109375
+     ],
+     "psi_some_avg10": {
+      "cpu": 12.82,
+      "memory": 0.0,
+      "io": 0.06
+     },
+     "mem_available_bytes": 256041508864
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 38.0,
+     "utilization_percent": 29.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.4313721656799316,
+    "peak_reserved_gib": 1.45703125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.931640625
+   },
+   "gpu_smi_gib": 1.931640625
+  },
+  {
+   "key": "m3_s135_fp32",
+   "kind": "m3",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:06:02Z",
+    "host": {
+     "load_average": [
+      0.80859375,
+      0.6298828125,
+      0.34912109375
+     ],
+     "psi_some_avg10": {
+      "cpu": 12.82,
+      "memory": 0.0,
+      "io": 0.06
+     },
+     "mem_available_bytes": 256025956352
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 38.0,
+     "utilization_percent": 29.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:07:46Z",
+    "host": {
+     "load_average": [
+      1.13671875,
+      0.78564453125,
+      0.435546875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.1
+     },
+     "mem_available_bytes": 255952109568
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 26.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 0.8245282173156738,
+    "peak_reserved_gib": 0.923828125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.3984375
+   },
+   "gpu_smi_gib": 1.3984375
+  },
+  {
+   "key": "m3_s135_bf16",
+   "kind": "m3",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:07:46Z",
+    "host": {
+     "load_average": [
+      1.13671875,
+      0.78564453125,
+      0.435546875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.1
+     },
+     "mem_available_bytes": 255959105536
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:09:37Z",
+    "host": {
+     "load_average": [
+      1.111328125,
+      0.9111328125,
+      0.5263671875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256081874944
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 19.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 0.42977094650268555,
+    "peak_reserved_gib": 0.544921875,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.025390625
+   },
+   "gpu_smi_gib": 1.025390625
+  },
+  {
+   "key": "m3_s360_fp32",
+   "kind": "m3",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:09:37Z",
+    "host": {
+     "load_average": [
+      1.111328125,
+      0.9111328125,
+      0.5263671875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256072650752
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:11:35Z",
+    "host": {
+     "load_average": [
+      1.19580078125,
+      1.08740234375,
+      0.650390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255990996992
+    },
+    "gpu": {
+     "clock_mhz": 2715.0,
+     "temperature_c": 45.0,
+     "utilization_percent": 44.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.8736648559570312,
+    "peak_reserved_gib": 2.01171875,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 2.486328125
+   },
+   "gpu_smi_gib": 2.486328125
+  },
+  {
+   "key": "m3_s360_bf16",
+   "kind": "m3",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:11:35Z",
+    "host": {
+     "load_average": [
+      1.19580078125,
+      1.08740234375,
+      0.650390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256010440704
+    },
+    "gpu": {
+     "clock_mhz": 2715.0,
+     "temperature_c": 45.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:13:34Z",
+    "host": {
+     "load_average": [
+      1.38134765625,
+      1.17333984375,
+      0.73828125
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256035659776
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 29.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 0.9754695892333984,
+    "peak_reserved_gib": 1.087890625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.568359375
+   },
+   "gpu_smi_gib": 1.568359375
+  },
+  {
+   "key": "m4_s135_fp32",
+   "kind": "m4",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:13:34Z",
+    "host": {
+     "load_average": [
+      1.38134765625,
+      1.17333984375,
+      0.73828125
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256025628672
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:14:01Z",
+    "host": {
+     "load_average": [
+      1.32470703125,
+      1.17529296875,
+      0.7509765625
+     ],
+     "psi_some_avg10": {
+      "cpu": 1.46,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256109150208
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 34.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.0596108436584473,
+    "peak_reserved_gib": 1.298828125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.806640625
+   },
+   "gpu_smi_gib": 1.806640625
+  },
+  {
+   "key": "m4_s135_bf16",
+   "kind": "m4",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:14:01Z",
+    "host": {
+     "load_average": [
+      1.32470703125,
+      1.17529296875,
+      0.7509765625
+     ],
+     "psi_some_avg10": {
+      "cpu": 1.46,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256125476864
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:14:28Z",
+    "host": {
+     "load_average": [
+      1.2744140625,
+      1.1748046875,
+      0.7646484375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.2,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256019070976
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 28.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 0.738492488861084,
+    "peak_reserved_gib": 0.994140625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.5078125
+   },
+   "gpu_smi_gib": 1.5078125
+  },
+  {
+   "key": "m4_s360_fp32",
+   "kind": "m4",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:14:28Z",
+    "host": {
+     "load_average": [
+      1.2744140625,
+      1.1748046875,
+      0.7646484375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.2,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255997493248
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:14:56Z",
+    "host": {
+     "load_average": [
+      1.11767578125,
+      1.14404296875,
+      0.76611328125
+     ],
+     "psi_some_avg10": {
+      "cpu": 2.05,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256039845888
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 54.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 2.132425308227539,
+    "peak_reserved_gib": 2.40625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 2.9140625
+   },
+   "gpu_smi_gib": 2.9140625
+  },
+  {
+   "key": "m4_s360_bf16",
+   "kind": "m4",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:14:56Z",
+    "host": {
+     "load_average": [
+      1.11767578125,
+      1.14404296875,
+      0.76611328125
+     ],
+     "psi_some_avg10": {
+      "cpu": 2.05,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256037335040
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:15:25Z",
+    "host": {
+     "load_average": [
+      1.0703125,
+      1.12939453125,
+      0.77490234375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.22,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256067518464
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 40.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.3973770141601562,
+    "peak_reserved_gib": 1.646484375,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 2.16015625
+   },
+   "gpu_smi_gib": 2.16015625
+  },
+  {
+   "key": "m5_s135_p1",
+   "kind": "m5",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:15:25Z",
+    "host": {
+     "load_average": [
+      1.0703125,
+      1.12939453125,
+      0.77490234375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.22,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256047824896
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:19:36Z",
+    "host": {
+     "load_average": [
+      1.13330078125,
+      1.1318359375,
+      0.87255859375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256143060992
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 30.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.0600972175598145,
+    "peak_reserved_gib": 1.103515625,
+    "total_gib": 23.54461669921875
+   },
+   "gpu_smi_gib": 1.611328125
+  },
+  {
+   "key": "m5_s135_p2",
+   "kind": "m5",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:19:36Z",
+    "host": {
+     "load_average": [
+      1.13330078125,
+      1.1318359375,
+      0.87255859375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256114020352
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:23:48Z",
+    "host": {
+     "load_average": [
+      2.16357421875,
+      1.85107421875,
+      1.25341796875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256057970688
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 44.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "threads": 24,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.0600972175598145,
+    "peak_reserved_gib": 1.103515625,
+    "total_gib": 23.54461669921875
+   },
+   "gpu_smi_gib": 3.22265625
+  },
+  {
+   "key": "m5_s135_p4",
+   "kind": "m5",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:23:48Z",
+    "host": {
+     "load_average": [
+      2.16357421875,
+      1.85107421875,
+      1.25341796875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256062197760
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 44.0,
+     "utilization_percent": 28.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:28:07Z",
+    "host": {
+     "load_average": [
+      3.8486328125,
+      3.11181640625,
+      1.935546875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256034013184
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 44.0,
+     "utilization_percent": 12.0
+    }
+   },
+   "threads": 12,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.0600972175598145,
+    "peak_reserved_gib": 1.103515625,
+    "total_gib": 23.54461669921875
+   },
+   "gpu_smi_gib": 6.4453125
+  },
+  {
+   "key": "m5_s135_p8",
+   "kind": "m5",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:28:08Z",
+    "host": {
+     "load_average": [
+      3.8486328125,
+      3.11181640625,
+      1.935546875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256037711872
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 44.0,
+     "utilization_percent": 18.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:33:44Z",
+    "host": {
+     "load_average": [
+      5.58642578125,
+      5.783203125,
+      3.56005859375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255971475456
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 44.0,
+     "utilization_percent": 12.0
+    }
+   },
+   "threads": 6,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.0600972175598145,
+    "peak_reserved_gib": 1.103515625,
+    "total_gib": 23.54461669921875
+   },
+   "gpu_smi_gib": 12.890625
+  },
+  {
+   "key": "m5_s135_p12",
+   "kind": "m5",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:33:44Z",
+    "host": {
+     "load_average": [
+      5.58642578125,
+      5.783203125,
+      3.56005859375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255970459648
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 44.0,
+     "utilization_percent": 16.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:40:41Z",
+    "host": {
+     "load_average": [
+      8.54443359375,
+      9.68701171875,
+      6.388671875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.01,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255965085696
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 43.0,
+     "utilization_percent": 30.0
+    }
+   },
+   "threads": 4,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.0600972175598145,
+    "peak_reserved_gib": 1.103515625,
+    "total_gib": 23.54461669921875
+   },
+   "gpu_smi_gib": 19.3359375
+  },
+  {
+   "key": "m5_s360_p1",
+   "kind": "m5",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:40:41Z",
+    "host": {
+     "load_average": [
+      8.54443359375,
+      9.68701171875,
+      6.388671875
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.01,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255958200320
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 43.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:45:09Z",
+    "host": {
+     "load_average": [
+      1.0810546875,
+      4.515625,
+      5.02197265625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256088698880
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 51.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 2.1324234008789062,
+    "peak_reserved_gib": 2.2109375,
+    "total_gib": 23.54461669921875
+   },
+   "gpu_smi_gib": 2.71875
+  },
+  {
+   "key": "m5_s360_p2",
+   "kind": "m5",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:45:09Z",
+    "host": {
+     "load_average": [
+      1.0810546875,
+      4.515625,
+      5.02197265625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256060567552
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:49:40Z",
+    "host": {
+     "load_average": [
+      2.1005859375,
+      3.0732421875,
+      4.275390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256117628928
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 48.0
+    }
+   },
+   "threads": 24,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 2.1324234008789062,
+    "peak_reserved_gib": 2.2109375,
+    "total_gib": 23.54461669921875
+   },
+   "gpu_smi_gib": 5.4375
+  },
+  {
+   "key": "m5_s360_p4",
+   "kind": "m5",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:49:40Z",
+    "host": {
+     "load_average": [
+      2.1005859375,
+      3.0732421875,
+      4.275390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256102453248
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 2.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:54:19Z",
+    "host": {
+     "load_average": [
+      4.1240234375,
+      3.806640625,
+      4.2646484375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256019894272
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 45.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "threads": 12,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 2.1324234008789062,
+    "peak_reserved_gib": 2.2109375,
+    "total_gib": 23.54461669921875
+   },
+   "gpu_smi_gib": 10.875
+  },
+  {
+   "key": "m5_s360_p8",
+   "kind": "m5",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:54:19Z",
+    "host": {
+     "load_average": [
+      4.1240234375,
+      3.806640625,
+      4.2646484375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256008482816
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 45.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T22:59:49Z",
+    "host": {
+     "load_average": [
+      7.4228515625,
+      6.6650390625,
+      5.44775390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256042487808
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 46.0,
+     "utilization_percent": 35.0
+    }
+   },
+   "threads": 6,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 2.1324234008789062,
+    "peak_reserved_gib": 2.2109375,
+    "total_gib": 23.54461669921875
+   },
+   "gpu_smi_gib": 21.75
+  },
+  {
+   "key": "m5_s360_p12",
+   "kind": "m5",
+   "base": "s360",
+   "status": "oom",
+   "error": "OutOfMemoryError: CUDA out of memory. Tried to allocate 20.00 MiB. GPU 0 has a total capacity of 23.54 GiB of which 1.94 MiB is free. Process 98182 has 2.72 GiB memory in use. Process 98190 has 2.66 GiB memory in use. Process 98184 has 2.58 GiB memory in use. Process 98186 has 1.88 GiB memory in use. Process 98194 has 2.58 GiB memory in use. Process 98196 has 1.82 GiB memory in use. Process 98176 has 1.88 GiB memory in use. Process 98198 has 1.82 GiB memory in use. Including non-PyTorch memory, ",
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T22:59:49Z",
+    "host": {
+     "load_average": [
+      7.4228515625,
+      6.6650390625,
+      5.44775390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.0,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256032780288
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 46.0,
+     "utilization_percent": 13.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:00:05Z",
+    "host": {
+     "load_average": [
+      10.0390625,
+      7.25927734375,
+      5.6611328125
+     ],
+     "psi_some_avg10": {
+      "cpu": 14.13,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 251926097920
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 43.0,
+     "utilization_percent": 75.0
+    }
+   },
+   "threads": 4,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 0.916900634765625,
+    "peak_reserved_gib": 0.919921875,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 23.474609375
+   },
+   "gpu_smi_gib": 23.474609375
+  },
+  {
+   "key": "m6probe_s135",
+   "kind": "m6probe",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:00:06Z",
+    "host": {
+     "load_average": [
+      10.0390625,
+      7.25927734375,
+      5.6611328125
+     ],
+     "psi_some_avg10": {
+      "cpu": 14.13,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 251932909568
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 43.0,
+     "utilization_percent": 93.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:00:18Z",
+    "host": {
+     "load_average": [
+      8.10400390625,
+      6.96826171875,
+      5.5908203125
+     ],
+     "psi_some_avg10": {
+      "cpu": 13.95,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 253628452864
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 48.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 3.602144241333008,
+    "peak_reserved_gib": 3.677734375,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.54296875
+   },
+   "gpu_smi_gib": 1.54296875
+  },
+  {
+   "key": "m6probe_s360",
+   "kind": "m6probe",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:00:18Z",
+    "host": {
+     "load_average": [
+      8.10400390625,
+      6.96826171875,
+      5.5908203125
+     ],
+     "psi_some_avg10": {
+      "cpu": 13.95,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 253621084160
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 30.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:00:31Z",
+    "host": {
+     "load_average": [
+      6.93115234375,
+      6.7548828125,
+      5.53564453125
+     ],
+     "psi_some_avg10": {
+      "cpu": 17.27,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255317217280
+    },
+    "gpu": {
+     "clock_mhz": 2790.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 32.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 6.240344524383545,
+    "peak_reserved_gib": 6.30859375,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 6.81640625
+   },
+   "gpu_smi_gib": 6.81640625
+  },
+  {
+   "key": "m6cmp_s135_e3",
+   "kind": "m6cmp",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:00:31Z",
+    "host": {
+     "load_average": [
+      6.93115234375,
+      6.7548828125,
+      5.53564453125
+     ],
+     "psi_some_avg10": {
+      "cpu": 17.27,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255319433216
+    },
+    "gpu": {
+     "clock_mhz": 2790.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 88.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:00:46Z",
+    "host": {
+     "load_average": [
+      5.61669921875,
+      6.47216796875,
+      5.46240234375
+     ],
+     "psi_some_avg10": {
+      "cpu": 9.3,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255794434048
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 100.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 10.200675010681152,
+    "peak_reserved_gib": 10.650390625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 11.158203125
+   },
+   "gpu_smi_gib": 11.158203125
+  },
+  {
+   "key": "m6cmp_s135_e1",
+   "kind": "m6cmp",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:00:46Z",
+    "host": {
+     "load_average": [
+      5.61669921875,
+      6.47216796875,
+      5.46240234375
+     ],
+     "psi_some_avg10": {
+      "cpu": 9.3,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255807168512
+    },
+    "gpu": {
+     "clock_mhz": 2790.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 79.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:00:58Z",
+    "host": {
+     "load_average": [
+      4.59326171875,
+      6.20361328125,
+      5.39013671875
+     ],
+     "psi_some_avg10": {
+      "cpu": 8.61,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255995064320
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 73.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 4.341930389404297,
+    "peak_reserved_gib": 4.498046875,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 4.427734375
+   },
+   "gpu_smi_gib": 4.427734375
+  },
+  {
+   "key": "m6cmp_s360_e3",
+   "kind": "m6cmp",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:00:58Z",
+    "host": {
+     "load_average": [
+      4.59326171875,
+      6.20361328125,
+      5.39013671875
+     ],
+     "psi_some_avg10": {
+      "cpu": 8.61,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255940411392
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 20.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:01:15Z",
+    "host": {
+     "load_average": [
+      3.72265625,
+      5.93212890625,
+      5.3134765625
+     ],
+     "psi_some_avg10": {
+      "cpu": 8.33,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255904743424
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 100.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 16.805304050445557,
+    "peak_reserved_gib": 17.591796875,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 18.099609375
+   },
+   "gpu_smi_gib": 18.099609375
+  },
+  {
+   "key": "m6cmp_s360_e1",
+   "kind": "m6cmp",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:01:15Z",
+    "host": {
+     "load_average": [
+      3.72265625,
+      5.93212890625,
+      5.3134765625
+     ],
+     "psi_some_avg10": {
+      "cpu": 8.33,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255872856064
+    },
+    "gpu": {
+     "clock_mhz": 2790.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 100.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:01:30Z",
+    "host": {
+     "load_average": [
+      3.26025390625,
+      5.72216796875,
+      5.25390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 17.17,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255944962048
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 99.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 7.333106517791748,
+    "peak_reserved_gib": 7.533203125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 8.041015625
+   },
+   "gpu_smi_gib": 8.041015625
+  },
+  {
+   "key": "m6_s135_e3_second",
+   "kind": "m6",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:01:30Z",
+    "host": {
+     "load_average": [
+      3.26025390625,
+      5.72216796875,
+      5.25390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 17.17,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255956312064
+    },
+    "gpu": {
+     "clock_mhz": 2790.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 51.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:02:11Z",
+    "host": {
+     "load_average": [
+      2.15771484375,
+      5.12841796875,
+      5.072265625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.76,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255946149888
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 46.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 10.20003366470337,
+    "peak_reserved_gib": 10.6953125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 11.203125
+   },
+   "gpu_smi_gib": 11.203125
+  },
+  {
+   "key": "m6_s135_e1_second",
+   "kind": "m6",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:02:11Z",
+    "host": {
+     "load_average": [
+      2.15771484375,
+      5.12841796875,
+      5.072265625
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.62,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255967387648
+    },
+    "gpu": {
+     "clock_mhz": 2790.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 100.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:02:33Z",
+    "host": {
+     "load_average": [
+      1.70458984375,
+      4.7802734375,
+      4.95751953125
+     ],
+     "psi_some_avg10": {
+      "cpu": 1.72,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256040669184
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 73.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 4.339824199676514,
+    "peak_reserved_gib": 4.54296875,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 5.05078125
+   },
+   "gpu_smi_gib": 5.05078125
+  },
+  {
+   "key": "m6_s135_e3_first",
+   "kind": "m6",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:02:33Z",
+    "host": {
+     "load_average": [
+      1.70458984375,
+      4.7802734375,
+      4.95751953125
+     ],
+     "psi_some_avg10": {
+      "cpu": 1.72,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256011370496
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:02:57Z",
+    "host": {
+     "load_average": [
+      1.43603515625,
+      4.5185546875,
+      4.86669921875
+     ],
+     "psi_some_avg10": {
+      "cpu": 2.78,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255992193024
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 36.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.3627119064331055,
+    "peak_reserved_gib": 1.439453125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.947265625
+   },
+   "gpu_smi_gib": 1.947265625
+  },
+  {
+   "key": "m6_s135_e1_first",
+   "kind": "m6",
+   "base": "s135",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:02:57Z",
+    "host": {
+     "load_average": [
+      1.40087890625,
+      4.4599609375,
+      4.845703125
+     ],
+     "psi_some_avg10": {
+      "cpu": 2.78,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256012103680
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:03:13Z",
+    "host": {
+     "load_average": [
+      1.46630859375,
+      4.32275390625,
+      4.7939453125
+     ],
+     "psi_some_avg10": {
+      "cpu": 5.81,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255998017536
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 36.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 1.3513813018798828,
+    "peak_reserved_gib": 1.427734375,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.935546875
+   },
+   "gpu_smi_gib": 1.935546875
+  },
+  {
+   "key": "m6_s360_e3_second",
+   "kind": "m6",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:03:13Z",
+    "host": {
+     "load_average": [
+      1.46630859375,
+      4.32275390625,
+      4.7939453125
+     ],
+     "psi_some_avg10": {
+      "cpu": 4.76,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255995138048
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 40.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:03:57Z",
+    "host": {
+     "load_average": [
+      1.31787109375,
+      3.88671875,
+      4.62255859375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.29,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256028819456
+    },
+    "gpu": {
+     "clock_mhz": 2715.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 82.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 16.8004207611084,
+    "peak_reserved_gib": 17.58984375,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 18.09765625
+   },
+   "gpu_smi_gib": 18.09765625
+  },
+  {
+   "key": "m6_s360_e1_second",
+   "kind": "m6",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:03:57Z",
+    "host": {
+     "load_average": [
+      1.31787109375,
+      3.88671875,
+      4.62255859375
+     ],
+     "psi_some_avg10": {
+      "cpu": 0.29,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 256031371264
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 100.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:04:21Z",
+    "host": {
+     "load_average": [
+      1.1591796875,
+      3.6826171875,
+      4.5390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 2.15,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255986155520
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 46.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 7.32822322845459,
+    "peak_reserved_gib": 7.53125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 8.0390625
+   },
+   "gpu_smi_gib": 8.0390625
+  },
+  {
+   "key": "m6_s360_e3_first",
+   "kind": "m6",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:04:21Z",
+    "host": {
+     "load_average": [
+      1.1591796875,
+      3.6826171875,
+      4.5390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 2.15,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255992377344
+    },
+    "gpu": {
+     "clock_mhz": 2775.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 100.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:04:46Z",
+    "host": {
+     "load_average": [
+      1.33837890625,
+      3.515625,
+      4.4599609375
+     ],
+     "psi_some_avg10": {
+      "cpu": 2.23,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255994601472
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 57.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 2.534151554107666,
+    "peak_reserved_gib": 2.5625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 3.0703125
+   },
+   "gpu_smi_gib": 3.0703125
+  },
+  {
+   "key": "m6_s360_e1_first",
+   "kind": "m6",
+   "base": "s360",
+   "status": "ok",
+   "error": null,
+   "discard_reason": null,
+   "before": {
+    "at": "2026-12-28T23:04:46Z",
+    "host": {
+     "load_average": [
+      1.33837890625,
+      3.515625,
+      4.4599609375
+     ],
+     "psi_some_avg10": {
+      "cpu": 2.23,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255989633024
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 42.0,
+     "utilization_percent": 0.0
+    }
+   },
+   "after": {
+    "at": "2026-12-28T23:05:04Z",
+    "host": {
+     "load_average": [
+      1.32177734375,
+      3.3681640625,
+      4.390625
+     ],
+     "psi_some_avg10": {
+      "cpu": 4.44,
+      "memory": 0.0,
+      "io": 0.0
+     },
+     "mem_available_bytes": 255576178688
+    },
+    "gpu": {
+     "clock_mhz": 2610.0,
+     "temperature_c": 41.0,
+     "utilization_percent": 2.0
+    }
+   },
+   "threads": 48,
+   "run_id": "n2-24g-01",
+   "memory": {
+    "peak_allocated_gib": 2.5140089988708496,
+    "peak_reserved_gib": 2.541015625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 3.048828125
+   },
+   "gpu_smi_gib": 3.048828125
+  }
+ ],
+ "rows": [
+  {
+   "item": "m2.load",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 4.531576401554048,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m2.load",
+   "repeats": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m2.hash",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.1818624883890152,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m2.hash",
+   "repeats": 1,
+   "bytes": 272496399,
+   "files": {
+    "all_results.json": {
+     "bytes": 783,
+     "sha256": "1f68a2e167194d764c414643b54f0960945dc3f46bc47ec53b02475df527f376"
+    },
+    "config.json": {
+     "bytes": 861,
+     "sha256": "8eb740e8bbe4cff95ea7b4588d17a2432deb16e8075bc5828ff7ba9be94d982a"
+    },
+    "eval_results.json": {
+     "bytes": 586,
+     "sha256": "6c7ecd0c2c0e8f6af8cbb34065fb2d5eb4c504febf2e266a7c7f948f13c70b7c"
+    },
+    "generation_config.json": {
+     "bytes": 132,
+     "sha256": "87b916edaaab66b3899b9d0dd0752727dff6666686da0504d89ae0a6e055a013"
+    },
+    "merges.txt": {
+     "bytes": 466391,
+     "sha256": "0b54e8aa4e53d5383e2e4bc635a56b43f9647f7b13832d5d9ecd8f82dac4f510"
+    },
+    "model.safetensors": {
+     "bytes": 269060552,
+     "sha256": "5af571cbf074e6d21a03528d2330792e532ca608f24ac70a143f6b369968ab8c"
+    },
+    "special_tokens_map.json": {
+     "bytes": 655,
+     "sha256": "2b7379f3ae813529281a5c602bc5a11c1d4e0a99107aaa597fe936c1e813ca52"
+    },
+    "tokenizer.json": {
+     "bytes": 2104556,
+     "sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c"
+    },
+    "tokenizer_config.json": {
+     "bytes": 3764,
+     "sha256": "4ec77d44f62efeb38d7e044a1db318f6a939438425312dfa333b8382dbad98df"
+    },
+    "train_results.json": {
+     "bytes": 232,
+     "sha256": "713996ce10b9d99a440fec73c0f3bdb2f3c4db6adba3d027bdaa40796f059b2d"
+    },
+    "trainer_state.json": {
+     "bytes": 57225,
+     "sha256": "9664b2f12a8a29cad27a12da7b0d3a1081c8ba1392bcec71fa3bfd4fafc11284"
+    },
+    "vocab.json": {
+     "bytes": 800662,
+     "sha256": "82b84012e3add4d01d12ba14442026e49b8cbbaead1f79ecf3d919784f82dc79"
+    }
+   },
+   "chat_template_sha256": "872be49dbb638044ad01b60388f48d469ff2980e5f0dccdc22ec907db54d0788",
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m2.load",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 1.8774361303076148,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m2.load",
+   "repeats": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m2.hash",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.45346605591475964,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m2.hash",
+   "repeats": 1,
+   "bytes": 727111146,
+   "files": {
+    "all_results.json": {
+     "bytes": 786,
+     "sha256": "71face5e244d784819f937a25206865c295c8889fe4359eec28bbec85d02da0d"
+    },
+    "config.json": {
+     "bytes": 846,
+     "sha256": "224f72354f10d617a359cc82ad15a3c96e866b9b2ffadb81997eeea9e88e22ee"
+    },
+    "eval_results.json": {
+     "bytes": 589,
+     "sha256": "db9bcb5c4f2a3be0d7e88f86af26f375c22c240954af86942d1554d87a488ce8"
+    },
+    "generation_config.json": {
+     "bytes": 132,
+     "sha256": "87b916edaaab66b3899b9d0dd0752727dff6666686da0504d89ae0a6e055a013"
+    },
+    "merges.txt": {
+     "bytes": 466391,
+     "sha256": "0b54e8aa4e53d5383e2e4bc635a56b43f9647f7b13832d5d9ecd8f82dac4f510"
+    },
+    "model.safetensors": {
+     "bytes": 723674912,
+     "sha256": "e6bffe7435d7ddc10fd3b9a9efd429dafbacb1cb17015fb5562664e7532bf86e"
+    },
+    "special_tokens_map.json": {
+     "bytes": 655,
+     "sha256": "2b7379f3ae813529281a5c602bc5a11c1d4e0a99107aaa597fe936c1e813ca52"
+    },
+    "tokenizer.json": {
+     "bytes": 2104556,
+     "sha256": "9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c"
+    },
+    "tokenizer_config.json": {
+     "bytes": 3764,
+     "sha256": "4ec77d44f62efeb38d7e044a1db318f6a939438425312dfa333b8382dbad98df"
+    },
+    "train_results.json": {
+     "bytes": 232,
+     "sha256": "fceae2634b0a268a8adbda73fd0b2192922b496054011f588d2c6e888db1cea1"
+    },
+    "trainer_state.json": {
+     "bytes": 57621,
+     "sha256": "2263f580ae0d7890acc11253b83138b3fc1250dc6728688a3387ce813b92eed1"
+    },
+    "vocab.json": {
+     "bytes": 800662,
+     "sha256": "82b84012e3add4d01d12ba14442026e49b8cbbaead1f79ecf3d919784f82dc79"
+    }
+   },
+   "chat_template_sha256": "872be49dbb638044ad01b60388f48d469ff2980e5f0dccdc22ec907db54d0788",
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.0328462072648108,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 1,
+   "min_seconds": 0.032707284204661846,
+   "max_seconds": 0.0337839936837554,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03505709255114198,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 16,
+   "min_seconds": 0.03415487054735422,
+   "max_seconds": 0.03836992383003235,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03510699234902859,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 64,
+   "min_seconds": 0.034468707628548145,
+   "max_seconds": 0.03790491819381714,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03530707070603967,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 256,
+   "min_seconds": 0.03486993350088596,
+   "max_seconds": 0.0379726467654109,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03631179640069604,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 1024,
+   "min_seconds": 0.03611258324235678,
+   "max_seconds": 0.037420401349663734,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.fit",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.fit",
+   "repeats": 50,
+   "t_l": 0.03436962753561092,
+   "t_tok": 2.043366343616772e-06,
+   "max_residual": 0.0015254636371437313,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.continue",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.030554352328181267,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.continue",
+   "min_seconds": 0.03000708669424057,
+   "max_seconds": 0.03156185336410999,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "generation",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.4949855552986264,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.4949855552986264,
+   "min_seconds": 0.48402190767228603,
+   "max_seconds": 0.5181271303445101,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 8,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.5460225427523255,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.06825281784404069,
+   "min_seconds": 0.5387030756101012,
+   "max_seconds": 0.6291779195889831,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 32,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.5582410166971385,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.01744503177178558,
+   "min_seconds": 0.5502527570351958,
+   "max_seconds": 0.5739560257643461,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03559583146125078,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 1,
+   "min_seconds": 0.035331868566572666,
+   "max_seconds": 0.037549128755927086,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03761415835469961,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 16,
+   "min_seconds": 0.03707595355808735,
+   "max_seconds": 0.0396153898909688,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03852702537551522,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 64,
+   "min_seconds": 0.03792173508554697,
+   "max_seconds": 0.04113332740962505,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.038141293451189995,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 256,
+   "min_seconds": 0.03739718999713659,
+   "max_seconds": 0.039105054922401905,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.0384356752038002,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 1024,
+   "min_seconds": 0.03781900741159916,
+   "max_seconds": 0.03892631642520428,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.fit",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.fit",
+   "repeats": 50,
+   "t_l": 0.037311124891643906,
+   "t_tok": 1.2919613433036437e-06,
+   "max_residual": 0.0017165853917364277,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.continue",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03327505104243755,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.continue",
+   "min_seconds": 0.03280484117567539,
+   "max_seconds": 0.034616654738783836,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.5376635962165892,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.5376635962165892,
+   "min_seconds": 0.5273788152262568,
+   "max_seconds": 0.5438735019415617,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 8,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.5864312956109643,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.07330391195137054,
+   "min_seconds": 0.5767573807388544,
+   "max_seconds": 0.6733808415010571,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 32,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.6018256018869579,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.018807050058967434,
+   "min_seconds": 0.5924367485567927,
+   "max_seconds": 0.6141551043838263,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.035508495289832354,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 1,
+   "min_seconds": 0.035084158182144165,
+   "max_seconds": 0.03668323438614607,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03718511061742902,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 16,
+   "min_seconds": 0.03642775770276785,
+   "max_seconds": 0.04013356380164623,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03723102482035756,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 64,
+   "min_seconds": 0.036789934150874615,
+   "max_seconds": 0.03851465880870819,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03759060753509402,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 256,
+   "min_seconds": 0.037159559316933155,
+   "max_seconds": 0.038899265229701996,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.04693981446325779,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 1024,
+   "min_seconds": 0.046528568491339684,
+   "max_seconds": 0.04800110496580601,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.fit",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.fit",
+   "repeats": 50,
+   "t_l": 0.03606269689316823,
+   "t_tok": 1.0390571829632267e-05,
+   "max_residual": 0.0011320757464600706,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.continue",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03262700606137514,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.continue",
+   "min_seconds": 0.03214948624372482,
+   "max_seconds": 0.033561903052031994,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "generation",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.5286275809630752,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.5286275809630752,
+   "min_seconds": 0.5198884503915906,
+   "max_seconds": 0.5511555494740605,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 8,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.581770175602287,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.07272127195028588,
+   "min_seconds": 0.5733486991375685,
+   "max_seconds": 0.6677663242444396,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 32,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.6425662487745285,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.020080195274204016,
+   "min_seconds": 0.6337158167734742,
+   "max_seconds": 0.6594067579135299,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.03812202112749219,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 1,
+   "min_seconds": 0.03770484495908022,
+   "max_seconds": 0.03933259937912226,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.039311160799115896,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 16,
+   "min_seconds": 0.038918343372642994,
+   "max_seconds": 0.040028924122452736,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.04062210861593485,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 64,
+   "min_seconds": 0.04012626316398382,
+   "max_seconds": 0.04175574891269207,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.04104063892737031,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 256,
+   "min_seconds": 0.04006417375057936,
+   "max_seconds": 0.043633841909468174,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.041072274558246136,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.forward",
+   "length": 1024,
+   "min_seconds": 0.04078095778822899,
+   "max_seconds": 0.04429555591195822,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.fit",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.fit",
+   "repeats": 50,
+   "t_l": 0.03954399315046043,
+   "t_tok": 1.7988525171617982e-06,
+   "max_residual": 0.0014237708754853973,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.continue",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.035647387616336346,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.continue",
+   "min_seconds": 0.03541881497949362,
+   "max_seconds": 0.036572535522282124,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.576116462238133,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.576116462238133,
+   "min_seconds": 0.5670109270140529,
+   "max_seconds": 0.6232517417520285,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 8,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.6254471805877984,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.0781808975734748,
+   "min_seconds": 0.6178356669843197,
+   "max_seconds": 0.7126261480152607,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m3.question",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 32,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.6473037353716791,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m3.question",
+   "per_question_seconds": 0.02022824173036497,
+   "min_seconds": 0.6363358404487371,
+   "max_seconds": 0.6590783074498177,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.039048928301781416,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.forward",
+   "min_seconds": 0.038610597141087055,
+   "max_seconds": 0.03986288793385029,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "write_step",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.11261386191472411,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write1",
+   "min_seconds": 0.11163880489766598,
+   "max_seconds": 0.11558109987527132,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write3",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.32193388417363167,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write3",
+   "min_seconds": 0.3173963539302349,
+   "max_seconds": 0.33654862828552723,
+   "repeats": 3,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write10",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 1.0621386133134365,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write10",
+   "min_seconds": 1.0605930890887976,
+   "max_seconds": 1.065459055826068,
+   "repeats": 3,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "general_text",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.040334043093025684,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.general_text",
+   "min_seconds": 0.039658958092331886,
+   "max_seconds": 0.04125225730240345,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.derived",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.derived",
+   "t_w_seconds": 0.0735649336129427,
+   "c_w": 2.883916840032372,
+   "three_steps_per_forward": 8.24437182208007,
+   "memory": {
+    "peak_allocated_gib": 1.0596108436584473,
+    "peak_reserved_gib": 1.298828125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.806640625
+   },
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.forward",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.042831454426050186,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.forward",
+   "min_seconds": 0.04210316017270088,
+   "max_seconds": 0.04402283672243357,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write1",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.12335154600441456,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write1",
+   "min_seconds": 0.12176261469721794,
+   "max_seconds": 0.13077061716467142,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write3",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.3704774556681514,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write3",
+   "min_seconds": 0.36928996350616217,
+   "max_seconds": 0.3731902977451682,
+   "repeats": 3,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write10",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 1.2417001789435744,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write10",
+   "min_seconds": 1.240952866151929,
+   "max_seconds": 1.2472115280106664,
+   "repeats": 3,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.general_text",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.04448082530871034,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.general_text",
+   "min_seconds": 0.04361594561487436,
+   "max_seconds": 0.045671761967241764,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.derived",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.derived",
+   "t_w_seconds": 0.08052009157836437,
+   "c_w": 2.879928960091345,
+   "three_steps_per_forward": 8.649658542597287,
+   "memory": {
+    "peak_allocated_gib": 0.738492488861084,
+    "peak_reserved_gib": 0.994140625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.5078125
+   },
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.041289244312793016,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.forward",
+   "min_seconds": 0.04061696492135525,
+   "max_seconds": 0.04446646757423878,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "write_step",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.11964107071980834,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write1",
+   "min_seconds": 0.11841059662401676,
+   "max_seconds": 0.12330362387001514,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write3",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.36283584870398045,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write3",
+   "min_seconds": 0.36144185718148947,
+   "max_seconds": 0.36533750034868717,
+   "repeats": 3,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write10",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 1.2096574064344168,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write10",
+   "min_seconds": 1.1363064758479595,
+   "max_seconds": 1.2124195313081145,
+   "repeats": 3,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "general_text",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.04276403272524476,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.general_text",
+   "min_seconds": 0.04228531941771507,
+   "max_seconds": 0.04420469794422388,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.derived",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.derived",
+   "t_w_seconds": 0.07835182640701532,
+   "c_w": 2.897632851147602,
+   "three_steps_per_forward": 8.787660194390135,
+   "memory": {
+    "peak_allocated_gib": 2.132425308227539,
+    "peak_reserved_gib": 2.40625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 2.9140625
+   },
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.forward",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.046433990355581045,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.forward",
+   "min_seconds": 0.0458510247990489,
+   "max_seconds": 0.04794419836252928,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write1",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.13307500258088112,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write1",
+   "min_seconds": 0.13181388936936855,
+   "max_seconds": 0.13598517049103975,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write3",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.39973909594118595,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write3",
+   "min_seconds": 0.3974401820451021,
+   "max_seconds": 0.4016606220975518,
+   "repeats": 3,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.write10",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 1.3319894215092063,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.write10",
+   "min_seconds": 1.3274331353604794,
+   "max_seconds": 1.3326447205618024,
+   "repeats": 3,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.general_text",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.04783910792320967,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.general_text",
+   "min_seconds": 0.04761349968612194,
+   "max_seconds": 0.04983863327652216,
+   "repeats": 50,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m4.derived",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "bf16",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m4.derived",
+   "t_w_seconds": 0.08664101222530007,
+   "c_w": 2.865896330722876,
+   "three_steps_per_forward": 8.608760368860697,
+   "memory": {
+    "peak_allocated_gib": 1.3973770141601562,
+    "peak_reserved_gib": 1.646484375,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 2.16015625
+   },
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 1,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 11.37062773713842,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "repeats": 20,
+   "threads": 48,
+   "units_per_minute": 5.269166202149233,
+   "units_in_window": 20.0,
+   "gpu_reserved_gib": 1.103515625,
+   "gpu_smi_gib": 1.611328125,
+   "gpu_utilization_percent": 11.429268292682927,
+   "cpu_utilization_percent": 2.4863096769451283,
+   "ram_gib": 1.6879768371582031,
+   "go": 4510518.706484238,
+   "spans": [
+    [
+     [
+      4510518.757040303,
+      4510530.117131499
+     ],
+     [
+      4510530.117140529,
+      4510541.471987828
+     ],
+     [
+      4510541.471997028,
+      4510552.805132616
+     ],
+     [
+      4510552.805140776,
+      4510564.172621702
+     ],
+     [
+      4510564.172629842,
+      4510575.65260855
+     ],
+     [
+      4510575.65261868,
+      4510587.089488241
+     ],
+     [
+      4510587.089496901,
+      4510598.441211426
+     ],
+     [
+      4510598.441219095,
+      4510609.824025161
+     ],
+     [
+      4510609.824033681,
+      4510621.149870966
+     ],
+     [
+      4510621.149878996,
+      4510632.640240836
+     ],
+     [
+      4510632.640249226,
+      4510644.029647034
+     ],
+     [
+      4510644.029654604,
+      4510655.415085728
+     ],
+     [
+      4510655.415094158,
+      4510666.81738517
+     ],
+     [
+      4510666.81739331,
+      4510678.168612433
+     ],
+     [
+      4510678.168620503,
+      4510689.637317836
+     ],
+     [
+      4510689.637326035,
+      4510701.011100583
+     ],
+     [
+      4510701.011108553,
+      4510712.536939123
+     ],
+     [
+      4510712.536947273,
+      4510723.848187961
+     ],
+     [
+      4510723.848195771,
+      4510735.149652002
+     ],
+     [
+      4510735.149659902,
+      4510746.497057217
+     ]
+    ]
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 2,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 11.520720337051898,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "repeats": 20,
+   "threads": 24,
+   "units_per_minute": 10.400216412978155,
+   "units_in_window": 39.928935836623545,
+   "gpu_reserved_gib": 2.20703125,
+   "gpu_smi_gib": 3.22265625,
+   "gpu_utilization_percent": 98.71084337349397,
+   "cpu_utilization_percent": 4.805209906016028,
+   "ram_gib": 3.396209716796875,
+   "go": 4510767.851096508,
+   "spans": [
+    [
+     [
+      4510767.902098547,
+      4510779.674972491
+     ],
+     [
+      4510779.674980821,
+      4510791.309275261
+     ],
+     [
+      4510791.309283641,
+      4510802.931192646
+     ],
+     [
+      4510802.931200495,
+      4510814.506478087
+     ],
+     [
+      4510814.506485787,
+      4510826.098364783
+     ],
+     [
+      4510826.098373263,
+      4510837.705730995
+     ],
+     [
+      4510837.705738875,
+      4510849.192350175
+     ],
+     [
+      4510849.192358105,
+      4510860.714018303
+     ],
+     [
+      4510860.714026892,
+      4510872.316389011
+     ],
+     [
+      4510872.316397282,
+      4510883.949616516
+     ],
+     [
+      4510883.949624316,
+      4510895.47296813
+     ],
+     [
+      4510895.47297583,
+      4510907.002642255
+     ],
+     [
+      4510907.002650435,
+      4510918.501328272
+     ],
+     [
+      4510918.501335982,
+      4510929.981388967
+     ],
+     [
+      4510929.981396787,
+      4510941.501177263
+     ],
+     [
+      4510941.501185102,
+      4510952.993154009
+     ],
+     [
+      4510952.993161679,
+      4510964.515120319
+     ],
+     [
+      4510964.515128229,
+      4510976.023283208
+     ],
+     [
+      4510976.023291208,
+      4510987.542122142
+     ],
+     [
+      4510987.542130173,
+      4510999.07616081
+     ]
+    ],
+    [
+     [
+      4510767.902052027,
+      4510779.629170104
+     ],
+     [
+      4510779.629179163,
+      4510791.097835023
+     ],
+     [
+      4510791.097842883,
+      4510802.634486242
+     ],
+     [
+      4510802.634494022,
+      4510814.089097547
+     ],
+     [
+      4510814.089105257,
+      4510825.637309791
+     ],
+     [
+      4510825.637318361,
+      4510837.158980872
+     ],
+     [
+      4510837.158989092,
+      4510848.682672623
+     ],
+     [
+      4510848.682680323,
+      4510860.21966177
+     ],
+     [
+      4510860.21966969,
+      4510871.847766186
+     ],
+     [
+      4510871.847774176,
+      4510883.416064031
+     ],
+     [
+      4510883.416071831,
+      4510894.924741561
+     ],
+     [
+      4510894.924749021,
+      4510906.410697952
+     ],
+     [
+      4510906.410705932,
+      4510917.892371284
+     ],
+     [
+      4510917.892379054,
+      4510929.405675746
+     ],
+     [
+      4510929.405683346,
+      4510940.884595336
+     ],
+     [
+      4510940.884602966,
+      4510952.334970345
+     ],
+     [
+      4510952.334977605,
+      4510963.759660914
+     ],
+     [
+      4510963.759668734,
+      4510975.246609585
+     ],
+     [
+      4510975.246616995,
+      4510986.740646031
+     ],
+     [
+      4510986.74065382,
+      4510998.256550326
+     ]
+    ]
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 4,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 11.786078646313399,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "repeats": 20,
+   "threads": 12,
+   "units_per_minute": 20.35622707375501,
+   "units_in_window": 79.40050327618793,
+   "gpu_reserved_gib": 4.4140625,
+   "gpu_smi_gib": 6.4453125,
+   "gpu_utilization_percent": 99.0,
+   "cpu_utilization_percent": 8.727044504225661,
+   "ram_gib": 6.777942657470703,
+   "go": 4511020.572605599,
+   "spans": [
+    [
+     [
+      4511020.625144775,
+      4511032.440914604
+     ],
+     [
+      4511032.440923584,
+      4511044.286388843
+     ],
+     [
+      4511044.286397363,
+      4511056.157783917
+     ],
+     [
+      4511056.157792417,
+      4511067.920233314
+     ],
+     [
+      4511067.920241074,
+      4511079.818381932
+     ],
+     [
+      4511079.818391922,
+      4511091.668554175
+     ],
+     [
+      4511091.668563175,
+      4511103.482093536
+     ],
+     [
+      4511103.482102316,
+      4511115.257301465
+     ],
+     [
+      4511115.257309815,
+      4511126.938673251
+     ],
+     [
+      4511126.938681331,
+      4511138.583222702
+     ],
+     [
+      4511138.583230942,
+      4511150.24731896
+     ],
+     [
+      4511150.24732695,
+      4511161.902209033
+     ],
+     [
+      4511161.902216953,
+      4511173.662525601
+     ],
+     [
+      4511173.662533811,
+      4511185.436789668
+     ],
+     [
+      4511185.436798158,
+      4511197.218206801
+     ],
+     [
+      4511197.218215141,
+      4511209.07743133
+     ],
+     [
+      4511209.07743957,
+      4511220.864183199
+     ],
+     [
+      4511220.864191669,
+      4511232.644219108
+     ],
+     [
+      4511232.644227348,
+      4511244.473581445
+     ],
+     [
+      4511244.473590545,
+      4511256.256611905
+     ]
+    ],
+    [
+     [
+      4511020.625144175,
+      4511032.431338381
+     ],
+     [
+      4511032.431347731,
+      4511044.158724548
+     ],
+     [
+      4511044.158732927,
+      4511055.954500907
+     ],
+     [
+      4511055.954509447,
+      4511067.686391326
+     ],
+     [
+      4511067.686399466,
+      4511079.554851318
+     ],
+     [
+      4511079.554860368,
+      4511091.427376882
+     ],
+     [
+      4511091.427385562,
+      4511103.212799226
+     ],
+     [
+      4511103.212807646,
+      4511115.064573282
+     ],
+     [
+      4511115.064581442,
+      4511126.923402916
+     ],
+     [
+      4511126.923412166,
+      4511138.664015659
+     ],
+     [
+      4511138.664024519,
+      4511150.438105862
+     ],
+     [
+      4511150.438113942,
+      4511162.188014332
+     ],
+     [
+      4511162.188023022,
+      4511173.97708257
+     ],
+     [
+      4511173.97709103,
+      4511185.79289764
+     ],
+     [
+      4511185.79290569,
+      4511197.582372143
+     ],
+     [
+      4511197.582380203,
+      4511209.392953391
+     ],
+     [
+      4511209.392961121,
+      4511221.164657002
+     ],
+     [
+      4511221.164665521,
+      4511232.920825435
+     ],
+     [
+      4511232.920833275,
+      4511244.711091334
+     ],
+     [
+      4511244.711099384,
+      4511256.437956148
+     ]
+    ],
+    [
+     [
+      4511020.625173725,
+      4511032.365466234
+     ],
+     [
+      4511032.365475274,
+      4511044.096845849
+     ],
+     [
+      4511044.096854109,
+      4511055.855263872
+     ],
+     [
+      4511055.855271883,
+      4511067.582399101
+     ],
+     [
+      4511067.582407321,
+      4511079.321912945
+     ],
+     [
+      4511079.321921525,
+      4511091.039971872
+     ],
+     [
+      4511091.039979982,
+      4511102.75579351
+     ],
+     [
+      4511102.755801659,
+      4511114.48547482
+     ],
+     [
+      4511114.48548266,
+      4511126.202623191
+     ],
+     [
+      4511126.202631691,
+      4511137.86921719
+     ],
+     [
+      4511137.86922555,
+      4511149.537875509
+     ],
+     [
+      4511149.537883189,
+      4511161.209937259
+     ],
+     [
+      4511161.209945089,
+      4511172.862399322
+     ],
+     [
+      4511172.862407333,
+      4511184.559614893
+     ],
+     [
+      4511184.559623153,
+      4511196.257073219
+     ],
+     [
+      4511196.257081079,
+      4511207.846804566
+     ],
+     [
+      4511207.846812626,
+      4511219.533591145
+     ],
+     [
+      4511219.533599055,
+      4511231.189230008
+     ],
+     [
+      4511231.189237868,
+      4511242.876953464
+     ],
+     [
+      4511242.876960984,
+      4511254.658244133
+     ]
+    ],
+    [
+     [
+      4511020.625179985,
+      4511032.562104283
+     ],
+     [
+      4511032.562113953,
+      4511044.49282836
+     ],
+     [
+      4511044.49283707,
+      4511056.448892514
+     ],
+     [
+      4511056.448900964,
+      4511068.361795034
+     ],
+     [
+      4511068.361803044,
+      4511080.285220489
+     ],
+     [
+      4511080.285229719,
+      4511092.175538839
+     ],
+     [
+      4511092.175547109,
+      4511104.086129201
+     ],
+     [
+      4511104.086138121,
+      4511116.008188631
+     ],
+     [
+      4511116.008197071,
+      4511127.951757499
+     ],
+     [
+      4511127.951766369,
+      4511139.857815403
+     ],
+     [
+      4511139.857823573,
+      4511151.749380757
+     ],
+     [
+      4511151.749388967,
+      4511163.679915466
+     ],
+     [
+      4511163.679923716,
+      4511175.553811548
+     ],
+     [
+      4511175.553820298,
+      4511187.367182162
+     ],
+     [
+      4511187.367190392,
+      4511199.201084152
+     ],
+     [
+      4511199.201092412,
+      4511211.066168552
+     ],
+     [
+      4511211.066176892,
+      4511222.879639621
+     ],
+     [
+      4511222.87964875,
+      4511234.777567042
+     ],
+     [
+      4511234.777575062,
+      4511246.56942322
+     ],
+     [
+      4511246.56943158,
+      4511258.327731046
+     ]
+    ]
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 8,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 13.603802802972496,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "repeats": 20,
+   "threads": 6,
+   "units_per_minute": 32.93049573410471,
+   "units_in_window": 144.88076564979545,
+   "gpu_reserved_gib": 8.828125,
+   "gpu_smi_gib": 12.890625,
+   "gpu_utilization_percent": 99.00210970464136,
+   "cpu_utilization_percent": 17.08617021867044,
+   "ram_gib": 13.519893646240234,
+   "go": 4511282.326860952,
+   "spans": [
+    [
+     [
+      4511282.379578273,
+      4511300.408979498
+     ],
+     [
+      4511300.408988298,
+      4511314.084761353
+     ],
+     [
+      4511314.084769773,
+      4511329.95141347
+     ],
+     [
+      4511329.95142221,
+      4511343.020927793
+     ],
+     [
+      4511343.020936243,
+      4511357.947761331
+     ],
+     [
+      4511357.947769762,
+      4511373.145481015
+     ],
+     [
+      4511373.145488945,
+      4511385.92062472
+     ],
+     [
+      4511385.92063321,
+      4511398.784995387
+     ],
+     [
+      4511398.785010467,
+      4511411.654011957
+     ],
+     [
+      4511411.654022197,
+      4511424.443794639
+     ],
+     [
+      4511424.443803179,
+      4511437.417978616
+     ],
+     [
+      4511437.417987056,
+      4511450.208411031
+     ],
+     [
+      4511450.208419361,
+      4511463.150613748
+     ],
+     [
+      4511463.150622298,
+      4511476.032716995
+     ],
+     [
+      4511476.032725045,
+      4511488.909339595
+     ],
+     [
+      4511488.909347905,
+      4511501.648181739
+     ],
+     [
+      4511501.648190658,
+      4511514.456853992
+     ],
+     [
+      4511514.456861792,
+      4511527.328727184
+     ],
+     [
+      4511527.328735174,
+      4511540.272456521
+     ],
+     [
+      4511540.272464291,
+      4511552.929638374
+     ]
+    ],
+    [
+     [
+      4511282.379577573,
+      4511302.890300989
+     ],
+     [
+      4511302.890310859,
+      4511324.226387869
+     ],
+     [
+      4511324.226403898,
+      4511337.326711574
+     ],
+     [
+      4511337.326720234,
+      4511352.476328361
+     ],
+     [
+      4511352.476337001,
+      4511366.598497187
+     ],
+     [
+      4511366.598506167,
+      4511380.320284128
+     ],
+     [
+      4511380.320292468,
+      4511402.888684911
+     ],
+     [
+      4511402.888699511,
+      4511425.395629115
+     ],
+     [
+      4511425.395641615,
+      4511438.873995296
+     ],
+     [
+      4511438.874010376,
+      4511454.839437489
+     ],
+     [
+      4511454.839446149,
+      4511470.659226148
+     ],
+     [
+      4511470.659234588,
+      4511485.857162094
+     ],
+     [
+      4511485.857170204,
+      4511499.977199743
+     ],
+     [
+      4511499.977208503,
+      4511513.6173149
+     ],
+     [
+      4511513.61732319,
+      4511529.083164121
+     ],
+     [
+      4511529.08317248,
+      4511542.305696573
+     ],
+     [
+      4511542.305705044,
+      4511557.876593693
+     ],
+     [
+      4511557.876602193,
+      4511569.834748565
+     ],
+     [
+      4511569.834756725,
+      4511581.519152242
+     ],
+     [
+      4511581.519160341,
+      4511593.032621155
+     ]
+    ],
+    [
+     [
+      4511282.379600193,
+      4511294.834643722
+     ],
+     [
+      4511294.834652512,
+      4511316.730883734
+     ],
+     [
+      4511316.730899453,
+      4511329.381704174
+     ],
+     [
+      4511329.381712144,
+      4511341.834172666
+     ],
+     [
+      4511341.834180706,
+      4511354.494068099
+     ],
+     [
+      4511354.494077099,
+      4511367.888791127
+     ],
+     [
+      4511367.888799447,
+      4511383.000959845
+     ],
+     [
+      4511383.000967725,
+      4511395.754619754
+     ],
+     [
+      4511395.754628144,
+      4511408.352648286
+     ],
+     [
+      4511408.352656706,
+      4511421.017197226
+     ],
+     [
+      4511421.017205436,
+      4511433.632581611
+     ],
+     [
+      4511433.632589661,
+      4511446.217669363
+     ],
+     [
+      4511446.217677543,
+      4511458.783917929
+     ],
+     [
+      4511458.783925909,
+      4511471.550885348
+     ],
+     [
+      4511471.550893728,
+      4511484.150948604
+     ],
+     [
+      4511484.150956564,
+      4511496.844405801
+     ],
+     [
+      4511496.844413731,
+      4511509.616559164
+     ],
+     [
+      4511509.616568074,
+      4511523.432448599
+     ],
+     [
+      4511523.432456179,
+      4511536.921339058
+     ],
+     [
+      4511536.921347058,
+      4511549.506388221
+     ]
+    ],
+    [
+     [
+      4511282.379605703,
+      4511302.815627202
+     ],
+     [
+      4511302.815636752,
+      4511317.146573981
+     ],
+     [
+      4511317.146590441,
+      4511335.232665112
+     ],
+     [
+      4511335.232673052,
+      4511348.779699491
+     ],
+     [
+      4511348.779707751,
+      4511363.144458206
+     ],
+     [
+      4511363.144467116,
+      4511377.340539006
+     ],
+     [
+      4511377.340547066,
+      4511393.308397968
+     ],
+     [
+      4511393.308405878,
+      4511408.942096139
+     ],
+     [
+      4511408.942104578,
+      4511423.331705842
+     ],
+     [
+      4511423.331714422,
+      4511437.606018582
+     ],
+     [
+      4511437.606027952,
+      4511450.750889686
+     ],
+     [
+      4511450.750897806,
+      4511465.227876664
+     ],
+     [
+      4511465.227884804,
+      4511478.697196007
+     ],
+     [
+      4511478.697204187,
+      4511494.56583764
+     ],
+     [
+      4511494.56584548,
+      4511509.582841549
+     ],
+     [
+      4511509.582853939,
+      4511523.984405194
+     ],
+     [
+      4511523.984412594,
+      4511538.006600849
+     ],
+     [
+      4511538.006609129,
+      4511552.338780866
+     ],
+     [
+      4511552.338789056,
+      4511564.251979218
+     ],
+     [
+      4511564.251986918,
+      4511576.041316471
+     ]
+    ],
+    [
+     [
+      4511282.379608963,
+      4511294.773905119
+     ],
+     [
+      4511294.773913888,
+      4511307.302101936
+     ],
+     [
+      4511307.302110596,
+      4511326.064403836
+     ],
+     [
+      4511326.064413476,
+      4511342.56974713
+     ],
+     [
+      4511342.56975511,
+      4511355.332328576
+     ],
+     [
+      4511355.332337186,
+      4511369.063140388
+     ],
+     [
+      4511369.063148498,
+      4511386.72446918
+     ],
+     [
+      4511386.72447676,
+      4511399.999280941
+     ],
+     [
+      4511399.999288711,
+      4511412.727530696
+     ],
+     [
+      4511412.727539406,
+      4511427.289039201
+     ],
+     [
+      4511427.289047552,
+      4511449.763308315
+     ],
+     [
+      4511449.763321855,
+      4511466.803283214
+     ],
+     [
+      4511466.803291144,
+      4511489.321250213
+     ],
+     [
+      4511489.321258412,
+      4511511.766734445
+     ],
+     [
+      4511511.766750944,
+      4511527.070211654
+     ],
+     [
+      4511527.070219454,
+      4511546.502751075
+     ],
+     [
+      4511546.502759015,
+      4511559.896112216
+     ],
+     [
+      4511559.896120426,
+      4511571.637616737
+     ],
+     [
+      4511571.637624557,
+      4511583.124196086
+     ],
+     [
+      4511583.124203226,
+      4511594.545135168
+     ]
+    ],
+    [
+     [
+      4511282.379627593,
+      4511300.513420627
+     ],
+     [
+      4511300.513429837,
+      4511315.946390896
+     ],
+     [
+      4511315.946399066,
+      4511330.911544772
+     ],
+     [
+      4511330.911552862,
+      4511347.671715959
+     ],
+     [
+      4511347.671723619,
+      4511360.91302234
+     ],
+     [
+      4511360.913031491,
+      4511374.556820994
+     ],
+     [
+      4511374.556829164,
+      4511388.406524204
+     ],
+     [
+      4511388.406531864,
+      4511404.078747596
+     ],
+     [
+      4511404.078764546,
+      4511417.137773478
+     ],
+     [
+      4511417.137781668,
+      4511433.429447302
+     ],
+     [
+      4511433.429457912,
+      4511446.217907691
+     ],
+     [
+      4511446.217915511,
+      4511459.666251684
+     ],
+     [
+      4511459.666260054,
+      4511477.164038699
+     ],
+     [
+      4511477.164046828,
+      4511490.381217002
+     ],
+     [
+      4511490.381225322,
+      4511504.880060045
+     ],
+     [
+      4511504.880068185,
+      4511519.542762021
+     ],
+     [
+      4511519.542769671,
+      4511535.49935145
+     ],
+     [
+      4511535.49935925,
+      4511550.362624409
+     ],
+     [
+      4511550.362632649,
+      4511562.223168797
+     ],
+     [
+      4511562.223176427,
+      4511573.992828007
+     ]
+    ],
+    [
+     [
+      4511282.379636113,
+      4511295.264509228
+     ],
+     [
+      4511295.264519818,
+      4511311.035226115
+     ],
+     [
+      4511311.035235675,
+      4511325.082536463
+     ],
+     [
+      4511325.082545153,
+      4511344.181900225
+     ],
+     [
+      4511344.181908735,
+      4511356.832895053
+     ],
+     [
+      4511356.832904273,
+      4511369.485621475
+     ],
+     [
+      4511369.485630625,
+      4511382.127663776
+     ],
+     [
+      4511382.127672466,
+      4511394.806442181
+     ],
+     [
+      4511394.806450671,
+      4511407.402621046
+     ],
+     [
+      4511407.402630026,
+      4511420.02956769
+     ],
+     [
+      4511420.0295763,
+      4511432.604244814
+     ],
+     [
+      4511432.604253294,
+      4511445.191967331
+     ],
+     [
+      4511445.191976071,
+      4511457.794693306
+     ],
+     [
+      4511457.794701926,
+      4511470.468378119
+     ],
+     [
+      4511470.468387479,
+      4511483.089831321
+     ],
+     [
+      4511483.089839771,
+      4511495.710006345
+     ],
+     [
+      4511495.710015534,
+      4511508.35981089
+     ],
+     [
+      4511508.35982,
+      4511520.962359279
+     ],
+     [
+      4511520.962368099,
+      4511533.639221795
+     ],
+     [
+      4511533.639230485,
+      4511546.355192666
+     ]
+    ],
+    [
+     [
+      4511282.379632482,
+      4511294.771955664
+     ],
+     [
+      4511294.771964284,
+      4511307.400658013
+     ],
+     [
+      4511307.400666503,
+      4511321.510401635
+     ],
+     [
+      4511321.510409645,
+      4511343.608326417
+     ],
+     [
+      4511343.608334377,
+      4511364.921575017
+     ],
+     [
+      4511364.921583837,
+      4511378.260343467
+     ],
+     [
+      4511378.260351677,
+      4511391.827850886
+     ],
+     [
+      4511391.827858956,
+      4511405.0784653
+     ],
+     [
+      4511405.07847339,
+      4511419.447442999
+     ],
+     [
+      4511419.447451489,
+      4511433.870620776
+     ],
+     [
+      4511433.870629005,
+      4511448.191831077
+     ],
+     [
+      4511448.191838807,
+      4511461.8672005
+     ],
+     [
+      4511461.86720861,
+      4511476.03101495
+     ],
+     [
+      4511476.03102335,
+      4511489.135717211
+     ],
+     [
+      4511489.135725151,
+      4511502.219807832
+     ],
+     [
+      4511502.219815952,
+      4511516.084760141
+     ],
+     [
+      4511516.08476781,
+      4511530.314715846
+     ],
+     [
+      4511530.314723846,
+      4511545.283905641
+     ],
+     [
+      4511545.283913581,
+      4511557.852520707
+     ],
+     [
+      4511557.852528307,
+      4511569.619871669
+     ]
+    ]
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 12,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 16.76519752899185,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "repeats": 20,
+   "threads": 4,
+   "units_per_minute": 38.960622192306516,
+   "units_in_window": 210.74583666937957,
+   "gpu_reserved_gib": 13.2421875,
+   "gpu_smi_gib": 19.3359375,
+   "gpu_utilization_percent": 93.8287197231834,
+   "cpu_utilization_percent": 23.219113854558255,
+   "ram_gib": 20.347991943359375,
+   "go": 4511624.16397876,
+   "spans": [
+    [
+     [
+      4511624.217023229,
+      4511650.747870865
+     ],
+     [
+      4511650.747879905,
+      4511675.86124075
+     ],
+     [
+      4511675.86124927,
+      4511693.55814359
+     ],
+     [
+      4511693.55815132,
+      4511715.281665187
+     ],
+     [
+      4511715.281673638,
+      4511734.957690861
+     ],
+     [
+      4511734.957707281,
+      4511755.447142508
+     ],
+     [
+      4511755.447150697,
+      4511772.167558149
+     ],
+     [
+      4511772.167566149,
+      4511788.687360298
+     ],
+     [
+      4511788.687368389,
+      4511805.181178146
+     ],
+     [
+      4511805.181186566,
+      4511821.660899182
+     ],
+     [
+      4511821.660907362,
+      4511838.271473416
+     ],
+     [
+      4511838.271481526,
+      4511854.816171197
+     ],
+     [
+      4511854.816179326,
+      4511871.312532436
+     ],
+     [
+      4511871.312540176,
+      4511887.81368114
+     ],
+     [
+      4511887.81368915,
+      4511904.311088616
+     ],
+     [
+      4511904.311096786,
+      4511920.824867431
+     ],
+     [
+      4511920.82487517,
+      4511936.679394398
+     ],
+     [
+      4511936.679402508,
+      4511952.175593466
+     ],
+     [
+      4511952.175601626,
+      4511965.209410829
+     ],
+     [
+      4511965.209418639,
+      4511977.836061634
+     ]
+    ],
+    [
+     [
+      4511624.216992759,
+      4511639.884610409
+     ],
+     [
+      4511639.884619269,
+      4511660.112843632
+     ],
+     [
+      4511660.112851892,
+      4511679.716546759
+     ],
+     [
+      4511679.716554819,
+      4511697.814276934
+     ],
+     [
+      4511697.814285104,
+      4511721.665615669
+     ],
+     [
+      4511721.665623989,
+      4511740.149683667
+     ],
+     [
+      4511740.149692047,
+      4511758.875224856
+     ],
+     [
+      4511758.875232745,
+      4511784.839649253
+     ],
+     [
+      4511784.839664193,
+      4511803.705855039
+     ],
+     [
+      4511803.705863749,
+      4511822.080950111
+     ],
+     [
+      4511822.080958291,
+      4511840.825699164
+     ],
+     [
+      4511840.825707294,
+      4511861.120615444
+     ],
+     [
+      4511861.120623534,
+      4511891.639721203
+     ],
+     [
+      4511891.639747763,
+      4511915.561798756
+     ],
+     [
+      4511915.561806926,
+      4511933.055336716
+     ],
+     [
+      4511933.055344585,
+      4511958.090346853
+     ],
+     [
+      4511958.090354373,
+      4511972.914357672
+     ],
+     [
+      4511972.914365652,
+      4511987.857563032
+     ],
+     [
+      4511987.857570702,
+      4511999.899340811
+     ],
+     [
+      4511999.899348361,
+      4512011.48309553
+     ]
+    ],
+    [
+     [
+      4511624.217055708,
+      4511639.847539464
+     ],
+     [
+      4511639.847548415,
+      4511655.507759827
+     ],
+     [
+      4511655.507768757,
+      4511671.209779606
+     ],
+     [
+      4511671.209787657,
+      4511687.656726903
+     ],
+     [
+      4511687.656734793,
+      4511703.820323399
+     ],
+     [
+      4511703.820331908,
+      4511719.922722272
+     ],
+     [
+      4511719.922730202,
+      4511736.191217845
+     ],
+     [
+      4511736.191226185,
+      4511752.621639081
+     ],
+     [
+      4511752.621647851,
+      4511769.477776844
+     ],
+     [
+      4511769.477785504,
+      4511786.204347456
+     ],
+     [
+      4511786.204355896,
+      4511802.869466006
+     ],
+     [
+      4511802.869474476,
+      4511819.577814362
+     ],
+     [
+      4511819.577822492,
+      4511836.309447616
+     ],
+     [
+      4511836.309455486,
+      4511853.012924312
+     ],
+     [
+      4511853.012932892,
+      4511869.714205139
+     ],
+     [
+      4511869.714213789,
+      4511886.527509259
+     ],
+     [
+      4511886.527517999,
+      4511903.253132037
+     ],
+     [
+      4511903.253139937,
+      4511919.874172674
+     ],
+     [
+      4511919.874180824,
+      4511935.890703821
+     ],
+     [
+      4511935.890712271,
+      4511951.690363011
+     ]
+    ],
+    [
+     [
+      4511624.216986729,
+      4511646.691686288
+     ],
+     [
+      4511646.691695378,
+      4511674.081406463
+     ],
+     [
+      4511674.081423933,
+      4511697.675789117
+     ],
+     [
+      4511697.675797507,
+      4511713.868683499
+     ],
+     [
+      4511713.868692519,
+      4511730.394941069
+     ],
+     [
+      4511730.394950209,
+      4511746.4786067
+     ],
+     [
+      4511746.47861524,
+      4511763.578445067
+     ],
+     [
+      4511763.578453267,
+      4511780.465321514
+     ],
+     [
+      4511780.465338744,
+      4511799.320685295
+     ],
+     [
+      4511799.320693785,
+      4511816.068009672
+     ],
+     [
+      4511816.068018932,
+      4511832.77417803
+     ],
+     [
+      4511832.77418628,
+      4511856.819982939
+     ],
+     [
+      4511856.819991339,
+      4511873.515836067
+     ],
+     [
+      4511873.515844397,
+      4511890.268169626
+     ],
+     [
+      4511890.268177975,
+      4511906.871438942
+     ],
+     [
+      4511906.871446912,
+      4511925.003790471
+     ],
+     [
+      4511925.003798561,
+      4511940.982722044
+     ],
+     [
+      4511940.982730704,
+      4511956.558028668
+     ],
+     [
+      4511956.558041358,
+      4511974.697204055
+     ],
+     [
+      4511974.697212175,
+      4511987.221313731
+     ]
+    ],
+    [
+     [
+      4511624.217086428,
+      4511640.759131559
+     ],
+     [
+      4511640.759149279,
+      4511660.397329947
+     ],
+     [
+      4511660.397348037,
+      4511684.669298368
+     ],
+     [
+      4511684.669307308,
+      4511706.539437536
+     ],
+     [
+      4511706.539448566,
+      4511723.386293144
+     ],
+     [
+      4511723.386302264,
+      4511744.380333756
+     ],
+     [
+      4511744.380341866,
+      4511761.772671001
+     ],
+     [
+      4511761.772679251,
+      4511779.971494602
+     ],
+     [
+      4511779.971502892,
+      4511801.070368183
+     ],
+     [
+      4511801.070376853,
+      4511821.477177037
+     ],
+     [
+      4511821.477186757,
+      4511838.894520001
+     ],
+     [
+      4511838.894528951,
+      4511856.913208088
+     ],
+     [
+      4511856.913218578,
+      4511875.482987845
+     ],
+     [
+      4511875.482996905,
+      4511896.88009552
+     ],
+     [
+      4511896.88010439,
+      4511918.67996757
+     ],
+     [
+      4511918.67997563,
+      4511941.215912349
+     ],
+     [
+      4511941.215920738,
+      4511962.548872966
+     ],
+     [
+      4511962.548881586,
+      4511978.766052828
+     ],
+     [
+      4511978.766061388,
+      4511992.638563993
+     ],
+     [
+      4511992.638572062,
+      4512004.471339351
+     ]
+    ],
+    [
+     [
+      4511624.217055608,
+      4511639.844299092
+     ],
+     [
+      4511639.844308052,
+      4511655.414600881
+     ],
+     [
+      4511655.414609372,
+      4511670.894751744
+     ],
+     [
+      4511670.894759744,
+      4511686.870222515
+     ],
+     [
+      4511686.870230785,
+      4511702.900167207
+     ],
+     [
+      4511702.900175886,
+      4511718.868235333
+     ],
+     [
+      4511718.868243793,
+      4511734.806525234
+     ],
+     [
+      4511734.806533654,
+      4511750.949271648
+     ],
+     [
+      4511750.949279248,
+      4511767.621312185
+     ],
+     [
+      4511767.621321085,
+      4511784.182252343
+     ],
+     [
+      4511784.182260903,
+      4511800.5805019
+     ],
+     [
+      4511800.58051036,
+      4511817.077106392
+     ],
+     [
+      4511817.077114741,
+      4511833.680664895
+     ],
+     [
+      4511833.680673375,
+      4511850.189013826
+     ],
+     [
+      4511850.189022456,
+      4511866.671232085
+     ],
+     [
+      4511866.671244265,
+      4511883.222608816
+     ],
+     [
+      4511883.222617166,
+      4511899.78847422
+     ],
+     [
+      4511899.78848279,
+      4511916.345807616
+     ],
+     [
+      4511916.345824476,
+      4511944.795898164
+     ],
+     [
+      4511944.795909864,
+      4511964.01370568
+     ]
+    ],
+    [
+     [
+      4511624.217022449,
+      4511640.126845795
+     ],
+     [
+      4511640.126858565,
+      4511656.372232829
+     ],
+     [
+      4511656.372241909,
+      4511672.226733043
+     ],
+     [
+      4511672.226741343,
+      4511695.105726939
+     ],
+     [
+      4511695.105742109,
+      4511723.903102547
+     ],
+     [
+      4511723.903115017,
+      4511750.299273989
+     ],
+     [
+      4511750.299282528,
+      4511771.739669032
+     ],
+     [
+      4511771.739685852,
+      4511789.920776274
+     ],
+     [
+      4511789.920784684,
+      4511809.322755601
+     ],
+     [
+      4511809.322764421,
+      4511826.210422401
+     ],
+     [
+      4511826.210431051,
+      4511844.481129723
+     ],
+     [
+      4511844.481138133,
+      4511861.22011322
+     ],
+     [
+      4511861.22012174,
+      4511878.002184831
+     ],
+     [
+      4511878.002193381,
+      4511894.780263211
+     ],
+     [
+      4511894.780271791,
+      4511911.383899658
+     ],
+     [
+      4511911.383908318,
+      4511940.528449182
+     ],
+     [
+      4511940.528460002,
+      4511955.77223611
+     ],
+     [
+      4511955.772245,
+      4511969.247470395
+     ],
+     [
+      4511969.247478515,
+      4511982.095236557
+     ],
+     [
+      4511982.095244616,
+      4511994.967365758
+     ]
+    ],
+    [
+     [
+      4511624.217092278,
+      4511646.786687349
+     ],
+     [
+      4511646.786696169,
+      4511668.023121794
+     ],
+     [
+      4511668.023130324,
+      4511686.681535886
+     ],
+     [
+      4511686.681543966,
+      4511715.078093147
+     ],
+     [
+      4511715.078106897,
+      4511743.565208768
+     ],
+     [
+      4511743.565225237,
+      4511761.173105282
+     ],
+     [
+      4511761.173113672,
+      4511778.162451173
+     ],
+     [
+      4511778.162459203,
+      4511795.752310968
+     ],
+     [
+      4511795.752319028,
+      4511816.539702648
+     ],
+     [
+      4511816.539718848,
+      4511837.918159337
+     ],
+     [
+      4511837.918167817,
+      4511855.014699233
+     ],
+     [
+      4511855.014707722,
+      4511874.284796514
+     ],
+     [
+      4511874.284805054,
+      4511891.323857996
+     ],
+     [
+      4511891.323866516,
+      4511910.274690202
+     ],
+     [
+      4511910.274698642,
+      4511926.981595205
+     ],
+     [
+      4511926.981603245,
+      4511949.269934015
+     ],
+     [
+      4511949.269942015,
+      4511967.488287056
+     ],
+     [
+      4511967.488294996,
+      4511982.330358702
+     ],
+     [
+      4511982.330366352,
+      4511995.043580221
+     ],
+     [
+      4511995.043588591,
+      4512006.792882304
+     ]
+    ],
+    [
+     [
+      4511624.217110658,
+      4511639.924196362
+     ],
+     [
+      4511639.924205371,
+      4511655.506491728
+     ],
+     [
+      4511655.506499878,
+      4511670.984624347
+     ],
+     [
+      4511670.984632037,
+      4511687.065730767
+     ],
+     [
+      4511687.065738677,
+      4511703.077021306
+     ],
+     [
+      4511703.077030246,
+      4511719.094929626
+     ],
+     [
+      4511719.094937736,
+      4511735.098953374
+     ],
+     [
+      4511735.098961004,
+      4511751.226759184
+     ],
+     [
+      4511751.226767294,
+      4511767.909957804
+     ],
+     [
+      4511767.909965834,
+      4511784.415430937
+     ],
+     [
+      4511784.415439657,
+      4511800.969533317
+     ],
+     [
+      4511800.969541067,
+      4511817.539668526
+     ],
+     [
+      4511817.539683736,
+      4511834.118717697
+     ],
+     [
+      4511834.118725837,
+      4511850.626383493
+     ],
+     [
+      4511850.626391593,
+      4511867.243114825
+     ],
+     [
+      4511867.243122405,
+      4511883.822447444
+     ],
+     [
+      4511883.822455264,
+      4511900.439637944
+     ],
+     [
+      4511900.439653744,
+      4511917.026616964
+     ],
+     [
+      4511917.026624824,
+      4511932.911883909
+     ],
+     [
+      4511932.911892049,
+      4511948.769205562
+     ]
+    ],
+    [
+     [
+      4511624.217116138,
+      4511651.574693089
+     ],
+     [
+      4511651.574709468,
+      4511674.475024235
+     ],
+     [
+      4511674.475033525,
+      4511691.094302842
+     ],
+     [
+      4511691.094310982,
+      4511708.332981227
+     ],
+     [
+      4511708.332989637,
+      4511727.47709564
+     ],
+     [
+      4511727.47710455,
+      4511746.922309075
+     ],
+     [
+      4511746.922317515,
+      4511765.063488807
+     ],
+     [
+      4511765.063497567,
+      4511784.728781753
+     ],
+     [
+      4511784.728789923,
+      4511805.178122822
+     ],
+     [
+      4511805.178131892,
+      4511826.882837655
+     ],
+     [
+      4511826.882846485,
+      4511848.864624611
+     ],
+     [
+      4511848.86463278,
+      4511866.376091998
+     ],
+     [
+      4511866.376101249,
+      4511885.513741087
+     ],
+     [
+      4511885.513749316,
+      4511904.014498215
+     ],
+     [
+      4511904.014515644,
+      4511926.096225798
+     ],
+     [
+      4511926.096236438,
+      4511942.662666844
+     ],
+     [
+      4511942.662675094,
+      4511962.09866234
+     ],
+     [
+      4511962.09867372,
+      4511975.880490069
+     ],
+     [
+      4511975.880498129,
+      4511991.103300953
+     ],
+     [
+      4511991.103308843,
+      4512003.088223565
+     ]
+    ],
+    [
+     [
+      4511624.217125598,
+      4511651.485515668
+     ],
+     [
+      4511651.485531958,
+      4511679.202279707
+     ],
+     [
+      4511679.202290797,
+      4511698.859289532
+     ],
+     [
+      4511698.859298352,
+      4511715.144043023
+     ],
+     [
+      4511715.144051763,
+      4511734.164647952
+     ],
+     [
+      4511734.164657341,
+      4511758.099690741
+     ],
+     [
+      4511758.099709231,
+      4511775.15298204
+     ],
+     [
+      4511775.15299105,
+      4511793.080660426
+     ],
+     [
+      4511793.080669056,
+      4511810.924428843
+     ],
+     [
+      4511810.924438533,
+      4511831.261997849
+     ],
+     [
+      4511831.262012819,
+      4511851.025507058
+     ],
+     [
+      4511851.025515937,
+      4511872.072969157
+     ],
+     [
+      4511872.072977656,
+      4511889.621124694
+     ],
+     [
+      4511889.621134154,
+      4511906.91709945
+     ],
+     [
+      4511906.917108069,
+      4511924.878107882
+     ],
+     [
+      4511924.878116742,
+      4511940.846606695
+     ],
+     [
+      4511940.846615655,
+      4511955.98604779
+     ],
+     [
+      4511955.98606593,
+      4511972.700218065
+     ],
+     [
+      4511972.700227475,
+      4511985.401319321
+     ],
+     [
+      4511985.401328161,
+      4511997.707053953
+     ]
+    ],
+    [
+     [
+      4511624.217145337,
+      4511649.374427679
+     ],
+     [
+      4511649.374437019,
+      4511668.667883185
+     ],
+     [
+      4511668.667892056,
+      4511686.063152453
+     ],
+     [
+      4511686.063161603,
+      4511702.051781561
+     ],
+     [
+      4511702.051790071,
+      4511718.025168357
+     ],
+     [
+      4511718.025177717,
+      4511733.980119589
+     ],
+     [
+      4511733.980128079,
+      4511750.208299207
+     ],
+     [
+      4511750.208307797,
+      4511766.862931686
+     ],
+     [
+      4511766.862940166,
+      4511783.329774584
+     ],
+     [
+      4511783.329784094,
+      4511799.819829318
+     ],
+     [
+      4511799.819838388,
+      4511816.200322078
+     ],
+     [
+      4511816.200331548,
+      4511832.725123531
+     ],
+     [
+      4511832.725131931,
+      4511849.182533653
+     ],
+     [
+      4511849.182542512,
+      4511865.828708008
+     ],
+     [
+      4511865.828716548,
+      4511882.363402515
+     ],
+     [
+      4511882.363411135,
+      4511899.011161239
+     ],
+     [
+      4511899.011169979,
+      4511915.505334651
+     ],
+     [
+      4511915.505343401,
+      4511931.497047346
+     ],
+     [
+      4511931.497055776,
+      4511947.30019685
+     ],
+     [
+      4511947.30020554,
+      4511961.086969056
+     ]
+    ]
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 1,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 12.240946755278856,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "repeats": 20,
+   "threads": 48,
+   "units_per_minute": 4.898899186341528,
+   "units_in_window": 20.0,
+   "gpu_reserved_gib": 2.2109375,
+   "gpu_smi_gib": 2.71875,
+   "gpu_utilization_percent": 13.854875283446711,
+   "cpu_utilization_percent": 2.4716911796125216,
+   "ram_gib": 2.6477432250976562,
+   "go": 4512034.395756123,
+   "spans": [
+    [
+     [
+      4512034.447220839,
+      4512046.704050775
+     ],
+     [
+      4512046.704059615,
+      4512058.940303704
+     ],
+     [
+      4512058.940312164,
+      4512071.191711819
+     ],
+     [
+      4512071.191720098,
+      4512083.40933762
+     ],
+     [
+      4512083.40934589,
+      4512095.74622683
+     ],
+     [
+      4512095.74623534,
+      4512107.917306648
+     ],
+     [
+      4512107.917315308,
+      4512120.16296473
+     ],
+     [
+      4512120.16297354,
+      4512132.367927522
+     ],
+     [
+      4512132.367935552,
+      4512144.648233432
+     ],
+     [
+      4512144.648241752,
+      4512156.825450153
+     ],
+     [
+      4512156.825458282,
+      4512169.283550957
+     ],
+     [
+      4512169.283559197,
+      4512181.555987864
+     ],
+     [
+      4512181.555995984,
+      4512193.737590168
+     ],
+     [
+      4512193.737597948,
+      4512206.045756539
+     ],
+     [
+      4512206.045764759,
+      4512218.301126479
+     ],
+     [
+      4512218.301134708,
+      4512230.524967733
+     ],
+     [
+      4512230.524975783,
+      4512242.682704131
+     ],
+     [
+      4512242.682712441,
+      4512254.857332007
+     ],
+     [
+      4512254.857339787,
+      4512267.069411362
+     ],
+     [
+      4512267.069419432,
+      4512279.400210144
+     ]
+    ]
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 2,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 12.386439968831837,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "repeats": 20,
+   "threads": 24,
+   "units_per_minute": 9.706318434023055,
+   "units_in_window": 39.76281635179984,
+   "gpu_reserved_gib": 4.421875,
+   "gpu_smi_gib": 5.4375,
+   "gpu_utilization_percent": 98.58013544018058,
+   "cpu_utilization_percent": 4.537091877025298,
+   "ram_gib": 5.306739807128906,
+   "go": 4512302.467478509,
+   "spans": [
+    [
+     [
+      4512302.521551511,
+      4512314.881737684
+     ],
+     [
+      4512314.881746464,
+      4512327.138426127
+     ],
+     [
+      4512327.138434657,
+      4512339.405335428
+     ],
+     [
+      4512339.405343238,
+      4512351.689153905
+     ],
+     [
+      4512351.689161716,
+      4512363.918508133
+     ],
+     [
+      4512363.918516683,
+      4512376.186750345
+     ],
+     [
+      4512376.186758105,
+      4512388.500287715
+     ],
+     [
+      4512388.500295585,
+      4512400.806608836
+     ],
+     [
+      4512400.806616946,
+      4512413.067238434
+     ],
+     [
+      4512413.067246634,
+      4512425.3743839
+     ],
+     [
+      4512425.374391811,
+      4512437.619597209
+     ],
+     [
+      4512437.619605169,
+      4512449.925538565
+     ],
+     [
+      4512449.925546436,
+      4512462.252370723
+     ],
+     [
+      4512462.252378833,
+      4512474.475119109
+     ],
+     [
+      4512474.475127279,
+      4512486.79952399
+     ],
+     [
+      4512486.79953206,
+      4512499.037759463
+     ],
+     [
+      4512499.037767243,
+      4512511.337380947
+     ],
+     [
+      4512511.337388847,
+      4512523.651971009
+     ],
+     [
+      4512523.651978929,
+      4512535.925629623
+     ],
+     [
+      4512535.925637623,
+      4512548.317127281
+     ]
+    ],
+    [
+     [
+      4512302.52166968,
+      4512314.960033816
+     ],
+     [
+      4512314.960043046,
+      4512327.399062341
+     ],
+     [
+      4512327.399071101,
+      4512339.884594249
+     ],
+     [
+      4512339.884601939,
+      4512352.275066457
+     ],
+     [
+      4512352.275074077,
+      4512364.710492717
+     ],
+     [
+      4512364.710501437,
+      4512377.158769625
+     ],
+     [
+      4512377.158777675,
+      4512389.637783892
+     ],
+     [
+      4512389.637791932,
+      4512402.029206301
+     ],
+     [
+      4512402.029214201,
+      4512414.411649193
+     ],
+     [
+      4512414.411657393,
+      4512426.850340185
+     ],
+     [
+      4512426.850348854,
+      4512439.2407938
+     ],
+     [
+      4512439.24080192,
+      4512451.72426942
+     ],
+     [
+      4512451.72427733,
+      4512464.134510028
+     ],
+     [
+      4512464.134518178,
+      4512476.55106977
+     ],
+     [
+      4512476.55107807,
+      4512489.008869489
+     ],
+     [
+      4512489.008881819,
+      4512501.469136499
+     ],
+     [
+      4512501.469145089,
+      4512513.890720132
+     ],
+     [
+      4512513.890728422,
+      4512526.360349782
+     ],
+     [
+      4512526.360357842,
+      4512538.830437549
+     ],
+     [
+      4512538.830445878,
+      4512551.26667969
+     ]
+    ]
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 4,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 12.619162487331778,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "repeats": 20,
+   "threads": 12,
+   "units_per_minute": 19.00733793007536,
+   "units_in_window": 79.75302307735367,
+   "gpu_reserved_gib": 8.84375,
+   "gpu_smi_gib": 10.875,
+   "gpu_utilization_percent": 99.00220264317181,
+   "cpu_utilization_percent": 8.735227658689263,
+   "ram_gib": 10.601810455322266,
+   "go": 4512575.80408461,
+   "spans": [
+    [
+     [
+      4512575.853342504,
+      4512588.536610444
+     ],
+     [
+      4512588.536619864,
+      4512601.117519549
+     ],
+     [
+      4512601.117528009,
+      4512613.671969377
+     ],
+     [
+      4512613.671977157,
+      4512626.313320395
+     ],
+     [
+      4512626.313328364,
+      4512639.004886266
+     ],
+     [
+      4512639.004895066,
+      4512651.686250631
+     ],
+     [
+      4512651.686258791,
+      4512664.373493186
+     ],
+     [
+      4512664.373501246,
+      4512676.991709419
+     ],
+     [
+      4512676.991717379,
+      4512689.619269989
+     ],
+     [
+      4512689.619278419,
+      4512702.1653392
+     ],
+     [
+      4512702.16534792,
+      4512714.680018612
+     ],
+     [
+      4512714.680027052,
+      4512727.26359651
+     ],
+     [
+      4512727.26360447,
+      4512739.827541176
+     ],
+     [
+      4512739.827549246,
+      4512752.44657342
+     ],
+     [
+      4512752.446581491,
+      4512765.022569108
+     ],
+     [
+      4512765.022577438,
+      4512777.684589586
+     ],
+     [
+      4512777.684598076,
+      4512790.291513321
+     ],
+     [
+      4512790.291521461,
+      4512802.818419513
+     ],
+     [
+      4512802.818427573,
+      4512815.422824857
+     ],
+     [
+      4512815.422833057,
+      4512828.056028485
+     ]
+    ],
+    [
+     [
+      4512575.853343704,
+      4512588.575429577
+     ],
+     [
+      4512588.575438767,
+      4512601.23749162
+     ],
+     [
+      4512601.23749993,
+      4512613.912145582
+     ],
+     [
+      4512613.912153751,
+      4512626.684868835
+     ],
+     [
+      4512626.684876755,
+      4512639.3729655
+     ],
+     [
+      4512639.37297418,
+      4512652.107538558
+     ],
+     [
+      4512652.107546778,
+      4512664.848539542
+     ],
+     [
+      4512664.848547532,
+      4512677.424256987
+     ],
+     [
+      4512677.424265377,
+      4512690.088268845
+     ],
+     [
+      4512690.088277425,
+      4512702.745720402
+     ],
+     [
+      4512702.745728582,
+      4512715.378871733
+     ],
+     [
+      4512715.378879804,
+      4512728.028708152
+     ],
+     [
+      4512728.028716392,
+      4512740.682916569
+     ],
+     [
+      4512740.682924889,
+      4512753.375468932
+     ],
+     [
+      4512753.375477102,
+      4512766.066155108
+     ],
+     [
+      4512766.066163408,
+      4512778.776634563
+     ],
+     [
+      4512778.776642223,
+      4512791.408665741
+     ],
+     [
+      4512791.408674261,
+      4512804.091396946
+     ],
+     [
+      4512804.091405026,
+      4512816.696081483
+     ],
+     [
+      4512816.696089263,
+      4512829.455893837
+     ]
+    ],
+    [
+     [
+      4512575.853357104,
+      4512588.537414526
+     ],
+     [
+      4512588.537423476,
+      4512601.160394561
+     ],
+     [
+      4512601.160402661,
+      4512613.872652414
+     ],
+     [
+      4512613.872660644,
+      4512626.56422692
+     ],
+     [
+      4512626.56423525,
+      4512639.153724095
+     ],
+     [
+      4512639.153732585,
+      4512651.795609038
+     ],
+     [
+      4512651.795617618,
+      4512664.431843404
+     ],
+     [
+      4512664.431852024,
+      4512677.035259205
+     ],
+     [
+      4512677.035267474,
+      4512689.65125377
+     ],
+     [
+      4512689.65126264,
+      4512702.277382882
+     ],
+     [
+      4512702.277391152,
+      4512714.880199473
+     ],
+     [
+      4512714.880207633,
+      4512727.482713383
+     ],
+     [
+      4512727.482721703,
+      4512739.938618625
+     ],
+     [
+      4512739.938626965,
+      4512752.419823135
+     ],
+     [
+      4512752.419831345,
+      4512764.943416182
+     ],
+     [
+      4512764.943423592,
+      4512777.481335025
+     ],
+     [
+      4512777.481343435,
+      4512789.98537437
+     ],
+     [
+      4512789.98538255,
+      4512802.476313458
+     ],
+     [
+      4512802.476321748,
+      4512814.996011051
+     ],
+     [
+      4512814.996019751,
+      4512827.607791776
+     ]
+    ],
+    [
+     [
+      4512575.853369234,
+      4512588.460267651
+     ],
+     [
+      4512588.460276711,
+      4512601.128619691
+     ],
+     [
+      4512601.12862828,
+      4512613.757589086
+     ],
+     [
+      4512613.757597796,
+      4512626.384674494
+     ],
+     [
+      4512626.384682524,
+      4512638.995672983
+     ],
+     [
+      4512638.995681883,
+      4512651.691596727
+     ],
+     [
+      4512651.691604907,
+      4512664.394587607
+     ],
+     [
+      4512664.394595817,
+      4512677.013896617
+     ],
+     [
+      4512677.013904897,
+      4512689.624673263
+     ],
+     [
+      4512689.624681813,
+      4512702.231206791
+     ],
+     [
+      4512702.231215111,
+      4512714.830856748
+     ],
+     [
+      4512714.830865018,
+      4512727.366860785
+     ],
+     [
+      4512727.366869185,
+      4512739.936315095
+     ],
+     [
+      4512739.936322915,
+      4512752.552052244
+     ],
+     [
+      4512752.552060335,
+      4512765.183745929
+     ],
+     [
+      4512765.183753999,
+      4512777.793737547
+     ],
+     [
+      4512777.793745557,
+      4512790.349509157
+     ],
+     [
+      4512790.349517957,
+      4512802.984776642
+     ],
+     [
+      4512802.984784612,
+      4512815.635446546
+     ],
+     [
+      4512815.635455086,
+      4512828.462773374
+     ]
+    ]
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 8,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 14.710716771427542,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "repeats": 20,
+   "threads": 6,
+   "units_per_minute": 32.34819589895885,
+   "units_in_window": 158.0123473263129,
+   "gpu_reserved_gib": 17.6875,
+   "gpu_smi_gib": 21.75,
+   "gpu_utilization_percent": 99.00950570342205,
+   "cpu_utilization_percent": 17.052527418864294,
+   "ram_gib": 21.22901153564453,
+   "go": 4512857.95230559,
+   "spans": [
+    [
+     [
+      4512858.004574532,
+      4512878.484648041
+     ],
+     [
+      4512878.484657001,
+      4512895.81352961
+     ],
+     [
+      4512895.8135381,
+      4512910.773105458
+     ],
+     [
+      4512910.773113748,
+      4512925.678437479
+     ],
+     [
+      4512925.678445719,
+      4512940.418651491
+     ],
+     [
+      4512940.418659991,
+      4512955.256405329
+     ],
+     [
+      4512955.256413359,
+      4512970.065141503
+     ],
+     [
+      4512970.065149643,
+      4512984.756446932
+     ],
+     [
+      4512984.756454932,
+      4512999.464287121
+     ],
+     [
+      4512999.46429557,
+      4513014.180496421
+     ],
+     [
+      4513014.180504401,
+      4513028.887491754
+     ],
+     [
+      4513028.887499854,
+      4513043.597933138
+     ],
+     [
+      4513043.597941238,
+      4513058.291925513
+     ],
+     [
+      4513058.291933443,
+      4513072.994778759
+     ],
+     [
+      4513072.994786419,
+      4513087.696893004
+     ],
+     [
+      4513087.696901034,
+      4513102.395659332
+     ],
+     [
+      4513102.395667192,
+      4513117.093673387
+     ],
+     [
+      4513117.093681357,
+      4513131.774755627
+     ],
+     [
+      4513131.774763747,
+      4513146.446236666
+     ],
+     [
+      4513146.446244646,
+      4513159.898515885
+     ]
+    ],
+    [
+     [
+      4512858.004607842,
+      4512874.232023213
+     ],
+     [
+      4512874.232032513,
+      4512888.359406005
+     ],
+     [
+      4512888.359414295,
+      4512903.025411579
+     ],
+     [
+      4512903.025419919,
+      4512917.659915698
+     ],
+     [
+      4512917.659924068,
+      4512932.31226409
+     ],
+     [
+      4512932.312272679,
+      4512947.161501121
+     ],
+     [
+      4512947.161509371,
+      4512961.982101265
+     ],
+     [
+      4512961.982109296,
+      4512976.711257028
+     ],
+     [
+      4512976.711265318,
+      4512991.452679477
+     ],
+     [
+      4512991.452687657,
+      4513006.225834248
+     ],
+     [
+      4513006.225842528,
+      4513020.973827136
+     ],
+     [
+      4513020.973835166,
+      4513035.746415527
+     ],
+     [
+      4513035.746423557,
+      4513050.477894122
+     ],
+     [
+      4513050.477902122,
+      4513065.224081363
+     ],
+     [
+      4513065.224089683,
+      4513079.972832353
+     ],
+     [
+      4513079.972840743,
+      4513094.738681976
+     ],
+     [
+      4513094.738690266,
+      4513109.466903309
+     ],
+     [
+      4513109.46691128,
+      4513124.208632344
+     ],
+     [
+      4513124.208640444,
+      4513138.936523535
+     ],
+     [
+      4513138.936531224,
+      4513153.523891534
+     ]
+    ],
+    [
+     [
+      4512858.004608322,
+      4512874.233060911
+     ],
+     [
+      4512874.233070441,
+      4512890.474741657
+     ],
+     [
+      4512890.474750417,
+      4512905.212139962
+     ],
+     [
+      4512905.212148212,
+      4512920.139430865
+     ],
+     [
+      4512920.139438805,
+      4512934.870431527
+     ],
+     [
+      4512934.870440397,
+      4512949.577748965
+     ],
+     [
+      4512949.577756894,
+      4512964.253665593
+     ],
+     [
+      4512964.253673553,
+      4512978.954514663
+     ],
+     [
+      4512978.954522803,
+      4512993.647584692
+     ],
+     [
+      4512993.647592862,
+      4513008.371487921
+     ],
+     [
+      4513008.371496201,
+      4513023.073430497
+     ],
+     [
+      4513023.073438786,
+      4513037.748631472
+     ],
+     [
+      4513037.748639772,
+      4513052.443274114
+     ],
+     [
+      4513052.443282134,
+      4513067.152233726
+     ],
+     [
+      4513067.152242216,
+      4513081.848048257
+     ],
+     [
+      4513081.848056377,
+      4513096.561925052
+     ],
+     [
+      4513096.561933202,
+      4513111.24790686
+     ],
+     [
+      4513111.24791531,
+      4513125.932611791
+     ],
+     [
+      4513125.932619841,
+      4513140.623171084
+     ],
+     [
+      4513140.623179274,
+      4513154.920380189
+     ]
+    ],
+    [
+     [
+      4512858.004574092,
+      4512878.445282699
+     ],
+     [
+      4512878.445291659,
+      4512895.650945165
+     ],
+     [
+      4512895.650953065,
+      4512910.367781141
+     ],
+     [
+      4512910.367789161,
+      4512925.090312468
+     ],
+     [
+      4512925.090320238,
+      4512939.829961255
+     ],
+     [
+      4512939.829969815,
+      4512954.531503152
+     ],
+     [
+      4512954.531511112,
+      4512969.201232692
+     ],
+     [
+      4512969.201240542,
+      4512983.862447658
+     ],
+     [
+      4512983.862455408,
+      4512998.55955082
+     ],
+     [
+      4512998.559558971,
+      4513013.23566598
+     ],
+     [
+      4513013.23567481,
+      4513027.903341004
+     ],
+     [
+      4513027.903349144,
+      4513042.614163936
+     ],
+     [
+      4513042.614171566,
+      4513057.309704072
+     ],
+     [
+      4513057.309712502,
+      4513072.008683932
+     ],
+     [
+      4513072.008691642,
+      4513086.712855411
+     ],
+     [
+      4513086.712863441,
+      4513101.419571832
+     ],
+     [
+      4513101.419579622,
+      4513116.101030844
+     ],
+     [
+      4513116.101039084,
+      4513130.746867004
+     ],
+     [
+      4513130.746874924,
+      4513145.419198903
+     ],
+     [
+      4513145.419206633,
+      4513158.997119321
+     ]
+    ],
+    [
+     [
+      4512858.004646382,
+      4512872.046819514
+     ],
+     [
+      4512872.046828214,
+      4512888.314560285
+     ],
+     [
+      4512888.314568515,
+      4512902.984059909
+     ],
+     [
+      4512902.984067819,
+      4512917.66417545
+     ],
+     [
+      4512917.66418335,
+      4512932.309706234
+     ],
+     [
+      4512932.309715144,
+      4512946.987244041
+     ],
+     [
+      4512946.987251751,
+      4512961.713749742
+     ],
+     [
+      4512961.713758192,
+      4512976.450749136
+     ],
+     [
+      4512976.450757476,
+      4512991.194298599
+     ],
+     [
+      4512991.194307159,
+      4513005.951480619
+     ],
+     [
+      4513005.951489008,
+      4513020.709539529
+     ],
+     [
+      4513020.709547329,
+      4513035.481024469
+     ],
+     [
+      4513035.481032749,
+      4513050.215481742
+     ],
+     [
+      4513050.215489792,
+      4513064.960674672
+     ],
+     [
+      4513064.960682542,
+      4513079.703107985
+     ],
+     [
+      4513079.703116015,
+      4513094.420209143
+     ],
+     [
+      4513094.420217243,
+      4513109.104864114
+     ],
+     [
+      4513109.104872734,
+      4513123.799077485
+     ],
+     [
+      4513123.799085545,
+      4513138.525841733
+     ],
+     [
+      4513138.525849713,
+      4513153.138601668
+     ]
+    ],
+    [
+     [
+      4512858.004624312,
+      4512872.046029895
+     ],
+     [
+      4512872.046038675,
+      4512886.278145799
+     ],
+     [
+      4512886.27815405,
+      4512900.995068611
+     ],
+     [
+      4512900.995076521,
+      4512915.71708612
+     ],
+     [
+      4512915.717093691,
+      4512930.459612739
+     ],
+     [
+      4512930.459621339,
+      4512945.185289759
+     ],
+     [
+      4512945.185298479,
+      4512959.885555868
+     ],
+     [
+      4512959.885563858,
+      4512974.578091723
+     ],
+     [
+      4512974.578100413,
+      4512989.271959003
+     ],
+     [
+      4512989.271967253,
+      4513003.981559428
+     ],
+     [
+      4513003.981567728,
+      4513018.692186479
+     ],
+     [
+      4513018.692195219,
+      4513033.412367034
+     ],
+     [
+      4513033.412375384,
+      4513048.107566312
+     ],
+     [
+      4513048.107574662,
+      4513062.801288383
+     ],
+     [
+      4513062.801296563,
+      4513077.498689693
+     ],
+     [
+      4513077.498697363,
+      4513092.213565707
+     ],
+     [
+      4513092.213573987,
+      4513106.905660389
+     ],
+     [
+      4513106.905668248,
+      4513121.597385075
+     ],
+     [
+      4513121.597393066,
+      4513136.275327029
+     ],
+     [
+      4513136.275334919,
+      4513151.088738888
+     ]
+    ],
+    [
+     [
+      4512858.004671102,
+      4512872.359659651
+     ],
+     [
+      4512872.359670791,
+      4512887.343935588
+     ],
+     [
+      4512887.343944258,
+      4512902.148442451
+     ],
+     [
+      4512902.148451441,
+      4512916.962227076
+     ],
+     [
+      4512916.962235656,
+      4512931.752227738
+     ],
+     [
+      4512931.752237198,
+      4512946.520777084
+     ],
+     [
+      4512946.520785874,
+      4512961.262288715
+     ],
+     [
+      4512961.262297295,
+      4512976.049972556
+     ],
+     [
+      4512976.049980905,
+      4512990.839481223
+     ],
+     [
+      4512990.839490103,
+      4513005.595918782
+     ],
+     [
+      4513005.595927782,
+      4513020.306748963
+     ],
+     [
+      4513020.306757393,
+      4513035.027630502
+     ],
+     [
+      4513035.027639202,
+      4513049.765312302
+     ],
+     [
+      4513049.765320862,
+      4513064.467589759
+     ],
+     [
+      4513064.467598478,
+      4513079.160029968
+     ],
+     [
+      4513079.160038478,
+      4513093.882859228
+     ],
+     [
+      4513093.882867718,
+      4513108.612358983
+     ],
+     [
+      4513108.612368103,
+      4513123.302452039
+     ],
+     [
+      4513123.302460499,
+      4513137.983298982
+     ],
+     [
+      4513137.983307652,
+      4513152.65762312
+     ]
+    ],
+    [
+     [
+      4512858.004668312,
+      4512872.086069758
+     ],
+     [
+      4512872.086078958,
+      4512887.13652962
+     ],
+     [
+      4512887.13653804,
+      4512902.020418917
+     ],
+     [
+      4512902.020427207,
+      4512916.746768998
+     ],
+     [
+      4512916.746777388,
+      4512931.489490347
+     ],
+     [
+      4512931.489499747,
+      4512946.258332014
+     ],
+     [
+      4512946.258340594,
+      4512960.958371158
+     ],
+     [
+      4512960.958379568,
+      4512975.693973562
+     ],
+     [
+      4512975.693981722,
+      4512990.388294167
+     ],
+     [
+      4512990.388302537,
+      4513005.099306709
+     ],
+     [
+      4513005.099315259,
+      4513019.807434759
+     ],
+     [
+      4513019.807443019,
+      4513034.526145975
+     ],
+     [
+      4513034.526154215,
+      4513049.223628666
+     ],
+     [
+      4513049.223636776,
+      4513063.922422596
+     ],
+     [
+      4513063.922430806,
+      4513078.619143663
+     ],
+     [
+      4513078.619151743,
+      4513093.32949016
+     ],
+     [
+      4513093.32949817,
+      4513107.980227544
+     ],
+     [
+      4513107.980236044,
+      4513122.670446414
+     ],
+     [
+      4513122.670454705,
+      4513137.353018324
+     ],
+     [
+      4513137.353026914,
+      4513152.093546825
+     ]
+    ]
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m5",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": 12,
+   "pieces": null,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "oom",
+   "error": "OutOfMemoryError: CUDA out of memory. Tried to allocate 20.00 MiB. GPU 0 has a total capacity of 23.54 GiB of which 1.94 MiB is free. Process 98182 has 2.72 GiB memory in use. Process 98190 has 2.66 GiB memory in use. Process 98184 has 2.58 GiB memory in use. Process 98186 has 1.88 GiB memory in use. Process 98194 has 2.58 GiB memory in use. Process 98196 has 1.82 GiB memory in use. Process 98176 has 1.88 GiB memory in use. Process 98198 has 1.82 GiB memory in use. Including non-PyTorch memory, ",
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m5",
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.probe",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "sdpa",
+   "attention_request": "default",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.probe",
+   "default": "sdpa",
+   "second_order_ok": false,
+   "default_error": "RuntimeError: derivative for aten::_scaled_dot_product_efficient_attention_backward is not implemented",
+   "chosen": "eager",
+   "repeats": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.probe",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": null,
+   "method": null,
+   "attention": "sdpa",
+   "attention_request": "default",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.probe",
+   "default": "sdpa",
+   "second_order_ok": false,
+   "default_error": "RuntimeError: derivative for aten::_scaled_dot_product_efficient_attention_backward is not implemented",
+   "chosen": "eager",
+   "repeats": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.compare",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 3,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.compare",
+   "repeats": 1,
+   "g1_norm": 2.9465463056511614,
+   "g2_norm": 1.1822983744886069,
+   "relative_difference": 1.1991371460917377,
+   "valid": true,
+   "reason": null,
+   "eta_first_norm": 2.1612235194578426,
+   "eta_second_norm": 0.10588220411615638,
+   "calls": [
+    {
+     "method": "first",
+     "attention": "eager",
+     "a0_sha256": "90cf40048e81b2aaffcb3a987883e23bcac72d7807e54ccc6b541155146c0489",
+     "log_eta_sha256": "6a501ba606845c036f4e80600e264b46d6593a0cf106217d05d41d8775e769e9"
+    },
+    {
+     "method": "second",
+     "attention": "eager",
+     "a0_sha256": "90cf40048e81b2aaffcb3a987883e23bcac72d7807e54ccc6b541155146c0489",
+     "log_eta_sha256": "6a501ba606845c036f4e80600e264b46d6593a0cf106217d05d41d8775e769e9"
+    }
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.compare",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 1,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.compare",
+   "repeats": 1,
+   "g1_norm": 0.5277190832652287,
+   "g2_norm": 1.9959417828898571,
+   "relative_difference": 2.867108430808177,
+   "valid": true,
+   "reason": null,
+   "eta_first_norm": 0.14129593683914637,
+   "eta_second_norm": 0.20189651399247502,
+   "calls": [
+    {
+     "method": "first",
+     "attention": "eager",
+     "a0_sha256": "90cf40048e81b2aaffcb3a987883e23bcac72d7807e54ccc6b541155146c0489",
+     "log_eta_sha256": "6a501ba606845c036f4e80600e264b46d6593a0cf106217d05d41d8775e769e9"
+    },
+    {
+     "method": "second",
+     "attention": "eager",
+     "a0_sha256": "90cf40048e81b2aaffcb3a987883e23bcac72d7807e54ccc6b541155146c0489",
+     "log_eta_sha256": "6a501ba606845c036f4e80600e264b46d6593a0cf106217d05d41d8775e769e9"
+    }
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.compare",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 3,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.compare",
+   "repeats": 1,
+   "g1_norm": 1.6489185660828858,
+   "g2_norm": 7.9304429370394525,
+   "relative_difference": 3.849552637381483,
+   "valid": true,
+   "reason": null,
+   "eta_first_norm": 1.2788535794130365,
+   "eta_second_norm": 1.4031676296430324,
+   "calls": [
+    {
+     "method": "first",
+     "attention": "eager",
+     "a0_sha256": "b800169b4dfcce4968840eea1e23543a02313370d1a225bdd5b540b367555a3f",
+     "log_eta_sha256": "9c4ef1c2fe0acf9bf6b62f19fc553ff9b8a69fb1a812583e21a6dc610301fa59"
+    },
+    {
+     "method": "second",
+     "attention": "eager",
+     "a0_sha256": "b800169b4dfcce4968840eea1e23543a02313370d1a225bdd5b540b367555a3f",
+     "log_eta_sha256": "9c4ef1c2fe0acf9bf6b62f19fc553ff9b8a69fb1a812583e21a6dc610301fa59"
+    }
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.compare",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 1,
+   "method": null,
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": null,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.compare",
+   "repeats": 1,
+   "g1_norm": 0.38679917510334055,
+   "g2_norm": 1.0487501954136143,
+   "relative_difference": 1.7309422374202834,
+   "valid": true,
+   "reason": null,
+   "eta_first_norm": 0.04825449194013917,
+   "eta_second_norm": 0.062098846148730236,
+   "calls": [
+    {
+     "method": "first",
+     "attention": "eager",
+     "a0_sha256": "b800169b4dfcce4968840eea1e23543a02313370d1a225bdd5b540b367555a3f",
+     "log_eta_sha256": "9c4ef1c2fe0acf9bf6b62f19fc553ff9b8a69fb1a812583e21a6dc610301fa59"
+    },
+    {
+     "method": "second",
+     "attention": "eager",
+     "a0_sha256": "b800169b4dfcce4968840eea1e23543a02313370d1a225bdd5b540b367555a3f",
+     "log_eta_sha256": "9c4ef1c2fe0acf9bf6b62f19fc553ff9b8a69fb1a812583e21a6dc610301fa59"
+    }
+   ],
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.throughput",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 3,
+   "method": "second",
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 2.756120160687715,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.throughput",
+   "tokens": 896,
+   "general_tokens": 256,
+   "tokens_per_second": 325.09467939033095,
+   "memory": {
+    "peak_allocated_gib": 10.20003366470337,
+    "peak_reserved_gib": 10.6953125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 11.203125
+   },
+   "fits": true,
+   "min_seconds": 2.6836153771728277,
+   "max_seconds": 2.804879507049918,
+   "repeats": 10,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.throughput",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 1,
+   "method": "second",
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 1.0122608845122159,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.throughput",
+   "tokens": 384,
+   "general_tokens": 256,
+   "tokens_per_second": 379.34884758985856,
+   "memory": {
+    "peak_allocated_gib": 4.339824199676514,
+    "peak_reserved_gib": 4.54296875,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 5.05078125
+   },
+   "fits": true,
+   "min_seconds": 1.0032283663749695,
+   "max_seconds": 1.092597053386271,
+   "repeats": 10,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.throughput",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 3,
+   "method": "first",
+   "attention": "sdpa",
+   "attention_request": "default",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 1.1846717968583107,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.throughput",
+   "tokens": 896,
+   "general_tokens": 256,
+   "tokens_per_second": 756.3276194944004,
+   "memory": {
+    "peak_allocated_gib": 1.3627119064331055,
+    "peak_reserved_gib": 1.439453125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.947265625
+   },
+   "fits": true,
+   "min_seconds": 1.151753006502986,
+   "max_seconds": 1.1888210931792855,
+   "repeats": 10,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.throughput",
+   "base": "s135",
+   "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 1,
+   "method": "first",
+   "attention": "sdpa",
+   "attention_request": "default",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.5380312507040799,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.throughput",
+   "tokens": 384,
+   "general_tokens": 256,
+   "tokens_per_second": 713.7131895173169,
+   "memory": {
+    "peak_allocated_gib": 1.3513813018798828,
+    "peak_reserved_gib": 1.427734375,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 1.935546875
+   },
+   "fits": true,
+   "min_seconds": 0.5351348528638482,
+   "max_seconds": 0.5438631167635322,
+   "repeats": 10,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.throughput",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 3,
+   "method": "second",
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 2.9395232857204974,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.throughput",
+   "tokens": 896,
+   "general_tokens": 256,
+   "tokens_per_second": 304.81132922217495,
+   "memory": {
+    "peak_allocated_gib": 16.8004207611084,
+    "peak_reserved_gib": 17.58984375,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 18.09765625
+   },
+   "fits": true,
+   "min_seconds": 2.922476001083851,
+   "max_seconds": 3.0371973756700754,
+   "repeats": 10,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.throughput",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 1,
+   "method": "second",
+   "attention": "eager",
+   "attention_request": "eager",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 1.1280820611864328,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.throughput",
+   "tokens": 384,
+   "general_tokens": 256,
+   "tokens_per_second": 340.4007680045345,
+   "memory": {
+    "peak_allocated_gib": 7.32822322845459,
+    "peak_reserved_gib": 7.53125,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 8.0390625
+   },
+   "fits": true,
+   "min_seconds": 1.109731225296855,
+   "max_seconds": 1.212716644629836,
+   "repeats": 10,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.throughput",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 3,
+   "method": "first",
+   "attention": "sdpa",
+   "attention_request": "default",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 1.252132249996066,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.throughput",
+   "tokens": 896,
+   "general_tokens": 256,
+   "tokens_per_second": 715.5793647219094,
+   "memory": {
+    "peak_allocated_gib": 2.534151554107666,
+    "peak_reserved_gib": 2.5625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 3.0703125
+   },
+   "fits": true,
+   "min_seconds": 1.2479986194521189,
+   "max_seconds": 1.257436347194016,
+   "repeats": 10,
+   "warmup": 1,
+   "counts_as_evidence": true
+  },
+  {
+   "item": "m6.throughput",
+   "base": "s360",
+   "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
+   "dtype": "fp32",
+   "batch": 1,
+   "p": null,
+   "pieces": 1,
+   "method": "first",
+   "attention": "sdpa",
+   "attention_request": "default",
+   "device": "cuda",
+   "device_name": "NVIDIA GeForce RTX 4090",
+   "status": "ok",
+   "error": null,
+   "seconds": 0.5679797362536192,
+   "reduced": false,
+   "discarded": false,
+   "discard_reason": null,
+   "run_id": "n2-24g-01",
+   "measure": "m6.throughput",
+   "tokens": 384,
+   "general_tokens": 256,
+   "tokens_per_second": 676.0804576107853,
+   "memory": {
+    "peak_allocated_gib": 2.5140089988708496,
+    "peak_reserved_gib": 2.541015625,
+    "total_gib": 23.54461669921875,
+    "gpu_smi_gib": 3.048828125
+   },
+   "fits": true,
+   "min_seconds": 0.5588963748887181,
+   "max_seconds": 0.5927310129627585,
+   "repeats": 10,
+   "warmup": 1,
+   "counts_as_evidence": true
+  }
+ ],
+ "m5_choice": {
+  "s135": 12,
+  "s360": 8
+ },
+ "previous": null
+}

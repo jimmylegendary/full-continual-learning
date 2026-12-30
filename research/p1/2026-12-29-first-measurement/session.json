@@ -1,0 +1,22 @@
+{
+ "schema_version": "fcl.p1a.session/v0",
+ "run_id": "n2-24g-01",
+ "code_commit": "4814c480d3256ecf365ada5968bf563acf8e544c",
+ "timings_s": {
+  "request_to_reachable": 80.0,
+  "environment": 90.332,
+  "download_s135": 8.631,
+  "download_s360": 10.995
+ },
+ "timings_method": "원격 bootstrap을 모델 없이·135M·360M으로 나눠 불러 출력 줄 [bootstrap] <이름>의 시각(단조 시계)으로 쟀다. environment는 모델 없는 호출의 첫 줄부터 끝까지, download_*는 그 모델 호출의 download models 줄부터 다음 줄까지(받기와 파일 sha256 계산 포함), request_to_reachable은 --requested-at과 --reachable-at의 차이다. environment는 원격 폴더가 없거나 비어 있었을 때만, download_*는 그 모델의 cache 폴더가 없었을 때만 timings_s에 적는다.",
+ "probe": {
+  "os_release": "PRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\nNAME=\"Ubuntu\"\nVERSION_ID=\"24.04\"\nVERSION=\"24.04.5 LTS (Noble Numbat)\"\nVERSION_CODENAME=noble\nID=ubuntu\nID_LIKE=debian\nHOME_URL=\"https://www.ubuntu.com/\"\nSUPPORT_URL=\"https://help.ubuntu.com/\"\nBUG_REPORT_URL=\"https://bugs.launchpad.net/ubuntu/\"\nPRIVACY_POLICY_URL=\"https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\"\nUBUNTU_CODENAME=noble\nLOGO=ubuntu-logo",
+  "uname": "7.0.0-42-generic",
+  "nvidia_smi": "| NVIDIA-SMI 610.57.04              KMD Version: 610.57.04     CUDA UMD Version: 13.3     |\n",
+  "python3": "Python 3.12.3",
+  "nproc": "48",
+  "free": "total        used        free      shared  buff/cache   available\nMem:           251Gi        12Gi       214Gi        36Mi        26Gi       238Gi\nSwap:          8.0Gi        19Mi       8.0Gi",
+  "df": "Filesystem      Size  Used Avail Use% Mounted on\noverlay         141G  805M  140G   1% /\n"
+ },
+ "probe_errors": {}
+}

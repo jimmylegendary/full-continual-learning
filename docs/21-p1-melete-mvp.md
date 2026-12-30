@@ -818,7 +818,7 @@ P0의 시험 재료는 [data-spec.md](/home/jimmy/repos/full-continual-learning/
 
 - dev를 둘로 나누는 이유: 같은 dev 세계를 반복해 고르면 dev에 과적합한다(base-env-compute.md E7-3).
 - 누수 점검 열두 항목(data-spec.md 7.3)은 dev에서 먼저 돌리고 결과를 manifest에 넣는다. 정보 D 없이 묻는 누수 점검은 기반뿐 아니라 학습된 checkpoint(OL-1, 적응 arm)로도 잰다(MP-L2-10).
-- 일반 글(보존 KL과 probe)은 생성기가 아니라 공개 말뭉치의 보류 구간에서 고른다. perplexity를 재는 일반 글의 출처는 감독 세션이 정했다(2026-12-23): Standard Ebooks 판 두 권, Jane Austen 『Pride and Prejudice』(저장소 `standardebooks/jane-austen_pride-and-prejudice`, commit `91ffbebc833e7e4d06730afbb81a6024dc92e7cc`)와 Charles Darwin 『The Origin of Species』(저장소 `standardebooks/charles-darwin_the-origin-of-species`, commit `89ee3f1a6fb4eaa9c67fc80444ec69d12e0b4716`)다. 원문은 저자 사후 100년이 넘었고 판본의 기여분은 CC0다(두 저장소의 `LICENSE.md`). 책마다 16구간, 합 32구간이고 구간마다 앞 256 token을 쓴다. 공개 저장소의 고정 commit에서 받고 비용이 없다. 고르는 규칙의 세부, 만든 파일, sha256, 만드는 스크립트는 구현 때 `experiments/p1/spk1/general_text/`에 적는다(판정 세계를 돌리기 전).
+- 일반 글(보존 KL과 probe)은 생성기가 아니라 공개 말뭉치의 보류 구간에서 고른다. perplexity를 재는 일반 글의 출처는 감독 세션이 정했다(2026-12-23): Standard Ebooks 판 두 권, Jane Austen 『Pride and Prejudice』(저장소 `standardebooks/jane-austen_pride-and-prejudice`, commit `91ffbebc833e7e4d06730afbb81a6024dc92e7cc`)와 Charles Darwin 『The Origin of Species』(저장소 `standardebooks/charles-darwin_the-origin-of-species`, commit `89ee3f1a6fb4eaa9c67fc80444ec69d12e0b4716`)다. 원문은 저자 사후 100년이 넘었고 판본의 기여분은 CC0다(두 저장소의 `LICENSE.md`). 책마다 16구간, 합 32구간이고 구간마다 앞 256 token을 쓴다. 공개 저장소의 고정 commit에서 받고 비용이 없다. 고르는 규칙, 만든 파일과 그 sha256, 만드는 스크립트는 `experiments/p1/spk1/general_text/`에 있다(규칙 문서는 그 폴더의 `RULES.md`).
 
 ### 5.3 에피소드와 세션의 형식
 
@@ -1419,6 +1419,17 @@ Sleep              = Σ_칸 ( sleep_ep × D_칸 × 1.5 / r_학습 + 0.1 × D_칸
 | OL-1 처리량 | 1차 근사 33.1K / 2차 미분 3.7K / 2차 미분 1.0K token/s | base-env-compute.md E8-1의 실효 값(1차 43.0K / 16.8K / 4.5K, 2차 34.9K / 11.2K / 3.0K)을 1차는 1.3, 2차는 3으로 나눴다(근거 없는 어림, 아래 OL-1 항목). SPK-1 (ii)가 잰다 |
 | 적응 arm의 학습 처리량 | r_학습 × 0.6 | 긴 context 계수 0.6(근거 없는 어림) |
 
+첫 실측(24GB 급 GPU 한 대, 2026-12-29, fp32)의 값이다. 출처는 [n2_first_measurement.md](/home/jimmy/repos/full-continual-learning/experiments/p1/n2_first_measurement.md)다. 위의 표는 2026-12-03의 어림 그대로이고, 아래의 결과 표는 첫 실측 값으로 다시 셈하지 않았다.
+
+| 매개변수 | 첫 실측 값(135M / 360M) | 어느 측정 |
+|---|---|---|
+| t_l | 34.37 / 36.06 ms | M3(batch 1) |
+| t_tok | 0.002043 / 0.01039 ms | M3(batch 1) |
+| t_w | 73.56 / 78.35 ms | M4(쓰기 step 1번 − 같은 길이의 forward) |
+| 동시 process p | 12 / 8 | M5가 고른 p. 135M의 p = 12는 CPU 한도에 걸린 값이고, 360M의 p = 12는 OOM이다 |
+| OL-1 처리량, 2차 미분 | 325.1 / 304.8 token/s | M6(조각 3개 에피소드, eager) |
+| OL-1 처리량, 1차 근사 | 756.3 / 715.6 token/s | M6(조각 3개 에피소드, sdpa) |
+
 - **세션 하나(135M, in·near·over2).** 다른 `mel-` arm의 세션은 1.2 / 2.9 / 10.5분, `hope` 세션(질문 4배)은 0.9 / 2.6 / 10.6분, `mel-full` 세션(질문 14배와 Sleep 둘)은 1.8 / 6.8 / 52.5분이다. (world, 렌더링, seed) 하나에 세션 14종과 부가 stream을 합치면 18.8 / 47.8 / 202.9분이다.
 - **OL-1.** base-env-compute.md E3-3과 E8-1의 2차 미분 처리량(135M 기준 11.2K token/s)은 모듈 학습의 어림이고, 안쪽 갱신을 통과하는 2차 미분의 상한이 아니다. 안쪽 3 step을 펼친 2차 역전파는 token당 약 36 N_eff, 모듈 학습의 어림은 약 12 N_eff로 보고 약 3배 느린 3.7K token/s로 셌다(근거 없는 어림). 그러면 seed 셋 × 1.5억 token이 약 33.5시간이다. 1차 근사(E8-1 값 ÷ 1.3, 12.9K token/s)면 약 9.7시간이다. 메모리도 같은 이유로 상한이 아니다(§10.2). 이 처리량과 메모리의 실측(P1-T04의 첫 실측, SPK-1 (ii))이 본 학습(RUN-5)의 전제다.
 
@@ -1477,7 +1488,7 @@ RUN-4              = 2 world × Σ_{base, ctx-full, hope, mel-full} UJ1
 
 | 작업 | 135M | 360M | 판단 |
 |---|---|---|---|
-| OL-1, 2차 미분, 에피소드 1K token | 약 2.5GB. 펼친 2차 역전파면 11GB 근처일 수 있다 | 약 4.0GB. 같은 주의 | 모른다. base-env-compute.md E3-2의 값은 모듈 학습을 잰 것이고 안쪽 갱신을 통과하는 2차 미분의 상한이 아니다. SPK-1 (ii)에서 재고, GPU 메모리를 넘으면 1차 근사, 짧은 에피소드, gradient checkpointing 순으로 줄인다(RSK-16) |
+| OL-1, 2차 미분, 에피소드 1K token | 약 2.5GB. 펼친 2차 역전파면 11GB 근처일 수 있다 | 약 4.0GB. 같은 주의 | 모른다. base-env-compute.md E3-2의 값은 모듈 학습을 잰 것이고 안쪽 갱신을 통과하는 2차 미분의 상한이 아니다. SPK-1 (ii)에서 재고, GPU 메모리를 넘으면 1차 근사, 짧은 에피소드, gradient checkpointing 순으로 줄인다(RSK-16). 첫 실측 M6(24GB 급, 2차 미분, 조각 3개 에피소드 896 token, fp32)의 peak 할당 / 예약은 135M 10.20 / 10.70 GiB, 360M 16.80 / 17.59 GiB이고 둘 다 들어간다. 이 값은 SPK-1 (ii)의 측정을 대신하지 않는다 |
 | runtime 추론(기반 bf16 + 상주 slot K_res개 + KV) | 0.27GB + 1.0MB × K_res | 0.72GB + 1.8MB × K_res | 여유가 크다 |
 | Sleep 증류(LoRA꼴 학습, 2K token) | 약 3.0GB | 약 4.5GB | 들어간다(E3-2의 LoRA 값) |
 | TR-1A `ft-full`(4K token) | 6.5GB(checkpointing 4.1GB) | 12.6GB(checkpointing 8.3GB) | 360M은 checkpointing이 필요하다 |
@@ -1517,7 +1528,7 @@ RUN-4              = 2 world × Σ_{base, ctx-full, hope, mel-full} UJ1
 | RSK-13 D-79 (b)의 등급 3 조건을 채우지 못한다 | 등급 3은 충분한 seed와 독립 검토를 요구한다(docs/09 §3) | pilot 분산으로 계산한 세계 수와 seed가 시간 예산을 넘거나, 검토자가 없다 | 그 주장은 등급 2로 보고한다(D-79 (a)로 물러남) |
 | RSK-14 학습한 군만 과제 family로 학습해 비교가 오염된다 | 학습한 군은 OL-1에서 같은 생성기의 train 세계로 질문-답 감독을 받는다. F2의 규칙은 모든 세계에서 같고(data-spec.md 3.3) 값 어휘는 분할 사이에 공유된다(data-spec.md 7.1). 학습하지 않은 Transformer arm에는 이런 노출이 없다 | 바닥 조건(MP-L2-10)이 chance보다 높다. 학습된 checkpoint의 누수 점검에서 D 없이 푸는 칸이 있다 | 같은 노출을 받은 적응 arm을 주 비교로 둔다(LD-25). 이득은 바닥 위의 값으로 보고한다(LD-23). 바닥이 높은 칸은 봉인 전에 헤드라인에서 뺀다. 그래도 차이가 바닥 안이면 효용을 주장하지 않는다 |
 | RSK-15 정답 표지의 단위와 store의 단위가 어긋난다 | 생성기의 표지는 규칙표(schema) 단위이고(data-spec.md 6.2) v0의 store는 context 단위다 | context 단위 표지와 schema 단위 표지로 낸 판정 macro-F1의 차이가 크다. 새 context의 둘째부터 m째 조각에서 판정이 흔들린다 | P1은 context 단위 표지로만 채점하고 보정한다(LD-21). 구조 단위의 묶기는 뒤 phase로 미루고 §1.5에 한계로 적는다 |
-| RSK-16 OL-1의 2차 미분이 고른 GPU의 메모리에 들지 않거나 어림보다 느리다 | base-env-compute.md E3-2·E8-1의 값은 모듈 학습의 어림이고 안쪽 갱신을 통과하는 2차 미분이 아니다. 펼친 2차 역전파는 약 3배다(근거 없는 어림) | SPK-1 (ii)의 메모리 실측이 [자리표시]를 넘거나(2026-12-03 판의 자리표시는 노트북 기준 10GB) 처리량이 [자리표시] 아래다 | 1차 근사, 짧은 에피소드, gradient checkpointing, 안쪽 step 수 줄이기 순. 바꾼 방식은 재현 수준 태그의 grad에 적는다 |
+| RSK-16 OL-1의 2차 미분이 고른 GPU의 메모리에 들지 않거나 어림보다 느리다 | base-env-compute.md E3-2·E8-1의 값은 모듈 학습의 어림이고 안쪽 갱신을 통과하는 2차 미분이 아니다. 펼친 2차 역전파는 약 3배다(근거 없는 어림). 첫 실측 M6의 2차 미분(조각 3개 에피소드)은 24GB 급에 들어간다: peak 예약이 135M 10.70 GiB, 360M 17.59 GiB이고 처리량은 325.1, 304.8 token/s다 | SPK-1 (ii)의 메모리 실측이 [자리표시]를 넘거나(2026-12-03 판의 자리표시는 노트북 기준 10GB) 처리량이 [자리표시] 아래다 | 1차 근사, 짧은 에피소드, gradient checkpointing, 안쪽 step 수 줄이기 순. 바꾼 방식은 재현 수준 태그의 grad에 적는다 |
 | RSK-17 단서가 어려운 칸이 식별 가능한 조각을 충분히 남기지 못하거나 기반이 풀지 못한다 | 이름을 지우면 관계만 남고, 같은 규칙표의 context(iso)는 관계로도 가를 수 없다(data-spec.md 6.2). 소형 기반의 관계 추론은 약할 수 있다(RSK-6) | dev에서 식별 audit을 통과한 조각이 [자리표시]보다 적거나, 그 칸의 천장(근거 조각을 준 기반)이 낮다 | 단서가 어려운 조각의 비율을 올리거나 F1의 규칙표가 덜 겹치게 만든다(생성기 변경은 새 manifest). 그래도 모자라면 MP-L1-4를 INCONCLUSIVE로 보고하고 찾기 주장을 하지 않는다 |
 
 ## 12. 결정 후보와 가정
