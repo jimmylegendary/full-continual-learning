@@ -32,6 +32,7 @@ from tests.p1.test_judge_files import (
     Maker,
     main_questions,
     make_settings,
+    register_invented,
     save,
     sha,
     write_worlds,
@@ -52,12 +53,14 @@ from tests.p1.test_world_common import world as real_world
 STEPS = (1, 3, 10)
 BASES = ("s135", "s360")
 LOW = (4, 32, 8, 4)  # ρ_판정 = 0
+ORIGINAL_BASES = ids.BASES  # 바꿔치기하지 않은 등록 값
 SHUNNED = ("유의", "schema가 형성", "HOPE를 재현", "지속학습이 된다")  # criteria.md 7절
 
 
 @pytest.fixture(autouse=True)
 def fixed_facts(monkeypatch):
     monkeypatch.setattr(shard, "_facts", lambda: FACTS)
+    register_invented(monkeypatch)
 
 
 class Stage:
@@ -132,6 +135,7 @@ class Stage:
 def stage(tmp_path_factory) -> Stage:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(shard, "_facts", lambda: FACTS)
+        register_invented(patch)
         return Stage(tmp_path_factory.mktemp("stage"))
 
 
@@ -486,9 +490,14 @@ def test_the_result_does_not_depend_on_the_order_of_the_run_folders(stage, tmp_p
 
 
 def test_the_command_does_not_import_torch(stage, tmp_path):
+    """새 프로세스에는 등록 값의 바꿔치기가 없어 거기서 다시 한다. 시험 모듈은 torch를 올릴 수 있어 쓰지 않는다."""
+    invented = {base: dict(one.files) for base, one in ids.BASES.items()}
     program = (
-        "import sys\n"
+        "import dataclasses, sys\n"
+        "from experiments.p1.spk1.common import ids\n"
         "from experiments.p1.spk1.judge.__main__ import main\n"
+        f"for base, files in {invented!r}.items():\n"
+        "    ids.BASES[base] = dataclasses.replace(ids.BASES[base], files=files)\n"
         "code = main(sys.argv[1:])\n"
         "assert not {'torch', 'transformers'} & set(sys.modules)\n"
         "sys.exit(code)\n"
@@ -662,6 +671,58 @@ def test_a_command_refuses_the_settings_of_the_other_phase(stage, calibrating, t
     assert maker.record["phase"] == "calibration" and not out.exists()
 
 
+def test_settings_with_invented_files_are_not_judged(stage, tmp_path, monkeypatch, capsys):
+    """지어낸 두 파일의 설정과, 그 두 파일의 폴더와 shard. 등록 값을 바꿔치기하지 않으면 거부된다."""
+    out, argv = tmp_path / "out", stage.argv(tmp_path / "out", stage.runs(s135="good"))
+    monkeypatch.setattr(ids, "BASES", ORIGINAL_BASES)
+    capsys.readouterr()
+    assert command.main(argv) == 2 and not out.exists()
+    error = capsys.readouterr().err
+    assert error.startswith("SettingsError: 등록한 기반 파일과 다르다: s135의 config.json(없다); ")
+    register_invented(monkeypatch)
+    assert command.main(argv) == 0 and out.exists()
+
+
+# --- 근거 여부 ----------------------------------------------------------------------------
+
+MARK = "근거 여부(counts_as_evidence)이(가) 설정에 등록한 것과 다르다"
+
+
+def marked(stage: Stage, folder: Path, name: str, value) -> list[Path]:
+    """135M의 k = 1과 그 대조 shard의 run 폴더. `name`의 config에만 근거 여부를 적는다."""
+    run, maker = folder / "run", Maker(stage.settings)
+    maker.shard(run, "s135", None, config=_mark(name, "empty", value))
+    for world in MAIN:
+        maker.shard(run, "s135", world, config=_mark(name, f"{world}_control", value))
+        maker.shard(run, "s135", world, k=1, config=_mark(name, f"{world}_write", value))
+    return [run]
+
+
+def _mark(name: str, part: str, value) -> dict:
+    return {"counts_as_evidence": value} if name == part else {}
+
+
+@pytest.mark.parametrize("value", [False, None, 1])
+@pytest.mark.parametrize(
+    "name, shard_id",
+    [
+        ("toy1-main-2001_write", "spk1_s135_toy1-main-2001_write_k1"),
+        ("toy1-main-2002_control", "spk1_s135_toy1-main-2002_control"),
+        ("empty", "spk1_s135_empty_general-text"),
+    ],
+)
+def test_a_shard_that_says_it_is_no_evidence_is_invalid(name, shard_id, value, stage, tmp_path):
+    record, _ = stage.judge(tmp_path / "out", marked(stage, tmp_path, name, value))
+    cell = record["cells"][0]
+    assert (cell["order"], cell["problems"]) == (1, [f"{shard_id}: {MARK}"])
+
+
+def test_a_shard_that_says_it_is_evidence_is_judged(stage, tmp_path):
+    record, _ = stage.judge(tmp_path / "out", marked(stage, tmp_path, "toy1-main-2001_write", True))
+    cell = record["cells"][0]
+    assert (cell["order"], cell["problems"], cell["pairs"]) == (10, [], 60)
+
+
 # --- score -------------------------------------------------------------------------------
 
 
@@ -819,6 +880,61 @@ def test_the_eta_of_a_rehearsal_is_marked_in_every_state(tmp_path, capsys):
     text.write_text("another text\n")
     code, shown = call()
     assert (code, shown["state"]) == (1, "stopped")
+
+
+def test_a_calibration_with_diverged_branches_is_read_again(calibrating, tmp_path, capsys):
+    """명령이 쓴 결과 파일에 발산한 가지가 k마다 둘 있고(η 100), 360M은 관문에 걸렸다."""
+    maker, runs, call = calibrating
+    maker.shard(runs, "s135", None)
+
+    def metas(piece: str) -> dict:
+        return {"diverged": True} if piece in (f"{CAL}/c0/p2", f"{CAL}/c1/p4") else {}
+
+    for k in STEPS:
+        for text in ("0.01", "0.1", "1", "10", "100", "0.03", "0.3"):
+            counts = (4, 32, 30 if text == "0.1" else 20, 0)
+            given = {"metas": metas} if text == "100" else {}
+            maker.shard(runs, "s135", CAL, k=k, eta=text, counts=counts, **given)
+    out = tmp_path / "calibration.json"
+    assert call(capsys, "--out", out)[0] == 0
+    record = json.loads(out.read_bytes())
+    for k in STEPS:
+        lost = {
+            one["eta"]: one["diverged"]
+            for one in record["bases"]["s135"]["k"][str(k)]["candidates"] if one["diverged"]
+        }  # fmt: skip
+        assert lost == {
+            "100": [
+                maker.branch("s135", k, "100", f"{CAL}/c0", "solo-p2"),
+                maker.branch("s135", k, "100", f"{CAL}/c1", "solo-p4"),
+            ]
+        }
+    chosen = maker.record | {
+        "phase": "judgement",
+        "calibration_sha256": hashlib.sha256(out.read_bytes()).hexdigest(),
+        "eta": {"s135": dict.fromkeys(("1", "3", "10"), "0.1"), "s360": "보정 단계에서 걸림"},
+    }
+    assert settings.calibration_problems(chosen, out.read_bytes()) == []
+
+
+def test_a_step_size_outside_the_procedure_is_shown_and_not_chosen(calibrating, tmp_path, capsys):
+    """η 7이 가장 많이 맞혀도 고르지 않는다. 표준 출력과 결과 파일에 그 값이 있다."""
+    maker, runs, call = calibrating
+    maker.shard(runs, "s135", None)
+    for k in STEPS:
+        for text in ("0.01", "0.1", "1", "10", "100", "0.03", "0.3"):
+            counts = (4, 32, 30 if text == "0.1" else 20, 0)
+            maker.shard(runs, "s135", CAL, k=k, eta=text, counts=counts)
+    code, before = call(capsys)
+    assert code == 0 and "unplanned" not in before["bases"]["s135"]
+    maker.shard(runs, "s135", CAL, k=3, eta="7", counts=(4, 32, 32, 0))
+    out = tmp_path / "calibration.json"
+    code, after = call(capsys, "--out", out)
+    assert code == 0 and after["bases"]["s135"].pop("unplanned") == {"3": ["7"]}
+    assert after == before
+    assert after["bases"]["s135"]["eta"] == {"1": "0.1", "3": "0.1", "10": "0.1"}
+    steps = json.loads(out.read_bytes())["bases"]["s135"]["k"]
+    assert {k: one["unplanned"] for k, one in steps.items()} == {"1": [], "3": ["7"], "10": []}
 
 
 def test_a_missing_control_shard_is_asked_for(calibrating, capsys):

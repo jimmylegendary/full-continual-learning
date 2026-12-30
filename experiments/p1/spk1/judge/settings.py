@@ -54,6 +54,10 @@ Infinity와 float64에서 넘치는 수를 거부한다.
 
 문서가 비워 둔 것과 여기서 정한 것:
 
+- 실제 설정의 기반마다의 files에는 등록한 여섯 파일(`ids.BASES`)이 그 이름과 sha256으로 모두 있어야 한다.
+  모델 폴더에 함께 있는 다른 파일이 더 적혀 있어도 되고, 그 값은 등록한 것과 견주지 않는다.
+- shard가 적은 `counts_as_evidence`가 설정의 것(리허설이 아니면 참)과 다르면 설정이 등록한 것과 다른
+  것이다(순서 1). 적지 않은 shard는 견주지 않는다.
 - 판정 단계의 실제 설정은 두 기반, 세 판정 세계, k 셋을 모두 적는다. 리허설은 그 일부여도 된다.
 - 설정의 라이브러리 판본이나 GPU가 shard의 manifest와 다르면 설정이 등록한 것과 다른 것이다(순서 1).
 - 일반 글의 출처는 README.md 7절의 두 권만 받는다. 리허설에서는 다른 글이어도 된다.
@@ -163,6 +167,17 @@ def _shas(record, what: str) -> None:
         _sha(value, f"{what}.{name}")
 
 
+def _file_problems(bases: Mapping) -> list[str]:
+    """등록한 파일이 기반마다 모두 있고 값이 같은가. 등록하지 않은 이름이 더 있는 것은 보지 않는다."""
+    return [
+        f"등록한 기반 파일과 다르다: {key}의 {name}({'sha256이 다르다' if name in found else '없다'})"
+        for key, base in bases.items()
+        for found in [base["files"]]
+        for name, registered in ids.BASES[key].files.items()
+        if found.get(name) != registered
+    ]
+
+
 def _check_bases(settings: Mapping) -> None:
     bases, rehearsal = settings["bases"], settings["rehearsal"]
     if type(rehearsal) is not bool:
@@ -182,6 +197,8 @@ def _check_bases(settings: Mapping) -> None:
         if "tokenizer.json" not in base["files"]:
             raise SettingsError(f"bases.{key}.files: tokenizer.json is missing")
         _sha(base["chat_template_sha256"], f"bases.{key}.chat_template_sha256")
+    if not rehearsal and (problems := _file_problems(bases)):
+        raise SettingsError("; ".join(problems))
 
 
 def ol1_measured(value: bool) -> dict:
@@ -521,10 +538,12 @@ def read_calibration(payload: bytes) -> dict:
 def chosen_steps(record: Mapping, base: str, ks: Iterable[int], *, rehearsal: bool) -> dict | str:
     """보정 결과에서 다시 셈한 한 기반의 η. 설정의 `eta`에 적는 꼴이다.
 
-    값이 말이 되지 않거나 돌지 않은 η가 있으면 SettingsError다.
+    값이 말이 되지 않거나 발산 목록에 그 기반, k, η의 것이 아닌 가지가 있거나 돌지 않은 η가 있으면
+    SettingsError다.
     """
     try:
         found = eta_rules.chosen_etas(record["bases"][base], ks, rehearsal=rehearsal)
+        eta_rules.check_branches(record["bases"][base], base, record.get("write_settings"))
     except (eta_rules.Incomplete, eta_rules.RecordError) as error:
         raise SettingsError(f"{base}: {error}") from None
     return found if isinstance(found, str) else {str(k): text for k, text in found.items()}
@@ -660,4 +679,7 @@ def shard_problems(settings: Settings, base: str, config: Mapping, manifest: Map
         ("라이브러리 판본", dict(record["libraries"]), environment["libraries"]),
         ("GPU", record["gpu"], environment["gpu_model"]),
     ]
+    evidence = not record["rehearsal"]
+    same = config.get("counts_as_evidence", evidence) is evidence
+    pairs.append(("근거 여부(counts_as_evidence)", True, same))
     return [text for pair in pairs for text in differs(*pair)]

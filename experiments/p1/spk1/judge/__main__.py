@@ -21,13 +21,14 @@
   칸이 없으므로 판정하지 않는다.
 - `eta`: 보정 단계의 shard에서 다음에 돌릴 η나 고른 값을 표준 출력에 JSON으로 쓴다. 준 세계 폴더와
   일반 글 파일이 shard가 쓴 것이 아니면 고르지 않고 멈춘다(설정의 값이 null이어도 본다). 다 돌았으면
-  커밋할 보정 결과를 `--out`에 쓴다. 표준 출력의 JSON에는 설정이 리허설인지에 따른 `mark`와
+  커밋할 보정 결과를 `--out`에 쓴다. 규칙이 돌리라고 하지 않은 η의 실행 단위가 있으면 고르는 데 쓰지 않고
+  그 기반의 `unplanned`에 k마다 적는다. 표준 출력의 JSON에는 설정이 리허설인지에 따른 `mark`와
   `counts_as_evidence`가 언제나 있다.
 
 종료 코드: `score`와 `judge`는 산출물을 냈으면 0이다(판정이 무엇인지와 상관없다). `eta`는 고르기가
 끝났으면 0, 더 돌릴 것이 있으면 3, 재는 쪽의 오류나 설정과의 어긋남으로 멈췄으면 1이다. 어느 것이나
-인자가 틀렸거나 파일을 읽을 수 없거나 형식에 맞지 않거나, 세계 폴더의 조각과 질문의 수가 등록한 것과
-다르면 2다. 산출물은 git 작업 트리 밖에만 쓰고 이미 있는 파일에는 쓰지 않는다.
+인자가 틀렸거나 파일을 읽을 수 없거나 형식에 맞지 않거나, 세계 폴더의 조각, 질문이 놓인 자리, 질문의 수가
+등록한 것과 다르면 2다. 산출물은 git 작업 트리 밖에만 쓰고 이미 있는 파일에는 쓰지 않는다.
 
 임계값을 바꾸는 인자는 없다. 「SPK-1 전체」는 언제나 NOT RUN이다(criteria.md 5.1절).
 """
@@ -101,6 +102,7 @@ def judge(options) -> int:
     problems = settings.source_problems(chosen.record, options.worlds_dir, options.general_text)
     found = runs.collect(options.run)
     worlds = runs.load_worlds(chosen.record["worlds"], options.worlds_dir)
+    problems += runs.plan_problems(worlds)
     weights = _weights(chosen, options.weights)
     if repeating:
         repeated = {cell.base for cell in runs.planned_cells(chosen.record)}
@@ -137,6 +139,9 @@ def _eta_state(bases: dict) -> tuple[dict, bool]:
             to_run = {k: step["to_run"] for k, step in found["k"].items()}
             shown[base]["to_run"] = to_run
             shown[base]["eta"] = {k: step["chosen"] for k, step in found["k"].items()}
+            unplanned = {k: step["unplanned"] for k, step in found["k"].items()}
+            if any(unplanned.values()):
+                shown[base]["unplanned"] = {k: etas for k, etas in unplanned.items() if etas}
             complete = complete and not any(to_run.values())
     return shown, complete
 
@@ -147,7 +152,9 @@ def choose_eta(options) -> int:
         raise settings.SettingsError("the settings are not of the calibration phase")
     problems = settings.source_problems(chosen.record, options.worlds_dir, options.general_text)
     found = runs.collect(options.run)
-    (world,) = runs.load_worlds(chosen.record["worlds"], options.worlds_dir).values()
+    worlds = runs.load_worlds(chosen.record["worlds"], options.worlds_dir)
+    problems += runs.plan_problems(worlds)
+    (world,) = worlds.values()
     marks = runs.evidence_mark(chosen.record["rehearsal"])
     if not problems:
         given = runs.given_sources(world, options.worlds_dir, options.general_text)

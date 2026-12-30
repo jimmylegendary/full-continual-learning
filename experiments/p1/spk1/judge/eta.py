@@ -6,6 +6,8 @@
   따라가므로 결과를 넣은 순서와 상관없다.
 - `calibration_record`, `chosen_etas`: 보정 결과 파일의 한 기반과, 그 파일에서 η를 다시 셈하기.
 - `read_gate`, `read_candidates`: 그 파일의 값이 말이 되는가를 보고 읽기. 아니면 `RecordError`다.
+- `check_branches`: 그 파일의 발산 목록의 가지가 그 후보의 것인가. 아니면 `RecordError`다.
+- `text_pieces(world)`: 등록한 목록에서 고른, 일반 글을 잴 조각.
 
 η는 `Decimal`로 셈하고 글자는 지수 없는 십진 표기(`decimal_text`)다.
 
@@ -13,10 +15,14 @@
 
 - 한 k에 같은 η가 두 번 있다. 십진값으로 견주므로 `0.1`과 `0.10`도 같은 것이다
 - 관문이나 후보의 문항 수가 200이 아니다. 개수가 0 이상 200 이하의 정수가 아니다
-- 평균 log-prob이나 비율 평균이 유한한 수도 null도 아니다. 비율 평균이 0보다 크지 않다
+- 관문의 ctx에서 맞힌 수와 형식 실패 수의 합이 200보다 크다
+- 평균 log-prob이나 비율 평균이 유한한 수도 null도 아니다. 평균 log-prob이 0보다 크다. 비율 평균이
+  0보다 크지 않다
 - 발산 목록이 그 k의 서로 다른 조각 직후 가지가 아니다. 목록이 비어 있지 않은데 평균 log-prob이
   있거나, 일반 글을 재는 넷 가운데 하나가 목록에 있는데 비율 평균이 있거나, 맞힌 수가 발산하지 않은
   가지의 문항 수보다 크다
+- 발산 목록의 가지가 그 후보의 것이 아니다. 기반, k, η를 넣은 쓰기 설정의 hash, 보정 세계, init seed가
+  모두 같아야 한다
 - 관문에 걸린 조건이 개수에서 다시 낸 것과 다르다
 
 문서가 비워 둔 것과 여기서 정한 것:
@@ -41,6 +47,7 @@ from fractions import Fraction
 from experiments.p1.spk1.common import ids
 from experiments.p1.spk1.judge import divergence, limits, score, stats
 from experiments.p1.spk1.judge.score import CORRECT, FORMAT_FAIL, MAIN, World
+from experiments.p1.spk1.toy_world import bank
 
 FIRST_GRID = tuple(map(Decimal, ("0.01", "0.1", "1", "10", "100")))
 WIDENINGS = 2
@@ -51,8 +58,13 @@ STOPPED_AT_GATE = "보정 단계에서 걸림"
 QUESTIONS = 200
 BRANCH_QUESTIONS = 20
 CONTEXTS = 2
-# 일반 글을 재는 조각 직후 가지의 (context 번호, 조각 번호). criteria.md 4절 6번.
-TEXT_PIECES = frozenset({(0, 1), (0, 3), (1, 2), (1, 4)})
+# 조각 직후 가지의 일반 글을 재는 (context 번호, 조각 번호). 등록한 목록은 여기에만 있다. 판정 세계는
+# context c의 (c mod 5) + 1번으로, 텐서를 저장하는 조각 직후 가지이기도 하다(toy_world_spec.md 9.4절).
+# 보정 세계의 넷은 criteria.md 4절 6번의 것이고 저장하지 않는다.
+TEXT_PIECES = {
+    "main": tuple((c, c % ids.ORIGINAL_PIECES + 1) for c in range(8)),
+    "cal": ((0, 1), (0, 3), (1, 2), (1, 4)),
+}
 
 HIGH_BASE = "바닥이 높다"
 LOW_CEILING = "천장이 낮다"
@@ -86,6 +98,12 @@ def read_eta(text) -> Decimal | None:
     if value is None or not value.is_finite() or not 0 < float(value) < math.inf:
         return None
     return value
+
+
+def text_pieces(world: World) -> list[str]:
+    """일반 글을 잴 조각의 id. 세계의 plan.json이 아니라 등록한 목록(`TEXT_PIECES`)에서 낸다."""
+    places = TEXT_PIECES[ids.parse_world_id(world.id).split]
+    return [ids.piece_id(ids.context_id(world.id, c), number) for c, number in places]
 
 
 # --- 관문 ----------------------------------------------------------------------------
@@ -192,10 +210,10 @@ def candidate(
 
 
 def _mean_ratio(world, eta, branches, diverged, general_text, empty_total: float) -> float:
-    """가지 넷(plan의 `general_text_pieces`)의 비율 평균. 하나라도 유한하지 않으면 +∞다."""
+    """가지 넷(`text_pieces`)의 비율 평균. 하나라도 유한하지 않으면 +∞다."""
     if not math.isfinite(stats.perplexity(empty_total)):
         raise MeasurementError("빈 가지의 일반 글 perplexity가 유한하지 않다")
-    rows: dict[str, list] = {branches[p]: [] for p in world.plan["general_text_pieces"]}
+    rows: dict[str, list] = {branches[piece]: [] for piece in text_pieces(world)}
     if set(rows) & set(diverged):
         return math.inf
     for row in general_text:
@@ -306,6 +324,10 @@ def read_gate(record: Mapping) -> Gate:
         raise RecordError("관문의 기록이 없다")
     if problems := _count_problems("관문", counts, names):
         raise RecordError("; ".join(problems))
+    if (total := counts["ctx"] + counts["ctx_format_fail"]) > QUESTIONS:
+        raise RecordError(
+            f"관문: ctx에서 맞힌 수와 형식 실패 수의 합이 {total}이다. 같은 {QUESTIONS}문항을 센 것이다"
+        )
     found = Gate(QUESTIONS, *(counts[name] for name in names))
     if counts.get("conditions") != found.conditions:
         raise RecordError(
@@ -334,6 +356,8 @@ def _candidate_problems(what: str, k: str, record: Mapping) -> list[str]:
         value = record.get(name, "없음")
         if value is not None and (type(value) not in (int, float) or not math.isfinite(value)):
             problems.append(f"{what}: {name}이(가) {value!r}이다. 유한한 수도 null도 아니다")
+        elif name == "mean_logprob" and value is not None and value > 0:
+            problems.append(f"{what}: mean_logprob이 {value!r}이다. log-prob의 평균은 0 이하다")
         elif name == "mean_ratio" and value is not None and value <= 0:
             problems.append(f"{what}: mean_ratio가 {value!r}이다. perplexity의 비율은 0보다 크다")
     listed = record.get("diverged")
@@ -344,7 +368,7 @@ def _candidate_problems(what: str, k: str, record: Mapping) -> list[str]:
         return problems
     if record["mean_logprob"] is not None:
         problems.append(f"{what}: 발산한 가지가 있는데 평균 log-prob이 null이 아니다")
-    if TEXT_PIECES & set(pieces) and record["mean_ratio"] is not None:
+    if set(TEXT_PIECES["cal"]) & set(pieces) and record["mean_ratio"] is not None:
         problems.append(f"{what}: 일반 글을 재는 가지가 발산했는데 비율 평균이 null이 아니다")
     if record["correct"] > (most := QUESTIONS - BRANCH_QUESTIONS * len(pieces)):
         problems.append(
@@ -413,7 +437,8 @@ def chosen_etas(record: Mapping, ks: Sequence[int], *, rehearsal: bool = False):
 
     적힌 `chosen`은 읽지 않는다. 파일에 있는 모든 k의 값을 보고, 말이 되지 않으면 `RecordError`다.
     `rehearsal`(소형 모델)에서는 관문에 걸려도 η를 셈한다. 무작위 초기화 모델은 언제나 관문에 걸려
-    뒤의 경로를 돌려 볼 수 없기 때문이다. 값의 검사는 리허설에서도 같다.
+    뒤의 경로를 돌려 볼 수 없기 때문이다. 값의 검사는 리허설에서도 같다. 발산 목록의 가지가 그 후보의
+    것인지는 기반과 쓰기 설정이 있어야 알 수 있어 `check_branches`가 본다.
     """
     if not isinstance(record, Mapping) or not isinstance(record.get("k"), Mapping):
         raise RecordError("보정 결과의 기록이 없다")
@@ -431,6 +456,37 @@ def chosen_etas(record: Mapping, ks: Sequence[int], *, rehearsal: bool = False):
             raise Incomplete(f"k = {k}: the calibration has not run η {missing}")
         etas[k] = decimal_text(state.chosen.eta)
     return etas
+
+
+def check_branches(record: Mapping, base: str, write_settings: Mapping) -> None:
+    """`chosen_etas`가 읽은 `base`의 기록에서, 발산 목록의 가지가 모두 그 후보의 것인가.
+
+    `write_settings`는 보정의 쓰기 설정이고 η는 후보의 것을 넣는다. 아니면 `RecordError`다.
+    """
+    world = ids.world_id("cal", bank.CAL_SEED)
+    init_seed = bank.seeds("cal", bank.CAL_SEED)["init_seed"]
+    problems = []
+    for k, found in record["k"].items():
+        for one in found["candidates"]:
+            if not one["diverged"]:
+                continue
+            text = decimal_text(Decimal(one["eta"]))
+            try:
+                digest = write_hash(write_settings, text)
+            except (TypeError, ValueError) as error:
+                raise RecordError(f"쓰기 설정을 읽을 수 없다: {error}") from None
+            for branch in one["diverged"]:
+                c, number = _piece_of(branch, k)
+                context, reading = ids.context_id(world, c), f"solo-p{number}"
+                mine = ids.branch_id(
+                    context, base, ids.SITE_DOWN_ALL_R8, digest, int(k), init_seed, reading
+                )
+                if branch != mine:
+                    problems.append(
+                        f"k = {k}, η {text}: 발산 목록의 {branch}이(가) 이 후보의 가지({mine})가 아니다"
+                    )
+    if problems:
+        raise RecordError("; ".join(sorted(problems)))
 
 
 def write_hash(settings: Mapping, eta: str) -> str:

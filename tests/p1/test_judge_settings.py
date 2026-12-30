@@ -16,7 +16,9 @@ from experiments.p1.spk1.common import codehash, ids
 from experiments.p1.spk1.judge import eta, limits, settings, stages
 from experiments.p1.spk1.judge.settings import SettingsError
 from tests.p1.test_common_shard import _git, _repository
-from tests.p1.test_judge_files import CAL, MAIN, make_settings, save, sha, write_worlds
+from tests.p1.test_judge_files import (
+    CAL, MAIN, make_settings, register_invented, save, sha, write_worlds,
+)  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -29,7 +31,9 @@ def registered(tmp_path_factory) -> dict:
 
 
 @pytest.fixture
-def record(registered) -> dict:
+def record(registered, monkeypatch) -> dict:
+    """그 설정의 사본. 설정이 적은 지어낸 기반 파일을 등록한 것으로 바꿔 둔다."""
+    register_invented(monkeypatch)
     return copy.deepcopy(registered)
 
 
@@ -45,6 +49,81 @@ def test_the_registered_settings_of_both_phases_are_accepted(record):
     settings.check(record)
     settings.check(calibration(record))
     assert settings.runnable_bases(record) == ["s135", "s360"]
+
+
+# --- 등록한 기반 파일 ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def six(registered) -> dict:
+    """등록 값을 바꿔치기하지 않은 판정 설정. 기반마다 README.md 7절의 표를 글자로 옮긴 여섯 파일이다."""
+    from tests.p1.test_runner_stages import REGISTERED_FILES
+
+    found = copy.deepcopy(registered)
+    for place, base in enumerate(("s135", "s360")):
+        files = {name: listed[place] for name, listed in REGISTERED_FILES.items()}
+        found["bases"][base]["files"] = files
+        assert len(files) == 6
+    return found
+
+
+@pytest.mark.parametrize("phase", ["judgement", "calibration", "repeat"])
+def test_the_registered_files_are_accepted_and_others_may_be_there_too(phase, six):
+    """실제로 받는 모델 폴더에는 등록하지 않은 이름의 파일이 함께 있다."""
+    if phase != "judgement":
+        six = calibration(six) if phase == "calibration" else repeating(six, *TWO)
+    settings.check(six)
+    six["bases"]["s360"]["files"]["README.md"] = "9" * 64
+    settings.check(six)
+
+
+def other_file(base: str, name: str, how: str) -> str:
+    return f"등록한 기반 파일과 다르다: {base}의 {name}({how})"
+
+
+def test_settings_with_two_invented_files_are_refused(registered):
+    found = copy.deepcopy(registered)
+    assert set(found["bases"]["s135"]["files"]) == {"model.safetensors", "tokenizer.json"}
+    with pytest.raises(SettingsError) as error:
+        settings.check(found)
+    assert str(error.value).split("; ") == [
+        other_file(base, name, how)
+        for base in ("s135", "s360")
+        for name, how in (
+            ("config.json", "없다"),
+            ("generation_config.json", "없다"),
+            ("model.safetensors", "sha256이 다르다"),
+            ("special_tokens_map.json", "없다"),
+            ("tokenizer.json", "sha256이 다르다"),
+            ("tokenizer_config.json", "없다"),
+        )
+    ]
+
+
+@pytest.mark.parametrize("base", ["s135", "s360"])
+@pytest.mark.parametrize(
+    "name", ["config.json", "generation_config.json", "model.safetensors",
+             "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"],
+)  # fmt: skip
+def test_settings_without_one_registered_file_are_refused(name, base, six):
+    files = six["bases"][base]["files"]
+    changed = {**files, name: "9" * 64}
+    six["bases"][base]["files"] = changed
+    with pytest.raises(SettingsError) as error:
+        settings.check(six)
+    assert str(error.value) == other_file(base, name, "sha256이 다르다")
+    if name != "tokenizer.json":  # 그 이름이 없는 것은 형식이 먼저 거부한다
+        del changed[name]
+        with pytest.raises(SettingsError) as error:
+            settings.check(six)
+        assert str(error.value) == other_file(base, name, "없다")
+
+
+def test_the_files_of_a_rehearsal_are_not_the_registered_ones(registered):
+    found = copy.deepcopy(registered) | {"rehearsal": True}
+    for one in found["bases"].values():
+        one.update(model_id="random-init-tiny", revision="0" * 40)
+    settings.check(found)
 
 
 # --- 임계를 바꾸는 자리가 없다 -----------------------------------------------------------------
@@ -603,16 +682,28 @@ def test_the_calibration_of_a_rehearsal_is_refused(pair):
 # --- 보정 결과의 값 ------------------------------------------------------------------------
 
 
-def solo(c: int, piece: int, k: int = 1) -> str:
-    """보정 세계의 조각 직후 가지 하나."""
-    digest = eta.write_hash({**ids.write_settings(eta=1.0), "eta": None}, "0.01")
-    context = ids.context_id(CAL, c)
-    return ids.branch_id(context, "s135", "down-all-r8", digest, k, 100, f"solo-p{piece}")
+def solo(
+    c: int, piece: int, k: int = 1, *, base="s135", text="0.01", seed=100, world=CAL, clip=1.0
+) -> str:
+    """보정 세계의 조각 직후 가지 하나. `text`는 η이고 `clip`은 쓰기 설정의 norm_clip이다."""
+    digest = eta.write_hash({**ids.write_settings(eta=1.0), "eta": None, "norm_clip": clip}, text)
+    context = ids.context_id(world, c)
+    return ids.branch_id(context, base, "down-all-r8", digest, k, seed, f"solo-p{piece}")
 
 
 def first(**changes):
     """s135의 k = 1의 첫 후보(η 0.01)를 고친다."""
     return lambda found: found["bases"]["s135"]["k"]["1"]["candidates"][0].update(changes)
+
+
+def lost(*branches: str, k: str = "1", place: int = 0):
+    """s135의 후보 하나의 발산 목록을 이 가지들로 한다. 일반 글을 재지 않는 가지들이다."""
+
+    def change(found: dict) -> None:
+        one = found["bases"]["s135"]["k"][k]["candidates"][place]
+        one.update(diverged=list(branches), mean_logprob=None)
+
+    return change
 
 
 def gate(where: str = "s135", /, **changes):
@@ -641,6 +732,7 @@ EIGHT = [solo(c, piece) for c in (0, 1) for piece in (1, 2, 3, 4)]
 HIGH, LOW = "바닥이 높다", "천장이 낮다"
 COUNT = "0 이상 200 이하의 정수가 아니다"
 LISTED = "발산 목록이 서로 다른 조각 직후 가지의 id가 아니다"
+FOREIGN = "이(가) 이 후보의 가지("
 TWICE = "k = 1: η 0.1의 결과가 2번 있다"
 REFUSED = {
     # 같은 η가 두 번
@@ -666,7 +758,15 @@ REFUSED = {
     "candidate correct true": (first(correct=True), COUNT),
     "candidate correct 50.0": (first(correct=50.0), COUNT),
     "candidate correct text": (first(correct="50"), COUNT),
+    "gate ctx 180 and format_fail 30": (
+        gate(ctx=180, ctx_format_fail=30), "ctx에서 맞힌 수와 형식 실패 수의 합이 210이다",
+    ),
+    "gate ctx 160 and format_fail 41": (
+        gate(ctx=160, ctx_format_fail=41), "ctx에서 맞힌 수와 형식 실패 수의 합이 201이다",
+    ),
     # 실수
+    "logprob 0.5": (first(mean_logprob=0.5), "log-prob의 평균은 0 이하다"),
+    "logprob 1": (first(mean_logprob=1), "log-prob의 평균은 0 이하다"),
     "ratio 0": (first(mean_ratio=0), "perplexity의 비율은 0보다 크다"),
     "ratio 0.0": (first(mean_ratio=0.0), "perplexity의 비율은 0보다 크다"),
     "ratio -1.0": (first(mean_ratio=-1.0), "perplexity의 비율은 0보다 크다"),
@@ -701,6 +801,17 @@ REFUSED = {
         first(diverged=[solo(0, 2)] * 2, mean_logprob=None), LISTED,
     ),
     "a branch of another k": (first(diverged=[solo(0, 2, k=3)], mean_logprob=None), LISTED),
+    "a branch of the other base": (lost(solo(0, 2, base="s360")), FOREIGN),
+    "a branch of another step size": (lost(solo(0, 2, text="0.1")), FOREIGN),
+    "a branch of another write setting": (lost(solo(0, 2, clip=2.0)), FOREIGN),
+    "a branch of another init seed": (lost(solo(0, 2, seed=0)), FOREIGN),
+    "a branch of another world": (lost(solo(0, 2, world="toy1-cal-1001")), FOREIGN),
+    "a branch of the other base after its own": (
+        lost(solo(0, 2), solo(1, 3, base="s360")), solo(1, 3, base="s360") + FOREIGN,
+    ),
+    "a branch of the first step size in the second": (
+        lost(solo(0, 2, k=3, text="0.01"), k="3", place=1), "k = 3, η 0.1: 발산 목록의 ",
+    ),
     "a name that is no branch": (first(diverged=["b"], mean_logprob=None), LISTED),
     "a list of null": (first(diverged=[None], mean_logprob=None), LISTED),
     "no list": (first(diverged=None), LISTED),
@@ -747,7 +858,25 @@ ACCEPTED = {
         diverged=EIGHT, mean_logprob=None, mean_ratio=None, correct=40
     ),
     "an integer ratio": first(mean_ratio=1),
+    "a logprob of 0": first(mean_logprob=0),
+    "a logprob of 0.0": first(mean_logprob=0.0),
+    "every question right or without a value": gate(ctx=180, ctx_format_fail=20),
+    "a diverged branch of the second step size at k = 3": lost(
+        solo(0, 2, k=3, text="0.1"), k="3", place=1
+    ),
 }
+
+
+def test_a_positive_logprob_does_not_choose_another_step_size(pair):
+    """맞힌 수가 같은 η 0.1과 0.3 가운데 평균 log-prob이 +0.5인 0.3이 골라졌다."""
+    record, found = pair
+    candidates = {one["eta"]: one for one in found["bases"]["s135"]["k"]["1"]["candidates"]}
+    candidates["0.3"].update(correct=150, mean_logprob=0.5)
+    assert candidates["0.1"]["correct"] == 150 and candidates["0.1"]["mean_logprob"] == -1.0
+    record["eta"]["s135"]["1"] = "0.3"
+    assert compare(record, found) == [
+        "s135: k = 1, η 0.3: mean_logprob이 0.5이다. log-prob의 평균은 0 이하다"
+    ]
 
 
 @pytest.mark.parametrize("name", ACCEPTED)
@@ -845,7 +974,7 @@ def test_a_calibration_of_another_run_is_refused(name, pair):
     [
         (("code_sha256",), "코드 경로의 내용 hash"),
         (("general_text", "sha256"), "일반 글"),
-        (("bases", "s360", "files", "model.safetensors"), "s360의 파일"),
+        (("bases", "s360", "files", "README.md"), "s360의 파일"),
     ],
 )
 def test_settings_that_changed_after_the_calibration_are_refused(path, what, pair):

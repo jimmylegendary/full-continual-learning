@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from experiments.p1.spk1.common import ids
-from experiments.p1.spk1.judge import limits, stats
+from experiments.p1.spk1.judge import eta, limits, stats
 from experiments.p1.spk1.judge.cell import (
     CONDITIONS,
     Observed,
@@ -187,14 +187,14 @@ def _share(name: str, count: int, questions: int) -> dict:
 
 
 def _ppl(observed: Observed) -> tuple[stats.PplSummary, dict]:
-    """평균에 드는 가지: 정해 둔 가지에서 발산한 것과 보지 못한 것을 뺀 나머지."""
+    """평균에 드는 가지: 등록한 가지(`eta.text_pieces`)에서 발산한 것과 보지 못한 것을 뺀 나머지."""
     empty = None if observed.empty_text is None else stats.nll_total(observed.empty_text)
     planned, ratios = [], {}
     for world in observed.worlds:
         rows: dict[str, list] = {}
         for row in world.source.general_text:
             rows.setdefault(row["branch_id"], []).append(row)
-        for piece in world.world.plan["general_text_pieces"]:
+        for piece in eta.text_pieces(world.world):
             branch = world.solo[piece]
             planned.append((branch, world.status[branch]))
             if world.status[branch] == FINITE:

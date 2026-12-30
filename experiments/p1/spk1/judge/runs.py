@@ -19,11 +19,12 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
 **순서 1로 가는 것**(쓰는 칸의 `problems`에 든다).
 
 - 등록 문서, 코드 경로, 낱말 목록, 세계, 일반 글의 실제 hash가 설정과 다르다: 모든 칸
+- 세계의 plan.json이 적은 일반 글을 잴 조각이 등록한 것(`eta.TEXT_PIECES`)과 다르다(`plan_problems`): 모든
+  칸. 그 세계의 shard가 끝났는지는 보지 않는다
 - 모델 폴더의 실제 파일이 설정과 다르다(폴더를 주었을 때): 그 기반의 칸
 - 다음 가운데 하나인 shard를 쓰는 칸. control과 일반 글 shard는 그 기반의 모든 칸이 쓴다
     - DONE이 INVALID이고 다시 돌아 끝난 것이 없다
-    - 기록한 값이 설정과 다르다. 함수 보존 점검이 실패했거나 기록이 없다
-    - 세계의 plan.json이 적은 일반 글을 잴 조각이 등록한 것(`TEXT_PIECES`)과 다르다
+    - 기록한 값이 설정과 다르다(적은 `counts_as_evidence`도 든다). 함수 보존 점검이 실패했거나 기록이 없다
     - 그 종류의 shard가 쓰지 않는 기록의 행이 있다(쓰는 것은 `WRITTEN`)
     - 답 행이 그 shard의 조건(control은 base와 ctx, write는 write와 wrong, 보정의 write는 write만)이
       아니다. 답 행의 가지가 그 (질문, 판독, 조건)이 읽을 가지가 아니다. 생성하지 않았다고 적은 행도
@@ -43,8 +44,9 @@ shard의 결과 폴더(`<run 폴더>/<shard id>/results/`)에서 읽는 것. 쓰
 
 보정(`calibrate`)은 같은 shard의 문제를 `MeasurementError`로 낸다. 관문에 걸린 기반도 끝난 shard는 모두
 본다. shard들이 적은 세계나 일반 글의 sha256이 없거나 null이거나 서로 다르거나, 준 세계 폴더와 일반 글
-파일의 실제 sha256과 다를 때도 그렇다. 보정 결과 파일에는 그렇게 읽은 값을 적는다. 세계 폴더의 조각과 질문의 수가 등록한 것과 다르면
-읽지 않는다(`load_worlds`의 `RunError`).
+파일의 실제 sha256과 다를 때도 그렇다. 보정 결과 파일에는 그렇게 읽은 값을 적는다.
+
+세계 폴더의 조각, 질문이 놓인 자리, 질문의 수가 등록한 것과 다르면 읽지 않는다(`load_worlds`의 `RunError`).
 
 되풀이의 shard인지는 설정의 단계에서 안다. 되풀이는 본 판정 질문만 묻고 누적 가지를 만들지 않는다. 그래서
 2-hop, 같은 표면, 누적 판독이 없는 것은 문제가 아니고, 다음이 더 순서 1로 간다. 나머지는 판정과 같다.
@@ -82,6 +84,7 @@ from experiments.p1.spk1.judge.cell import (
     observe_world,
     own_branches,
     pieces_of_branch,
+    solo_place,
 )
 from experiments.p1.spk1.judge.score import World
 from experiments.p1.spk1.judge.settings import Settings
@@ -113,12 +116,6 @@ QUESTIONS = {
     ("v6", "revise"): 10,
     ("v6", "keep"): 10,
 }
-# 조각 직후 가지의 일반 글을 재는 (context 번호, 조각 번호). 판정 세계에서는 텐서를 저장하는 조각 직후
-# 가지이기도 하다(toy_world_spec.md 9.4절). 보정 세계의 가지는 저장하지 않는다.
-TEXT_PIECES = {
-    "main": {(c, c % ids.ORIGINAL_PIECES + 1) for c in range(CONTEXTS["main"])},
-    "cal": set(eta_rules.TEXT_PIECES),
-}
 CONTROL_CONDITIONS, WRITE_CONDITIONS = ("base", "ctx"), ("write", "wrong")
 # shard의 종류 -> 실행기가 쓰는 기록(runner/shards.py의 empty_text, control, write와 finish). 행이 없는
 # 기록은 파일도 없다.
@@ -137,7 +134,7 @@ class RunError(ValueError):
 
 
 def world_problems(world: World) -> list[str]:
-    """세계의 조각과 질문이 등록한 수대로 있는가. 채점하기 전에 본다."""
+    """세계의 조각과 질문이 등록한 자리에 등록한 수대로 있는가. 채점하기 전에 본다."""
     contexts = [
         ids.context_id(world.id, n) for n in range(CONTEXTS[ids.parse_world_id(world.id).split])
     ]
@@ -154,17 +151,21 @@ def world_problems(world: World) -> list[str]:
     solo = [piece for listed in pieces.values() for piece in listed[: ids.ORIGINAL_PIECES]]
     problems = []
     for (reading, kind), count in QUESTIONS.items():
-        found = dict.fromkeys(solo if reading == "solo" else contexts, 0)
-        registered = count * len(found)
+        places = solo if reading == "solo" else contexts
+        found = dict.fromkeys(places, 0)
+        registered = count * len(places)
         for question in world.asked.get((reading, kind), ()):
             place = ids.parse_question_id(question).context
             if reading == "solo":
                 place = world.questions[question]["pieces"]["solo"][0]
             found[place] = found.get(place, 0) + 1
-        if wrong := [f"{place} {n}개" for place, n in found.items() if n != count]:
+        apart = [f"{place} {n}개" for place, n in found.items() if place not in places]
+        wrong = [f"{place} {found[place]}개" for place in places if found[place] != count]
+        listed = [("등록하지 않은 자리", apart), (f"한 곳에 {count}개가 아닌 것", wrong)]
+        if why := [f"{what}: {', '.join(where)}" for what, where in listed if where]:
             problems.append(
                 f"{reading}의 {kind} 질문이 {sum(found.values())}개다. 등록한 수는 {registered}개다"
-                f"(한 곳에 {count}개가 아닌 것: {', '.join(wrong)})"
+                f"({'. '.join(why)})"
             )
     bundles = Counter(
         (piece, world.oracle[question]["bundle_id"])
@@ -191,20 +192,18 @@ def load_worlds(names: Iterable[str], worlds_dir: str | Path) -> dict[str, World
     return worlds
 
 
-def _numbered(world: World, places: Iterable[tuple[int, int]]) -> set[str]:
-    return {ids.piece_id(ids.context_id(world.id, c), number) for c, number in places}
-
-
-def _plan_problems(world: World) -> list[str]:
-    """plan.json의 일반 글을 잴 조각이 등록한 것과 같은가."""
-    registered = _numbered(world, TEXT_PIECES[ids.parse_world_id(world.id).split])
-    planned = set(world.plan["general_text_pieces"])
-    if planned == registered:
-        return []
-    return [
-        "plan.json의 일반 글을 잴 조각이 등록한 것과 다르다"
-        f"(빠진 것 {sorted(registered - planned)}, 더 있는 것 {sorted(planned - registered)})"
-    ]
+def plan_problems(worlds: Mapping[str, World]) -> list[str]:
+    """plan.json의 일반 글을 잴 조각이 등록한 것과 다른 세계. shard와 상관없이 세계마다 한 번 본다."""
+    problems = []
+    for name, world in worlds.items():
+        registered = set(eta_rules.text_pieces(world))
+        planned = set(world.plan["general_text_pieces"])
+        if planned != registered:
+            problems.append(
+                f"세계 {name}: plan.json의 일반 글을 잴 조각이 등록한 것과 다르다"
+                f"(빠진 것 {sorted(registered - planned)}, 더 있는 것 {sorted(planned - registered)})"
+            )
+    return problems
 
 
 # --- 읽기 ----------------------------------------------------------------------------
@@ -337,7 +336,7 @@ def _stored(world: World, own: Mapping[tuple[str, str], str]) -> set[str]:
     """텐서를 저장하는 가지: 판정 세계의 누적 전부와, 일반 글을 재는 조각 직후 가지."""
     if ids.parse_world_id(world.id).split != "main":
         return set()
-    solo = {(ids.context_id(world.id, c), f"solo-p{n}") for c, n in TEXT_PIECES["main"]}
+    solo = set(map(solo_place, eta_rules.text_pieces(world)))
     return {
         branch for place, branch in own.items() if place in solo or place[1].startswith("v")
     }
@@ -441,7 +440,7 @@ def _function_problems(results: Path, required: bool) -> list[str]:
 def read_shard(
     settings: Settings, key: shard.Key, record: shard.Record, eta: str | None, world: World | None
 ) -> ShardData:
-    """shard 하나를 읽고 설정과 세계에 등록한 것과 견준다.
+    """shard 하나를 읽고 설정에 등록한 것과 견준다.
 
     `eta`는 write shard가 써야 하는 η의 글자다. `world`는 일반 글 shard에서만 null이다.
     """
@@ -473,8 +472,6 @@ def read_shard(
         problems += wrong
         if not data.general_text:
             problems.append("일반 글: 빈 가지의 행이 없다")
-    else:
-        problems += _plan_problems(world)
     if key.kind == "control":
         data.answers, wrong = _own_answers(world, {}, _conditions(key), answers, main_only=main_only)
         problems += wrong
@@ -672,7 +669,7 @@ def judge(
     """설정의 칸(`planned_cells`)마다의 판정. 읽는 세계는 설정의 세계다.
 
     `problems`는 모든 칸을, `base_problems`(기반 -> 목록)는 그 기반의 칸만 INVALID로 만드는
-    것(실제 파일과의 대조)이다.
+    것(실제 파일과의 대조, `plan_problems`)이다.
     """
     record, problems = settings.record, list(problems)
     shared: dict[shard.Key, ShardData] = {}  # 한 기반의 모든 칸이 쓰는 shard

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import itertools
 import json
 import math
@@ -237,6 +238,22 @@ def test_the_four_calibration_branches_of_the_perplexity():
     from tests.p1.test_world_common import world
 
     assert World(world(NAME)).plan["general_text_pieces"] == CAL.plan["general_text_pieces"]
+
+
+def listed_otherwise(change) -> World:
+    """plan.json의 일반 글을 잴 조각의 목록만 고친 보정 세계."""
+    records = copy.deepcopy(common.make_records(1000, "cal", len(CAL.contexts)))
+    change(records["plan.json"]["general_text_pieces"])
+    return World(records)
+
+
+@pytest.mark.parametrize(
+    "change", [lambda pieces: pieces.append(f"{CAL.id}/c0/r1"), lambda pieces: pieces.pop()]
+)
+def test_the_ratio_is_that_of_the_registered_branches_whatever_the_plan_lists(change):
+    """정정 조각에는 조각 직후 가지가 없다. 목록이 다른 것은 세계를 읽을 때 문제가 된다."""
+    given = {**written(ratios=(1.0, 1.0, 1.0, 1.04)), "world": listed_otherwise(change)}
+    assert eta.candidate(**given).mean_ratio == pytest.approx(1.01, abs=1e-12)
 
 
 def test_a_candidate_counts_answers_logprobs_and_the_mean_ratio():

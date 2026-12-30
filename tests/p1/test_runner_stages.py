@@ -79,7 +79,11 @@ def never(*_, **__):
 
 @pytest.fixture(scope="module")
 def code(tmp_path_factory) -> Path:
-    """지금 작업 트리의 코드를 담은 깨끗한 저장소(문서 둘, 코드, 낱말 목록)."""
+    """지금 작업 트리의 코드를 담은 깨끗한 저장소(문서 둘, 코드, 낱말 목록).
+
+    채점 프로세스는 이 저장소에서 돌며 등록한 기반 파일의 sha256을 여기의 common/ids.py에서 읽는다.
+    그래서 거기에 적힌 값도 지어낸 파일의 것으로 바꿔 둔다.
+    """
     root = tmp_path_factory.mktemp("code") / "repository"
     listed = codehash.git(
         codehash.REPO_ROOT, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
@@ -89,6 +93,12 @@ def code(tmp_path_factory) -> Path:
     for name in sorted(set(listed.decode().split("\0")) - {""}):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(codehash.REPO_ROOT / name, root / name)
+    path = root / "experiments/p1/spk1/common/ids.py"
+    text = path.read_text(encoding="utf-8")
+    for name, listed in REGISTERED_FILES.items():
+        for base, registered in zip(BASES, listed, strict=True):
+            text = text.replace(registered, fake_digests()[base][name])
+    path.write_text(text, encoding="utf-8")
     _git(root, "init", "-q")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "the code")
@@ -103,6 +113,13 @@ def fake_files() -> dict[str, dict[str, bytes]]:
         shared = {path.name: path.read_bytes() for path in Path(folder).iterdir()}
     shared |= {"config.json": b'{"model_type": "llama"}', "generation_config.json": b"{}"}
     return {base: {**shared, "model.safetensors": f"{base} weights".encode()} for base in BASES}
+
+
+def fake_digests() -> dict[str, dict[str, str]]:
+    return {
+        base: {name: hashlib.sha256(payload).hexdigest() for name, payload in found.items()}
+        for base, found in fake_files().items()
+    }
 
 
 def digests(folder: Path) -> dict[str, str]:
@@ -146,16 +163,13 @@ class Real:
 def here(patch: pytest.MonkeyPatch, code: Path) -> None:
     """실행기가 `code`에서 도는 것처럼 하고, 지어낸 기반 파일을 등록한 것으로 한다.
 
-    채점 프로세스는 정말로 `code`에서 돈다. 거기에는 등록 값의 대조가 없다.
+    채점 프로세스는 정말로 `code`에서 돌고, 거기에는 지어낸 파일의 값이 등록 값으로 적혀 있다.
     """
     patch.setattr(codehash, "REPO_ROOT", code)
     patch.setattr(stages, "ROOT", code)
     patch.setattr(stages, "_machine", lambda: {"libraries": LIBRARIES, "gpu": GPU})
     patch.setattr(shard, "_facts", lambda: FACTS)
-    register(patch, {
-        base: {name: hashlib.sha256(payload).hexdigest() for name, payload in found.items()}
-        for base, found in fake_files().items()
-    })  # fmt: skip
+    register(patch, fake_digests())
 
 
 class Counted(Maker):
@@ -713,9 +727,13 @@ def spoiled(real: Real, root: Path, base: str, name: str, how: str) -> dict[str,
     return {**real.folders, base: folder}
 
 
-def refusal(base: str, name: str, how: str) -> str:
-    """거부한 까닭의 전부. 다른 대조가 함께 걸렸으면 이 글과 같지 않다."""
-    return f"error: Refused: 등록한 기반 파일과 다르다: {base}의 {name}({how})"
+def refusal(base: str, name: str, how: str, kind: str = "SettingsError") -> str:
+    """거부한 까닭의 전부. 다른 대조가 함께 걸렸으면 이 글과 같지 않다.
+
+    설정을 읽으면 그 형식 검사가 먼저 거부하고(`SettingsError`), 폴더에서 설정을 만들 때는 실행기가
+    거부한다(`Refused`).
+    """
+    return f"error: {kind}: 등록한 기반 파일과 다르다: {base}의 {name}({how})"
 
 
 @pytest.mark.parametrize("how", SPOILED)
@@ -727,7 +745,7 @@ def test_the_calibration_settings_are_not_made_from_other_base_files(
     folders = spoiled(elsewhere, tmp_path, base, name, how)
     argv = elsewhere.argv("settings", tmp_path / "s", "--phase", "calibration", folders=folders)
     assert command.main(argv) == 2
-    assert capsys.readouterr().err.strip() == refusal(base, name, how)
+    assert capsys.readouterr().err.strip() == refusal(base, name, how, "Refused")
     assert not (tmp_path / "s").exists()
 
 
@@ -818,17 +836,17 @@ def test_the_files_of_the_tests_are_not_the_registered_ones(
     """등록 값을 바꿔치기하지 않으면 세 곳이 모두 거부한다. 두 기반의 파일 이름이 모두 있다."""
     monkeypatch.setattr(ids, "BASES", ORIGINAL_BASES)
     every = [f"{base}의 {name}(sha256이 다르다)" for base in BASES for name in REGISTERED_FILES]
-    expected = "error: Refused: " + "; ".join(f"등록한 기반 파일과 다르다: {one}" for one in every)
+    expected = "; ".join(f"등록한 기반 파일과 다르다: {one}" for one in every)
     out = tmp_path / "out"
     calls = [
         lambda: command.main(elsewhere.argv("settings", out, "--phase", "calibration")),
         lambda: command.main(elsewhere.argv("calibrate", out, "--settings", passed.settings)),
         lambda: passed.judgement_settings(out),
     ]
-    for call in calls:
+    for call, kind in zip(calls, ("Refused", "SettingsError", "SettingsError"), strict=True):
         capsys.readouterr()
         assert call() == 2
-        assert capsys.readouterr().err.strip() == expected and not out.exists()
+        assert capsys.readouterr().err.strip() == f"error: {kind}: {expected}" and not out.exists()
 
 
 def test_a_file_that_is_not_registered_may_be_in_the_folder(elsewhere, tmp_path):

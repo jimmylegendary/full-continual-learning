@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import shutil
@@ -53,6 +54,22 @@ def fixed_facts(monkeypatch):
     monkeypatch.setattr(shard, "_facts", lambda: FACTS)
 
 
+# 지어낸 모델 폴더의 파일(이름 -> 내용). 여기의 설정과 shard는 그 sha256을 적는다.
+MODEL_FILES = {
+    base: {"model.safetensors": f"{base} weights", "tokenizer.json": "tokenizer"}
+    for base in ("s135", "s360")
+}
+
+
+def register_invented(patch: pytest.MonkeyPatch) -> None:
+    """지어낸 파일을 등록한 기반 파일로 바꿔 둔다. 그러지 않으면 리허설이 아닌 설정은 거부된다."""
+    changed = {}
+    for base, one in ids.BASES.items():
+        invented = {name: sha(text) for name, text in MODEL_FILES[base].items()}
+        changed[base] = dataclasses.replace(one, files=invented)
+    patch.setattr(ids, "BASES", changed)
+
+
 # --- 파일 만들기 --------------------------------------------------------------------------
 
 
@@ -79,9 +96,7 @@ def make_settings(worlds: Path, text: Path, **changes) -> dict:
             key: {
                 "model_id": "random-init-tiny" if rehearsal else ids.BASES[key].model_id,
                 "revision": "0" * 40 if rehearsal else ids.BASES[key].revision,
-                "files": {
-                    "model.safetensors": sha(f"{key} weights"), "tokenizer.json": sha("tokenizer"),
-                },
+                "files": {name: sha(text) for name, text in MODEL_FILES[key].items()},
                 "chat_template_sha256": sha("template"),
             }
             for key in bases
@@ -343,6 +358,7 @@ def outcome(sources, settings_path: Path, *run_folders, base_problems=None) -> d
     problems = settings.source_problems(chosen.record, worlds, text)
     found = runs.collect(run_folders)
     loaded = runs.load_worlds(chosen.record["worlds"], worlds)
+    problems += runs.plan_problems(loaded)
     return runs.judge(chosen, loaded, found, problems, None, base_problems)[0].result
 
 
@@ -432,6 +448,18 @@ def test_a_shard_that_recorded_something_else_is_invalid(what, sources, tmp_path
     changed = done[["control", "write", "text"].index(part)].shard_id
     assert result["order"] == 1
     assert result["problems"] == [f"{changed}: {what.strip()}이(가) 설정에 등록한 것과 다르다"]
+
+
+def test_a_shard_that_says_it_is_evidence_in_a_rehearsal_is_invalid(sources, tmp_path):
+    path = small(sources, tmp_path)
+    (tmp_path / "one").mkdir()
+    done = three(Maker(path), tmp_path / "one", write={"config": {"counts_as_evidence": True}})
+    result = outcome(sources, path, tmp_path / "one")
+    why = "근거 여부(counts_as_evidence)이(가) 설정에 등록한 것과 다르다"
+    assert (result["order"], result["problems"]) == (1, [f"{done[1].shard_id}: {why}"])
+    three(Maker(path), tmp_path / "two", write={"config": {"counts_as_evidence": False}})
+    result = outcome(sources, path, tmp_path / "two")
+    assert (result["order"], result["problems"]) == (2, [])
 
 
 def test_a_special_token_inside_a_word_does_not_change_the_judgement(tmp_path):

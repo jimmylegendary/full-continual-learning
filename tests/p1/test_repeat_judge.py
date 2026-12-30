@@ -26,6 +26,7 @@ from tests.p1.test_judge_files import (
     Maker,
     make_settings,
     outcome,
+    register_invented,
     save,
     sha,
     write_worlds,
@@ -50,6 +51,7 @@ WRITE = f"spk1_s135_{REPEATED[0]}_write_k1"
 @pytest.fixture(autouse=True)
 def fixed_facts(monkeypatch):
     monkeypatch.setattr(shard, "_facts", lambda: FACTS)
+    register_invented(monkeypatch)
 
 
 @pytest.fixture(scope="module")
@@ -299,22 +301,42 @@ def test_a_diverged_branch_of_a_repeat_is_counted(sources, tmp_path):
 
 
 def test_shards_of_the_other_phase_are_not_a_repeat(sources, tmp_path, capsys):
-    """판정 설정으로 적은 같은 세계의 shard는 순서 1이고, 판정 세계의 shard뿐이면 칸을 돌지 않은 것이다."""
-    worlds, text = sources["repeat"]
-    record = make_settings(worlds, text, rehearsal=True, bases=["s135"], k=[1])
-    before = save(tmp_path / "judgement.json", record)
-    after = save(tmp_path / "repeat.json", with_cells(record, one_cell("s135", 1)))
-    for made_with, read_with in ((before, after), (after, before)):
-        run = tmp_path / f"run-{made_with.stem}"
-        maker = Maker(made_with)
-        for world in REPEATED:
+    """같은 세계를 다른 단계의 설정으로 적은 shard는 어느 쪽으로 읽어도 순서 1이다. 판정 세계의 shard뿐이면
+    되풀이의 칸을 돌지 않은 것이다."""
+    files, made = {}, {"judgement": "repeat", "repeat": "judgement"}  # 읽는 설정 -> 적은 설정
+    for phase, names in (("judgement", MAIN), ("repeat", REPEATED)):
+        record = make_settings(*sources[phase], rehearsal=True, bases=["s135"], k=[1])
+        files[phase, "judgement"] = save(tmp_path / f"{phase}-judgement.json", record)
+        repeat = with_cells(record, one_cell("s135", 1))
+        files[phase, "repeat"] = save(tmp_path / f"{phase}-repeat.json", repeat)
+        run = tmp_path / f"run-{phase}"
+        maker = Maker(files[phase, made[phase]])
+        for world in names:
             maker.shard(run, "s135", world)
             maker.shard(run, "s135", world, k=1)
         maker.shard(run, "s135", None)
-        if read_with is after:
-            found = outcome(sources["repeat"], read_with, run)
-            assert found["order"] == 1 and len(found["problems"]) == 7
-            assert all("설정이(가)" in problem for problem in found["problems"])
+        found = outcome(sources[phase], files[phase, phase], run)
+        assert found["order"] == 1
+        assert found["problems"] == [
+            f"spk1_s135_{one}: 설정이(가) 설정에 등록한 것과 다르다"
+            for one in {
+                "judgement": (
+                    "toy1-main-2000_write_k1", "toy1-main-2001_write_k1", "toy1-main-2002_write_k1",
+                    "toy1-main-2000_control", "toy1-main-2001_control", "toy1-main-2002_control",
+                    "empty_general-text",
+                ),
+                "repeat": (
+                    "toy1-main-2003_write_k1", "toy1-main-2004_write_k1", "toy1-main-2005_write_k1",
+                    "toy1-main-2003_control", "toy1-main-2004_control", "toy1-main-2005_control",
+                    "empty_general-text",
+                ),
+            }[phase]
+        ]  # fmt: skip
+    (worlds, text), after = sources["repeat"], files["repeat", "repeat"]
+    maker = Maker(after)
+    for world in REPEATED:
+        maker.shard(tmp_path / "run-of-the-repeat", "s135", world)
+        maker.shard(tmp_path / "run-of-the-repeat", "s135", world, k=1)
 
     # 판정 세계의 판정 shard. 되풀이의 shard와 섞이면 멈춘다.
     judged("judgement", sources, tmp_path / "judged")
@@ -322,7 +344,7 @@ def test_shards_of_the_other_phase_are_not_a_repeat(sources, tmp_path, capsys):
     assert (found["judgement"], found["order"]) == ("NOT RUN", None)
     argv = ["judge", "--settings", str(after), "--worlds-dir", str(worlds), "--general-text",
             str(text), "--out", str(tmp_path / "out"), str(tmp_path / "judged/run"),
-            str(tmp_path / "run-repeat")]  # fmt: skip
+            str(tmp_path / "run-of-the-repeat")]  # fmt: skip
     capsys.readouterr()
     assert command.main(argv) == 2 and not (tmp_path / "out").exists()
     assert "ShardError" in capsys.readouterr().err
@@ -396,6 +418,7 @@ class Repeated:
 def repeated(sources, tmp_path_factory) -> Repeated:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(shard, "_facts", lambda: FACTS)
+        register_invented(patch)
         return Repeated(tmp_path_factory.mktemp("repeated"), sources["repeat"])
 
 
@@ -491,6 +514,7 @@ def one_base(repeated) -> tuple[Path, Path]:
     path = save(repeated.root / "one-base.json", with_cells(repeated.record, CELLS[0]))
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(shard, "_facts", lambda: FACTS)
+        register_invented(patch)
         return path, repeated.made(path, repeated.root / "one-base", {"s135": (3, GOOD)})
 
 

@@ -11,7 +11,8 @@ import pytest
 from experiments.p1.spk1.common import ids
 from experiments.p1.spk1.judge import readings, rules, stats
 from experiments.p1.spk1.judge.cell import observe
-from tests.p1.test_judge_common import SEEDS, Sheet, flags, judge
+from experiments.p1.spk1.judge.score import World
+from tests.p1.test_judge_common import SEEDS, Sheet, flags, judge, make_records
 
 GOOD = (4, 32, 24, 4)
 
@@ -537,6 +538,25 @@ def test_one_large_ratio_fails_the_perplexity_even_when_its_pair_is_not_valid():
         assert (result["order"], flags(result)) == (11, ["원능력 조건 미충족"])
         assert result["ppl"]["delta"] == pytest.approx(0.02, abs=1e-12)
         assert result["ppl"]["max_delta"] == pytest.approx(0.48)
+
+
+@pytest.mark.parametrize("change", ["a correction more", "a piece less"])
+def test_the_branches_of_the_text_are_the_registered_ones_whatever_the_plan_lists(change):
+    """정정 조각에는 조각 직후 가지가 없다. 목록이 다른 것은 세계를 읽을 때 문제가 된다."""
+    sheet = Sheet(GOOD)
+    heavy = sheet.planned[0]
+    sheet.ratios[heavy] = 1.48
+    data = sheet.build()
+    records = make_records(2000)
+    listed = records["plan.json"]["general_text_pieces"]
+    if change == "a correction more":
+        listed.append("toy1-main-2000/c0/r1")
+    else:
+        listed.remove(heavy)
+    data.worlds[0] = dataclasses.replace(data.worlds[0], world=World(records))
+    result = rules.judge_cell(observe(data))
+    assert result["ppl"]["delta"] == pytest.approx(0.02, abs=1e-12)
+    assert (result["ppl"]["planned"], result["ppl"]["averaged"]) == (24, 24)
 
 
 def test_ratios_of_exactly_one_percent_pass_and_are_marked_as_a_boundary():

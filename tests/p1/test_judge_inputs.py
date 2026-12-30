@@ -18,7 +18,7 @@ import pytest
 from experiments.p1.spk1.common import ids, shard
 from experiments.p1.spk1.common import rows as formats
 from experiments.p1.spk1.judge import __main__ as command
-from experiments.p1.spk1.judge import runs, score, tables
+from experiments.p1.spk1.judge import eta, runs, score, tables
 from experiments.p1.spk1.judge.cell import Cell, WorldInput, observe_world
 from experiments.p1.spk1.toy_world import files
 from tests.p1.test_judge_common import text_rows, total_for
@@ -34,6 +34,7 @@ from tests.p1.test_judge_files import (
     save,
 )
 from tests.p1.test_judge_cli import table
+from tests.p1.test_judge_settings import REPEATED
 from tests.p1.test_world_common import world as real_world
 
 TEXT = "spk1_s135_empty_general-text"
@@ -1019,7 +1020,7 @@ NUMBERS = {
 }  # fmt: skip
 
 
-@pytest.mark.parametrize("name, place", [*((name, 0) for name in MAIN), (CAL, 1)])
+@pytest.mark.parametrize("name, place", [*((name, 0) for name in (*MAIN, *REPEATED)), (CAL, 1)])
 def test_the_generated_worlds_have_the_registered_composition(name, place, tmp_path):
     world = loaded(real_world(name), tmp_path)[name]
     assert {key: len(found) for key, found in world.asked.items()} == {
@@ -1050,6 +1051,49 @@ def test_a_moved_question_is_seen_though_the_total_is_the_same(tmp_path):
     row["pieces"]["solo"] = [f"{W}/c0/p2"]
     with pytest.raises(runs.RunError, match="solo의 hop2 질문이 80개다. .*c0/p1 1개.*c0/p2 3개"):
         loaded(records, tmp_path)
+
+
+def corrected(records: dict) -> None:
+    """c0에서 누적으로만 묻는 2-hop 두 문항을 정정 조각의 직후에도 묻는다."""
+    if records["plan.json"]["world_id"] != W:
+        return
+    apart = [
+        row for row in records["questions.jsonl"]
+        if row["question_id"].startswith(f"{W}/c0/") and row["question_id"].endswith("/hop2")
+        and set(row["pieces"]) == {"v5"}
+    ]  # fmt: skip
+    oracle = {row["question_id"]: row for row in records["oracle.jsonl"]}
+    for row in apart[:2]:
+        row["pieces"]["solo"] = [f"{W}/c0/r1"]
+        oracle[row["question_id"]].setdefault("piece-rule", None)
+
+
+def test_questions_in_a_place_that_is_not_registered_are_not_judged(tmp_path, capsys):
+    """그 자리의 질문도 다른 자리처럼 두 개라, 등록한 자리의 수만 보면 걸리지 않았다."""
+    error = Files(tmp_path / "files", change=corrected).refused(tmp_path, capsys)
+    assert error == (
+        f"RunError: 세계 {W}: solo의 hop2 질문이 82개다. 등록한 수는 80개다"
+        f"(등록하지 않은 자리: {W}/c0/r1 2개)\n"
+    )
+
+
+def test_one_question_more_in_a_registered_place_is_not_judged(tmp_path):
+    """누적으로만 묻는 2-hop 하나를 조각 1의 직후에도 묻는다. 자리의 집합은 등록한 것과 같다."""
+    records = real_world(W)
+    row = next(
+        row for row in records["questions.jsonl"]
+        if row["question_id"].startswith(f"{W}/c0/") and row["question_id"].endswith("/hop2")
+        and set(row["pieces"]) == {"v5"}
+    )  # fmt: skip
+    row["pieces"]["solo"] = [f"{W}/c0/p1"]
+    oracle = {row["question_id"]: row for row in records["oracle.jsonl"]}
+    oracle[row["question_id"]].setdefault("piece-rule", None)
+    with pytest.raises(runs.RunError) as error:
+        loaded(records, tmp_path)
+    assert str(error.value) == (
+        f"세계 {W}: solo의 hop2 질문이 81개다. 등록한 수는 80개다"
+        f"(한 곳에 2개가 아닌 것: {W}/c0/p1 3개)"
+    )
 
 
 def test_a_bundle_of_four(tmp_path):
@@ -1125,7 +1169,7 @@ MEASURED = {
 def test_the_registered_pieces_are_those_of_the_generator(name):
     listed = {f"{name}/{piece}" for piece in MEASURED[CAL if name == CAL else W]}
     split = ids.parse_world_id(name).split
-    assert {f"{name}/c{c}/p{n}" for c, n in runs.TEXT_PIECES[split]} == listed
+    assert {f"{name}/c{c}/p{n}" for c, n in eta.TEXT_PIECES[split]} == listed
     assert set(real_world(name)["plan.json"]["general_text_pieces"]) == listed
 
 
@@ -1135,6 +1179,13 @@ def planned(name: str, change: Callable[[list[str]], None]) -> Callable[[dict], 
             change(records["plan.json"]["general_text_pieces"])
 
     return apply
+
+
+def listed(world: str, missing: list[str], extra: list[str]) -> str:
+    return (
+        f"세계 {world}: plan.json의 일반 글을 잴 조각이 등록한 것과 다르다"
+        f"(빠진 것 {missing}, 더 있는 것 {extra})"
+    )
 
 
 def _renumber(pieces: list[str]) -> None:
@@ -1147,6 +1198,7 @@ def _renumber(pieces: list[str]) -> None:
         (lambda pieces: pieces.remove(HEAVY), [HEAVY], []),
         (lambda pieces: pieces.append(f"{W}/c0/p2"), [], [f"{W}/c0/p2"]),
         (_renumber, [HEAVY], [f"{W}/c2/p4"]),
+        (lambda pieces: pieces.append(f"{W}/c0/r1"), [], [f"{W}/c0/r1"]),  # 직후 가지가 없는 조각
     ],
 )
 def test_the_plan_measures_the_registered_pieces(change, missing, extra, tmp_path):
@@ -1156,31 +1208,69 @@ def test_the_plan_measures_the_registered_pieces(change, missing, extra, tmp_pat
         ratio=lambda piece: 1.48 if piece == HEAVY else 1.0,
     )  # fmt: skip
     cell = found.judge(tmp_path / "judged")
-    why = (
-        "plan.json의 일반 글을 잴 조각이 등록한 것과 다르다"
-        f"(빠진 것 {missing}, 더 있는 것 {extra})"
-    )
     assert cell["order"] == 1
-    assert cell["problems"] == [f"{WRITE}: {why}", f"{CONTROL}: {why}"]
+    assert cell["problems"] == [listed(W, missing, extra)]
+
+
+@pytest.fixture(scope="module")
+def unlisted(tmp_path_factory) -> Files:
+    """세계 하나의 계획에서만 조각 하나를 뺐다."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(shard, "_facts", lambda: FACTS)
+        change = planned(W, lambda pieces: pieces.remove(HEAVY))
+        return Files(tmp_path_factory.mktemp("unlisted"), change=change)
 
 
 @pytest.mark.parametrize(
-    "change",
+    "unfinished, pairs", [((CONTROL, WRITE), 40), ((WRITE,), 40), ((CONTROL,), 40), ((), 60)]
+)
+def test_the_plan_is_compared_whether_the_shards_finished_or_not(
+    unfinished, pairs, unlisted, tmp_path
+):
+    run = tmp_path / "run"
+    for name, folder in unlisted.good.items():
+        shutil.copytree(folder / name, run / name)
+    for name in unfinished:
+        (run / name / "DONE").unlink()
+    out = tmp_path / "out"
+    assert command.main(unlisted.argv("judge", [run], "--out", out)) == 0
+    record = json.loads((out / "result.json").read_bytes())
+    (cell,) = record["cells"]
+    assert (cell["order"], cell["pairs"]) == (1, pairs)
+    assert cell["problems"] == record["problems"] == [listed(W, [HEAVY], [])]
+
+
+def test_the_plan_of_a_world_of_cells_that_did_not_start(unlisted, tmp_path):
+    """쓰기를 시작한 칸이 없으면 NOT RUN이고, 어긋남은 결과의 맨 위에 남는다."""
+    out, found = tmp_path / "out", [unlisted.good[TEXT], unlisted.good[CONTROL]]
+    assert command.main(unlisted.argv("judge", found, "--out", out)) == 0
+    record = json.loads((out / "result.json").read_bytes())
+    assert [cell["judgement"] for cell in record["cells"]] == ["NOT RUN"]
+    assert record["problems"] == [listed(W, [HEAVY], [])]
+
+
+@pytest.mark.parametrize(
+    "change, missing, extra",
     [
-        lambda pieces: pieces.remove(f"{CAL}/c0/p1"),
-        lambda pieces: pieces.clear(),
-        lambda pieces: pieces.append(f"{CAL}/c0/p2"),
+        (lambda pieces: pieces.remove(f"{CAL}/c0/p1"), ["c0/p1"], []),
+        (lambda pieces: pieces.clear(), ["c0/p1", "c0/p3", "c1/p2", "c1/p4"], []),
+        (lambda pieces: pieces.append(f"{CAL}/c0/p2"), [], ["c0/p2"]),
+        (lambda pieces: pieces.append(f"{CAL}/c0/r1"), [], ["c0/r1"]),
     ],
 )
-def test_the_calibration_refuses_another_list_of_pieces(change, tmp_path, capsys):
+def test_the_calibration_refuses_another_list_of_pieces(change, missing, extra, tmp_path, capsys):
     """조각 하나의 비율만 1.48이다. 그 조각을 빼면 평균이 1.12에서 1.0이 됐다."""
     found = Files(
         tmp_path / "files", (CAL,), change=planned(CAL, change),
         ratio=lambda piece: 1.48 if piece == f"{CAL}/c0/p1" else 1.0,
     )  # fmt: skip
+    why = listed(CAL, [f"{CAL}/{one}" for one in missing], [f"{CAL}/{one}" for one in extra])
     code, shown = found.eta(tmp_path / "judged", capsys)
-    assert code == 1 and shown["state"] == "stopped"
-    assert "plan.json의 일반 글을 잴 조각이 등록한 것과 다르다" in shown["problems"][0]
+    assert code == 1 and shown["state"] == "stopped" and shown["problems"] == [why]
+    # 끝난 shard가 일반 글의 것뿐이어도 그렇다. 결과 파일은 없다.
+    out = tmp_path / "calibration.json"
+    assert command.main(found.argv("eta", [found.good[TEXT]], "--out", out)) == 1
+    assert json.loads(capsys.readouterr().out)["problems"] == [why] and not out.exists()
 
 
 # --- 발산한 질문의 표지와 판독 ------------------------------------------------------------------
