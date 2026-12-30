@@ -44,13 +44,17 @@
   기다리는 칸은 INVALID일 때와 같이 기다린다.
 - 한 단계의 예비 성공 칸은 그 단계에서 돌아야 하는 칸의 판정이 모두 나온 뒤에 한 번에 되풀이한다.
 - 되풀이는 판정과 같은 칸, 같은 설정(`runs.IDENTITY`)이고 그 단계의 되풀이 세계 셋으로 돈 것만 판정과
-  합친다. 판정의 세계는 판정 세계 셋이다. 견줄 값이 없어도 멈춘다.
+  합친다. 판정의 세계는 판정 세계 셋이다. 견줄 값이 없거나 실행 설정이 받는 꼴이 아니어도 멈춘다. 같음은
+  JSON 글자의 같음이다(1과 1.0과 true는 서로 다르다). η가 보정이 고른 값인지는 판정 명령이 본다.
+- 되풀이의 결과가 든 파일은 자기를 만든 판정 결과 파일들의 sha256과 판정 설정의 sha256을 `repeat_run`에 적고
+  있어야 한다. 그 파일들이 이번에 함께 받은 것이고 그 단계의 필수 칸이 든 판정 결과 파일의 전부여야 한다.
 - 결과 파일들의 칸은 선택 칸과 되풀이까지 등록 문서와 일반 글이 모두 같고, 한 기반의 칸은 기반의
   revision과 파일이 같아야 한다. 코드 경로의 내용 hash는 칸마다 달라도 되고 `codes`에 hash마다의 칸을
   적는다(판정은 `judged`, 되풀이는 `repeated`).
 - 한 단계의 되풀이는 실행 설정 파일 하나로 돈 것이어야 한다. 되풀이의 칸마다 적힌 설정의 sha256이 그 칸이 든
   결과 파일의 것과 같고, 한 단계의 칸들(선택 칸 포함)에서 모두 같아야 한다. 판정의 칸들 사이에서는 견주지
   않는다.
+- 결과 파일의 맨 위의 `problems`와 `unfinished`는 `files`에 그대로 싣고, 그것 때문에 멈추지 않는다.
 - `diagnostic_run`에 되풀이의 결과 파일마다 적힌 진단 실행의 글자를 그대로 싣는다. 확인된 성공인 필수 칸이
   있으면 `EASY_UNKNOWN`을 함께 싣는다. 진단 실행이 돌았다는 기록의 형식은 아직 등록되지 않았으므로 어떤
   글자도 그 기록으로 읽지 않는다. 전체 판정에는 닿지 않는다.
@@ -200,6 +204,9 @@ def _original(result: Mapping) -> str:
     return judgement
 
 
+# 「판정 불가(base·ctx)」는 단계 1의 칸 셋에서 뒤 단계의 칸의 판정을 정하는 것이다(5.2절).
+NOT_OF_STAGE_1 = f"{AT_BASE_CTX}: 단계 1의 칸에는 적을 수 없는 판정이다"
+
 # 성공과 함께 나올 수 없는 표시. 순서 10은 ΔPPL의 조건, R_관계의 조건, 잃은 가지의 상한을 모두 채운
 # 것이다. 「경계」와 「분모 불안정」은 성공에도 붙는다.
 NOT_OF_A_SUCCESS = (rules.PPL_FAILED, rules.NAME_ONLY, rules.MANY_DIVERGED, rules.MANY_UNSEEN)
@@ -217,6 +224,9 @@ def _order_problems(result: Mapping) -> Iterator[str]:
     order = rules.first_row({int(n): hit for n, hit in orders.items()})
     if rules.JUDGEMENTS[order] != _original(result):
         yield f"판정 {_original(result)!r}이 순서표의 조건과 다르다"
+    # 읽기 갈림으로 덮어쓴 칸에도 덮어쓰기 전의 순서가 남아 있다.
+    if type(result.get("order")) is not int or result["order"] != order:
+        yield f"걸린 순서가 {result.get('order')!r}인데 순서표의 조건에서 처음 걸린 행은 {order}이다"
 
 
 def _flag_problems(result: Mapping) -> Iterator[str]:
@@ -233,8 +243,35 @@ def _flag_problems(result: Mapping) -> Iterator[str]:
         yield f"판정이 성공인데 「{', '.join(wrong)}」 표시가 있다"
 
 
+def _shape_problems(identity: Mapping, *, trained: bool) -> Iterator[str]:
+    """견줄 값이 실행 설정이 받는 꼴인가. 뒤 단계의 증강과 OL-1의 칸도 받는다."""
+    name = runs.IDENTITY
+    if not trained and (problem := settings.eta_problem(identity["eta"])):
+        yield f"{name['eta']} {identity['eta']!r}({problem})"
+    for key in ("code_sha256", "general_text_sha256", "calibration_sha256"):
+        if not settings.is_sha256(identity[key]):
+            yield f"{name[key]} {identity[key]!r}"
+    if not isinstance(identity["base_revision"], str) or not identity["base_revision"].strip():
+        yield f"{name['base_revision']} {identity['base_revision']!r}"
+    for key, names in (("documents", settings.DOCUMENTS), ("base_files", None)):
+        shas = identity[key]
+        if not isinstance(shas, Mapping):
+            yield f"{name[key]} {shas!r}"
+            continue
+        wrong = {one for one, sha in shas.items() if not settings.is_sha256(sha)}
+        wrong |= set() if names is None else set(names) ^ set(shas)
+        yield from (f"{name[key]}({one})" for one in sorted(wrong))
+    write = identity["write_settings"]
+    try:
+        if "eta" in write:
+            raise ValueError("write settings: eta is written apart")
+        ids.check_write_settings({**write, "eta": None if trained else 1.0})
+    except ValueError as error:
+        yield f"{name['write_settings']}({error})"
+
+
 def _identity_problems(cell: Cell, result: Mapping) -> Iterator[str]:
-    """되풀이와 견줄 값이 모두 있는가. OL-1의 η는 checkpoint에 있으므로 없다."""
+    """되풀이와 견줄 값이 모두 있고 꼴이 맞는가. OL-1의 η는 checkpoint에 있으므로 없다."""
     identity = result.get("identity")
     if not isinstance(identity, Mapping):
         yield "같은 설정인지 견줄 값(identity)이 없다"
@@ -251,6 +288,12 @@ def _identity_problems(cell: Cell, result: Mapping) -> Iterator[str]:
         yield "쓰기 설정이 그 칸의 쓰기 방식과 증강이 아니다"
     elif trained and not settings.is_sha256(write.get("ol1_checkpoint_sha256")):
         yield "견줄 값이 없다: OL-1의 checkpoint의 sha256"
+    else:
+        for problem in _shape_problems(identity, trained=trained):
+            yield f"견줄 값의 꼴이 틀리다: {problem}"
+    # 메모리의 결과(`rules.judge_cell`)에는 따로 적힌 η가 없다. 파일의 것은 `read_files`가 언제나 채운다.
+    if not trained and result.get("eta", identity["eta"]) != identity["eta"]:
+        yield f"칸에 적힌 η {result['eta']!r}가 견줄 값의 η {identity['eta']!r}와 다르다"
 
 
 def _problems(cell: Cell, result, *, repeat: bool) -> Iterator[str]:
@@ -266,7 +309,13 @@ def _problems(cell: Cell, result, *, repeat: bool) -> Iterator[str]:
     if not isinstance(judgement, str) or judgement not in known:
         yield f"모르는 판정이다: {judgement!r}"
         return
+    try:
+        json.dumps(result.get("environment"))  # 출력의 `environments`에 그대로 싣는다
+    except TypeError:
+        yield "실행의 환경(environment)에 JSON으로 옮길 수 없는 값(유리수의 꼴)이 있다"
     if judgement == NOT_RUN or judgement in overall.RULED:
+        if judgement == AT_BASE_CTX and cell in _of(1):
+            yield NOT_OF_STAGE_1
         if "flags" in result:
             yield from _flag_problems(result)
         return
@@ -328,7 +377,12 @@ def _joined(cell: Cell, result: Mapping | None, again_cell: Cell, again: Mapping
         if again_cell != cell:
             raise Unwritten(f"{name}: 되풀이가 다른 칸의 것이다: {overall.name(again_cell)}")
         pair = result["identity"], again["identity"]
-        if wrong := [w for key, w in runs.IDENTITY.items() if pair[0].get(key) != pair[1].get(key)]:
+        # `_differing`처럼 JSON 글자로 견준다. Python의 같음은 1.0과 true를 가르지 못한다.
+        first, second = (
+            {key: json.dumps(one.get(key), sort_keys=True, default=str) for key in runs.IDENTITY}
+            for one in pair
+        )
+        if wrong := [what for key, what in runs.IDENTITY.items() if first[key] != second[key]]:
             raise Unwritten(f"{name}: 되풀이의 설정이 판정과 다르다: {', '.join(wrong)}")
     flags = () if result is None else tuple(flag["name"] for flag in result.get("flags", ()))
     return Found(cell, judged, repeated, flags)
@@ -411,6 +465,9 @@ def _ruling_conflicts(found: Mapping[Cell, Found], base: str) -> Iterator[str]:
     later = [cell for cell in mine if REQUIRED_CELLS[cell].stage > 1]
     first = [found[Cell(base, k)].judged for k in STEPS]
     shown = tables.BASE_NAMES[base]
+    for k, judged in zip(STEPS, first, strict=True):
+        if judged == AT_BASE_CTX:
+            yield f"{overall.name(Cell(base, k))}: {NOT_OF_STAGE_1}"
     stopped = sum(found[cell].judged == AT_CALIBRATION for cell in mine)
     if stopped not in (0, len(mine)):
         yield f"{shown}: 필수 칸 {len(mine)}개 가운데 {stopped}개만 {AT_CALIBRATION}이다"
@@ -454,7 +511,8 @@ class _State:
         if set(gates) != set(ids.BASES):
             raise Unwritten(f"관문의 결과가 두 기반의 것이 아니다: {sorted(gates)}")
         for base, hits in gates.items():
-            if hits is not None and (isinstance(hits, str) or set(hits) - GATE_CONDITIONS):
+            listed = isinstance(hits, (list, tuple)) and all(isinstance(one, str) for one in hits)
+            if hits is not None and not (listed and set(hits) <= GATE_CONDITIONS):
                 raise Unwritten(f"{base}: 모르는 관문의 결과다: {hits!r}")
         self.gates, self.measured = gates, measured
         self.passed = [b for b in ids.BASES if gates[b] is not None and not gates[b]]
@@ -683,9 +741,10 @@ class Files:
     results: Mapping[Cell, Mapping]
     repeats: Mapping[Cell, Mapping]
     rehearsal: bool  # 하나라도 근거로 세지 않는 파일이 있는가
-    files: tuple[Mapping, ...]  # 파일마다의 sha256과 표시
+    files: tuple[Mapping, ...]  # 파일마다의 sha256, 표시, problems, unfinished
     repeat_settings: Mapping[Cell, object]  # 되풀이의 칸 -> 그 칸이 든 파일의 settings_sha256
     diagnostics: tuple[Mapping, ...]  # 되풀이의 결과 파일마다 적힌 진단 실행의 글자
+    unbound: tuple[str, ...]  # 되풀이의 결과 파일이 함께 받은 판정 결과 파일의 것이 아닌 까닭
 
 
 NO_RECORD = "기록 없음"
@@ -699,13 +758,76 @@ def _diagnostic(record: Mapping) -> str:
     return text if isinstance(text, str) else NO_RECORD
 
 
+@dataclass(frozen=True)
+class _Source:
+    """결과 파일 하나에서, 판정과 되풀이의 파일을 묶는 데 쓰는 것."""
+
+    sha256: str
+    settings_sha256: object
+    judged: frozenset[int]  # 판정(`cells`)의 필수 칸의 단계
+    repeated: frozenset[int]  # 되풀이의 칸의 단계(선택 칸 포함)
+    repeats: bool  # 되풀이의 결과가 들었는가
+    repeat_run: object
+
+
+def _source(record: Mapping, digest: str) -> _Source:
+    judged, repeats = (
+        [_cell(one["cell"]) for one in record[part]] for part in ("cells", "repeats")
+    )
+    required = {overall.slot(cell) for cell in judged} - {None}
+    known = [cell for cell in repeats if overall.slot(cell) or overall.is_optional(cell)]
+    return _Source(
+        digest, record.get("settings_sha256"),
+        frozenset(REQUIRED_CELLS[cell].stage for cell in required),
+        frozenset(map(overall.stage_of, known)), bool(repeats), record.get("repeat_run"),
+    )  # fmt: skip
+
+
+def _binding_problems(sources: Sequence[_Source]) -> Iterator[str]:
+    """되풀이의 결과 파일이 함께 받은 판정 결과 파일들에서 만들어진 것인가(5.3절 「한 번에」)."""
+    given = {one.sha256: one for one in sources}
+    for one in sources:
+        if not one.repeats:
+            continue
+        head = f"되풀이의 결과 파일 {one.sha256[:12]}"
+        if not isinstance(one.repeat_run, Mapping):
+            yield f"{head}: 어느 판정에서 만들었는지의 기록(repeat_run)이 없다"
+            continue
+        listed = one.repeat_run.get("judgement_results_sha256")
+        chosen = one.repeat_run.get("judgement_settings_sha256")
+        if not isinstance(listed, list) or not listed or not all(map(settings.is_sha256, listed)):
+            yield f"{head}: 판정 결과 파일의 sha256의 목록이 없다: {listed!r}"
+            listed = None
+        if not settings.is_sha256(chosen):
+            yield f"{head}: 판정 설정의 sha256이 없다: {chosen!r}"
+            chosen = None
+        if listed is None:
+            continue
+        if absent := [digest[:12] for digest in listed if digest not in given]:
+            yield f"{head}: 적힌 판정 결과 파일을 함께 받지 않았다: {', '.join(absent)}"
+        if other := [
+            file.sha256[:12]
+            for file in sources
+            if not file.repeats and file.judged & one.repeated and file.sha256 not in listed
+        ]:
+            yield f"{head}: 함께 받은 판정 결과 파일이 적혀 있지 않다: {', '.join(other)}"
+        if chosen is not None and (
+            wrong := [d[:12] for d in listed if d in given and given[d].settings_sha256 != chosen]
+        ):
+            yield (
+                f"{head}: 적힌 판정 설정의 sha256 {chosen[:12]}이 판정 결과 파일의 것과 다르다: "
+                f"{', '.join(wrong)}"
+            )
+
+
 def read_files(payloads: Iterable[bytes]) -> Files:
     """형식이 틀린 파일은 ValueError, 한 칸의 결과가 둘이면 `Unwritten`이다.
 
-    칸의 결과의 모양은 여기서 보지 않는다(`plan`이 본다).
+    칸의 결과의 모양은 여기서 보지 않는다(`plan`이 본다). 되풀이의 결과 파일이 함께 받은 판정 결과 파일의
+    것이 아니면 까닭을 `unbound`에 적는다(`plan_files`가 멈춘다).
     """
     found: dict[str, dict[Cell, Mapping]] = {"cells": {}, "repeats": {}}
-    files, rehearsal = [], False
+    files, sources, rehearsal, twice = [], [], False, None
     repeat_settings, diagnostics = {}, []
     for payload in payloads:
         record = settings.parse(payload)
@@ -720,18 +842,25 @@ def read_files(payloads: Iterable[bytes]) -> Files:
             for one in record[part]:
                 cell = _cell(one.get("cell") if isinstance(one, dict) else None)
                 if cell in cells:
-                    raise Unwritten(f"{part}: 한 칸의 결과가 둘이다: {cell}")
-                cells[cell] = tables.read_cell(one, first_part=part == "cells")
+                    twice = twice or f"{part}: 한 칸의 결과가 둘이다: {cell}"
+                cells[cell] = {"eta": None, **tables.read_cell(one, first_part=part == "cells")}
                 if part == "repeats":
                     repeat_settings[cell] = record.get("settings_sha256")
         names = ("mark", "counts_as_evidence", "settings_sha256")
         digest = hashlib.sha256(payload).hexdigest()
-        files.append({"sha256": digest, **{name: record.get(name) for name in names}})
+        files.append({
+            "sha256": digest, **{name: record.get(name) for name in names},
+            **{name: record.get(name) or [] for name in ("problems", "unfinished")},
+        })  # fmt: skip
+        sources.append(_source(record, digest))
         if record["repeats"] or "repeat_run" in record:
             diagnostics.append({"file_sha256": digest, "text": _diagnostic(record)})
+    unbound = tuple(_binding_problems(sources))
+    if twice:
+        raise Unwritten("; ".join([twice, *unbound]))
     return Files(
         found["cells"], found["repeats"], rehearsal, tuple(files), repeat_settings,
-        tuple(diagnostics),
+        tuple(diagnostics), unbound,
     )  # fmt: skip
 
 
@@ -832,8 +961,18 @@ def _codes(found: Files) -> list[dict]:
 def plan_files(found: Files, *, measured: bool) -> tuple[Plan, list[Found]]:
     """(결과 파일들에서 낸 `plan`, 선택 칸의 결과). 선택 칸은 전체 판정에 넣지 않고 함께 적기만 한다.
 
-    칸들 사이의 대조(`_across_problems`)는 칸마다의 검사와 `plan`에서 멈추지 않았을 때 본다.
+    되풀이의 결과 파일이 함께 받은 판정 결과 파일의 것이 아니면(`Files.unbound`) 그 까닭과 나머지의 까닭을
+    함께 적고 멈춘다.
     """
+    planned, optional = _plan_cells(found, measured=measured)
+    if found.unbound:
+        others = [] if planned.stop is None else [planned.stop]
+        return Plan(stop="; ".join([*found.unbound, *others])), []
+    return planned, optional
+
+
+def _plan_cells(found: Files, *, measured: bool) -> tuple[Plan, list[Found]]:
+    """칸들 사이의 대조(`_across_problems`)는 칸마다의 검사와 `plan`에서 멈추지 않았을 때 본다."""
 
     def of(results: Mapping[Cell, Mapping], *, optional: bool) -> dict[Cell, Mapping]:
         return {c: one for c, one in results.items() if overall.is_optional(c) == optional}

@@ -7,17 +7,21 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import subprocess
+import sys
 from fractions import Fraction as F
 
 import pytest
 
+from experiments.p1.spk1.common import codehash
 from experiments.p1.spk1.judge import overall, runs, stages, tables
 from experiments.p1.spk1.judge.cell import Cell
 from experiments.p1.spk1.judge.overall import REQUIRED_CELLS
 from tests.p1.test_overall_common import (
-    CALIBRATION, JUDGED_WITH, NONE, PASSED, R, REPEATED_WITH, S, command, command_of_states, every,
-    file_of, files_of, first_stage, identity, later, ol1, plan_of, rank_site, records, result,
-    second_stage, stage, states, worlds,
+    CALIBRATION, CRITERIA_NAME, JUDGED_WITH, NONE, PASSED, R, REPEATED_WITH, S, SPEC_NAME, command,
+    command_of_states, every, file_of, files_of, first_stage, identity, later, ol1, plan_of,
+    rank_site, records, repeat_file, result, second_stage, stage, states, worlds,
 )  # fmt: skip
 
 ONE, THREE = Cell("s135", 1), Cell("s135", 3)
@@ -60,7 +64,7 @@ OTHER_SETUP = {
     "eta": ("0.3", "η"),
     "code_sha256": ("9" * 64, "코드 경로의 내용 hash"),
     "documents": (
-        {"criteria.md": "d" * 64, "toy_world_spec.md": "9" * 64}, "등록 문서의 sha256",
+        {CRITERIA_NAME: "d" * 64, SPEC_NAME: "9" * 64}, "등록 문서의 sha256",
     ),
     "general_text_sha256": ("9" * 64, "일반 글의 sha256"),
     "base_revision": ("another", "기반의 revision"),
@@ -174,7 +178,7 @@ def test_the_environment_is_written_and_not_compared(tmp_path, capsys):
 
 BIG = Cell("s360", 1)
 ACROSS = {  # 값 -> (다른 값, 까닭에 적히는 이름)
-    "documents": (OTHER_SETUP["documents"][0], "등록 문서의 sha256(toy_world_spec.md)"),
+    "documents": (OTHER_SETUP["documents"][0], f"등록 문서의 sha256({SPEC_NAME})"),
     "general_text_sha256": ("9" * 64, "일반 글의 sha256"),
     "base_revision": ("another", "기반의 revision"),
     "base_files": (OTHER_SETUP["base_files"][0], "기반의 파일(model.safetensors)"),
@@ -369,9 +373,9 @@ def test_one_rehearsal_among_the_files_makes_the_output_a_rehearsal(at, tmp_path
         ({c: r for c, r in first.items() if c.base == "s360"}, None),
         ({c: r for c, r in trained.items() if c.base == "s135"}, None),
         ({c: r for c, r in trained.items() if c.base == "s360"}, None),
-        (None, repeats),
     ]
     files = [file_of(*part, rehearsal=n == at) for n, part in enumerate(parts)]
+    files.append(repeat_file(repeats, files, rehearsal=at == 4))
     code, found, _ = command(tmp_path, capsys, files)
     assert code == 0 and found["whole"]["row"] == 1
     assert (found["mark"], found["counts_as_evidence"]) == (MARK, False)
@@ -438,12 +442,13 @@ def test_an_optional_cell_is_written_and_changes_nothing(tmp_path, capsys):
     results = every()
     plain = command(tmp_path, capsys, files_of(results))[1]
     extra = {ol1(10): result(10, rho=F(1))}
-    files = [*files_of(results), file_of(extra, {ol1(10): result(10)})]
+    files = [*files_of(results), file_of(extra)]
+    files.append(repeat_file({ol1(10): result(10)}, files))
     code, found, _ = command(tmp_path, capsys, files)
     (one,) = found["whole"].pop("optional")
     assert code == 0 and (one["cell"], one["judged"]) == (vars(ol1(10)), S)
     assert found["whole"] == {k: v for k, v in plain["whole"].items() if k != "optional"}
-    files[-1] = file_of({ol1(10): {**result(10), "orders": {}}})
+    files[-2:] = [file_of({ol1(10): {**result(10), "orders": {}}})]
     refused(*command(tmp_path, capsys, files)[:2], "선택 칸", "순서 1 ~ 10")
 
 
@@ -461,7 +466,8 @@ def test_a_repeat_that_did_not_run_is_no_repeat(tmp_path, capsys):
     unrun = {THREE: {"judgement": NONE, "flags": []}, Cell("s360", 10): {"judgement": NONE}}
     results = {cell: one for cell, one in every().items() if cell != Cell("s360", 10)}
     results = {cell: one for cell, one in results.items() if stage(overall.slot(cell)) == 1}
-    code, found, _ = command(tmp_path, capsys, [file_of(results), file_of(repeats=unrun)])
+    again = repeat_file(unrun, [file_of(results)])
+    code, found, _ = command(tmp_path, capsys, [file_of(results), again])
     assert code == 0 and found["steps"][overall.name(Cell("s360", 10))]["action"] == "돈다"
 
 
@@ -614,6 +620,76 @@ def test_a_stage_that_could_not_start_has_no_judgement(tmp_path, capsys):
     # 측정이 끝나지 않았으면 단계 3을 시작하지 못한다.
     for code, found in both(tmp_path, capsys, every(), None, {}, default=R, measured=False):
         refused(code, found, "측정이 끝나지 않았다")
+
+
+# 단계 1의 칸에 적을 수 없는 판정, 모르는 관문의 결과
+
+
+def run(*arguments: str) -> tuple[int, str, str]:
+    """명령을 새 프로세스로 부른 (종료 코드, 표준 출력, 표준 오류)."""
+    done = subprocess.run(
+        [sys.executable, "-m", "experiments.p1.spk1.judge.stages", *arguments],
+        cwd=codehash.REPO_ROOT, capture_output=True, text=True,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )  # fmt: skip
+    return done.returncode, done.stdout, done.stderr
+
+
+@pytest.mark.parametrize("cells", [(ONE,), (ONE, THREE, Cell("s135", 10))])
+@pytest.mark.parametrize("shape", ["orders가 없음", "orders가 있음", "상태 파일"])
+def test_a_cell_of_stage_1_is_not_undecided_by_base_and_ctx(shape, cells, tmp_path):
+    ruled, path = "판정 불가(base·ctx)", tmp_path / "given.json"
+    if shape == "상태 파일":
+        mine = {c for c in REQUIRED_CELLS if c.base == "s135" and stage(c) > 1}
+        given = dict.fromkeys(cells, ruled) | {c: ruled for c in mine if len(cells) == 3}
+        path.write_text(json.dumps(states(given, NONE, ol1_measured=False)), encoding="utf-8")
+        arguments = [str(path)]
+    else:
+        one = {**result(5), "judgement": ruled}
+        if shape == "orders가 없음":
+            one = {"judgement": ruled, "flags": []}
+        path.write_bytes(file_of({**first_stage(), **dict.fromkeys(cells, one)}))
+        arguments = ["--results", str(path), *NOT_YET]
+    code, out, error = run(*arguments)
+    assert code == 1 and "Traceback" not in error and out
+    found = json.loads(out)
+    refused(code, found)
+    for cell in cells:
+        why = f"{overall.name(cell)}: {ruled}: 단계 1의 칸에는 적을 수 없는 판정이다"
+        assert why in found["stop"]
+
+
+def test_the_two_rulings_that_are_not_run_keep_their_places(tmp_path, capsys):
+    """대조: 단계 1의 「판정 불가(보정 단계)」와 뒤 단계의 「판정 불가(base·ctx)」는 받는다."""
+    first = {Cell("s135", k): CALIBRATION for k in (1, 3, 10)}
+    given = {c: CALIBRATION for c in REQUIRED_CELLS if c.base == "s135"}
+    code, found, _ = command_of_states(tmp_path, capsys, states(given, NONE, ol1_measured=False))
+    assert code == 0 and found["whole"]["states_by_base"]["s135"]["판정 불가"] == 29
+    stopped = {"judgement": CALIBRATION, "calibration": ["바닥이 높다"], "flags": []}
+    files = [file_of(dict.fromkeys(first, stopped))]
+    code, found, _ = command(tmp_path, capsys, files, *NOT_YET)
+    assert code == 0 and found["whole"]["states_by_base"]["s135"]["판정 불가"] == 29
+    ruled = {c: "판정 불가(base·ctx)" for c in REQUIRED_CELLS if c.base == "s135" and stage(c) > 1}
+    given = {**dict.fromkeys(first, "판정 불가(천장이 낮다)"), **ruled}
+    code, found, _ = command_of_states(tmp_path, capsys, states(given, NONE, ol1_measured=False))
+    assert code == 0 and found["whole"]["states_by_base"]["s135"]["판정 불가"] == 29
+
+
+@pytest.mark.parametrize(
+    ("hits", "why"),
+    [
+        (1, "모르는 관문의 결과다: 1"), (True, "모르는 관문의 결과다: True"),
+        ([{}], "모르는 관문의 결과다: [{}]"), ("바닥이 높다", "모르는 관문의 결과다: '바닥이 높다'"),
+        ({"바닥이 높다": 1}, "모르는 관문의 결과다: {'바닥이 높다': 1}"),
+        (["모르는 조건"], "모르는 관문의 결과다: ['모르는 조건']"),
+        ([], "관문에서 걸린 조건이 없거나 칸마다 다르다"),
+    ],
+)  # fmt: skip
+def test_the_conditions_of_the_gate_are_a_list_of_known_names(hits, why, tmp_path, capsys):
+    stopped = {"judgement": CALIBRATION, "calibration": hits, "flags": []}
+    files = [file_of({Cell("s135", k): stopped for k in (1, 3, 10)})]
+    code, found, _ = command(tmp_path, capsys, files, *NOT_YET)
+    refused(code, found, why)
 
 
 def conflicts(given, default=NONE, measured=True):

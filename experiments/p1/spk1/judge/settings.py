@@ -331,6 +331,14 @@ def _check_branch(settings: Mapping) -> None:
         raise SettingsError(f"k: {STEPS}")
 
 
+def eta_problem(text) -> str | None:
+    """설정에 적는 η의 글자가 아니면 그 까닭. 값이 보정이 고른 것인지는 보지 않는다."""
+    if (value := eta_rules.read_eta(text)) is None:
+        return "a decimal string is required"
+    written = eta_rules.decimal_text(value)
+    return None if text == written else f"write {written}"
+
+
 def _check_eta(settings: Mapping) -> None:
     chosen = settings["eta"]
     _keys(chosen, settings["bases"], "eta")
@@ -339,10 +347,8 @@ def _check_eta(settings: Mapping) -> None:
             continue
         _keys(steps, map(str, settings["k"]), f"eta.{base}")
         for k, text in steps.items():
-            if (value := eta_rules.read_eta(text)) is None:
-                raise SettingsError(f"eta.{base}.{k}: a decimal string is required")
-            if text != eta_rules.decimal_text(value):
-                raise SettingsError(f"eta.{base}.{k}: write {eta_rules.decimal_text(value)}")
+            if problem := eta_problem(text):
+                raise SettingsError(f"eta.{base}.{k}: {problem}")
     if not runnable_bases(settings):
         raise SettingsError("eta: every base was stopped at the gate, there is nothing to judge")
 

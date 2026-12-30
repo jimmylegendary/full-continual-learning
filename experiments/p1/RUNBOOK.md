@@ -361,6 +361,8 @@ diff <results>/<repeat-id>/results/judge/result.json <results>/repeat-rejudge/re
   - 코드 경로의 내용 hash의 목록(`codes`).
   - 설정과 결과 파일의 sha256.
   - 전체 판정은 (자)의 `whole.text` 그대로 적는다. 「진행 중」이 붙었으면 붙인 채로 적는다.
+- 되풀이의 결과 파일이 적은 판정 결과 파일의 sha256과 판정 설정의 sha256이 함께 모으는 판정 결과 파일의 것과 다르거나 그 기록이 없으면 단계 계획의 명령이 멈춰 보고한다. 되풀이 설정을 만들 때 준 판정 결과 파일을 그대로 준다.
+- 단계 계획의 명령이 종료 코드 1인데 표준 출력에 멈춤의 까닭이 없으면 도구의 오류다: 표준 오류의 글과 함께 보고한다.
 
 ```bash
 sha256sum experiments/p1/spk1/settings/settings-judgement.json experiments/p1/spk1/settings/settings-repeat.json experiments/p1/spk1/settings/result-judgement.json <results>/<repeat-id>/results/judge/result.json <results>/<repeat-id>/results/judge/tables.md <results>/repeat-scores.jsonl

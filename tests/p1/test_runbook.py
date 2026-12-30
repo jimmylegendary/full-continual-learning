@@ -408,6 +408,15 @@ FACTS = {
         "(g)", ["`rehearse --wiring`", "채점에 준 run 폴더", "종료 코드가 0이 아니면",
                 "결과를 쓰지 않는다", "`shards_not_checked`"],
     ),
+    "a repeat is collected with its own judgement": (
+        "(j)", ["되풀이의 결과 파일이 적은 판정 결과 파일의 sha256과 판정 설정의 sha256이 함께 모으는 판정 결과 파일의 "
+                "것과 다르거나 그 기록이 없으면 단계 계획의 명령이 멈춰 보고한다.",
+                "되풀이 설정을 만들 때 준 판정 결과 파일을 그대로 준다."],
+    ),
+    "a stop without its reason": (
+        "(j)", ["단계 계획의 명령이 종료 코드 1인데 표준 출력에 멈춤의 까닭이 없으면 도구의 오류다: 표준 오류의 글과 "
+                "함께 보고한다."],
+    ),
     "the wiring in the report": (
         "(h)", ["`rehearse --wiring`", "본 행의 수(`checked_rows`)", "어긋난 행의 수(`misrouted`)"],
     ),
