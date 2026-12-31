@@ -9,6 +9,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -62,20 +63,50 @@ def _harness(model_dir, root, counts, *, suspend=False, rule=RULE):
     return Harness(subject, root, config)
 
 
+def _record_file(root):
+    return root / "runs/r1" / RECORDS_FILE
+
+
+def _record_bytes(path):
+    return path.read_bytes() if path.exists() else b""
+
+
+def _sealed_record_bytes(root, *, status="OK"):
+    data = _record_file(root).read_bytes()
+    end = done(root)
+    assert end["status"] == status, end
+    assert end["outputs"][RECORDS_FILE] == sha256(data).hexdigest()
+    return data
+
+
 def run_requests(model_dir, root, counts, requests, *, suspend=False):
     run = _harness(model_dir, root, counts, suspend=suspend)
+    path = _record_file(root)
+    previous = _record_bytes(path)
     records, replacement_roots, drain_sizes = [], [], []
     with run.session() as client:
         adapter = run.adapters[0]
-        assert list(adapter.drain_records()) == []
+        assert adapter.drain_records() == []
+        assert _record_bytes(path) == previous
         for op, payload in requests:
             response = client.ok(op, payload)
-            drained = list(adapter.drain_records())
-            records.extend(drained)
-            drain_sizes.append(len(drained))
-            assert list(adapter.drain_records()) == []
+            data = _record_bytes(path)
+            assert data.startswith(previous), op
+            appended = parse_records(data[len(previous):])
+            records.extend(appended)
+            drain_sizes.append(len(appended))
+            assert adapter.drain_records() == [], op
+            previous = data
             if op == "source_replace":
                 replacement_roots.append(response["root_id"])
+    if suspend:
+        assert path.read_bytes() == previous
+        assert not (path.parent / "DONE").exists()
+        event = events(root)[-1]
+        assert event["event"] == "suspend"
+        assert event["model_records_sha256"] == sha256(previous).hexdigest()
+    else:
+        assert _sealed_record_bytes(root) == previous
     return {
         "pid": os.getpid(), "records": records, "replacement_roots": replacement_roots,
         "drain_sizes": drain_sizes,
@@ -172,13 +203,14 @@ def test_runtime_records_follow_metrics_and_events(
     assert [row["seq"] for row in records] == list(range(1, len(records) + 1))
     assert [row["record_type"] for row in records] == kinds.split()
     assert hash_obj(records[0]["manifest"]) == read_manifest(run_dir)["execution"]["arm_manifest_sha256"]
-    data = b"".join(map(encode_record, records))
+    data = (run_dir / RECORDS_FILE).read_bytes()
+    assert data == b"".join(map(encode_record, records))
     parsed = parse_records(data)
     assert parsed == records
     check_records(parsed)
     check_against_ledger(parsed, metrics(tmp_path))
     _check_rebuild_events(tmp_path, parsed, replacement_roots)
-    assert not list(tmp_path.rglob(RECORDS_FILE))
+    assert list(tmp_path.rglob(RECORDS_FILE)) == [run_dir / RECORDS_FILE]
     for text in (FIRST["text"], SECOND["text"], THIRD["text"], NEW_TEXT, QUESTION):
         assert text.encode() not in data
 
@@ -209,6 +241,7 @@ def test_write_steps_costs_and_clocks_are_independently_counted(tiny_dir, tmp_pa
     requests = (ADD_THREE, RETRACT_SECOND, REPLACE_FIRST, END, ASK, STOP)
     result = run_requests(tiny_dir, tmp_path, (3,), requests)
     records = result["records"]
+    assert result["drain_sizes"] == [4, 1, 1, 1, 1, 0]
     assert _record_clocks(records) == [(0, 0), (1, 3), (2, 6), (3, 9),
                                       (3, 15), (4, 21), (4, 21), (4, 21)]  # fmt: skip
     replacement = root_id(FIRST["piece_id"], NEW_TEXT)
@@ -272,51 +305,64 @@ def test_reappearing_roots_change_live_order_but_not_experience(tiny_dir, tmp_pa
 
 def test_saving_as_first_work_persists_the_arm_seq(tiny_dir, tmp_path, opened_hope):
     run = _harness(tiny_dir, tmp_path, (1,))
+    path = _record_file(tmp_path)
     with run.session() as client:
         adapter = run.adapters[0]
-        assert list(adapter.drain_records()) == []
+        assert adapter.drain_records() == []
+        assert not path.exists()
         client.ok(*SAVE)
-        [arm] = adapter.drain_records()
+        saved = path.read_bytes()
+        [arm] = parse_records(saved)
         assert arm["record_type"] == "arm" and arm["root_ids"] == [] and arm["seq"] == 1
         assert arm["manifest"] == adapter.arm_manifest()
         [snapshot] = (tmp_path / "state").rglob(STATE_FILE)
         assert parse_json(snapshot.read_bytes())["seq"] == 1
-        assert not list(tmp_path.rglob(RECORDS_FILE))
-        assert list(adapter.drain_records()) == []
+        assert adapter.drain_records() == []
         for op, payload in (ADD_FIRST, END, ASK, STOP):
             client.ok(op, payload)
-    assert [row["record_type"] for row in adapter.drain_records()] == ["piece", "feed-end", "question"]
-    assert done(tmp_path)["status"] == "OK"
+            assert adapter.drain_records() == [], op
+    data = _sealed_record_bytes(tmp_path)
+    assert data.startswith(saved)
+    assert [(row["seq"], row["record_type"]) for row in parse_records(data[len(saved):])] == [
+        (2, "piece"), (3, "feed-end"), (4, "question"),
+    ]
 
 
 def test_divergence_does_not_record_a_piece(tiny_dir, tmp_path, opened_hope):
     run = _harness(tiny_dir, tmp_path, (1,), rule=replace(RULE, eta=10**39))
+    path = _record_file(tmp_path)
     with run.session() as client:
         adapter = run.adapters[0]
+        assert not path.exists()
         assert client.refused(*ADD_FIRST) == INTERNAL
-        [arm] = adapter.drain_records()
+        data = path.read_bytes()
+        [arm] = parse_records(data)
         assert arm["record_type"] == "arm" and arm["seq"] == 1
-        assert list(adapter.drain_records()) == []
+        assert adapter.drain_records() == []
         client.ok(*STOP)
-    assert done(tmp_path)["status"] == "INVALID"
+    assert _sealed_record_bytes(tmp_path, status="INVALID") == data
     assert any(row["row_type"] == "write" for row in metrics(tmp_path))
 
 
 def test_failed_rebuild_does_not_record_partial_work(tiny_dir, tmp_path, opened_hope):
     run = _harness(tiny_dir, tmp_path, (3,))
+    path = _record_file(tmp_path)
     with run.session() as client:
         client.ok(*ADD_THREE)
         adapter = run.adapters[0]
         original = adapter._state
+        data = path.read_bytes()
+        assert [row["record_type"] for row in parse_records(data)] == [
+            "arm", "piece", "piece", "piece",
+        ]
+        assert adapter.drain_records() == []
         assert len(adapter._backend.encode("x", template=False)) == 1
         assert client.refused("source_replace", {"root_id": R2, "text": "x"}) == BAD_REQUEST
         assert adapter._state is original
-        assert [row["record_type"] for row in adapter.drain_records()] == [
-            "arm", "piece", "piece", "piece",
-        ]
-        assert list(adapter.drain_records()) == []
+        assert path.read_bytes() == data
+        assert adapter.drain_records() == []
         client.ok(*STOP)
-    assert done(tmp_path)["status"] == "INVALID"
+    assert _sealed_record_bytes(tmp_path, status="INVALID") == data
     rows = [row for row in metrics(tmp_path) if row["segment"] == "feed"]
     assert [row["row_type"] for row in rows[-4:]] == ["state", "call", "write", "segment"]
     assert rows[-3]["n_backward"] == rows[-2]["steps"] == 3
@@ -325,13 +371,20 @@ def test_failed_rebuild_does_not_record_partial_work(tiny_dir, tmp_path, opened_
 
 def test_an_empty_rebuild_preserves_the_read_clock_and_advances_seq(tiny_dir, tmp_path, opened_hope):
     run = _harness(tiny_dir, tmp_path, (1,))
+    path = _record_file(tmp_path)
     with run.session() as client:
         adapter = run.adapters[0]
         client.ok(*ADD_FIRST)
         client.ok(*END)
         before = adapter._state
+        previous = path.read_bytes()
+        assert [row["record_type"] for row in parse_records(previous)] == ["arm", "piece", "feed-end"]
+        assert adapter.drain_records() == []
         client.ok(*REOPEN_FIRST)
-        [_, _, _, rebuild] = adapter.drain_records()
+        rebuilt = path.read_bytes()
+        assert rebuilt.startswith(previous)
+        [rebuild] = parse_records(rebuilt[len(previous):])
+        assert adapter.drain_records() == []
         assert rebuild["record_type"] == "rebuild"
         assert rebuild["tflop"] == 0 and rebuild["writes"] == []
         after = adapter._state
@@ -340,28 +393,39 @@ def test_an_empty_rebuild_preserves_the_read_clock_and_advances_seq(tiny_dir, tm
         assert after.seq == before.seq + 1 == rebuild["seq"]
         for op, payload in (END, ASK, STOP):
             client.ok(op, payload)
-    assert done(tmp_path)["status"] == "OK"
+            assert adapter.drain_records() == [], op
+    data = _sealed_record_bytes(tmp_path)
+    assert data.startswith(rebuilt)
+    assert [row["record_type"] for row in parse_records(data[len(rebuilt):])] == ["feed-end", "question"]
 
 
 def test_a_failed_question_does_not_leave_a_record_gap(tiny_dir, tmp_path, opened_hope):
     run = _harness(tiny_dir, tmp_path, (1,))
+    path = _record_file(tmp_path)
     with run.session() as client:
         adapter = run.adapters[0]
         client.ok(*ADD_FIRST)
         client.ok(*END)
-        previous = adapter.drain_records()
+        data = path.read_bytes()
+        previous = parse_records(data)
+        assert [row["record_type"] for row in previous] == ["arm", "piece", "feed-end"]
+        assert adapter.drain_records() == []
         question = Question.from_record({"item_id": "unused", "question": QUESTION}, "gen")
         with refused(BAD_REQUEST, "readout mode"):
             adapter.ask(question, "unknown")
-        assert list(adapter.drain_records()) == []
+        assert adapter.drain_records() == []
+        assert path.read_bytes() == data
         client.ok(*ASK)
-        [success] = adapter.drain_records()
+        answered = path.read_bytes()
+        assert answered.startswith(data)
+        [success] = parse_records(answered[len(data):])
+        assert adapter.drain_records() == []
         assert success["record_type"] == "question" and success["item_id"] == "q1"
         assert success["seq"] == previous[-1]["seq"] + 1
         assert success["candidates"] == success["loads"] == []
         assert success["reply"] is success["confidence"] is None and success["loops"] == 0
         client.ok(*STOP)
-    assert done(tmp_path)["status"] == "OK"
+    assert _sealed_record_bytes(tmp_path) == answered
 
 
 def _assert_recovered_records(root, records, expected_types):
@@ -372,7 +436,8 @@ def _assert_recovered_records(root, records, expected_types):
     assert hash_obj(records[0]["manifest"]) == read_manifest(run_dir)["execution"][
         "arm_manifest_sha256"
     ]
-    data = b"".join(map(encode_record, records))
+    data = (run_dir / RECORDS_FILE).read_bytes()
+    assert data == b"".join(map(encode_record, records))
     parsed = parse_records(data)
     assert parsed == records
     check_records(parsed)

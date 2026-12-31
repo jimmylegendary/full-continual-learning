@@ -220,8 +220,9 @@ def test_the_names_that_are_not_defined_yet():
 
 def test_the_names_agree_with_the_registry():
     planned = [name for table in registry.ARMS.values() for name in table if table[name] == "P1"]
-    assert len(planned) == 25
-    assert set(planned) == {"hope", "hope-nosleep", "mel-full"} | (set(LATER) - {"replay-only"})
+    assert len(planned) == 26
+    assert set(planned) == {"hope", "hope-nosleep", "mel-full"} | set(LATER)
+    assert registry.ARMS["melete"]["replay-only"] == "P1"
     for name, group, *_ in TABLE:
         assert name in registry.ARMS[group]
 

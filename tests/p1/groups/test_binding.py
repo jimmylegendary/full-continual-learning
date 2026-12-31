@@ -26,7 +26,7 @@ from fcl.contracts.errors import (
     LEDGER_MISMATCH,
 )
 from fcl.model.contracts.arms import DEFINITION_SHA256, DEFINITIONS
-from fcl.model.contracts.records import encode_record
+from fcl.model.contracts.records import RECORDS_FILE, encode_record
 from fcl.model.groups.binding import (
     ADAPTER_PATHS,
     ARM_OF_GROUP,
@@ -275,12 +275,21 @@ def test_a_run_says_what_it_is(arm, group, kind, runs):
     assert tree(runs[arm]) == before
 
 
-def test_the_hope_nosleep_run_needs_model_records(runs):
+def test_the_hope_nosleep_run_needs_model_records(runs, copy_of):
     folder = runs["hope-nosleep"]
-    assert not (folder / "placeholder.json").exists()
-    assert not (folder / "model_records.jsonl").exists()
+    assert not (folder / MARKER).exists()
+    assert (folder / RECORDS_FILE).is_file()
+    sealed = json.loads((folder / MANIFEST).read_bytes())["execution"]
+    assert accepted(identify_run, folder) == RunArm(
+        run_id="r1", group="hope", arm="hope-nosleep", kind="defined",
+        definition_sha256=DEFINITION_SHA256["hope-nosleep"],
+        arm_manifest_sha256=sealed["arm_manifest_sha256"],
+    )  # fmt: skip
+
+    run = copy_of("hope-nosleep")
+    (run / RECORDS_FILE).unlink()
     with refused(LEDGER_MISMATCH, "neither", "hope"):
-        identify_run(folder)
+        identify_run(run)
 
 
 # 이름 → (고칠 run, 고치는 일, 오류의 글에 있을 낱말)
@@ -431,9 +440,16 @@ def test_a_placeholder_is_not_a_result(runs):
 def test_an_arm_without_a_placeholder_is_refused_even_with_a_matching_marker(copy_of):
     group, arm = "hope", "hope-nosleep"
     run = copy_of(arm)
+    path = run / RECORDS_FILE
+    recorded = path.read_bytes()
+    path.unlink()
     (run / MARKER).write_bytes(marker_bytes(group, arm))
     reseal(run, "arm_manifest_sha256", value=arm_manifest_sha256(placeholder_manifest(group, arm)))
     with refused(LEDGER_MISMATCH, MARKER, arm):
+        identify_run(run)
+
+    path.write_bytes(recorded)
+    with refused(LEDGER_MISMATCH, "both", MARKER, RECORDS_FILE):
         identify_run(run)
 
 

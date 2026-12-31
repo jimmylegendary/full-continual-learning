@@ -26,7 +26,7 @@ from fcl.bench.data.tokens import TokenCounter
 from fcl.contracts import files
 from fcl.contracts.errors import BAD_REQUEST, LEDGER_MISMATCH, SEAL_INVALID
 from fcl.model.data_ext import __main__ as command
-from fcl.model.data_ext import report
+from fcl.model.data_ext import report, worlds
 from fcl.model.data_ext.report import (
     Cell,
     Scoped,
@@ -158,8 +158,9 @@ F1 = [
     ("doc", "in", 1, 1, 5), ("doc", "near", 2, 3, 5), ("doc", "over2", 3, 5, 5),
 ]  # fmt: skip
 F2 = [
-    ("obs", "in", 4, 1, 4), ("obs", "near", 8, 4, 4), ("obs", "over2", 11, 4, 4),
-    ("doc", "in", 1, 1, 4), ("doc", "near", 2, 3, 4), ("doc", "over2", 3, 4, 4),
+    # q1, q2, q4는 관측 조각 6개와 문서 조각 2개, q3은 각각 8개와 3개가 필요하다.
+    ("obs", "in", 4, 0, 4), ("obs", "near", 8, 4, 4), ("obs", "over2", 11, 4, 4),
+    ("doc", "in", 1, 0, 4), ("doc", "near", 2, 3, 4), ("doc", "over2", 3, 4, 4),
 ]  # fmt: skip
 
 
@@ -187,10 +188,10 @@ def test_the_summary_of_the_two_hand_made_worlds(hand):
     rows = [("dev-A", identifiable(hand / name)) for name in ("ex-f1", "ex-f2")]
     found = {(one.rendering, one.tier): one for one in summary(rows)}
     assert {key: one.ratio for key, one in found.items()} == {
-        ("obs", "in"): (0, Fraction(1, 8), Fraction(1, 4)),
+        ("obs", "in"): (0, 0, 0),
         ("obs", "near"): (Fraction(3, 5), Fraction(4, 5), 1),
         ("obs", "over2"): (1, 1, 1),
-        ("doc", "in"): (Fraction(1, 5), Fraction(9, 40), Fraction(1, 4)),
+        ("doc", "in"): (0, Fraction(1, 10), Fraction(1, 5)),
         ("doc", "near"): (Fraction(3, 5), Fraction(27, 40), Fraction(3, 4)),
         ("doc", "over2"): (1, 1, 1),
     }
@@ -253,8 +254,8 @@ def test_the_ratios_are_in_the_report_as_numbers(small_report):
     assert combined["pieces"] == {"min": 4, "median": 4.5, "max": 5}
     assert combined["ratio"] == {
         "min": {"numerator": 0, "denominator": 1, "value": 0.0},
-        "median": {"numerator": 1, "denominator": 8, "value": 0.125},
-        "max": {"numerator": 1, "denominator": 4, "value": 0.25},
+        "median": {"numerator": 0, "denominator": 1, "value": 0.0},
+        "max": {"numerator": 0, "denominator": 1, "value": 0.0},
     }
     assert all(type(value["value"]) is float for value in combined["ratio"].values())
     assert len(record["summary"]) == 18  # 분할 셋, 칸 여섯
@@ -671,16 +672,6 @@ def test_five_worlds_are_judged_and_four_are_not(made, counter, tmp_path):
 # --- 재생과 종료 코드 ----------------------------------------------------------------------
 
 
-class Drifting(TokenCounter):
-    """부를 때마다 다른 id를 대는 tokenizer. 같은 seed의 세계가 청한 것과 어긋난다."""
-
-    calls = 0
-
-    def record(self):
-        self.calls += 1
-        return {**super().record(), "id": f"drift-{self.calls}"}
-
-
 def test_a_world_made_again_is_the_same(made, counter, tmp_path):
     world = made["dev-A"]
     assert replayed(world, counter, tmp_path / "same") == {
@@ -688,12 +679,27 @@ def test_a_world_made_again_is_the_same(made, counter, tmp_path):
     }  # fmt: skip
 
 
-def test_a_replay_that_differs_is_told(made, counter, tokenizer_folder, tmp_path):
-    other = dataclasses.replace(made["dev-A"], world_sha256="0" * 64)
+def test_a_replay_that_differs_is_told(made, counter, tokenizer_folder, tmp_path, monkeypatch):
+    world = made["dev-A"]
+    other = dataclasses.replace(world, world_sha256="0" * 64)
     found = replayed(other, counter, tmp_path / "hash")
-    assert found["same"] is False and made["dev-A"].world_sha256 in found["reason"]
-    found = replayed(made["dev-A"], Drifting(tokenizer_folder), tmp_path / "drift")
+    assert found["same"] is False and world.world_sha256 in found["reason"]
+
+    drifted = TokenCounter(tokenizer_folder, tokenizer_id=f"{counter.id}-drift")
+
+    def make_with_drift(name, seed, counter, folder):
+        return make_world(name, seed, drifted if folder.name == "second" else counter, folder)
+
+    monkeypatch.setattr(worlds, "make_world", make_with_drift)
+    output = tmp_path / "drift"
+    found = replayed(world, counter, output)
     assert found["same"] is False and "tokenizer" in found["reason"]
+    assert "the two world folders" in found["reason"]
+    first = files.read_world_manifest(output / "first")
+    second = files.read_world_manifest(output / "second")
+    assert first["world_sha256"] == world.world_sha256
+    assert first["tokenizer"] == counter.record()
+    assert second["tokenizer"] == drifted.record()
 
 
 @pytest.mark.parametrize("leaf", ["first", "second"], ids=["first", "second"])

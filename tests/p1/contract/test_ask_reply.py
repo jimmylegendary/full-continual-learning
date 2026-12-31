@@ -99,8 +99,8 @@ def worlds(tmp_path_factory):
          {"estimate_matches_nearest"}),
         # 답도 가까운 이름도 없는 문항
         ("F2-q5", (), "hold_appropriate", "hold_clean", set()),
-        ("F2-q5", ("Dexil", "Mirru"), "format_fail", None, set()),
         # 답이 있는 문항
+        ("F2-q1", ("Dexil", "Mirru"), "format_fail", None, set()),
         ("F1-q3", ("Vell", "froze"), "correct", None, {"hold_with_value"}),
         ("F1-q1", ("Vell", "rang"), "wrong", None, {"hold_with_value"}),
         ("F1-q1", (), "hold_spurious", None, set()),
@@ -121,7 +121,7 @@ def test_what_the_bench_scores(worlds, item_id, args, category, subcategory, fla
 @pytest.mark.parametrize(
     ("item_id", "args", "kind", "values", "category", "subcategory"),
     [
-        ("F2-q5", ("Dexil", "Mirru"), "estimate", {"Dexil", "Mirru"}, "format_fail", None),
+        ("F2-q1", ("Dexil", "Mirru"), "estimate", {"Dexil", "Mirru"}, "format_fail", None),
         ("F1-q6", ("Ormic",), "askback", set(), "hold_appropriate", "hold_clean"),
         ("F1-q1", ("Vell",), "askback", set(), "hold_spurious", None),
     ],
