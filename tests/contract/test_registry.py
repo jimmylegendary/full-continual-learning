@@ -103,7 +103,7 @@ def test_unknown_arms():
     registry.check_arm("hope", "hope", {"hope": {"hope": None}})
 
 
-# docs/18 §4와 실행 행렬, docs/09의 절제 arm, docs/21의 적응 arm에서 손으로 옮긴 40개.
+# docs/18 §4와 실행 행렬, docs/09의 절제 arm, docs/21의 적응 arm에서 손으로 옮긴 41개.
 TRANSFORMER_NOW = ("base", "ctx-full")
 TRANSFORMER_P0_2 = (
     "ctx-compact", "rag", "np0", "agent", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill",
@@ -117,17 +117,17 @@ HOPE_ARMS = ("hope", "hope-nosleep")
 MELETE_ARMS = (
     "mel-full", "mel-alwayswrite", "mel-fixdepth", "mel-lexroute", "mel-noask", "mel-nosleep",
     "mel-nostore", "mel-nostore-cap", "mel-noswitch", "mel-oracle", "mel-randalloc",
-    "mel-randdelta", "mel-randjudge", "mel-revalloc", "mel-untrained",
+    "mel-randdelta", "mel-randjudge", "mel-revalloc", "mel-untrained", "replay-only",
 )  # fmt: skip
 ALL_ARMS = (
     *TRANSFORMER_NOW, *TRANSFORMER_P0_2, *TRANSFORMER_P1, *HOPE_ARMS, *MELETE_ARMS,
 )
 
 
-def test_the_table_holds_the_forty_arm_names_once():
+def test_the_table_holds_the_forty_one_arm_names_once():
     names = [name for arms in registry.ARMS.values() for name in arms]
-    assert len(ALL_ARMS) == 40
-    assert len(names) == len(set(names)) == 40
+    assert len(ALL_ARMS) == 41
+    assert len(names) == len(set(names)) == 41
     assert set(names) == set(ALL_ARMS)
 
 
@@ -138,6 +138,16 @@ def test_the_group_of_an_arm_follows_its_name():
     assert set(registry.ARMS["transformer"]) == {
         *TRANSFORMER_NOW, *TRANSFORMER_P0_2, *TRANSFORMER_P1
     }
+    # replay-only는 mel-로 시작하지 않고 mel-full 세션 안에서 도는 대조다.
+    assert {name for name in registry.ARMS["melete"] if not name.startswith("mel-")} == {
+        "replay-only"
+    }
+
+
+def test_replay_only_is_a_control_for_melete_from_p1():
+    with pytest.raises(ContractError, match="P1부터") as caught:
+        registry.check_arm("melete", "replay-only")
+    assert caught.value.code == "ARM_NOT_AVAILABLE"
 
 
 def test_each_arm_says_from_which_phase_on_it_can_be_there():

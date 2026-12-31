@@ -89,12 +89,25 @@ class GeneratedText:
     """모델이 만든 글(요약, 노트, 추상화 문장).
 
     군이 만든 글을 저장할 때는 이것으로 감싼다. 관측으로 올리지 않고 근거로 세지 않는다
-    (docs/18 V0-24). `root_ids`는 만드는 데 쓴 조각들이다.
+    (docs/18 V0-24). `root_ids`는 만드는 데 쓴 조각들이다. 기록할 때는 이번 군 호출의
+    생성 순번(1부터)과 원시 출력을 다듬은 방법을 함께 준다.
     """
 
     text: str
     root_ids: tuple[str, ...] = ()
     origin: str = field(default="generated", init=False)
+    generation_index: int | None = field(default=None, kw_only=True)
+    trim: str = field(default="identity", kw_only=True)
+
+
+GENERATED_TEXT_TRIMS = ("identity", "strip")
+
+
+def trim_generated_text(text: str, trim: str) -> str:
+    """원시 생성 출력으로부터 기록할 글을 만든다."""
+    if trim not in GENERATED_TEXT_TRIMS:
+        raise FormatError("unknown generated text trim")
+    return text.strip() if trim == "strip" else text
 
 
 @dataclass(frozen=True)
@@ -119,6 +132,7 @@ class StateChange:
 
     size: StateSize
     trace: Mapping | None = None
+    made: tuple[GeneratedText, ...] = field(default=(), kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -132,9 +146,12 @@ class Answer:
     trace: Mapping | None = None
     logprobs_by_option: Sequence[Mapping] | None = None
     ask_back_struct: Mapping | None = None
+    # None은 목록을 내지 않는 답이고, 빈 tuple은 context가 비어 있는 답이다.
+    context: tuple[SourcePiece | GeneratedText, ...] | None = field(default=None, kw_only=True)
 
     def to_record(self) -> dict:
         record = dict(vars(self))
+        del record["context"]
         record["retry_texts"] = list(self.retry_texts)
         if self.logprobs_by_option is not None:
             record["logprobs_by_option"] = list(self.logprobs_by_option)
@@ -188,7 +205,7 @@ class SessionSpec:
 
 
 class Meter(Protocol):
-    """장부에 적는 유일한 길. 메서드 한 번이 `metrics.jsonl`의 행 하나가 된다. 행의 종류는
+    """장부에 적는 유일한 길. 기록 메서드 한 번이 `metrics.jsonl`의 행 하나가 된다. 행의 종류는
     call, segment, state, store, write의 다섯이고 segment 행은 이 메서드들이 만들지 않는다.
     인자의 이름은 그 행의 열(도구 호출은 `ext`의 key)과 같고, `call_kind`는 `vocab.CALL_KINDS`의
     이름이다.
@@ -196,6 +213,13 @@ class Meter(Protocol):
     예산 상한에서 멈추게 한 실행에서는 어느 메서드든 ContractError(BUDGET_EXCEEDED)를 낼 수
     있다. 군은 이것을 잡지 않는다.
     """
+
+    def tagged(self, /, **values) -> AbstractContextManager[None]:
+        """블록 안의 모델 call 행에 `loop_count`, `depth`, `case`, `load_ms`를 붙인다.
+
+        블록을 겹칠 때 이미 붙어 있는 이름을 다시 주면 BAD_REQUEST다. 값은 장부의 `ext` 형식을
+        따른다. 쓰기와 이동, 크기의 정본은 각각 write, store, state 행이다.
+        """
 
     def call(
         self,
@@ -272,6 +296,7 @@ class Generation:
     text: str
     token_ids: tuple[int, ...]
     tokens_in: int
+    token_logprobs: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -364,8 +389,15 @@ class Backend(Protocol):
     def count_tokens(self, prompt: str) -> int:
         """`generate`가 이 prompt를 받을 때의 입력 token 수(chat template 포함)."""
 
-    def generate(self, prompt: str, *, max_new_tokens: int, retry_index: int = 0) -> Generation:
-        """greedy 생성. 형식 실패 뒤의 재질문이면 `retry_index`가 1이다."""
+    def generate(
+        self, prompt: str, *, max_new_tokens: int, retry_index: int = 0,
+        token_logprobs: bool = False,
+    ) -> Generation:
+        """greedy 생성. 형식 실패 뒤의 재질문이면 `retry_index`가 1이다.
+
+        `token_logprobs`를 요청하면 답 token마다 log 확률을 돌려준다. 멈춤 규칙에 잘린 종료
+        token과 답의 글이 없는 끝 줄바꿈 token은 제외하고, 앞의 공백을 낸 token은 포함한다.
+        """
 
     def loglik(self, context: str, continuations: Sequence[str]) -> tuple[Score, ...]:
         """`context` 뒤에 각 글이 이어질 log 확률."""
@@ -550,17 +582,17 @@ class GroupAdapter(ABC):
     보지 않는다. 능력이 없는 군도 `fork_probe`, `diff`, `sleep`을 정의하고, 그 안에서
     `super()`의 것을 부르면 UNSUPPORTED_OP가 난다.
 
-    - 답을 내는 메서드(`ask`, `fork_probe`, `diff`)는 state를 바꾸지 않는다. runtime이 앞뒤의
-      `state_digest`를 비교하고 다르면 STATE_MUTATED로 세션을 버린다.
+    - 답을 내는 메서드(`ask`, `fork_probe`, `diff`)와 `store`의 조회는 state를 바꾸지 않는다. runtime이
+      앞뒤의 `state_digest`를 비교하고 다르면 STATE_MUTATED로 세션을 버린다.
     - 만든 글은 `GeneratedText`로 저장한다.
     - 읽고 쓰는 폴더는 받은 것뿐이다.
 
     **모델을 부를 수 있는 때.** 계량되는 모델 연산(backend의 `generate`, `loglik`, `activations`,
     `autograd` 블록의 forward)과 군이 계량기에 직접 적는 호출(`tool_call`, `write_step`,
-    `store_move`)은 같은 규칙을 따른다: runtime이 `feed_piece`, `end_feed`, `retract_source`,
-    `replace_source`, `ask`를 부르는 동안이면서 구간이 열려 있는 동안에만 된다. 그 밖
-    (`open_session`, `save`, `restore`, `state_digest`, `capabilities`, `arm_manifest`, `diff` 안과
-    구간이 없는 때)에는 BAD_REQUEST다. 거부는 forward를 하거나 행을 적기 전이라, 거부된 것은 돌지
+    `store_move`), `tagged`는 같은 규칙을 따른다: runtime이 `feed_piece`, `end_feed`, `retract_source`,
+    `replace_source`, `sleep`, `store`의 이동, `ask`, `fork_probe`를 부르는 동안이면서 구간이 열려 있는
+    동안에만 된다. 그 밖(`open_session`, `save`, `restore`, `state_digest`, `capabilities`, `arm_manifest`,
+    `diff`, `store`의 조회 안과 구간이 없는 때)에는 BAD_REQUEST다. 거부는 forward를 하거나 행을 적기 전이라, 거부된 것은 돌지
     않고 장부에도 남지 않는다. 그래서 복원하면서 모델로 다시 계산하는 군은 만들 수 없다: 계산한
     것을 `save`가 저장본에 넣거나, 복원 뒤의 첫 투입이나 첫 질문에서 계산한다(그때는 그 구간에
     계량된다).
@@ -572,7 +604,11 @@ class GroupAdapter(ABC):
 
     @abstractmethod
     def open_session(self, spec: SessionSpec, backend: Backend, meter: Meter) -> None:
-        """빈 state로 시작한다. `spec.checkpoint`가 있으면 학습된 것을 읽는다."""
+        """빈 state로 시작한다. `spec.checkpoint`가 있으면 학습된 것을 읽는다.
+
+        `spec.checkpoint`는 runtime이 link를 풀고 hash를 잰 파일의 경로다. 이것을 읽지 않는 군은
+        BAD_REQUEST(ContractError)로 거부한다: 받고 쓰지 않으면 기록이 쓴 것으로 남는다.
+        """
 
     @abstractmethod
     def arm_manifest(self) -> Mapping:
@@ -584,6 +620,16 @@ class GroupAdapter(ABC):
         `arm_manifest_sha256`으로 내며 수는 십진 문자열로 hash된다. run manifest와 `session_start`
         응답의 `arm_manifest_sha256`이 이것이다.
         """
+
+    def drain_records(self) -> Sequence[Mapping]:
+        """지금까지 모은 JSON 객체를 적을 차례로 건네고 군의 대기 목록을 비운다.
+
+        runtime은 시작을 봉인한 뒤 또는 이은 세션을 연 뒤에 부르고, 이후 투입, 질문, 변경, 조회,
+        저장과 복원의 군 호출 뒤에도 부른다. 모델 연산 창 밖에서 실행한다. 기록을 내면서 state를
+        바꾸면 안 된다. 조회의 앞뒤 digest 대조는 그 변경을 잡지만, 투입과 변경은 뒤의 digest를
+        받아들이므로 기록 중에 일어난 변경을 가려내지 못한다.
+        """
+        return ()
 
     @abstractmethod
     def feed_piece(self, piece: SourcePiece) -> StateChange:
@@ -615,7 +661,11 @@ class GroupAdapter(ABC):
 
     @abstractmethod
     def fork_probe(self, questions: Sequence[Question], mode: str) -> Sequence[Answer]:
-        """state의 복사본에 묻고 복사본을 버린다. 투입 중에도 불린다."""
+        """state의 복사본에 묻고 복사본을 버린다. 투입 중에도 불린다.
+
+        답은 질문마다 하나씩, 같은 차례다. runtime은 질문을 하나씩 넘긴다: 호출 행에 그 문항의 id를
+        적으려는 것이고, 그래서 문항마다 복사본을 만드는 비용이 든다. 채점하지 않는 진단이다.
+        """
         raise _unsupported("fork_probe")
 
     @abstractmethod
@@ -651,7 +701,12 @@ class GroupAdapter(ABC):
 
     @abstractmethod
     def sleep(self) -> StateChange:
-        """Sleep 한 번."""
+        """Sleep 한 번. runtime이 투입과 따로 연 `sleep` 구간에서 부른다.
+
+        무엇을 하는지는 군이 정한다: state가 그대로여도 되고, 조각이 하나도 없는 때에도 불린다. 모델
+        연산과 쓰기는 `call_kind`를 sleep으로 적는다. 세션의 state를 바꾸므로, 칸의 경계마다 복사본에서
+        재우려면 군이 Sleep 앞의 state를 함께 들고 다음 조각에서 그것으로 이어 가거나 칸마다 run을 나눈다.
+        """
         raise _unsupported("sleep")
 
     @abstractmethod
@@ -665,5 +720,17 @@ class GroupAdapter(ABC):
     def store(
         self, action: str, item_id: str | None = None
     ) -> tuple[Sequence[Mapping], StateChange]:
-        """schema store의 op(protocol.STORE_ACTIONS). store가 있는 군만 정의한다."""
+        """schema store의 op(protocol.STORE_ACTIONS). store가 있는 군만 정의한다.
+
+        돌려주는 것은 항목들과 그 뒤의 크기다. 항목의 안쪽은 군이 정한다. 모르는 id는
+        BAD_REQUEST(ContractError)다.
+
+        조회(`ls`, `show`)는 state를 바꾸지 않고 모델과 계량기를 쓰지 않는다. runtime은 조회가 준
+        StateChange를 쓰지 않는다.
+
+        이동(`offload`, `load`)은 투입 구간 안의 state 변경이다. runtime은 그 앞에 같은 id의 `show`를
+        먼저 불러 없는 항목을 거른다. 옮긴 군이 `Meter.store_move`로 행을 적는다. 이미 그 층에 있는
+        항목의 이동은 예외가 아니다: 이동 행 없이 같은 state를 돌려준다. 층의 자리가 state digest에
+        드는지는 군이 정한다(digest는 답에 영향을 주는 것만 덮는다). 들지 않아도 저장본에는 넣는다.
+        """
         raise _unsupported("store")

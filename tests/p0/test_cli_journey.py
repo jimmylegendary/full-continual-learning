@@ -54,7 +54,8 @@ ASKED = {
 NAMES = (
     "models check", "session start", "session resume", "session stop", "session status",
     "experience add", "experience close", "task", "ask", "ledger show", "report", "script", "diff",
-    "save", "restore", "source retract", "source replace",
+    "save", "restore", "source retract", "source replace", "sleep", "store ls", "store show",
+    "store offload", "store load",
 )  # fmt: skip
 
 
@@ -267,6 +268,11 @@ MINIMAL = {
     "restore": ("--state", "s"),
     "source retract": ("--state", "s", "--root", "r"),
     "source replace": ("--state", "s", "--root", "r", "--file", "f"),
+    "sleep": ("--state", "s"),
+    "store ls": ("--state", "s"),
+    "store show": ("--state", "s", "i"),
+    "store offload": ("--state", "s", "i"),
+    "store load": ("--state", "s", "i"),
 }  # fmt: skip
 
 
@@ -860,6 +866,8 @@ STATE_COMMANDS = {
         "diff": (), "ledger show": (), "report": ("--oracle-dir", "o"), "task": ("--set", "q"),
         "ask": ("--question", "q"), "source retract": ("--root", "r"),
         "experience add": ("--session-file", "f"),
+        "sleep": (), "store ls": (), "store show": ("i",), "store offload": ("i",),
+        "store load": ("i",),
     }.items()
 }  # fmt: skip
 

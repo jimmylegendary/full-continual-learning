@@ -37,7 +37,7 @@ from fcl.contracts.ledger import (
     estimate_tflop,
 )
 from fcl.contracts.meter import MeterContext, MeterRecorder
-from fcl.runtime.backend import arch
+from fcl.runtime.backend import arch, torch_backend
 from fcl.runtime.backend.loader import open_backend
 from fcl.runtime.backend.torch_backend import GenerationWithLogprobs, TorchBackend
 from tests.p0 import tiny_model
@@ -199,6 +199,61 @@ def test_the_retry_index_reaches_the_row(rig):
     assert rig.raws[0]["retry_index"] == 1
 
 
+@pytest.mark.parametrize(("stop", "kept"), [
+    ("eos", 1), ("newline", 1), ("mixed", 2), ("limit", 2),
+])  # fmt: skip
+def test_the_token_log_probs_are_those_of_the_answer(rig, reference, monkeypatch, stop, kept):
+    model, tokenizer = reference
+    context = ids_of(tokenizer, PROMPT)
+    # 멈춤을 제어하기에 앞서 참조 모델의 실제 greedy token을 구한다.
+    selected = []
+    with torch.no_grad():
+        for _ in range(2):
+            logits = model(input_ids=torch.tensor([context + selected]), use_cache=False).logits
+            selected.append(logits[0, -1].argmax().item())
+        full = model(input_ids=torch.tensor([context + selected]), use_cache=False).logits[0]
+        logprobs = torch.log_softmax(full.float(), dim=-1)
+    expected = [float(logprobs[len(context) - 1 + i, selected[i]]) for i in range(kept)]
+    assert selected[0] != selected[1]
+    monkeypatch.setattr(rig.backend, "_eos", frozenset(selected[1:] if stop == "eos" else ()))
+
+    if stop in ("newline", "mixed"):
+        decode = rig.backend._decode
+
+        def with_newline(ids):
+            if len(ids) == 2:
+                # 두 번째 token은 각각 줄바꿈만, 또는 답의 글과 줄바꿈을 함께 담는다.
+                return (decode(ids[:1]) if stop == "newline" else decode(ids)) + "\n"
+            return decode(ids)
+
+        monkeypatch.setattr(rig.backend, "_decode", with_newline)
+
+    ticks = iter(range(0, 10**9, 1_000_000))
+    monkeypatch.setattr(torch_backend, "time", SimpleNamespace(perf_counter_ns=lambda: next(ticks)))
+    limit = 2 if stop == "limit" else 3
+    answer = rig.backend.generate(PROMPT, max_new_tokens=limit, token_logprobs=True)
+    assert answer.token_ids == tuple(selected)
+    assert rig.forwards.count("whole") == 2 == rig.rows[0]["n_forward"]
+    assert answer.token_logprobs is not None and len(answer.token_logprobs) == kept
+    # cache를 잇는 float32 forward와 전체를 한 번에 도는 float32 forward의
+    # 이 소형 모델에서 잰 최대 차이는 4.77e-7이다. 두 계산 순서의 반올림 여유를 둔다.
+    assert answer.token_logprobs == pytest.approx(expected, abs=1e-5, rel=0)
+
+    observed_raw = json_bytes(rig.raws.pop())
+    observed_row = rig.rows.pop()
+    observed_forwards = rig.forwards.copy()
+    rig.forwards.clear()
+    ordinary = rig.backend.generate(PROMPT, max_new_tokens=limit)
+    assert ordinary.token_logprobs is None and ordinary.top_logprobs == answer.top_logprobs
+    assert json_bytes(rig.raws[0]) == observed_raw
+    assert rig.forwards == observed_forwards
+    assert json_bytes(rig.rows[0]) == json_bytes({**observed_row, "call_index": 2})
+    assert tokenizer(answer.text, add_special_tokens=False)["input_ids"] == selected[:kept]
+    (score,) = rig.backend.loglik(PROMPT, [answer.text])
+    assert score.n_tokens == kept
+    assert sum(answer.token_logprobs) == pytest.approx(score.ll_sum, abs=1e-5 * kept, rel=0)
+
+
 # --- 멈춤 규칙: 출력 token을 정해 둔 대역 -----------------------------------------------
 
 EOS, NEWLINE, GLOWED, MORE, DOUBLE, MIXED = range(6)
@@ -276,6 +331,13 @@ def test_newlines_only_run_to_the_output_limit():
     result = backend.generate("p", max_new_tokens=4)
     assert result.token_ids == (NEWLINE,) * 4
     assert result.text == ""
+
+
+def test_trimmed_leading_whitespace_still_has_a_log_prob():
+    backend, _, _ = scripted([NEWLINE, GLOWED, NEWLINE])
+    result = backend.generate("p", max_new_tokens=3, token_logprobs=True)
+    assert result.text == "glowed"
+    assert result.token_logprobs == tuple(top[0][1] for top in result.top_logprobs[:2])
 
 
 def test_the_output_limit_ends_text_without_a_newline():

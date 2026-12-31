@@ -64,6 +64,7 @@ manifest를 복사해 둔 것이면 그 폴더는 그 이름의 저장본이 쓴
 | `parent_versions` | 이 세션이 바로 앞에 저장했거나 복원한 저장본의 `artifact_id` |
 | `source_root_ids` | 지금 유효한 조각의 root ID. 순서가 있다 |
 | `base_model_revision`, `base_model_files`, `tokenizer_revision` | 기반의 revision(무작위 초기화면 null), 파일의 sha256, tokenizer 파일의 sha256 |
+| `checkpoint_sha256` | 학습된 것을 받은 세션이면 그 파일의 sha256. 받지 않았으면 key가 없다 |
 | `serialization_format`, `content_hashes` | 군의 어댑터가 쓴 파일 그대로라는 표지와 그 파일마다의 sha256 |
 | `state_digest`, `state_size` | 저장할 때의 값 |
 | `tier`, `received_pieces`, `feed_ended` | 칸, 받은 서로 다른 조각의 수(철회해도 줄지 않는다), 그 칸의 투입이 끝났는가 |
@@ -148,7 +149,8 @@ _BUNDLE = compile_schema(
                     },
                 }
             ),
-        }
+        },
+        {"checkpoint_sha256": _SHA256},
     )
 )
 

@@ -862,7 +862,8 @@ def test_the_budget_schema_and_the_budget_take_the_same_values(name):
 
 ALL = {"fork_probe", "sleep", "store", "diff", "reopen_feed"}
 BEFORE, OPEN, CLOSED = STATES = ("before_session", "feed_open", "feed_closed")
-# op → 세션 전, 투입 열림, 투입 닫힘. 모든 능력을 표시한 군에 reopen 없이 보냈을 때다.
+# op → 세션 전, 투입 열림, 투입 닫힘. 모든 능력을 표시한 군에 reopen 없이 보냈을 때다. store는
+# action이 조회인가 이동인가에 따라 줄이 둘이다.
 TABLE = {
     "models_check": (BEFORE, OPEN, CLOSED),
     "session_start": (OPEN, "BAD_REQUEST", "BAD_REQUEST"),
@@ -873,7 +874,8 @@ TABLE = {
     "source_retract": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
     "source_replace": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
     "sleep": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
-    "store": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
+    "store read": ("BAD_REQUEST", OPEN, CLOSED),
+    "store move": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
     "restore": ("BAD_REQUEST", OPEN, "FEED_CLOSED"),
     "end_feed": ("BAD_REQUEST", CLOSED, "FEED_CLOSED"),
     "ask": ("FEED_NOT_CLOSED", "FEED_NOT_CLOSED", CLOSED),
@@ -887,11 +889,27 @@ REOPENED = {
     "source_retract": OPEN,
     "source_replace": OPEN,
     "sleep": OPEN,
-    "store": OPEN,
+    "store move": OPEN,
     "restore": OPEN,
     "end_feed": CLOSED,  # 빈 투입을 열고 닫았다
 }
-CELLS = [(state, op) for op in TABLE for state in STATES]
+CELLS = [(state, row) for row in TABLE for state in STATES]
+ACTIONS = {
+    "store read": [{"action": "ls"}, {"action": "show", "item_id": "u1"}],
+    "store move": [{"action": name, "item_id": "u1"} for name in ("offload", "load")],
+}
+
+
+def _op_of(row):
+    return row.split()[0]
+
+
+def _outcomes(state, row, capabilities, **changes):
+    """표의 한 줄에 드는 요청들의 결과. 서로 달라서는 안 된다."""
+    op = _op_of(row)
+    payloads = [{**given, **changes} for given in ACTIONS.get(row, ())] or [_payload(op, **changes)]
+    (outcome,) = {_outcome(state, op, capabilities, payload) for payload in payloads}
+    return outcome
 
 
 def _outcome(state, op, capabilities, payload):
@@ -904,31 +922,35 @@ def _outcome(state, op, capabilities, payload):
 def test_the_table_has_no_hole():
     assert set(protocol.State) == set(STATES)
     assert set(protocol.TRANSITIONS) == {(s, op) for s in STATES for op in protocol.OPS}
-    assert set(CELLS) == set(protocol.TRANSITIONS)
+    assert {(state, _op_of(row)) for state, row in CELLS} == set(protocol.TRANSITIONS)
+    actions = [given["action"] for payloads in ACTIONS.values() for given in payloads]
+    assert sorted(actions) == sorted(protocol.STORE_ACTIONS)
 
 
-@pytest.mark.parametrize(("state", "op"), CELLS)
-def test_every_cell(state, op):
-    expected = TABLE[op][STATES.index(state)]
-    assert protocol.TRANSITIONS[state, op] == expected
-    assert _outcome(state, op, ALL, _payload(op)) == expected
+@pytest.mark.parametrize(("state", "row"), CELLS)
+def test_every_cell(state, row):
+    expected = TABLE[row][STATES.index(state)]
+    if row != "store read":  # 조회는 `next_state`가 payload를 보고 가른다
+        assert protocol.TRANSITIONS[state, _op_of(row)] == expected
+    assert _outcomes(state, row, ALL) == expected
 
 
-@pytest.mark.parametrize(("state", "op"), CELLS)
-def test_every_cell_without_capabilities(state, op):
-    expected = "UNSUPPORTED_OP" if op in CAPABILITY_OPS else TABLE[op][STATES.index(state)]
-    assert _outcome(state, op, set(), _payload(op)) == expected
+@pytest.mark.parametrize(("state", "row"), CELLS)
+def test_every_cell_without_capabilities(state, row):
+    expected = TABLE[row][STATES.index(state)]
+    if _op_of(row) in CAPABILITY_OPS:
+        expected = "UNSUPPORTED_OP"
+    assert _outcomes(state, row, set()) == expected
 
 
-@pytest.mark.parametrize(("state", "op"), CELLS)
-def test_every_cell_with_reopen(state, op):
-    payload = _payload(op, reopen=True)
-    expected = TABLE[op][STATES.index(state)]
+@pytest.mark.parametrize(("state", "row"), CELLS)
+def test_every_cell_with_reopen(state, row):
+    expected = TABLE[row][STATES.index(state)]
     # 능력 표시가 없으면 reopen이 없는 것과 같다
-    assert _outcome(state, op, ALL - {"reopen_feed"}, payload) == expected
+    assert _outcomes(state, row, ALL - {"reopen_feed"}, reopen=True) == expected
     if state == CLOSED:
-        expected = REOPENED.get(op, expected)
-    assert _outcome(state, op, ALL, payload) == expected
+        expected = REOPENED.get(row, expected)
+    assert _outcomes(state, row, ALL, reopen=True) == expected
 
 
 @pytest.mark.parametrize("state", STATES)

@@ -40,6 +40,12 @@ def _model(parser: argparse.ArgumentParser) -> None:
                         help="served context 한도 W(token). 생략하면 모델의 최대 context다")  # fmt: skip
 
 
+def _checkpoint(parser: argparse.ArgumentParser, text: str) -> None:
+    parser.add_argument("--checkpoint", type=Path, metavar="<파일>",
+                        help="학습된 것을 담은 일반 파일 하나. 기록에는 sha256만 남는다. transformer 군은 "
+                        f"받지 않는다. {text}")  # fmt: skip
+
+
 def _state(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--state", required=True, type=Path, help="세션의 상태 폴더")
 
@@ -61,6 +67,7 @@ def _start(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--group", required=True, help="군. 지금은 transformer")
     _model(parser)
     parser.add_argument("--arm", required=True, help="arm. 지금은 base와 ctx-full")
+    _checkpoint(parser, "생략하면 없이 연다")
     _state(parser)
     parser.add_argument("--world-dir", type=Path,
                         help="세계 폴더. 없으면 세계 없는 세션이다. sealed 세계는 열지 않는다")  # fmt: skip
@@ -88,6 +95,7 @@ def _resume(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--run", required=True, type=Path, help="이을 run 폴더")
     parser.add_argument("--model-dir", required=True, type=Path,
                         help="모델 파일이 있는 폴더. 기록에 없으므로 다시 준다")  # fmt: skip
+    _checkpoint(parser, "이을 run이 받은 것이면 같은 내용의 파일을 다시 준다")
     parser.add_argument("--base", help="주면 이을 run의 기반과 견주고 다르면 거부한다")
     parser.add_argument("--on-stop", choices=ON_SHUTDOWN, help=_ON_STOP + "생략하면 앞과 같다")
     parser.add_argument("--idle-timeout", type=positive, help=_IDLE + "생략하면 앞과 같다")
@@ -126,6 +134,9 @@ def _ask(parser: argparse.ArgumentParser) -> None:
                         help="선택지. 읽기 방식이 choice일 때 네 번 준다. 다섯째는 보류로 정해져 있다")  # fmt: skip
     parser.add_argument("--set", type=Path, help="문항 파일. --item과 함께 준다")
     parser.add_argument("--item", help="그 파일의 문항 id 하나")
+    parser.add_argument("--probe", action="store_true",
+                        help="state의 복사본에 묻는다. 투입을 닫기 앞에도 된다. 답은 채점에 들지 않고 비용은 "
+                        "기록된다")  # fmt: skip
     _trace(parser)
 
 
@@ -137,6 +148,11 @@ def _root(parser: argparse.ArgumentParser) -> None:
 def _replace(parser: argparse.ArgumentParser) -> None:
     _root(parser)
     parser.add_argument("--file", required=True, type=Path, help="바꿀 글(UTF-8)")
+
+
+def _item(parser: argparse.ArgumentParser) -> None:
+    _state(parser)
+    parser.add_argument("item_id", metavar="<id>", help="항목의 id(store ls가 보인 것)")
 
 
 def _snapshot(text: str) -> Callable[[argparse.ArgumentParser], None]:
@@ -220,10 +236,23 @@ ENTRIES: Mapping[str, Entry] = {
     "source replace": Entry(
         commands.source_replace, _replace, "조각의 글을 바꾸고 state를 다시 만든다"
     ),
+    "sleep": Entry(
+        commands.sleep, _state,
+        "Sleep을 한 번 돌린다. 과제 뒤에 부르면 투입이 다시 열린다. Sleep이 없는 군은 거부한다",
+    ),
+    "store ls": Entry(commands.store_ls, _state, "store의 항목과 항목이 있는 층을 보인다"),
+    "store show": Entry(commands.store_show, _item, "store의 항목 하나를 보인다"),
+    "store offload": Entry(
+        commands.store_offload, _item, "항목을 내린다. 과제 뒤에 부르면 투입이 다시 열린다"
+    ),
+    "store load": Entry(
+        commands.store_load, _item, "내린 항목을 올린다. 과제 뒤에 부르면 투입이 다시 열린다"
+    ),
 }  # fmt: skip
 _GROUPS = {
     "models": "모델의 점검", "session": "세션을 열고 잇고 닫는다", "experience": "조각의 투입",
     "ledger": "장부", "source": "조각의 철회와 교체",
+    "store": "store의 항목을 보고 옮긴다",
 }  # fmt: skip
 
 

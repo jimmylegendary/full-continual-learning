@@ -40,7 +40,7 @@ def request_parts(
 ) -> dict:
     """그 요청이 backend에 줄 글과 생성 설정.
 
-    `pieces`는 그 칸까지의 유효한 조각(`text`를 가진 것)을 넣은 순서대로 준 것이다. 생성하는 두 방식은
+    `pieces`에는 arm에 넘길 조각과 만든 글(`text`를 가진 것)을 context 순서대로 준다. 생성하는 두 방식은
     {prompt, max_new_tokens, stop_rule}, choice-pmi는 {context, prior_context, continuations}다.
     gen은 문항의 선택지를 보지 않는다. 재질문의 글은 첫 답에 달려 있어 여기에 없다.
     """

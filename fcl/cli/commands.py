@@ -213,6 +213,13 @@ def _check_places(*paths: str | os.PathLike) -> None:
         )
 
 
+def _checkpoint(options: argparse.Namespace) -> dict:
+    """요청에 더할 checkpoint의 경로. `..`와 link는 풀지 않는다: 받을 파일인지는 runtime이 본다."""
+    if options.checkpoint is None:
+        return {}
+    return {"checkpoint": os.fspath(Path.cwd() / options.checkpoint)}
+
+
 def _placement(options: argparse.Namespace) -> dict:
     found = {"device": options.device, "dtype": options.dtype, "served_w": options.served_w}
     return {name: value for name, value in found.items() if value is not None}
@@ -311,6 +318,7 @@ def session_start(options: argparse.Namespace, context: Context) -> dict:
             "harness_seed": options.harness_seed,
         },
         "budget": _budget(options.budget_file),
+        **_checkpoint(options),
         **_placement(options),
     }
     settings = Settings(run_dir, config, options.idle_timeout)
@@ -321,7 +329,7 @@ def session_start(options: argparse.Namespace, context: Context) -> dict:
             found = channel.call("models_check", asked)
             payload |= {name: found[name] for name in ("device", "dtype", "served_w")}
         opened = channel.call("session_start", payload)
-        _check_sealed(Run(run_dir).manifest(), payload, config)
+        _check_sealed(Run(run_dir).manifest(), payload, config, opened["checkpoint_sha256"])
         settings.write(state)
     return {
         "run_id": opened["run_id"],
@@ -354,8 +362,10 @@ def _plan_record(settings: Settings, cells: Sequence[worlds.Cell] = ()) -> dict:
     }
 
 
-def _check_sealed(manifest: Mapping, payload: Mapping, config: Mapping) -> None:
-    """run manifest에 봉인된 것이 명령이 요청한 것인가."""
+def _check_sealed(
+    manifest: Mapping, payload: Mapping, config: Mapping, checkpoint_sha256: str | None
+) -> None:
+    """run manifest에 봉인된 것이 명령이 요청한 것인가. checkpoint는 경로가 아니라 hash로 견준다."""
     model_id, _, revision = payload["base"].removeprefix("local:").partition("@")
     execution, data, model = manifest["execution"], manifest["data"], manifest["model"]
     asked_and_sealed = {
@@ -368,12 +378,18 @@ def _check_sealed(manifest: Mapping, payload: Mapping, config: Mapping) -> None:
         "world": (config.get("world", {}).get("world_sha256"), data["world_sha256"]),
         "mode": (config["readout_mode"], execution.get("readout_mode")),
         "flags": (config["flags"], manifest["environment"]["flags"]),
+        "checkpoint": (checkpoint_sha256, _sealed_checkpoint(manifest)),
     }
     different = [name for name, (asked, sealed) in asked_and_sealed.items() if asked != sealed]
     if different:
         raise ContractError(
             LEDGER_MISMATCH, f"the run manifest has another {', '.join(different)} than asked for"
         )
+
+
+def _sealed_checkpoint(manifest: Mapping) -> str | None:
+    """봉인된 checkpoint의 sha256. 없으면 None이다."""
+    return (manifest["execution"].get("checkpoint") or {}).get("sha256")
 
 
 def _revision(text: str | None) -> str | None:
@@ -398,6 +414,11 @@ def session_resume(options: argparse.Namespace, context: Context) -> dict:
         )
     if found != SUSPENDED:
         raise FormatError(f"the run {run_dir.name} is closed ({found}) and cannot go on")
+    if options.checkpoint is None and _sealed_checkpoint(manifest) is not None:
+        raise FormatError(
+            f"the run {run_dir.name} was opened with a checkpoint, and no record says where it is: "
+            "give the same bytes with --checkpoint"
+        )
     kept = read_settings(state)
     if kept.run_dir.name != run_dir.name:
         raise FormatError(f"the session of this state folder is another run ({kept.run_dir.name})")
@@ -408,7 +429,8 @@ def session_resume(options: argparse.Namespace, context: Context) -> dict:
     timeout = kept.idle_timeout if options.idle_timeout is None else options.idle_timeout
     settings = Settings(run_dir, config, timeout)
     with _opening(link, state, Launch(config, runtime_environ(environ), timeout)) as channel:
-        opened = channel.call("session_start", _payload_of(manifest, state, run_dir))
+        payload = {**_payload_of(manifest, state, run_dir), **_checkpoint(options)}
+        opened = channel.call("session_start", payload)
         restored, failure = None, None
         try:
             restored = channel.call("restore")
@@ -454,7 +476,7 @@ def _check_same_base(base: str, model: Mapping) -> None:
 
 
 def _payload_of(manifest: Mapping, state: Path, run_dir: Path) -> dict:
-    """봉인한 manifest에서 다시 만든 session_start의 요청."""
+    """봉인한 manifest에서 다시 만든 session_start의 요청. checkpoint의 경로는 기록에 없어 들지 않는다."""
     execution, model = manifest["execution"], manifest["model"]
     revision = f"@{model['revision']}" if model["revision"] else ""
     return {
@@ -609,8 +631,11 @@ def experience_add(options: argparse.Namespace, context: Context) -> dict:
         "added": len(rows),
         "pieces": rows,
         "state_size": found["state_size"],
-        "notes": ["투입을 닫으려면 experience close를 부른다. 그 앞에는 과제가 거부된다"],
+        "notes": [_STILL_OPEN],
     }
+
+
+_STILL_OPEN = "투입을 닫으려면 experience close를 부른다. 그 앞에는 과제가 거부된다"
 
 
 def _stream_pieces(
@@ -754,10 +779,19 @@ def ask(options: argparse.Namespace, context: Context) -> dict:
                     "a session with a world asks the questions of its world only (--set, --item)"
                 )
             cell, chosen = settings.run.tier(), [_free_question(options, mode)]
+        if options.probe:
+            asked = {"questions": [question.to_record() for question in chosen], "mode": mode}
+            answers = channel.call("fork_probe", asked)["answers"]
+            return {"cell": cell, "readout_mode": mode, "answers": answers, "notes": [_PROBED]}
         answers, failed = _ask(channel, worlds.ask_requests(chosen, mode))
     if failed:  # 질문 하나다. 그 오류가 이 명령의 오류다
         raise ContractError(failed[0]["code"], failed[0]["message"])
     return {"cell": cell, "readout_mode": mode, "answers": answers}
+
+
+_PROBED = (
+    "state의 복사본에 물었다. 이 답은 예측 파일과 채점에 들지 않는다. 원시 출력과 비용의 기록은 run 폴더에 남는다"
+)
 
 
 def _free_question(options: argparse.Namespace, mode: str) -> Question:
@@ -818,6 +852,43 @@ def source_replace(options: argparse.Namespace, context: Context) -> dict:
     with _attached(options, context) as (channel, _, _):
         payload = {"root_id": options.root, "text": text, **_reopen(channel)}
         return {**channel.call("source_replace", payload), "notes": [_REBUILT]}
+
+
+# --- Sleep과 store ---------------------------------------------------------------------------------
+
+
+def _change(options: argparse.Namespace, context: Context, op: str, **payload) -> dict:
+    """state를 바꾸는 요청 하나. 닫힌 투입을 다시 열었으면 그 말이 `notes`의 맨 앞에 온다."""
+    with _attached(options, context) as (channel, _, _):
+        again = _reopen(channel)
+        found = channel.call(op, {**payload, **again})
+        return {**found, "notes": [_REBUILT if again else _STILL_OPEN]}
+
+
+def _look(options: argparse.Namespace, context: Context, **payload) -> dict:
+    """store의 조회. state를 바꾸지 않으므로 투입을 다시 열지 않고, 그 뒤에 바로 과제를 물을 수 있다."""
+    with _attached(options, context) as (channel, _, _):
+        return channel.call("store", payload)
+
+
+def sleep(options: argparse.Namespace, context: Context) -> dict:
+    return _change(options, context, "sleep")
+
+
+def store_ls(options: argparse.Namespace, context: Context) -> dict:
+    return _look(options, context, action="ls")
+
+
+def store_show(options: argparse.Namespace, context: Context) -> dict:
+    return _look(options, context, action="show", item_id=options.item_id)
+
+
+def store_offload(options: argparse.Namespace, context: Context) -> dict:
+    return _change(options, context, "store", action="offload", item_id=options.item_id)
+
+
+def store_load(options: argparse.Namespace, context: Context) -> dict:
+    return _change(options, context, "store", action="load", item_id=options.item_id)
 
 
 # --- 장부와 보고 -----------------------------------------------------------------------------------

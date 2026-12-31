@@ -256,6 +256,7 @@ class TorchBackend:
         self._internal_depth = 0
         self._whole_depth = 0  # 모델 통째의 forward 안인가
         self._autograd: _Autograd | None = None
+        self._token_counts: dict[str, int] | None = None
         if isinstance(model, torch.nn.Module):
             for module in model.modules():
                 self._guard(module, whole=module is model)
@@ -352,7 +353,20 @@ class TorchBackend:
             )
 
     def count_tokens(self, prompt: str) -> int:
-        return len(self._encode(prompt)[1])
+        count = len(self._encode(prompt)[1])
+        if self._token_counts is not None:
+            self._token_counts[sha256_hex(prompt.encode())] = count
+        return count
+
+    @contextmanager
+    def counted_tokens(self) -> Iterator[Callable[[str], int | None]]:
+        """질문 하나에서 count_tokens로 센 길이만 실행기에 돌려준다. key는 틀 적용 전 글의 hash다."""
+        counts: dict[str, int] = {}
+        self._token_counts = counts
+        try:
+            yield counts.get
+        finally:
+            self._token_counts = None
 
     # --- 호출 -------------------------------------------------------------------
 
@@ -438,6 +452,7 @@ class TorchBackend:
         max_new_tokens: int,
         retry_index: int = 0,
         stop_rule: str = STOP_RULES[0],
+        token_logprobs: bool = False,
     ) -> GenerationWithLogprobs:
         """greedy 생성. `stop_rule`은 manifest의 `decode.stop_rule`과 같은 이름이다.
 
@@ -462,6 +477,7 @@ class TorchBackend:
         token_ids: list[int] = []
         tops: list[tuple[tuple[int, float], ...]] = []
         text = ""
+        discard_last = False
 
         def record(n_forward: int, wall_ms: float) -> None:
             raw = {
@@ -501,15 +517,27 @@ class TorchBackend:
                 token_ids.append(token)
                 tops.append(top)
                 # 다음 forward가 예외로 끊겨도 행에 남도록 token마다 그때까지의 글을 만든다
-                ended = token in self._eos
+                before = text
+                discard_last = ended = token in self._eos
                 text = self._decode(token_ids[:-1] if ended else token_ids)
                 if until_newline:
                     text, newline, _ = text.partition("\n")
                     ended = ended or bool(newline)
+                    discard_last = discard_last or (bool(newline) and text == before)
                 next_ids = self._tensor([token])
         if not all(math.isfinite(value) for top in tops for _, value in top):
             raise ContractError(INTERNAL, "the model produced a log-probability that is not finite")
-        return GenerationWithLogprobs(text, tuple(token_ids), len(ids), tuple(tops))
+        chosen = None
+        if token_logprobs:
+            answer_tops = tops[:-1] if discard_last else tops
+            chosen = tuple(top[0][1] for top in answer_tops)
+        return GenerationWithLogprobs(
+            text=text,
+            token_ids=tuple(token_ids),
+            tokens_in=len(ids),
+            token_logprobs=chosen,
+            top_logprobs=tuple(tops),
+        )
 
     def _decode(self, token_ids: Sequence[int]) -> str:
         """special token을 뺀 글에서 앞의 공백과 줄바꿈을 뗀 것."""

@@ -618,7 +618,7 @@ def test_a_new_flag_rejects(tmp_path, flag, value):
 SHA_EVENT_FIELDS = (
     "root_id", "state_digest", "metrics_sha256", "source_ledger_sha256", "manifest_sha256",
     "bundle_sha256", "weights_sha256", "predictions_sha256", "calls_sha256", "reasks_sha256",
-    "events_sha256",
+    "events_sha256", "model_records_sha256", "derived_sha256", "request_sha256", "text_sha256",
 )
 EVENT_GOOD = {
     "boot_id": ["0f8fad5b-d9cb-469f-a165-70867728950e", "0123456789abcdef" * 2],
@@ -637,6 +637,12 @@ EVENT_GOOD = {
         "FEED_CLOSED", "REVISION_MISMATCH", "STATE_MUTATED", "STATE_LOCKED", "BUDGET_EXCEEDED",
         "LEDGER_MISMATCH", "CLOCK_MISMATCH", "SEAL_INVALID", "BAD_REQUEST", "INTERNAL",
     ],
+    "action": ["offload", "load"],
+    "elapsed_ms": [0, 1500, 0.25],
+    "ask_index": [1, 2],
+    "tokens_in": [0, 32],
+    "reserve_tokens": [0, 40],
+    "served_w": [1, 8192],
     **{name: [H] for name in SHA_EVENT_FIELDS},
 }
 EVENT_BAD = {
@@ -652,6 +658,12 @@ EVENT_BAD = {
     "count": [-1, 1.5, True, None],
     "snapshot": ["../x", "a.b", None],
     "error_code": ["NO_SUCH_CODE", "bad_request", "", None, 1, "BAD_REQUEST: a message"],
+    "action": ["ls", "show", "OFFLOAD", "", None],
+    "elapsed_ms": [-1, -0.5, True, "1500", None],
+    "ask_index": [0, -1, True, "1", None],
+    "tokens_in": [-1, 1.5, True, "32", None],
+    "reserve_tokens": [-1, 1.5, True, "40", None],
+    "served_w": [0, -1, 1.5, True, "8192", None],
     **{name: ["a" * 63, "A" * 64, "sha256:" + H, None] for name in SHA_EVENT_FIELDS},
 }
 
@@ -662,7 +674,8 @@ def test_the_event_tables_cover_every_new_field():
         "state_bytes", "state_digest", "rebuild", "contaminated", "count", "snapshot",
         "metrics_sha256", "source_ledger_sha256", "manifest_sha256", "bundle_sha256",
         "weights_sha256", "predictions_sha256", "calls_sha256", "reasks_sha256", "events_sha256",
-        "error_code",
+        "model_records_sha256", "derived_sha256", "error_code", "action", "elapsed_ms",
+        "request_sha256", "text_sha256", "ask_index", "tokens_in", "reserve_tokens", "served_w",
     }  # fmt: skip
     assert set(EVENT_GOOD) == set(EVENT_BAD) == new
     assert new <= set(manifest.EVENT_FIELD_ALLOWLIST)
@@ -708,6 +721,7 @@ def test_the_run_record_takes_its_arm_names_from_the_registry():
     assert manifest.FLAG_VALUE_FORMATS["--arm"]["enum"] == ALL_ARMS
     arm = manifest.MANIFEST_SCHEMA["properties"]["execution"]["properties"]["arm"]
     assert arm["enum"] == ALL_ARMS
+    assert "replay-only" in arm["enum"]
     # 모듈에 arm 이름이 따로 적혀 있지 않다(`base`, `hope`는 다른 뜻으로도 쓰는 낱말이다).
     strings = {
         node.value

@@ -1,6 +1,6 @@
 """계량기(`adapter.Meter`)와 장부(`ledger`)의 대응.
 
-메서드 한 번이 `metrics.jsonl`의 행 하나다. 행 함수들은 순수 함수이고, `MeterRecorder`는 시계와
+기록 메서드 한 번이 `metrics.jsonl`의 행 하나다. 행 함수들은 순수 함수이고, `MeterRecorder`는 시계와
 문맥으로 나머지 칸을 채워 받은 함수(`emit`)에 행을 넘긴다. 여기서는 파일에 쓰지 않고 예산에서
 멈추지도 않는다. 둘 다 runtime의 일이다: `emit`이 파일에 쓰고, 상한에서는 `emit`이나 `Meter`를
 감싼 쪽이 BUDGET_EXCEEDED를 낸다.
@@ -34,14 +34,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 from fcl.contracts.adapter import StateSize
+from fcl.contracts.canon import check_record, closed_object, compile_schema, json_bytes
 from fcl.contracts.clock import SegmentClock
 from fcl.contracts.errors import BAD_REQUEST, ContractError
-from fcl.contracts.ledger import check_row
+from fcl.contracts.ledger import EXT_FIELDS, check_row
+
+_TAG_FIELDS = ("loop_count", "depth", "case", "load_ms")
+_TAG_VALUES = compile_schema(closed_object({}, {name: EXT_FIELDS[name] for name in _TAG_FIELDS}))
 
 
 @dataclass(frozen=True)
 class MeterContext:
-    """`Meter`의 인자가 아닌 칸의 값. 앞의 일곱은 call 행, 뒤의 셋은 state 행에 적는다.
+    """call과 state 행을 채우는 문맥. `ext`는 `tagged` 안의 모델 call 행에만 적는다.
 
     `ask_index`는 그 (문항, 칸)을 물은 차례이고 1부터다. 과제 구간에서만 준다. None이면 행에 그
     key가 없다(`ledger.answer_requests`가 이 값으로 후보 묶음을 센다).
@@ -57,6 +61,7 @@ class MeterContext:
     input_index: int | None = None
     root_id: str | None = None
     piece_id: str | None = None
+    ext: Mapping[str, str | int | float] | None = None
 
 
 # --- 행 함수. `stamp`는 run_id와 구간(`SegmentClock.stamp`)이다 ---------------------------
@@ -104,7 +109,7 @@ def call_row(
         "origin": context.origin,
         "model_requested": context.model_requested,
         "model_responded": context.model_responded,
-        "ext": None,
+        "ext": dict(context.ext) if context.ext else None,
         **_ask_index(context),
     }
 
@@ -221,6 +226,17 @@ class MeterRecorder:
             yield
         finally:
             self.context = before
+
+    @contextmanager
+    def tagged(self, /, **values) -> Iterator[None]:
+        """모델 call 행의 확장 칸을 블록 동안만 채운다."""
+        json_bytes(values)  # JSON으로 쓸 수 없는 값은 스키마의 수 비교 앞에서 거부한다.
+        check_record(values, _TAG_VALUES, "meter tag")
+        outer = self.context.ext or {}
+        if repeated := outer.keys() & values.keys():
+            raise ContractError(BAD_REQUEST, f"meter tags already set: {', '.join(sorted(repeated))}")
+        with self.using(ext={**outer, **values}):
+            yield
 
     @contextmanager
     def feeding(self, root_id: str, piece_id: str | None = None) -> Iterator[None]:

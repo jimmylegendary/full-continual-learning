@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import errno
 import importlib
 import json
@@ -41,10 +42,10 @@ from fcl.contracts.adapter import (
     digest_state,
 )
 from fcl.contracts.canon import sha256_hex
-from fcl.contracts.errors import ContractError
+from fcl.contracts.errors import BAD_REQUEST, ContractError
 from fcl.contracts.ledger import parse_metrics
 from fcl.contracts.protocol import SEEDS, Request, Response, decode_line, encode_line
-from fcl.contracts.vocab import BUDGET_KEYS, TIERS
+from fcl.contracts.vocab import BUDGET_KEYS, STORE_LAYERS, TIERS
 from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig, read_config
 from fcl.runtime.manifest import read_done
@@ -85,8 +86,10 @@ class BackendDouble:
         self.model_max_context = 4096
         self.weights_origin = "pinned-revision"
         self.kv_cache_tokens = 0
+        self.block_open = False  # 군이 autograd 블록을 연 채 두었다고 시험이 표시한다
         self.forwards = 0
         self.weights = HASH
+        self._token_counts = None
         self._meter = meter
         self._raw_sink = raw_sink
         self._before_op = before_op
@@ -120,7 +123,19 @@ class BackendDouble:
             self._raw_sink(record)
 
     def count_tokens(self, prompt):
-        return len(prompt.split())
+        count = len(prompt.split())
+        if self._token_counts is not None:
+            self._token_counts[sha256_hex(prompt.encode())] = count
+        return count
+
+    @contextmanager
+    def counted_tokens(self):
+        counts = {}
+        self._token_counts = counts
+        try:
+            yield counts.get
+        finally:
+            self._token_counts = None
 
     def generate(self, prompt, *, max_new_tokens, retry_index=0):
         tokens_in = self.count_tokens(prompt)
@@ -150,7 +165,11 @@ class BackendDouble:
     activations = autograd = attach_delta = replace_delta = detach_delta = _absent
 
     def watch_blocks(self):
-        return lambda: False  # 블록이 없는 대역이라 열린 블록도 없다
+        def close_open_block():
+            was_open, self.block_open = self.block_open, False
+            return was_open
+
+        return close_open_block
 
     def drop_kv_cache(self):
         pass
@@ -572,6 +591,130 @@ class NestedAdapterDouble(DriftingAdapterDouble):
 
     def restore(self, directory):
         return super().restore(directory / "deep")
+
+
+class StoreAdapterDouble(DriftingAdapterDouble):
+    """sleep과 store의 능력이 있는 군. 조각마다 항목 하나를 갖고, 항목의 id는 조각의 것이다.
+
+    항목은 float32 `floats`개의 크기만 있고 텐서는 없다. 층의 자리는 저장본에 들고 state digest에는 들지
+    않는다. Sleep은 만든 글 `dream`을 더한다. `extra`는 다음에 재는 state의 크기에 얹는 bytes다. 실패의
+    자리는 `where`로 정한다: `sleep`이나 store의 action이다. 조회가 함께 주는 크기와 기록은 틀린 것이다.
+    """
+
+    floats = 16
+    dream = "a dream"
+
+    def capabilities(self):
+        return Capabilities(sleep=True, store=True, diff=True, reopen_feed=True)
+
+    def open_session(self, spec, backend, meter):
+        self.layers, self.extra = {}, 0
+        super().open_session(spec, backend, meter)
+
+    def _change(self):
+        found = [part.piece_id for part in self.pieces if part.origin == "observed"]
+        self.layers = {item: self.layers.get(item, "resident") for item in found}
+        change = super()._change()
+        held = {layer: 4 * self.floats * list(self.layers.values()).count(layer)
+                for layer in STORE_LAYERS}  # fmt: skip
+        return StateChange(
+            replace(change.size, state_bytes=change.size.state_bytes + self.extra, store_bytes=held)
+        )
+
+    def _move(self, item_id, target):
+        source = self.layers[item_id]
+        if source != target:
+            self.layers[item_id] = target
+            self.meter.store_move(
+                source=source, target=target, moved_bytes=4 * self.floats, wall_ms=1.0
+            )
+
+    def store(self, action, item_id=None):
+        self._enter(action)
+        if action != "ls" and item_id not in self.layers:
+            raise ContractError(BAD_REQUEST, "no such item")
+        if action in ("offload", "load"):
+            self._move(item_id, "lowered" if action == "offload" else "resident")
+            change, trace = self._change(), {"moved": item_id}
+        else:
+            change, trace = StateChange(StateSize(state_bytes=999)), {"read": action}
+        shown = self.layers if action == "ls" else [item_id]
+        items = [{"item_id": name, "layer": self.layers[name]} for name in shown]
+        return items, replace(change, trace=trace)
+
+    def sleep(self):
+        self._enter("sleep")
+        self._dream()
+        return replace(self._change(), trace={"slept": True})
+
+    def _dream(self):
+        self.pieces.append(GeneratedText(self.dream))
+
+    def retract_source(self, root_id, remaining):
+        self.layers = {}  # 처음부터 다시 넣은 것과 같다
+        return super().retract_source(root_id, remaining)
+
+    def save(self, directory):
+        super().save(directory)
+        (directory / "layers.json").write_text(json.dumps(self.layers))
+
+    def restore(self, directory):
+        self.layers = json.loads((directory / "layers.json").read_text())
+        return super().restore(directory)
+
+
+class LayeredStoreAdapterDouble(StoreAdapterDouble):
+    """층의 자리도 state digest에 든다."""
+
+    def state_digest(self):
+        return digest_state({"rest": super().state_digest(), "layers": self.layers})
+
+
+class LoweringAdapterDouble(StoreAdapterDouble):
+    """Sleep이 항목을 모두 내리기만 한다. state digest는 그대로다."""
+
+    def _dream(self):
+        for item_id in self.layers:
+            self._move(item_id, "lowered")
+
+
+class NoReopenStoreAdapterDouble(StoreAdapterDouble):
+    def capabilities(self):
+        return Capabilities(sleep=True, store=True, diff=True)
+
+
+class ProbeAdapterDouble(StoreAdapterDouble):
+    """state의 복사본에 묻는 군. 복사본은 부를 때마다 만들고, 질문마다 생성이 한 번이다.
+
+    실패의 자리는 `where`의 `fork_probe`다: 원래의 state를 든 채 `reach`를 부른다. `shape`은 답의 목록을
+    바꾸고, `clock`이 있으면 문항마다 `probe_ms`가 지난다. 셋 다 시험이 정한다.
+    """
+
+    shape = staticmethod(list)
+    clock: ClockDouble | None = None
+    probe_ms = 0
+
+    def capabilities(self):
+        return Capabilities(fork_probe=True, sleep=True, store=True, diff=True, reopen_feed=True)
+
+    def fork_probe(self, questions, mode):
+        self._enter("fork_probe")
+        copied = copy.copy(self)
+        copied.pieces = list(self.pieces)
+        answers = [AdapterDouble.ask(copied, question, mode) for question in questions]
+        if self.clock is not None:
+            self.clock.advance(self.probe_ms * len(questions))
+        return self.shape(answers)
+
+
+class CheckpointAdapterDouble(AdapterDouble):
+    """학습된 것을 받는 군. 받은 `SessionSpec`은 `specs`에 차례로 남는다(시험마다 새로 둔다)."""
+
+    specs: list = []
+
+    def open_session(self, spec, backend, meter):
+        self.specs.append(spec)
+        super().open_session(spec, backend, meter)
 
 
 def drift(client, act=note) -> str:

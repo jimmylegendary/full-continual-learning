@@ -1,6 +1,6 @@
-"""run 폴더의 무결 검사: 장부의 대조 일곱, 그 밖의 INVALID 사유, 세계 내용의 대조 둘(docs/22 C4).
+"""run 폴더의 무결 검사: 장부의 대조 여덟, 그 밖의 INVALID 사유, 세계 내용의 대조 둘(docs/22 C4).
 
-**대조 일곱.** `ledger_match`는 일곱이 모두 맞을 때만 true다.
+**대조 여덟.** `ledger_match`는 여덟이 모두 맞을 때만 true다.
 
 | 이름 | 보는 것 |
 |---|---|
@@ -10,39 +10,58 @@
 | `tiers` | (d) 과제 구간이 있는 칸, run manifest의 칸, 채점하는 칸이 같다 |
 | `asked_items` | (e) 칸마다 물은 문항이 필수 문항에서 옮긴 것과 불가를 뺀 나머지와 같다 |
 | `totals` | (f) `totals.json`이 장부에서 다시 센 값과 같다(`check_report`) |
-| `last_segment` | (g) 칸마다 준비가 아닌 마지막 구간이 과제다 |
+| `last_segment` | (g) 칸마다 준비가 아닌 마지막 구간이 과제이고, 마지막으로 투입이나 Sleep 구간을 연 뒤에 질문이 있다. 복사본에 물은 것은 질문이 아니다 |
+| `made_texts` | (h) 만든 글과 그 뿌리가 생성 출력과 투입 장부에 맞고, context의 각 항목이 기록 또는 세계의 조각을 가리킨다 |
 
 한 대조가 기대는 것은 `CHECKS`에 있다. 기대는 것이 true가 아니면 그 대조는 보지 못한 것이고 null이다.
 검사 하나가 예외를 내도 나머지를 마저 본다.
 
 **세계 내용의 대조**(`compare_stream`, `compare_questions`)는 INVALID 사유가 아니고 근거 자격만 막는다.
 runtime은 세계를 모르므로 harness가 세계와 다른 글을 넣거나 물은 것은 여기서만 드러난다.
+입력 글을 다시 만들 수 없는 군의 질문 대조는 모델 입력에 정답이나 다른 정보가 새었는지, 되묻기 틀에
+채운 이름과 값이 어디서 나왔는지 확인하지 않는다.
+
+기록된 목록으로 context를 다시 만드는 대조는 원시 출력과 세계 조각이 적힌 순서대로 질문에 쓰였는지 본다.
+만든 글에 쓴 지시나 정답 혼입은 확인할 수 없다. 아무 질문도 참조하지 않은 끝의 만든 글을 지우면
+번호나 참조에서 빈자리가 생기지 않으므로 이 대조로는 찾을 수 없다. 원래 `DONE`의 파일 hash는 그 삭제를 잡는다.
 
 사유의 글에는 파일의 경로와 거부한 값을 싣지 않는다.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import stat
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
 from fcl.bench.arms.carry import CARRIED_FILE, request_parts
-from fcl.bench.arms.manifest import arm_settings
+from fcl.bench.arms.manifest import MAX_NEW_TOKENS, arm_module, arm_settings
 from fcl.contracts import files, ledger, scoring, vocab
-from fcl.contracts.adapter import arm_manifest_sha256
+from fcl.contracts.adapter import (
+    GENERATED_TEXT_TRIMS, GeneratedText, arm_manifest_sha256, trim_generated_text,
+)
+from fcl.contracts.askback import render_askback
 from fcl.contracts.budget import EXCEEDED, check_budget
-from fcl.contracts.canon import parse_json, root_id, sha256_hex
+from fcl.contracts.canon import (
+    check_record, closed_object, compile_schema, parse_json, pattern, root_id, sha256_hex,
+)
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
-from fcl.contracts.files import ItemRecord, Piece, Question
+from fcl.contracts.files import ItemRecord, Piece, Question, question_request_sha256
+from fcl.contracts.prompt import ANSWER_CUE, render_retry
 from fcl.runtime import manifest as records
-from fcl.runtime.recorder import CALLS_NAME, METRICS_NAME, REASKS_NAME, TOTALS_NAME
+from fcl.runtime.recorder import CALLS_NAME, DERIVED_NAME, METRICS_NAME, REASKS_NAME, TOTALS_NAME
 
 SCORE_META_FILE = "score_meta.json"
 ARM_GROUP = "transformer"  # arm 설정과 요청을 채점기가 다시 만들 수 있는 군
+_ITEM_ID = re.compile(vocab.ITEM_ID_PATTERN)
+_SHA256 = re.compile(vocab.SHA256_PATTERN)
+_PRIOR_SHA256 = sha256_hex(ANSWER_CUE.encode())
 
 REQUIRED_OUTPUTS = (
     records.MANIFEST_NAME, records.EVENTS_NAME, METRICS_NAME, TOTALS_NAME,
@@ -60,6 +79,7 @@ CHECKS: Mapping[str, tuple[str, ...]] = {
     "asked_items": ("metrics", "tiers", "world", "carried"),
     "totals": ("metrics",),
     "last_segment": ("metrics",),
+    "made_texts": (),
 }
 
 
@@ -117,6 +137,10 @@ class Run:
     def weights_origin(self) -> str | None:
         return self.manifest["model"].get("weights_origin")
 
+    @cached_property
+    def derived(self) -> _Derived:
+        return _read_derived(self.path / DERIVED_NAME)
+
 
 def open_run(run_dir: str | os.PathLike) -> Run:
     """run manifest를 읽는다. 결과 레코드를 만들 수 없는 run이면 FormatError다.
@@ -153,6 +177,10 @@ class World:
     @cached_property
     def stream(self) -> list[Piece]:
         return files.read_stream(self.root / files.STREAM_FILES[self.rendering])
+
+    @cached_property
+    def by_root(self) -> dict[str, Piece]:
+        return {root_id(piece.piece_id, piece.text): piece for piece in self.stream}
 
     @cached_property
     def cuts(self) -> Mapping:
@@ -195,6 +223,74 @@ def read_objects(path: Path) -> tuple[list[Mapping], int]:
     return found, bad
 
 
+_POSITIVE = {"type": "integer", "minimum": 1}
+_ROOT = pattern(vocab.SHA256_PATTERN)
+_TIER = {"enum": list(vocab.TIERS)}
+_MADE = compile_schema(closed_object({
+    "kind": {"const": "made"}, "index": _POSITIVE, "tier": _TIER, "call_index": _POSITIVE,
+    "trim": {"enum": list(GENERATED_TEXT_TRIMS)}, "root_ids": {"type": "array", "items": _ROOT},
+    "text": {"type": "string"}, "text_sha256": _ROOT,
+}))
+_CONTEXT = compile_schema(closed_object({
+    "kind": {"const": "context"}, "item_id": pattern(vocab.ITEM_ID_PATTERN),
+    "tier": _TIER, "ask_index": _POSITIVE,
+    "parts": {"type": "array", "items": {"oneOf": [
+        closed_object({"made": _POSITIVE}), closed_object({"piece": _ROOT}),
+    ]}},
+}))
+
+
+@dataclass(frozen=True)
+class _Derived:
+    made: Mapping[int, Mapping]
+    contexts: Mapping[tuple[str, str, int], Sequence[Mapping]]
+
+    def parts_for(
+        self, world: World, item_id: str, tier: str
+    ) -> list[Piece | GeneratedText] | None:
+        given = self.contexts.get((item_id, tier, 1))
+        if given is None:
+            return None
+        parts = []
+        for part in given:
+            if "made" in part:
+                row = self.made[part["made"]]
+                parts.append(GeneratedText(row["text"], tuple(row["root_ids"])))
+            elif (piece := world.by_root.get(part["piece"])) is not None:
+                parts.append(piece)
+            else:
+                return None
+        return parts
+
+
+def _read_derived(path: Path) -> _Derived:
+    made, contexts = {}, {}
+    try:
+        if not stat.S_ISDIR(path.parent.lstat().st_mode) or not stat.S_ISREG(path.lstat().st_mode):
+            raise FormatError("the derived context is not a regular output file")
+    except FileNotFoundError:
+        return _Derived(made, contexts)
+    lines, bad = read_objects(path)
+    if bad:
+        raise FormatError("the derived context has unreadable lines")
+    for line in lines:
+        if line.get("kind") == "made":
+            check_record(line, _MADE, "made text")
+            index = line["index"]
+            if index != len(made) + 1:
+                raise FormatError("made text indexes must count from 1 without gaps or repeats")
+            made[index] = line
+        else:
+            check_record(line, _CONTEXT, "question context")
+            key = line["item_id"], line["tier"], line["ask_index"]
+            if key in contexts:
+                raise FormatError("a question has two context lists for one ask")
+            if any("made" in part and part["made"] not in made for part in line["parts"]):
+                raise FormatError("the context refers to an unrecorded made text")
+            contexts[key] = line["parts"]
+    return _Derived(made, contexts)
+
+
 def read_predictions(path: Path) -> tuple[list[tuple[int, scoring.Prediction]], list[str]]:
     """(줄 번호, 예측)들과, 읽지 못한 줄마다의 사유. 읽지 못한 예측은 빠진 문항이 된다."""
     try:
@@ -220,6 +316,38 @@ def read_predictions(path: Path) -> tuple[list[tuple[int, scoring.Prediction]], 
 
 
 @dataclass(frozen=True)
+class EndMark:
+    """같은 DONE의 bytes에서 얻은 레코드와 hash. 읽힌 bytes는 형식이 틀려도 hash를 남긴다."""
+
+    record: dict | None
+    sha256: str | None
+    fault: str | None
+
+    def require_record(self) -> dict:
+        if self.record is None:
+            raise ContractError(LEDGER_MISMATCH, f"DONE cannot be read ({self.fault})")
+        return self.record
+
+
+def read_end_mark(run_dir: Path) -> EndMark:
+    """일반 파일인 DONE을 한 번 열어 내용과 hash를 얻는다."""
+    path = run_dir / records.DONE_NAME
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            raise records.ManifestError("DONE: not a regular file")
+        data = path.read_bytes()
+    except (OSError, ValueError) as error:
+        return EndMark(None, None, told(error))
+    digest = sha256_hex(data)
+    try:
+        done = json.loads(data)
+        records.validate_done(done)
+    except (ValueError, RecursionError) as error:
+        return EndMark(None, digest, told(error))
+    return EndMark(done, digest, None)
+
+
+@dataclass(frozen=True)
 class Records:
     """run 폴더의 기록 가운데 읽힌 것. 읽지 못한 것은 `faults`에 사유가 있다."""
 
@@ -227,6 +355,7 @@ class Records:
     events: Sequence[Mapping]
     rows: Sequence[Mapping] | None  # 장부. 줄 하나라도 형식에 맞지 않으면 None
     faults: tuple[str, ...]
+    done_sha256: str | None = None
 
     def events_of(self, name: str) -> list[Mapping]:
         return [event for event in self.events if event.get("event") == name]
@@ -240,12 +369,12 @@ class Records:
 def read_records(run: Run, *, ended: bool) -> Records:
     """`ended`는 `DONE`이 있는 run인가다. 도는 중인 run의 쓰다 만 줄은 흠이 아니다."""
     faults: list[str] = []
-    done, events, rows = None, [], None
+    done, done_sha256, events, rows = None, None, [], None
     if ended:
-        try:
-            done = records.read_done(run.path)
-        except (OSError, ValueError, RecursionError) as error:
-            faults.append(f"DONE을 읽지 못함 ({told(error)})")
+        mark = read_end_mark(run.path)
+        done, done_sha256 = mark.record, mark.sha256
+        if mark.fault is not None:
+            faults.append(f"DONE을 읽지 못함 ({mark.fault})")
     try:
         events, bad = read_objects(run.path / records.EVENTS_NAME)
         if bad and ended:
@@ -258,30 +387,10 @@ def read_records(run: Run, *, ended: bool) -> Records:
     except (OSError, FormatError) as error:
         if not ended:
             faults.append(f"장부를 읽지 못함 ({told(error)})")
-    return Records(done, events, rows, tuple(faults))
+    return Records(done, events, rows, tuple(faults), done_sha256=done_sha256)
 
 
-def end_mark_sha256(run_dir: Path) -> str | None:
-    """`DONE`의 bytes의 sha256. 없거나 일반 파일이 아니거나 읽지 못하면 None이다. 내용은 보지 않는다."""
-    path = run_dir / records.DONE_NAME
-    try:
-        return sha256_hex(path.read_bytes()) if stat.S_ISREG(os.lstat(path).st_mode) else None
-    except OSError:
-        return None
-
-
-def read_end_mark(run_dir: Path) -> tuple[dict, str]:
-    """(`DONE`의 레코드, 그 bytes의 sha256). 읽지 못하면 LEDGER_MISMATCH다."""
-    try:
-        done = records.read_done(run_dir)
-    except (OSError, ValueError, RecursionError) as error:
-        raise ContractError(LEDGER_MISMATCH, f"DONE cannot be read ({told(error)})") from None
-    if (digest := end_mark_sha256(run_dir)) is None:
-        raise ContractError(LEDGER_MISMATCH, "DONE cannot be read (OSError)")
-    return done, digest
-
-
-# --- 장부의 대조 일곱 ----------------------------------------------------------------------
+# --- 장부의 대조 --------------------------------------------------------------------------
 
 
 def other_names(run: Run, lines: Iterable[Mapping]) -> set[str]:
@@ -344,7 +453,7 @@ def check_ledger(
     scored_tiers: Sequence[str],
     carried: Mapping[str, Collection[str]] | None,
 ) -> tuple[dict[str, bool | None], list[str]]:
-    """대조 일곱. `carried`는 칸 → 옮긴 문항이고, 기록을 읽지 못했으면 None이다."""
+    """`carried`는 칸 → 옮긴 문항이고, 기록을 읽지 못했으면 None이다."""
     rows = found.rows or ()
 
     def run_names() -> None:
@@ -377,13 +486,17 @@ def check_ledger(
 
     def asked_items() -> None:
         asked = ledger.asked_items(rows)
+        first_calls = {
+            key for key, _ in _first_task_calls(list(_task_calls(rows)), found.events, _read_reasks(run))
+        }
         for tier in run.tiers:
             unavailable = {
                 prediction.item_id for prediction in predictions
                 if prediction.tier == tier and prediction.response_kind == "unavailable"
             }  # fmt: skip
             due = set(world.item_ids(tier)) - set((carried or {}).get(tier, ())) - unavailable
-            if wrong := sorted(due ^ asked[tier]):
+            called_first = {item for item, call_tier in first_calls if call_tier == tier}
+            if wrong := sorted((due ^ called_first) | (asked[tier] - due - unavailable)):
                 raise FormatError(f"{tier} 칸에서 물은 문항이 물어야 할 것과 다름: {wrong}")
 
     def totals() -> None:
@@ -394,16 +507,106 @@ def check_ledger(
                 if r["row_type"] == "segment" and r["tier"] is not None}  # fmt: skip
         if wrong := [tier for tier, segment in last.items() if segment != "task"]:
             raise FormatError(f"과제 뒤에 다른 구간이 온 칸: {wrong}")
+        # 과제 구간은 복사본에만 묻고 닫혔을 수도 있다. 물은 차례는 이벤트에만 있다
+        asked: set[str] = set()
+        for event in found.events:
+            tier = event.get("tier")
+            if not isinstance(tier, str):  # 손으로 고친 줄의 값은 key가 되지 못할 수 있다
+                continue
+            if event.get("event") == "asked":
+                asked.add(tier)
+            elif event.get("event") == "segment-open" and event.get("segment") in ("feed", "sleep"):
+                asked.discard(tier)
+        if wrong := [tier for tier in last if tier not in asked]:
+            raise FormatError(f"마지막 투입이나 Sleep 뒤에 물은 것이 없는 칸: {wrong}")
 
     steps = {
         "run_names": run_names, "done_files": done_files, "metrics": metrics, "tiers": tiers,
         "asked_items": asked_items, "totals": totals, "last_segment": last_segment,
+        "made_texts": lambda: _check_made_texts(run, found, world),
     }  # fmt: skip
     ready = {
         "world": world.sha256 == run.data["world_sha256"],
         "carried": carried is not None,
     }
     return run_checks(steps, ready)
+
+
+def _check_made_texts(run: Run, found: Records, world: World) -> None:
+    derived = run.derived
+    if not (derived.made or derived.contexts):
+        return
+    known = world.by_root
+    used = {root for made in derived.made.values() for root in made["root_ids"]}
+    used.update(
+        part["piece"] for parts in derived.contexts.values() for part in parts if "piece" in part
+    )
+    if unknown := used - known.keys():
+        replacements = sum(
+            event.get("reason") == "source_replace" for event in found.events_of("rebuild")
+        )
+        fed = {row["root_id"] for row in found.rows or () if row["row_type"] == "state"}
+        if unknown & fed or len(unknown) > replacements:
+            raise FormatError("a made text or context refers to a piece outside the world")
+    if derived.made:
+        _check_generations(run.path / CALLS_NAME, found.rows or (), derived.made, known)
+
+
+def _check_generations(
+    path: Path, rows: Sequence[Mapping], made: Mapping[int, Mapping], known: Collection[str],
+) -> None:
+    by_call = {entry["call_index"]: entry for entry in made.values()}
+    if len(by_call) != len(made):
+        raise FormatError("made texts must refer to distinct calls")
+    raw, _ = read_objects(path)
+    outputs = {}
+    for line in raw:
+        number = line.get("call_index")
+        if type(number) is int and number in by_call:
+            if number in outputs:
+                raise FormatError("a made text has more than one raw output for its call")
+            outputs[number] = line
+
+    tiers, first_state = {}, {}
+    for position, row in enumerate(rows):
+        if row["row_type"] == "segment":
+            tiers[row["clock_id"], row["segment_seq"]] = row["tier"]
+        elif row["row_type"] == "state" and row["root_id"] is not None:
+            first_state.setdefault(row["root_id"], position)
+
+    # A feed_piece generation precedes the state row for that same piece.
+    next_state = {}
+    for position in reversed(range(len(rows))):
+        row = rows[position]
+        segment = row["clock_id"], row["segment_seq"]
+        if row["row_type"] == "state":
+            next_state[segment] = row
+            continue
+        if row["row_type"] != "call" or row["call_index"] not in by_call:
+            continue
+        number = row["call_index"]
+        entry = by_call.pop(number)
+        if (
+            row["call_kind"] != "generate" or row["probe"] or row["segment"] not in ("feed", "sleep")
+            or tiers.get(segment) != entry["tier"]
+        ):
+            raise FormatError("a made text must come from a generation in its feed or sleep")
+        output = outputs.get(number, {})
+        text = output.get("text")
+        if (
+            output.get("call_kind") != "generate" or not isinstance(text, str)
+            or output.get("item_or_piece_id") != row["item_or_piece_id"]
+            or trim_generated_text(text, entry["trim"]) != entry["text"]
+            or sha256_hex(entry["text"].encode()) != entry["text_sha256"]
+        ):
+            raise FormatError("a made text does not match its raw generation")
+        after = next_state.get(segment, {})
+        feeding = after.get("root_id") if row["item_or_piece_id"] == after.get("piece_id") else None
+        for root in entry["root_ids"]:
+            if root in known and root != feeding and first_state.get(root, len(rows)) >= position:
+                raise FormatError("a made text refers to a piece not yet received")
+    if by_call:
+        raise FormatError("a made text refers to a call missing from the ledger")
 
 
 # --- 그 밖의 INVALID 사유 --------------------------------------------------------------------
@@ -536,6 +739,50 @@ def compare_stream(run: Run, found: Records, world: World) -> dict | None:
     return None
 
 
+def _task_calls(rows: Sequence[Mapping]) -> Iterable[tuple[tuple[str, str], Mapping]]:
+    """(문항, 칸)과 그 과제 구간의 호출."""
+    tier_of = {(r["clock_id"], r["segment_seq"]): r["tier"]
+               for r in rows if r["row_type"] == "segment"}  # fmt: skip
+    for row in rows:
+        if row["row_type"] == "call" and row["segment"] == "task":
+            yield (row["item_or_piece_id"], tier_of[row["clock_id"], row["segment_seq"]]), row
+
+
+def _read_reasks(run: Run) -> list[Mapping]:
+    try:
+        reasks, _ = read_objects(run.path / REASKS_NAME)
+    except FileNotFoundError:
+        return []
+    return reasks
+
+
+def _first_task_calls(
+    task_calls: Sequence[tuple[tuple[str, str], Mapping]],
+    events: Sequence[Mapping],
+    reasks: Sequence[Mapping],
+) -> Iterable[tuple[tuple[str, str], Mapping]]:
+    """물은 차례가 적혀 있거나 한 번만 물은 옛 기록의 첫 호출."""
+    indexed = any(type(row.get("ask_index")) is int for _, row in task_calls)
+    asked_count = Counter(
+        (event.get("item_id"), event.get("tier")) for event in events if event.get("event") == "asked"
+    )
+    reasked = {(row.get("item_id"), row.get("tier")) for row in reasks}
+    reasked.update(
+        (event.get("item_id"), event.get("tier"))
+        for event in events
+        if event.get("event") == "unavailable"
+        and type(index := event.get("ask_index")) is int and index >= 2
+    )
+    for key, row in task_calls:
+        if row["probe"]:
+            continue
+        index = row.get("ask_index")
+        if type(index) is int and index == 1:
+            yield key, row
+        elif index is None and not indexed and asked_count[key] <= 1 and key not in reasked:
+            yield key, row
+
+
 def _request_hashes(parts: Mapping) -> list[tuple[str, str | None]]:
     """요청 하나가 남기는 원시 줄마다의 (`prompt_sha256`, `continuation_sha256`)."""
     if "prompt" in parts:
@@ -547,47 +794,268 @@ def _request_hashes(parts: Mapping) -> list[tuple[str, str | None]]:
     ]
 
 
+def _loglik_value(line: Mapping) -> tuple[float, int] | None:
+    total, count = line.get("ll_sum"), line.get("n_tokens")
+    if type(total) in (int, float) and type(count) is int:
+        return total, count
+    return None
+
+
+def _arm_answer(
+    parts: Mapping,
+    prediction: scoring.Prediction,
+    calls: Sequence[tuple[Mapping, Mapping]],
+) -> bool:
+    if "prompt" in parts:
+        if any(row["call_kind"] != "generate" for row, _ in calls):
+            return False
+        first = [line.get("text") for row, line in calls if row["retry_index"] == 0]
+        retries = [line for row, line in calls if row["retry_index"] > 0]
+        if (
+            first != [prediction.raw_text]
+            or tuple(r.get("text") for r in retries) != prediction.retry_texts
+        ):
+            return False
+        if not retries:
+            return True
+        expected = sha256_hex(render_retry(parts["prompt"], prediction.raw_text).encode())
+        return all(line.get("prompt_sha256") == expected for line in retries)
+
+    first = [(row, line) for row, line in calls if row["retry_index"] == 0]
+    options = sorted(prediction.logprobs_by_option, key=lambda entry: entry["option_index"])
+    if len(first) != 2 * len(options) or any(row["call_kind"] != "loglik" for row, _ in first):
+        return False
+    values = [_loglik_value(line) for _, line in first]
+    return values == [
+        (option[field], option["n_tokens"])
+        for field in ("ll_cond_sum", "ll_prior_sum")
+        for option in options
+    ]
+
+
+def _unrebuilt_pmi(
+    question: Question,
+    prediction: scoring.Prediction,
+    calls: Sequence[tuple[Mapping, Mapping]],
+) -> bool:
+    """조건부 후보 값은 한 문맥에서 가져온다. 사전과 조건부는 같은 후보 글이어야 한다."""
+    groups: dict[str, set[tuple[str, float, int]]] = {}
+    for row, line in calls:
+        if row["call_kind"] != "loglik":
+            continue
+        prompt, continuation = line.get("prompt_sha256"), line.get("continuation_sha256")
+        value = _loglik_value(line)
+        if (
+            isinstance(prompt, str) and _SHA256.fullmatch(prompt)
+            and isinstance(continuation, str) and value is not None
+        ):
+            groups.setdefault(prompt, set()).add((continuation, *value))
+    prior = groups.pop(_PRIOR_SHA256, set())
+    # 사전에서 값과 길이가 맞는 후보 글을 먼저 고른다.
+    candidates = []
+    for score in prediction.logprobs_by_option:
+        option = question.options[score["option_index"]]
+        n = score["n_tokens"]
+        candidates.append([
+            (digest, score["ll_cond_sum"], n)
+            for text in (option, " " + option)
+            if ((digest := sha256_hex(text.encode())), score["ll_prior_sum"], n) in prior
+        ])
+    return any(
+        all(any(value in group for value in option) for option in candidates)
+        for group in groups.values()
+    )
+
+
+def _unrebuilt_text(prediction: scoring.Prediction, calls: Sequence[tuple[Mapping, Mapping]]) -> bool:
+    texts = {
+        line["text"]
+        for row, line in calls
+        if row["call_kind"] == "generate" and isinstance(line.get("text"), str)
+    }
+    if prediction.ask_back_struct is not None:
+        try:
+            texts.add(render_askback(**prediction.ask_back_struct))
+        except FormatError:
+            pass  # 이 구조는 응답 틀로 만들 수 없으므로 원시 출력만 근거가 된다
+    return all(text in texts for text in (prediction.raw_text, *prediction.retry_texts))
+
+
+def _unavailable_matches(
+    proofs: Sequence[Mapping],
+    window: int,
+    parts: Mapping | None,
+    answer_reserve: int,
+) -> bool:
+    if len(proofs) != 1:
+        return False
+    proof = proofs[0]
+    tokens, reserve, served_w = (proof.get(k) for k in ("tokens_in", "reserve_tokens", "served_w"))
+    if (
+        type(tokens) is not int or tokens < 0 or type(reserve) is not int or reserve < 0
+        or type(served_w) is not int or served_w != window or tokens + reserve <= window
+    ):
+        return False
+    digest = proof.get("text_sha256")
+    if parts is None:
+        return (
+            reserve <= answer_reserve
+            and isinstance(digest, str)
+            and bool(_SHA256.fullmatch(digest))
+        )
+    text = parts["prompt"] if "prompt" in parts else parts["context"]
+    return reserve == answer_reserve and digest == sha256_hex(text.encode())
+
+
+def _pair_raw_calls(
+    lines: Sequence[Mapping], rows: Sequence[Mapping]
+) -> tuple[dict[int, Mapping], set[int], bool]:
+    """같은 위치에 같은 번호인 원시 줄, 짝이 어긋난 장부 호출, 개수 불일치."""
+    call_rows = [row for row in rows if row["row_type"] == "call"]
+    by_index: dict[int, Mapping] = {}
+    unpaired = {row["call_index"] for row in call_rows[len(lines):]}
+    for line, row in zip(lines, call_rows):
+        index = row["call_index"]
+        raw_index = line.get("call_index")
+        if type(raw_index) is not int or raw_index != index:
+            unpaired.add(index)
+            continue
+        by_index[index] = line
+        if (
+            line.get("call_kind") != row["call_kind"]
+            or line.get("item_or_piece_id") != row["item_or_piece_id"]
+        ):
+            unpaired.add(index)
+    return by_index, unpaired, len(lines) != len(call_rows)
+
+
 def compare_questions(
     run: Run,
     found: Records,
     world: World,
     predictions: Sequence[scoring.Prediction],
-    chat_template: bool,
+    chat_template: bool | None,
 ) -> dict | None:
-    """(문항, 칸)마다 첫 요청의 글이 세계 파일에서 다시 만든 것과 같은가. 처음 다른 자리나 None.
+    """첫 물음의 요청, 답과 불가의 근거. 처음 다른 자리나 None."""
+    lines, bad_lines = read_objects(run.path / CALLS_NAME)
+    by_index, unpaired, wrong_count = _pair_raw_calls(lines, found.rows)
+    task_calls = list(_task_calls(found.rows))
+    reasks = _read_reasks(run)
+    first_calls: dict[tuple[str, str], list[tuple[Mapping, Mapping]]] = {}
+    for key, row in _first_task_calls(task_calls, found.events, reasks):
+        first_calls.setdefault(key, []).append((row, by_index.get(row["call_index"], {})))
+    unpaired_items = {key for key, row in task_calls if row["call_index"] in unpaired}
+    unindexed_items: set[tuple[str, str]] = set()
+    max_ask: dict[tuple[str, str], int] = {}
 
-    `predictions`는 runtime의 예측이다. 원시 줄은 call 행에 `call_index`로 대응하는 것만 본다: 학습이나
-    Sleep의 줄에는 글의 hash가 없다.
-    """
-    lines, _ = read_objects(run.path / CALLS_NAME)
-    by_index = {line.get("call_index"): line for line in lines}
-    tier_of = {(r["clock_id"], r["segment_seq"]): r["tier"]
-               for r in found.rows if r["row_type"] == "segment"}  # fmt: skip
-    first: dict[tuple, list[tuple]] = {}
-    for row in found.rows:
-        if (
-            row["row_type"] == "call"
-            and row["segment"] == "task"
-            and not row["probe"]
-            and (row.get("ask_index"), row["retry_index"]) == (1, 0)
-        ):
-            key = row["item_or_piece_id"], tier_of[row["clock_id"], row["segment_seq"]]
-            line = by_index.get(row["call_index"], {})
-            sent = line.get("prompt_sha256"), line.get("continuation_sha256")
-            first.setdefault(key, []).append(sent)
-    failed = {(event.get("item_id"), event.get("tier")) for event in found.events_of("ask-failed")}
+    def see_index(key: tuple[str, str], row: Mapping) -> None:
+        if type(index := row.get("ask_index")) is int:
+            max_ask[key] = max(max_ask.get(key, 0), index)
+
+    for key, row in task_calls:
+        if row["probe"]:
+            continue
+        see_index(key, row)
+        if row.get("ask_index") is None:
+            unindexed_items.add(key)
+    failed: set[tuple[str, str]] = set()
+    asked: dict[tuple[str, str], Mapping] = {}
+    asked_count: Counter[tuple[str, str]] = Counter()
+    unavailable: dict[tuple[str, str], list[Mapping]] = {}
+    misplaced: set[tuple[str, str]] = set()
+    for event in found.events:
+        name = event.get("event")
+        key = event.get("item_id"), event.get("tier")
+        if name == "asked":
+            asked_count[key] += 1
+            asked.setdefault(key, event)
+        elif name == "ask-failed":
+            failed.add(key)
+        elif name == "unavailable":
+            see_index(key, event)
+            index = event.get("ask_index")
+            if type(index) is not int or index < 1 or asked_count[key] != index:
+                misplaced.add(key)
+                max_ask.setdefault(key, 0)
+            elif index == 1:
+                unavailable.setdefault(key, []).append(event)
+    for reask in reasks:
+        see_index((reask.get("item_id"), reask.get("tier")), reask)
+    uncounted = {key for key, index in max_ask.items() if index > asked_count[key]}
+
+    mode = run.sealed_mode
+    window = run.execution["harness"]["served_context_w"]
+    reserve = MAX_NEW_TOKENS
+    listed = None
+    if run.in_arm_group:
+        reserve = arm_settings(run.arm, chat_template)["answer_reserve_tokens"]
+        if getattr(arm_module(run.arm), "CONTEXT_FROM_RECORDS", False):
+            listed = run.derived
 
     for prediction in predictions:
         item_id, tier = prediction.item_id, prediction.tier
+        key = item_id, tier
         place = {"item_id": item_id, "tier": tier}
-        if (item_id, tier) in failed:  # 다시 물은 답이 예측이 됐다: 첫 요청의 글이 그 답의 글이 아니다
+        if key in failed:  # 첫 요청의 글에서 나온 답인지를 알 수 없다
             return {"kind": "ask-failed", **place}
-        if prediction.response_kind == "unavailable":  # 부르지 않아 견줄 줄이 없다
+        question = world.question(item_id, mode)
+        declined = prediction.response_kind == "unavailable"
+        calls = first_calls.get(key, ())
+        parts = None
+        if run.in_arm_group:
+            context = world.pieces(tier) if listed is None else listed.parts_for(world, item_id, tier)
+            if context is None:
+                return {"kind": "context", **place}
+            parts = request_parts(
+                run.arm, context, question, mode, chat_template=chat_template
+            )
+            if not declined and (calls or key not in unindexed_items):
+                # 짝이 없는 원시 줄은 답 대조에서 거부한다. 요청은 짝이 잡힌 번호의 hash를 본다.
+                expected = _request_hashes(parts)
+                sent = [
+                    (line.get("prompt_sha256"), line.get("continuation_sha256")) if line else None
+                    for row, line in calls if row["retry_index"] == 0
+                ]
+                if len(sent) != len(expected) or any(
+                    actual is not None and actual != wanted for actual, wanted in zip(sent, expected)
+                ):
+                    return {"kind": "request", **place}
+        event = asked.get(key, {})
+        if key in uncounted or (
+            (not run.in_arm_group or "request_sha256" in event)
+            and event.get("request_sha256") != question_request_sha256(question, mode)
+        ):
+            return {"kind": "asked", **place}
+        if key in misplaced or (
+            declined and not _unavailable_matches(unavailable.get(key, ()), window, parts, reserve)
+        ):
+            return {"kind": "unavailable", **place}
+        if key in unpaired_items:
+            return {"kind": "answer", **place}
+        if declined:
             continue
-        parts = request_parts(
-            run.arm, world.pieces(tier), world.question(item_id, run.sealed_mode),
-            run.sealed_mode, chat_template=chat_template,
-        )  # fmt: skip
-        if first.get((item_id, tier)) != _request_hashes(parts):
-            return {"kind": "request", **place}
+        if parts is not None:
+            matches = _arm_answer(parts, prediction, calls)
+        elif mode == "choice-pmi":
+            matches = _unrebuilt_pmi(question, prediction, calls)
+        else:
+            matches = _unrebuilt_text(prediction, calls)
+        if not matches:
+            return {"kind": "answer", **place}
+
+    for item_id, tier in max_ask:
+        if not (isinstance(item_id, str) and _ITEM_ID.fullmatch(item_id) and tier in vocab.TIERS):
+            continue
+        key = item_id, tier
+        if key in uncounted:
+            return {"kind": "asked", "item_id": item_id, "tier": tier}
+        if key in misplaced:
+            return {"kind": "unavailable", "item_id": item_id, "tier": tier}
+    if bad_lines or wrong_count or unpaired:
+        if predictions:
+            first = predictions[0]
+            return {"kind": "answer", "item_id": first.item_id, "tier": first.tier}
+        for tier in run.tiers:
+            if items := world.item_ids(tier):
+                return {"kind": "answer", "item_id": items[0], "tier": tier}
     return None

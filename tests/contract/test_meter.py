@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+from decimal import Decimal
 
 import pytest
 
@@ -127,7 +128,7 @@ METHODS = {
 
 
 def test_the_recorder_implements_every_method_of_the_meter():
-    assert public_methods(Meter) == set(METHODS)
+    assert public_methods(Meter) == {*METHODS, "tagged"}
     assert not_implemented(Meter, MeterRecorder) == set()
 
 
@@ -141,7 +142,7 @@ def test_a_new_meter_method_would_be_noticed():
         """Protocol의 빈 메서드를 물려받기만 하면 구현이 아니다."""
 
     assert not_implemented(Longer, MeterRecorder) == {"embed_index"}
-    assert not_implemented(Meter, Inherited) == set(METHODS)
+    assert not_implemented(Meter, Inherited) == {*METHODS, "tagged"}
 
 
 @pytest.mark.parametrize("method", METHODS)
@@ -188,6 +189,75 @@ def test_a_tool_call_names_no_model():
     for name in ("model_requested", "model_responded", "context_limit", "origin", "n_forward",
                  "n_backward", "tflop_est"):  # fmt: skip
         assert row[name] is None
+
+
+def test_a_tag_goes_into_the_rows_made_inside_it():
+    writer, rows, _ = recorder()
+
+    def call():
+        writer.call("generate", tokens_in_logical=1, tokens_out=1, wall_ms=1)
+
+    call()
+    with writer.tagged(case="accommodate", depth=3):
+        call()
+        for bad in (
+            {"depth": 3}, {"write_steps": 1}, {"case": "other"}, {"depth": -1},
+            {"loop_count": True}, {"load_ms": float("nan")}, {"load_ms": None},
+        ):
+            before = len(rows)
+            with raises_code(BAD_REQUEST), writer.tagged(**bad):
+                pytest.fail("the tag was accepted")
+            assert len(rows) == before
+        with pytest.raises(RuntimeError, match="leave the inner tag"):
+            with writer.tagged(loop_count=2):
+                call()
+                raise RuntimeError("leave the inner tag")
+        call()
+        writer.tool_call("ls", argument_bytes=0, result_bytes=9, wall_ms=1)
+        writer.write_step("train")
+        writer.store_move(source="lowered", target="resident", moved_bytes=1, wall_ms=1)
+        writer.state(StateSize())
+    call()
+
+    outer = {"case": "accommodate", "depth": 3}
+    first, tagged, nested, restored, tool, write, store, state, last = rows
+    assert [row["ext"] for row in (first, tagged, nested, restored, last)] == [
+        None, outer, {**outer, "loop_count": 2}, outer, None,
+    ]
+    assert tool["ext"] == {"tool": "ls", "argument_bytes": 0, "result_bytes": 9, "denied": False}
+    assert [row["row_type"] for row in (write, store, state)] == ["write", "store", "state"]
+    assert all("ext" not in row for row in (write, store, state))
+
+
+@pytest.mark.parametrize("tags", [
+    {"self": 1}, {"load_ms": 1j}, {"load_ms": Decimal("NaN")},
+    {"load_ms": float("nan")}, {"depth": -1},
+])
+def test_bad_tag_values_leave_the_outer_tag_intact(tags):
+    writer, rows, _ = recorder()
+    with writer.tagged(case="accommodate"):
+        outer = writer.context
+        with raises_code(BAD_REQUEST), writer.tagged(**tags):
+            pytest.fail("the tag was accepted")
+        assert rows == [] and writer.next_call_index == 1
+        assert writer.context is outer
+        writer.call("generate", tokens_in_logical=1, tokens_out=1, wall_ms=1)
+    (row,) = rows
+    assert row["ext"] == {"case": "accommodate"}
+    assert writer.context.ext is None
+
+
+def test_a_tag_does_not_change_the_five_values():
+    writer, rows, timer = recorder(segment="task")
+    with writer.tagged(depth=3, load_ms=0.25):
+        for _ in range(2):
+            writer.call("generate", tokens_in_logical=7, tokens_out=2, wall_ms=1)
+    rows.append(timer.close())
+    untagged = [{**row, "ext": None} if row["row_type"] == "call" else row for row in rows]
+    assert ledger.five_values(rows, complete=False) == ledger.five_values(untagged, complete=False)
+    assert ledger.tier_values(rows, complete=False) == ledger.tier_values(untagged, complete=False)
+    sums = ledger.report_totals(rows, complete=False)["column_sums"]
+    assert sums["call.ext.depth"] == 6 and sums["call.ext.load_ms"] == 0.5
 
 
 def test_a_denied_tool_call_is_counted():

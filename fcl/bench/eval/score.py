@@ -1,9 +1,9 @@
 """`fcl-eval score`: 닫힌 run 하나를 채점해 `result.json`과 `score_meta.json`을 쓴다(docs/22 C4).
 
 차례는 인자와 봉인의 확인(읽기 방식, sealed의 봉인) → 세계 폴더의 계약 검사 → 세계 대조 → 무결 검사 →
-세계 내용의 대조 → 옮긴 예측 합치기 → 계약의 `score_run`이다. 앞의 둘에서 걸리면 아무 파일도 쓰지 않고 종료
-코드 2이고, 그 뒤에 걸린 것은 INVALID 사유로 모두 적고 두 파일을 쓴다(3). 그래서 깨진 세계 사본은 있던 채점
-파일을 덮지 못하고, 계약에 맞지만 그 run의 것이 아닌 세계는 INVALID다.
+세계 내용의 대조 → 옮긴 예측 합치기 → 계약의 `score_run`이다. 앞의 둘에서 걸리거나 옮길 수 있는 문항을
+다시 계산하다가 저장 장치의 읽기가 실패하면 아무 파일도 쓰지 않고 종료 코드 2다. 계약에 맞지만 그 run의
+것이 아닌 세계는 INVALID 사유에 적고 두 파일을 쓴다(3).
 
 **판정하지 않는다.** 결과 상태는 늘 NOT RUN, 등급은 0이다. run을 근거로 쓸 수 있는지는
 `score_meta.json`의 `evidence_eligible`과 그것을 막은 조건의 이름(`evidence_blockers`)에 있다.
@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -59,7 +60,7 @@ from fcl.runtime import manifest as records
 from fcl.runtime.paths import check_under_results
 from fcl.runtime.recorder import METRICS_NAME
 
-SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v1"
+SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v2"
 CODE_SOURCES = ("git", "bootstrap")  # 근거로 쓸 수 있는 코드의 출처. `test`는 시험이 준 값이다
 
 _SHA256 = pattern(vocab.SHA256_PATTERN)
@@ -109,7 +110,9 @@ _SCORE_META = compile_schema(
             "question_difference": nullable(
                 closed_object(
                     {
-                        "kind": {"enum": ["ask-failed", "request"]},
+                        "kind": {
+                            "enum": ["ask-failed", "request", "asked", "answer", "unavailable", "context"]
+                        },
                         "item_id": pattern(vocab.ITEM_ID_PATTERN),
                         "tier": _TIER,
                     }
@@ -138,9 +141,9 @@ def read_meta(path: str | os.PathLike) -> dict:
     return record
 
 
-def _is_carried_of(run: Run, result: Mapping, meta: Mapping) -> bool:
+def _is_carried_of(run: Run, result: Mapping, *, was_read: bool) -> bool:
     """지금의 옮긴 기록이 채점한 때의 것인가. 그때 없던 것은 지금도 없고, 읽지 못한 것은 지금도 그렇다."""
-    path, was_read = run.path / CARRIED_FILE, meta["carried_items"] is not None
+    path = run.path / CARRIED_FILE
     there, listed = records.may_exist(path), result.get("carried_sha256")
     if listed is None and was_read:
         return not there
@@ -150,6 +153,14 @@ def _is_carried_of(run: Run, result: Mapping, meta: Mapping) -> bool:
         return there and listed is None
 
 
+class ScoringFilesFormatError(FormatError):
+    """읽은 채점 파일의 형식이나 판이 맞지 않는다."""
+
+
+class MissingDoneHash(ContractError):
+    """채점 파일에 읽을 수 있는 DONE의 hash가 빠져 있다."""
+
+
 def check_scored(run: Run) -> tuple[dict, dict]:
     """(`result.json`, `score_meta.json`). 서로의 것이고 지금의 run 폴더를 채점한 것일 때만 돌려준다.
 
@@ -157,49 +168,93 @@ def check_scored(run: Run) -> tuple[dict, dict]:
     돌려준다: 유효한지는 부른 쪽이 `invalid_reasons`에서 본다. 유효한 run이면 `DONE`이 읽히고 그 목록과
     파일이 맞는지도 본다(`integrity.check_done_files`). 쓰지 않고 세계를 읽지 않는다.
     """
+    result, meta, _ = check_scored_with_done(run)
+    return result, meta
+
+
+def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
+    """채점 파일과 함께 그 hash가 맞은 DONE의 레코드를 돌려준다."""
     try:
         data = (run.path / scoring.RESULT_FILE).read_bytes()
-        meta = read_meta(run.path / SCORE_META_FILE)
+        meta_data = (run.path / SCORE_META_FILE).read_bytes()
     except OSError as error:
         raise FormatError(f"report: the run is not scored ({told(error)})") from None
-    result = parse_json(data)
-    scoring.check_result(result)
-    if valid := not result["invalid_reasons"]:
-        done, done_sha256 = integrity.read_end_mark(run.path)
-    else:
-        done_sha256 = integrity.end_mark_sha256(run.path)
+    mark = integrity.read_end_mark(run.path)
+    changed = "report: the run changed after it was scored"
+    done_changed = f"{changed} ({records.DONE_NAME})"
+    carried_changed = f"{changed} ({CARRIED_FILE})"
+
+    meta, format_error = None, None
+    try:
+        meta = parse_json(meta_data)
+        check_record(meta, _SCORE_META, "score meta")
+    except FormatError as error:
+        format_error = error
+    try:
+        result = parse_json(data)
+        scoring.check_result(result)
+    except FormatError as error:
+        result = None
+        format_error = format_error or error
+
+    if format_error is not None:
+        raw_done = meta.get("done_sha256") if isinstance(meta, Mapping) else None
+        if (
+            isinstance(raw_done, str) and re.fullmatch(vocab.SHA256_PATTERN, raw_done)
+            and raw_done != mark.sha256
+        ):
+            raise ContractError(LEDGER_MISMATCH, done_changed)
+        # 유효한 결과는 hash로 옮긴 기록을 가리키거나, 사유가 없으면 기록의 부재를 확인했다.
+        if result is not None and ("carried_sha256" in result or not result["invalid_reasons"]):
+            if not _is_carried_of(run, result, was_read=True):
+                raise ContractError(LEDGER_MISMATCH, carried_changed)
+        raise ScoringFilesFormatError(format_error.message) from None
+
+    valid = not result["invalid_reasons"]
+    done = mark.require_record() if valid else mark.record
     names = {run.run_id, result["run_id"], meta["run_id"]}
     hashes = (meta["result_sha256"], meta["manifest_sha256"]) == (sha256_hex(data), run.manifest_sha256)
     if len(names) > 1 or not hashes:
         raise ContractError(LEDGER_MISMATCH, "report: the scoring files are of another run")
-    changed = "report: the run changed after it was scored"
-    if meta["done_sha256"] != done_sha256:
-        raise ContractError(LEDGER_MISMATCH, f"{changed} ({records.DONE_NAME})")
-    if not _is_carried_of(run, result, meta):
-        raise ContractError(LEDGER_MISMATCH, f"{changed} ({CARRIED_FILE})")
+    mismatched_done = meta["done_sha256"] != mark.sha256
+    if mismatched_done and meta["done_sha256"] is not None:
+        raise ContractError(LEDGER_MISMATCH, done_changed)
+    if not _is_carried_of(run, result, was_read=meta["carried_items"] is not None):
+        raise ContractError(LEDGER_MISMATCH, carried_changed)
     if valid:
         try:
             integrity.check_done_files(run, done)
         except FormatError:
             raise ContractError(LEDGER_MISMATCH, changed) from None
-    return result, meta
+    if mismatched_done:
+        raise MissingDoneHash(LEDGER_MISMATCH, done_changed)
+    return result, meta, done
+
+
+def _check_ledger_hash(run: Run, expected: str | None, name: str) -> None:
+    path = run.path / name
+    try:
+        same = (
+            expected is not None
+            and records.may_exist(path)
+            and records.sha256_file(path) == expected
+        )
+    except OSError:
+        same = False
+    if not same:
+        raise ContractError(LEDGER_MISMATCH, f"the ledger line is of another {name}")
+
+
+def check_ledger_inputs(run: Run, line: Mapping) -> None:
+    """다시 채점하기 전에 장부가 그 run의 두 원천 파일을 가리키는지 본다."""
+    _check_ledger_hash(run, line.get("manifest_sha256"), records.MANIFEST_NAME)
+    _check_ledger_hash(run, line.get("metrics_sha256"), METRICS_NAME)
 
 
 def check_ledger_line(run: Run, line: Mapping) -> None:
     """장부의 한 줄에 적힌 세 hash가 지금 run 폴더의 파일의 것인가. 다르면 LEDGER_MISMATCH다."""
-    named = {
-        "manifest_sha256": records.MANIFEST_NAME,
-        "metrics_sha256": METRICS_NAME,
-        "result_sha256": scoring.RESULT_FILE,
-    }
-    for column, name in named.items():
-        path = run.path / name
-        try:
-            same = line[column] == (records.sha256_file(path) if records.may_exist(path) else None)
-        except OSError:
-            same = False
-        if not same:
-            raise ContractError(LEDGER_MISMATCH, f"the ledger line is of another {name}")
+    check_ledger_inputs(run, line)
+    _check_ledger_hash(run, line.get("result_sha256"), scoring.RESULT_FILE)
 
 
 @dataclass(frozen=True)
@@ -320,7 +375,10 @@ def _reasked(run: Run, world: World, moved: Sequence[Carried], chat_template: bo
 
 
 def _asked_tiers(world: World, tiers: Sequence[str], found: Records, moved: Sequence[Carried]):
-    """문항을 모두 물은 칸. 과제 구간은 열려 있어도 된다: 예측은 답마다 응답하기 전에 쓰인다."""
+    """문항을 모두 물은 칸. 과제 구간은 열려 있어도 된다: 예측은 답마다 응답하기 전에 쓰인다.
+
+    복사본에만 물은 칸은 들지 않는다. 그런 칸에도 과제 구간은 있다.
+    """
     asked = Counter()
     worked: set[str] = set()
     for event in found.events:
@@ -328,10 +386,9 @@ def _asked_tiers(world: World, tiers: Sequence[str], found: Records, moved: Sequ
         if not isinstance(tier, str):  # 손으로 고친 줄의 값은 key가 되지 못할 수 있다
             continue
         if event.get("event") == "asked":
+            worked.add(tier)
             if isinstance(item_id, str):
                 asked[item_id, tier] += 1
-        elif event.get("segment") == "task":
-            worked.add(tier)
     taken = {(line.item_id, line.tier) for line in moved}
     return [
         tier for tier in tiers
@@ -362,7 +419,6 @@ def evaluate(
 
     reasons = integrity.world_reasons(run, world)
     is_world = world.sha256 == run.data["world_sha256"]
-    done_sha256 = integrity.end_mark_sha256(run.path)  # 읽기 앞의 것: 그 사이에 바뀌면 뒤에 어긋난다
     found = integrity.read_records(run, ended=not interim)
     reasons += integrity.find_reasons(run, found)
 
@@ -435,14 +491,17 @@ def evaluate(
     reasked: list[str] = []
     if look:
         stream = _compared("stream_match", lambda: integrity.compare_stream(run, found, world))
-        if chat_template is not None and run.sealed_mode is not None:
+        if run.sealed_mode is not None and (not run.in_arm_group or chat_template is not None):
             question = _compared(
                 "question_match",
                 lambda: integrity.compare_questions(run, found, world, own, chat_template),
             )
+        if chat_template is not None and run.sealed_mode is not None:
             try:
                 reasked = _reasked(run, world, moved, chat_template)
-            except Exception as error:  # 어떤 예외를 내도 채점은 끝낸다
+            except OSError:  # 저장 장치의 읽기 실패는 채점 결과를 쓰기 전에 올린다
+                raise
+            except Exception as error:
                 reasons.append(f"옮길 수 있는 문항을 다시 계산하지 못함: {told(error)}")
 
     made, wrong = merge_carried(
@@ -484,7 +543,7 @@ def evaluate(
         "run_id": run.run_id,
         "result_sha256": sha256_hex(json_bytes(result) + b"\n"),
         "manifest_sha256": run.manifest_sha256,
-        "done_sha256": done_sha256,
+        "done_sha256": found.done_sha256,
         "tiers_not_run": not_run if is_world else None,
         "sealed_readout_mode": run.sealed_mode,
         "interim": interim,

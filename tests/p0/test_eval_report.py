@@ -16,7 +16,7 @@ from fcl.contracts import canon, files, ledger, scoring
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from tests.contract import test_ledger as rows_by_hand
 from tests.p0 import runtime_doubles as doubles
-from tests.p0.test_cli_journey import places_in
+from tests.p0.test_cli_journey import places_in, watch_opens
 from tests.p0.test_eval_carried import CARRIED, write_lines
 from tests.p0.test_eval_score import (
     END_MARKS,
@@ -427,6 +427,22 @@ def test_an_end_mark_that_was_not_read_and_changed_has_no_report(
     assert meta["done_sha256"] == (None if data is None else canon.sha256_hex(data))
 
 
+@pytest.mark.parametrize("valid", [True, False], ids=["valid", "invalid"])
+def test_the_report_uses_the_end_mark_it_checked(tmp_path, f1, good, monkeypatch, valid):
+    run = copy_run(good, tmp_path)
+    mark = run / "DONE"
+    if not valid:
+        save(mark, b"{")
+    scored(run, f1, code=0 if valid else 3)
+    with monkeypatch.context() as patch:
+        opened = watch_opens(patch)
+        binding = doubles.fault_on_read(patch, mark, 0)
+        shown, _ = reported(tmp_path, run)
+    listed = opened.count(str(mark)) - binding.met
+    assert (shown[run.name]["costs"] != "NOT RUN") is valid
+    assert (binding.met, listed) == (1, int(valid))
+
+
 def _link_of(run, name):
     """`name`의 자리에 같은 bytes를 가리키는 link를 둔다."""
     kept = run.parent / "kept"
@@ -537,17 +553,55 @@ def test_a_ledger_line_is_of_these_files(tmp_path, f1, good):
     assert score.check_ledger_line(opened, line) is None
 
 
+@pytest.mark.parametrize("omit", [False, True], ids=["null", "absent"])
+@pytest.mark.parametrize(("column", "filename"), [
+    ("manifest_sha256", "manifest.json"),
+    ("metrics_sha256", "metrics.jsonl"),
+    ("result_sha256", "result.json"),
+])  # fmt: skip
+def test_a_line_without_its_hashes_does_not_fit(tmp_path, f1, good, column, filename, omit):
+    run, book = copy_run(good, tmp_path), tmp_path / "ledger.tsv"
+    scored(run, f1)
+    append(run, f1, book)
+    (line,) = rows_of(book)
+    opened = integrity.open_run(run)
+    assert line["status"] == "OK"
+    assert score.check_ledger_line(opened, line) is None
+    incomplete = {**line, column: None}
+    if omit:
+        del incomplete[column]
+    for missing in (False, True):
+        if missing:
+            (run / filename).unlink()
+        with pytest.raises(ContractError) as caught:
+            score.check_ledger_line(opened, incomplete)
+        assert caught.value.code == LEDGER_MISMATCH and filename in caught.value.message
+
+
 def test_a_meta_record_of_the_earlier_version_is_scored_again(tmp_path, f1, good):
     run = copy_run(good, tmp_path)
     scored(run, f1)
-    new = dict.fromkeys(("manifest_sha256", "done_sha256", "tiers_not_run"), ...)
-    edit_json(run / "score_meta.json", schema_version="fcl.score-meta/v0", **new)
+    edit_json(run / "score_meta.json", schema_version="fcl.score-meta/v1")
     reported(tmp_path, run, code=2)
     _, meta = scored(run, f1)
-    assert meta["schema_version"] == "fcl.score-meta/v1"
+    assert meta["schema_version"] == "fcl.score-meta/v2"
     reported(tmp_path, run)
     record = json.loads((tmp_path / "report/report.json").read_bytes())
-    assert record["schema_version"] == "fcl.eval-report/v1"
+    assert record["schema_version"] == "fcl.eval-report/v2"
+
+
+def test_an_unreadable_score_still_checks_the_end_mark_once(tmp_path, f1, good, monkeypatch):
+    run = copy_run(good, tmp_path)
+    scored(run, f1)
+    cut, mark = run / "result.json", run / "DONE"
+    cut.write_bytes(b"{")
+    mark.write_bytes(mark.read_bytes() + b"\n")
+    opened = integrity.open_run(run)
+    binding = doubles.fault_on_read(monkeypatch, mark, 0)
+    with pytest.raises(ContractError) as caught:
+        score.check_scored_with_done(opened)
+    assert binding.met == 1
+    assert caught.value.code == LEDGER_MISMATCH and "DONE" in caught.value.message
 
 
 def test_a_report_stays_out_of_a_run_folder_behind_a_link(tmp_path, f1, good, monkeypatch, capsys):

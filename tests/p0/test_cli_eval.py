@@ -16,8 +16,10 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
+import uuid
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,9 +28,10 @@ import pytest
 
 from fcl.cli import commands, eval_cmd, output, transport
 from fcl.contracts import errors, files, ledger
-from fcl.contracts.canon import json_bytes, sha256_file
+from fcl.contracts.canon import hash_obj, json_bytes, sha256_file
 from fcl.contracts.seal import derive_sealed_seed
 from fcl.runtime import manifest as records
+from fcl.runtime.config import RunConfig
 from tests.contract.test_seal import BODY, BODY_SHA256
 from tests.p0 import clean_tree, runtime_doubles as doubles
 from tests.p0.test_cli_journey import (  # fixture도 함께 가져온다
@@ -139,6 +142,23 @@ class Batch:
         return self.runs / by_arm(self.data)[arm, rendering]["run_id"]
 
 
+PF_FORKNOEXEC = 0x40  # linux/sched.h: 갈라진 뒤 아직 exec하지 않았다
+
+
+def runtime_argv(pid: int) -> bytes | None:
+    """runtime 프로세스의 인자. 다른 프로세스면 None이고, 끝난 프로세스면 OSError다.
+
+    runtime이 자식을 띄우는 순간의 갈라진 복사본은 exec 앞까지 인자, 환경, 연 파일이 runtime과 같다. 그래서
+    exec했는지를 인자보다 먼저 묻는다: 나중에 물으면 그 사이에 exec한 자식을 runtime으로 센다.
+    """
+    # 이름 칸에는 공백과 ')'가 들 수 있어 마지막 ')' 뒤에서 센다. flags는 stat의 아홉째 칸이다
+    flags = Path(f"/proc/{pid}/stat").read_bytes().rpartition(b")")[2].split()[6]
+    if int(flags) & PF_FORKNOEXEC:
+        return None
+    argv = Path(f"/proc/{pid}/cmdline").read_bytes()
+    return argv if b"fcl.runtime.main" in argv.split(b"\0") else None
+
+
 class Watch(threading.Thread):
     """도는 동안 runtime 프로세스의 인자, 환경, 실행 설정을 모은다."""
 
@@ -150,8 +170,7 @@ class Watch(threading.Thread):
         while not self._over.wait(0.02):
             for pid in marked(self._mark):
                 with contextlib.suppress(OSError):  # 그 사이에 끝났다
-                    argv = Path(f"/proc/{pid}/cmdline").read_bytes()
-                    if b"fcl.runtime.main" not in argv.split(b"\0"):
+                    if (argv := runtime_argv(pid)) is None:
                         continue
                     found = self.seen.setdefault(pid, {})
                     found["argv"] = argv
@@ -255,6 +274,47 @@ def test_the_runtime_processes_never_see_the_world_or_gold_folder(first, f1):
         assert json.loads(seen["config"])["on_shutdown"] == "close"
         for name, body in seen.items():
             assert os.fsencode(f1) not in body and b"oracle" not in body, name
+
+
+# 흉내 runtime. exec 없이 갈라진 복사본 하나와 exec한 자식 하나를 두고 그 pid를 알린다. 셋은 환경과 연 파일이
+# 같고, 복사본은 인자까지 부모와 같다
+FORKING_RUNTIME = """
+import os, signal, subprocess, sys
+
+role, config = sys.argv[2:]
+if role == "parent" and (copy := os.fork()):
+    again = [*sys.orig_argv[:-2], "child", config]
+    child = subprocess.Popen(again, pass_fds=(int(os.path.basename(config)),))
+    print(copy, child.pid, flush=True)
+signal.pause()
+"""
+
+
+def test_a_forked_copy_of_a_runtime_is_not_taken_for_a_runtime(tmp_path):
+    """runtime이 자식을 띄우는 순간을 멈춰 둔 것이다. runtime이 exec해 띄운 runtime은 센다."""
+    mark = f"fcl-test-{uuid.uuid4().hex}"
+    (tmp_path / "config").write_bytes(b"{}")
+    with open(tmp_path / "config", "rb") as config:
+        parent = subprocess.Popen(
+            [sys.executable, "-c", FORKING_RUNTIME, "fcl.runtime.main", "parent",
+             f"/proc/self/fd/{config.fileno()}"],
+            env=with_mark(os.environ, mark), pass_fds=(config.fileno(),), stdout=subprocess.PIPE,
+        )  # fmt: skip
+    try:
+        copy, child = map(int, parent.stdout.readline().split())
+        with Watch(mark) as watch:
+            wait_until(lambda: child in watch.seen)
+        assert sorted(marked(mark)) == sorted([parent.pid, copy, child])  # 표지로는 셋이 걸린다
+        assert set(watch.seen) == {parent.pid, child}
+        assert sorted(runtimes(SimpleNamespace(mark=mark))) == sorted([parent.pid, child])
+    finally:
+        parent.kill()  # 스스로 끝나지 않는다. 부모가 먼저라 더 생기지 않는다
+        parent.wait()
+        for pid in marked(mark):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        parent.stdout.close()
+        wait_until(lambda: marked(mark) == [])
 
 
 @pytest.mark.parametrize("mode", ["choice-gen", "choice-pmi"])
@@ -441,9 +501,10 @@ _another_line = _take_another_line("manifest_sha256", "metrics_sha256")
 @pytest.mark.parametrize(("damage", "says", "scored"), [
     (_lose_the_carried, "carried.jsonl", True), (_shorten_the_carried, "carried.jsonl", True),
     (_another_line, "manifest.json", True), (_take_another_line("manifest_sha256"), "manifest.json", True),
-    (_take_another_line("metrics_sha256"), "metrics.jsonl", True), (_another_line, "manifest.json", False),
+    (_take_another_line("metrics_sha256"), "metrics.jsonl", True),
+    (_take_another_line("result_sha256"), "result.json", True), (_another_line, "manifest.json", False),
 ], ids=["no carried", "short carried", "another line", "another manifest", "another metrics",
-        "another line, scored again"])  # fmt: skip
+        "another result", "another line, scored again"])  # fmt: skip
 def test_a_scored_run_that_does_not_fit_its_records_is_not_skipped(
     first, again, closed, bench, f1, monkeypatch, damage, says, scored
 ):
@@ -460,6 +521,186 @@ def test_a_scored_run_that_does_not_fit_its_records_is_not_skipped(
     assert row["reason"].startswith("LEDGER_MISMATCH") and says in row["reason"]
     assert calls == ([] if scored else ["score"])  # 보고서에 들지 않는다
     assert data["out_dir"] is None and book.read_bytes() == before
+
+
+@pytest.mark.parametrize(("damage", "other_hash", "refused_file"), [
+    pytest.param("missing", None, None, id="no-meta"),
+    pytest.param("null", None, None, id="no-done-hash"),
+    pytest.param("v1", None, None, id="earlier-meta"),
+    pytest.param("bad meta", None, None, id="malformed-meta"),
+    pytest.param("bad result", None, None, id="malformed-result"),
+    pytest.param("null", "manifest_sha256", "manifest.json", id="another-manifest"),
+    pytest.param("v1", "metrics_sha256", "metrics.jsonl", id="another-metrics"),
+    pytest.param("v1", "result_sha256", "result.json", id="another-result"),
+    pytest.param("changed DONE", None, "DONE", id="changed-DONE"),
+    pytest.param("short carried", None, "carried.jsonl", id="short-carried-with-no-done-hash"),
+])  # fmt: skip
+def test_a_run_whose_line_fits_is_scored_again(
+    first, again, closed, bench, f1, monkeypatch, damage, other_hash, refused_file
+):
+    original = first.folder("base")
+    run, book = again / original.name, again / "ledger.tsv"
+    path = run / "score_meta.json"
+    meta = read(path)
+    if damage == "missing":
+        path.unlink()
+    elif damage == "bad meta":
+        path.write_bytes(b"{")
+    elif damage == "bad result":
+        (run / "result.json").write_bytes(b"{")
+    elif damage == "changed DONE":
+        mark = run / "DONE"
+        mark.write_bytes(mark.read_bytes() + b"\n")
+    else:
+        if damage == "v1":
+            meta["schema_version"] = "fcl.score-meta/v1"
+        else:
+            meta["done_sha256"] = None
+        path.write_bytes(json_bytes(meta) + b"\n")
+        if damage == "short carried":
+            _shorten_the_carried(run, book)
+    if other_hash:
+        _take_another_line(other_hash)(run, book)
+
+    calls = watch_scorer(monkeypatch)
+    before, kept = book.read_bytes(), doubles.tree(run)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE),
+                      code=3 if refused_file else 0)  # fmt: skip
+    (row,) = data["runs"]
+    assert row["run_id"] == run.name and row["ledger"] == "OK"
+    assert book.read_bytes() == before
+    assert len(ledger_rows(again)) == len(ledger_rows(first.runs))
+    if refused_file is None:
+        assert row["did"] == "scored" and is_whole(row)
+        assert calls == ["score", "report"] and data["out_dir"] is not None
+        assert doubles.tree(run) == doubles.tree(original)
+    else:
+        assert row["did"] == "refused"
+        assert row["reason"].startswith("LEDGER_MISMATCH") and refused_file in row["reason"]
+        assert data["out_dir"] is None
+        if other_hash == "result_sha256":
+            assert calls == ["score"]
+            assert doubles.tree(run) == doubles.tree(original)
+        else:
+            assert calls == [] and doubles.tree(run) == kept
+
+
+@pytest.mark.parametrize("damage", [
+    "none", "torn-result", "result-schema", "earlier-meta", "missing-check", "string-check",
+    "derived-and-string-check", "upgrade",
+])
+def test_changed_done_precedes_a_score_format_recovery(
+    first, again, closed, bench, f1, monkeypatch, damage
+):
+    original = first.folder("base")
+    run, book = again / original.name, again / "ledger.tsv"
+    result, meta_path, mark = (run / name for name in (*SCORING, "DONE"))
+    meta = read(meta_path)
+    assert meta["done_sha256"] == sha256_file(mark)
+    if damage == "torn-result":
+        result.write_bytes(b"{")
+    elif damage == "result-schema":
+        malformed = read(result)
+        del malformed["grade"]
+        result.write_bytes(json_bytes(malformed) + b"\n")
+    elif damage == "earlier-meta":
+        meta["schema_version"] = "fcl.score-meta/v1"
+    elif damage in {"missing-check", "upgrade"}:
+        assert meta["ledger_checks"].pop("made_texts") is True
+    elif damage in {"string-check", "derived-and-string-check"}:
+        meta["ledger_checks"]["made_texts"] = "true"
+    meta_path.write_bytes(json_bytes(meta) + b"\n")
+    if damage == "derived-and-string-check":
+        path = run / "outputs/derived.jsonl"
+        assert not path.exists()
+        derived = {"kind": "context", "item_id": "F1-q2", "tier": "in",
+                   "ask_index": 1, "parts": []}  # fmt: skip
+        path.write_bytes(json_bytes(derived) + b"\n")
+        done = read(mark)
+        done["outputs"]["outputs/derived.jsonl"] = sha256_file(path)
+        mark.write_bytes(json_bytes(done) + b"\n")
+    elif damage != "upgrade":
+        mark.write_bytes(mark.read_bytes() + b"\n")
+
+    upgrade = damage == "upgrade"
+    assert (meta["done_sha256"] == sha256_file(mark)) is upgrade
+    calls = watch_scorer(monkeypatch)
+    before, kept = book.read_bytes(), doubles.tree(run)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=0 if upgrade else 3)
+    (row,) = data["runs"]
+    assert row["run_id"] == run.name and book.read_bytes() == before
+    if upgrade:
+        assert row["did"] == "scored" and is_whole(row)
+        assert calls == ["score", "report"] and data["out_dir"] is not None
+        assert doubles.tree(run) == doubles.tree(original)
+    else:
+        assert row["did"] == "refused" and row["reason"].startswith("LEDGER_MISMATCH")
+        assert "DONE" in row["reason"]
+        assert calls == [] and data["out_dir"] is None
+        assert doubles.tree(run) == kept
+
+
+@pytest.mark.parametrize("version", ["earlier", "torn"])
+@pytest.mark.parametrize("damage", [_lose_the_carried, _shorten_the_carried], ids=["gone", "short"])
+def test_changed_carried_precedes_a_meta_format_recovery(
+    first, again, closed, bench, f1, monkeypatch, version, damage
+):
+    run, book = again / first.folder("base").name, again / "ledger.tsv"
+    path = run / "score_meta.json"
+    meta = read(path)
+    assert meta["done_sha256"] == sha256_file(run / "DONE")
+    assert read(run / "result.json")["carried_sha256"] == sha256_file(run / "carried.jsonl")
+    if version == "earlier":
+        meta["schema_version"] = "fcl.score-meta/v1"
+        path.write_bytes(json_bytes(meta) + b"\n")
+    else:
+        path.write_bytes(b"{")
+    damage(run, book)
+    calls = watch_scorer(monkeypatch)
+    before, kept = book.read_bytes(), doubles.tree(run)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
+    (row,) = data["runs"]
+    assert (row["run_id"], row["did"]) == (run.name, "refused")
+    assert row["reason"].startswith("LEDGER_MISMATCH") and "carried.jsonl" in row["reason"]
+    assert calls == [] and data["out_dir"] is None
+    assert book.read_bytes() == before and doubles.tree(run) == kept
+
+
+def test_a_score_made_again_can_disprove_question_match(first, again, closed, bench, f1, monkeypatch):
+    run = again / first.folder("base").name
+    path, mark = run / "score_meta.json", run / "DONE"
+    raw = run / "outputs/calls.jsonl"
+    calls = doubles.lines(raw)
+    answer = next(line for line in calls if line["call_kind"] == "generate")
+    answer["text"] += " altered"
+    raw.write_bytes(b"".join(json_bytes(line) + b"\n" for line in calls))
+    done = read(mark)
+    done["outputs"]["outputs/calls.jsonl"] = sha256_file(raw)
+    mark.write_bytes(json_bytes(done) + b"\n")
+    meta = {**read(path), "schema_version": "fcl.score-meta/v1", "done_sha256": sha256_file(mark)}
+    path.write_bytes(json_bytes(meta) + b"\n")
+    book, result = again / "ledger.tsv", run / "result.json"
+    before = book.read_bytes(), result.read_bytes()
+
+    invoked = watch_scorer(monkeypatch)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
+    (row,) = data["runs"]
+    assert (row["did"], row["ledger"], row["question_match"]) == ("scored", "OK", False)
+    assert invoked == ["score", "report"]
+    assert (book.read_bytes(), result.read_bytes()) == before
+
+
+def test_a_failed_line_is_not_used_for_a_scored_run(first, again, closed, bench, f1, monkeypatch):
+    run, book = again / first.folder("base").name, again / "ledger.tsv"
+    rewrite_lines(book, lambda row: row["run_id"] == run.name and row.update(
+        status="FAILED", task_score=None))  # fmt: skip
+    calls, before = watch_scorer(monkeypatch), doubles.tree(again)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
+    (row,) = data["runs"]
+    assert (row["did"], row["ledger"]) == ("refused", "FAILED")
+    assert "LEDGER_MISMATCH" in row["reason"] and "DONE" in row["reason"]
+    assert calls == [] and data["out_dir"] is None
+    assert doubles.tree(again) == before
 
 
 def test_runs_that_were_not_touched_are_skipped_without_a_runtime_or_the_scorer(
@@ -488,7 +729,7 @@ def runtimes(bench: Bench) -> list[int]:
     found = []
     for pid in marked(bench.mark):
         with contextlib.suppress(OSError):
-            if b"fcl.runtime.main" in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+            if runtime_argv(pid) is not None:
                 found.append(pid)
     return found
 
@@ -703,6 +944,50 @@ def test_a_dead_run_of_another_request_is_not_replaced(cli, f1, monkeypatch, lin
     assert [r["status"] for r in ledger_rows(runs)] == ["FAILED"] * lined
 
 
+@pytest.mark.parametrize(("same", "ended", "code"), [
+    pytest.param(False, False, 3, id="another-dead"),
+    pytest.param(True, False, 1, id="same-dead"),
+    pytest.param(False, True, 3, id="another-ended"),
+])  # fmt: skip
+def test_a_refused_start_does_not_bury_another_request(cli, f1, monkeypatch, same, ended, code):
+    found, sealed, released = cli(), [], []
+    runs = found.root / "runs"
+
+    @contextlib.contextmanager
+    def launch_refusing(state, launch):
+        def refuse(op, payload):
+            assert op == "session_start"
+            run = Path(payload["run_dir"])
+            assert not run.exists()
+            entrant = {**payload, "state_dir": str(state.with_name("other"))}
+            if not same:
+                entrant["arm"] = "ctx-full"
+            with doubles.running(config=RunConfig.from_record(launch.config)) as other:
+                other.ok("session_start", entrant)
+                if ended:
+                    other.ok("shutdown")
+            sealed.append((run, doubles.tree(run)))
+            raise errors.ContractError(errors.BAD_REQUEST, "the start was refused")
+
+        yield SimpleNamespace(call=refuse)
+
+    monkeypatch.setattr(found.link, "launch", launch_refusing)
+    monkeypatch.setattr(found.link, "end", released.append)
+    data = found.run(*wanted(found, f1, *DOC), code=code)
+    ((run, before),), (row,) = sealed, data["runs"]
+    assert released == [run.with_suffix(".state")]
+    assert row["run_id"] == run.name and data["replaced"] == []
+    assert (run / "DONE").exists() == ended and doubles.tree(run) == before
+    if same:
+        assert (row["did"], row["ledger"]) == ("ran", "FAILED")
+        assert "the start was refused" in row["reason"]
+        assert [(line["run_id"], line["status"]) for line in ledger_rows(runs)] == [(run.name, "FAILED")]
+    else:
+        assert (row["did"], row["ledger"]) == ("refused", None)
+        assert row["reason"].startswith("LEDGER_MISMATCH") and "another arm than" in row["reason"]
+        assert not (runs / "ledger.tsv").exists()
+
+
 @pytest.mark.parametrize("status", ["OK", "INVALID"])
 def test_a_scored_run_that_lost_its_end_mark_is_not_replaced(first, again, closed, bench, f1, status):
     """죽은 run이 아니다: 장부에 채점한 줄이 있다."""
@@ -806,6 +1091,18 @@ def test_the_run_id_is_made_from_the_request(closed, f1, twice, monkeypatch):
     def placed(at, value):
         return (*PLACE[:at], value, *PLACE[at + 1 :])
 
+    def name_with_world_field(**changes):
+        world_config = eval_cmd.worlds.World.config
+
+        def one_field(world, rendering, cells):
+            config = world_config(world, rendering, cells)
+            return {**config, "world": {**config["world"], **changes}}
+
+        # 분할과 봉인의 값만 따로 바꾼다. 세계를 다시 봉인하면 seed도 달라진다.
+        with monkeypatch.context() as patch:
+            patch.setattr(eval_cmd.worlds.World, "config", one_field)
+            return name()
+
     def like(folder, **changes) -> Path:
         """내용은 `dated`와 같고 manifest의 그 항목만 다른 세계."""
         world = Path(shutil.copytree(f1, closed.root / folder))
@@ -827,10 +1124,51 @@ def test_the_run_id_is_made_from_the_request(closed, f1, twice, monkeypatch):
         name(base=revision), name("--volume", "in,near"), name("--mode", "choice-gen"),
         name("--harness-seed", "1"), name("--budget-file", budget), name(place=placed(1, "cuda")),
         name(place=placed(3, "bfloat16")), name(place=placed(5, "1024")),
+        name_with_world_field(split_id="train"), name_with_world_field(seal_manifest_sha256=BODY_SHA256),
     ]  # fmt: skip
+    learned = closed.root / "learned"
+    learned.mkdir()
+    for file, data in (("a", b"learned 1"), ("b", b"learned 2"), ("c", b"learned 1")):
+        (learned / file).write_bytes(data)
+    names += [name("--checkpoint", learned / "a"), name("--checkpoint", learned / "b")]
     assert len(set(names)) == len(names)
+    assert name("--checkpoint", learned / "c") == names[-2]  # 이름만 다르다
     assert name(world=closed.root / "dated") == names[0]
     assert name() == name(arms="base,ctx-full") == name("--volume", "over2,in,near") == names[4]
+
+
+def test_a_request_without_a_checkpoint_keeps_its_name():
+    """손으로 적은 요청 하나의 정체. 기댓값은 checkpoint의 자리가 생기기 앞의 코드가 낸 것이다."""
+    world = {"generator_version": "g1", "world_sha256": "1" * 64, "split_id": "dev",
+             "seal_manifest_sha256": None, "reference_tokenizer_sha256": "2" * 64}  # fmt: skip
+    config = {
+        "world": world, "rendering": "doc", "readout_mode": "gen",
+        "tiers": [{"tier": "in", "pieces": 1}, {"tier": "near", "pieces": 2}],
+    }  # fmt: skip
+    seeds = dict.fromkeys(("init_seed", "order_seed", "sample_seed"))
+    job = {
+        "group": "transformer", "arm": "ctx-full", "base": "local:org/model",
+        "seeds": {**seeds, "world_seed": 7, "harness_seed": 0}, "budget": {"calls": 100},
+        "device": "cpu", "dtype": "float32", "served_w": 2048,
+    }  # fmt: skip
+    before = "0c743f776e289f54baecde2b9ed6da04a0dda3b343da25c0548a9652be241e32"
+    asked = eval_cmd._request(job, config, "c" * 40)
+    assert hash_obj(asked) == before and "checkpoint_sha256" not in asked
+    given = [eval_cmd._request(job, config, "c" * 40, digit * 64) for digit in "34"]
+    assert [found["checkpoint_sha256"] for found in given] == ["3" * 64, "4" * 64]
+
+
+@pytest.mark.parametrize("kind", ["folder", "link", "nothing", "answers"])
+def test_a_checkpoint_that_is_no_regular_file_is_refused(closed, f1, kind):
+    """묶음도 runtime과 같은 파일만 받고, 아무것도 띄우기 앞에 거부한다."""
+    real, link, answers = (closed.root / name for name in ("real", "link", "oracle"))
+    real.write_bytes(b"learned")
+    link.symlink_to(real)
+    answers.mkdir()
+    (answers / "real").write_bytes(b"learned")
+    given = {"folder": closed.root / "model", "link": link, "nothing": closed.root / "none",
+             "answers": answers / "real"}[kind]  # fmt: skip
+    refused(closed, *wanted(closed, f1, "--checkpoint", given), says="checkpoint")
 
 
 # --- (4) 아무것도 만들기 앞의 거부 -------------------------------------------------------------------------
@@ -1225,6 +1563,36 @@ def test_a_refused_report_does_not_hide_an_invalid_run(
         assert "no report today" in data["error"]["message"]
     if invalid:
         assert run.name in data["error"]["message"]
+
+
+@pytest.mark.parametrize(("invalid", "code"), [(True, 3), (False, 1)], ids=["invalid", "whole"])
+def test_a_report_that_cannot_be_started_is_told_with_the_runs(
+    first, again, closed, bench, f1, monkeypatch, invalid, code
+):
+    run = again / first.folder("base").name
+    if invalid:
+        (again / "ledger.tsv").unlink()
+        for name in SCORING:
+            (run / name).unlink()
+        _shorten_the_carried(run, None)
+    asked = asking(f1, bench.model, "--runs-dir", again, *BASE)
+    before = closed.run(*asked, code=3 if invalid else 0)
+    (row,) = before["runs"]
+    assert row["ledger"] == ("INVALID" if invalid else "OK")
+    assert before["out_dir"] is not None
+    evaluate = commands._evaluate
+
+    def unavailable(arguments, context):
+        if arguments[0] == "report":
+            raise OSError("the report process could not be started")
+        return evaluate(arguments, context)
+
+    monkeypatch.setattr(commands, "_evaluate", unavailable)
+    data = closed.run(*asked, code=code)
+    assert data["runs"] == [{**row, "did": "skipped"}]
+    assert data["ledger_head"] == before["ledger_head"]
+    assert data["out_dir"] is None and data["start_failures"] == []
+    assert "no report: INTERNAL: OSError" in data["error"]["message"]
 
 
 # --- (6) 경로의 분리 -------------------------------------------------------------------------------------

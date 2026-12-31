@@ -57,7 +57,7 @@ class _NoMeter:
     def _refuse(self, *args, **kwargs):
         raise ContractError(INTERNAL, "models_check does not use the model")
 
-    call = tool_call = state = store_move = write_step = _refuse
+    call = tool_call = state = store_move = write_step = tagged = _refuse
 
 
 def _model_data(backend: Backend) -> dict:

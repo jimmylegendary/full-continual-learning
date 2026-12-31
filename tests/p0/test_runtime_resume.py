@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 import shutil
 from contextlib import contextmanager
 
@@ -1540,7 +1542,11 @@ def test_a_group_that_swallows_a_refusal_ends_as_one_that_does_not(
     ]
     assert quiet == loud
     first, asked, again, _ = quiet["answers"]
-    assert first[0] == BAD_REQUEST and "used only while" in first[1]
+    assert first[:2] == (
+        BAD_REQUEST,
+        "the model and the meter are used only during feed_piece, end_feed, retract_source, "
+        "replace_source, sleep, store moves, ask or fork_probe in an open segment",
+    )
     if not PLACES[place][2]:  # 그 요청만 실패했다
         assert asked["raw_text"] == doubles.REPLY and again == first
         assert quiet["done"] == ("OK", None)
@@ -1667,6 +1673,36 @@ def test_the_lock_is_held_before_the_suspension_is_read(tmp_path, monkeypatch):
         assert seen == [True]
         client.ok("shutdown")  # 이어받지 않고 끝난다. run은 중단된 그대로다
         assert not is_locked(run)
+
+
+def test_a_run_folder_that_is_not_one_is_refused_before_it_is_read(tmp_path, monkeypatch):
+    suspend_mid_feed(tmp_path)
+    run, seen = tmp_path / "runs/r1", []
+    opened, read_suspension = os.open, sessions.read_suspension
+    failed = []
+
+    def opening(path, flags, *args, **kwargs):
+        if path == run and flags & os.O_DIRECTORY and not failed:
+            failed.append(path)
+            raise NotADirectoryError(errno.ENOTDIR, "the run is not a folder")
+        return opened(path, flags, *args, **kwargs)
+
+    def read(folder):
+        seen.append(is_locked(folder))
+        return read_suspension(folder)
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(sessions, "read_suspension", read)
+    payload = start_payload(tmp_path)
+    with running(config=world_config(2, 3)) as client:
+        response = client.send("session_start", payload)
+        assert failed == [run] and run.is_dir()
+        assert seen == []
+        assert response.error.code == BAD_REQUEST
+        assert response.error.message == "the run folder is already used, and not by a run suspended last"
+        client.ok("session_start", payload)
+        assert seen == [True]
+        client.ok("shutdown")
 
 
 def test_a_refused_start_on_a_used_run_folder_lets_it_go(tmp_path):

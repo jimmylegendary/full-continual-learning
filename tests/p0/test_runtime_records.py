@@ -1795,6 +1795,49 @@ def test_a_new_start_on_a_folder_that_is_held_writes_nothing(tmp_path):
         client.ok("session_start", start_payload(tmp_path))
 
 
+@pytest.mark.parametrize(("failure", "existed", "left", "code"), [
+    pytest.param("lock", False, True, INTERNAL, id="new-before-lock"),
+    pytest.param("lock", True, True, INTERNAL, id="existing-before-lock"),
+    pytest.param("manifest", False, False, INTERNAL, id="new-after-lock"),
+    pytest.param("manifest", True, True, INTERNAL, id="existing-after-lock"),
+    pytest.param("held", True, True, STATE_LOCKED, id="another-lock"),
+])  # fmt: skip
+def test_a_folder_that_was_not_locked_is_not_removed(tmp_path, monkeypatch, failure, existed, left, code):
+    run, seen = tmp_path / "runs/r1", []
+    if existed:
+        run.mkdir(parents=True)
+
+    opened = os.open
+
+    def opening(path, flags, *args, **kwargs):
+        if path == run and flags & os.O_DIRECTORY:
+            seen.append("lock")
+            raise OSError(errno.EIO, "the run folder could not be opened")
+        return opened(path, flags, *args, **kwargs)
+
+    def write_manifest(folder, manifest):
+        assert is_locked(folder)
+        seen.append("manifest")
+        raise OSError(errno.EIO, "the manifest could not be written")
+
+    with running(config=world_config(1)) as client:
+        if failure == "held":
+            with holding(run):
+                assert client.refused("session_start", start_payload(tmp_path)) == code
+                assert run.is_dir() and is_locked(run)
+        else:
+            with monkeypatch.context() as patch:
+                if failure == "lock":
+                    patch.setattr(os, "open", opening)
+                else:
+                    patch.setattr(records, "write_manifest", write_manifest)
+                assert client.refused("session_start", start_payload(tmp_path)) == code
+            assert seen == [failure]
+    assert run.is_dir() == left
+    if left:
+        assert not list(run.iterdir()) and not is_locked(run)
+
+
 def test_a_failed_line_is_written_under_the_lock(tmp_path, monkeypatch):
     """`DONE`이 있는지 보는 때부터 장부에 붙이는 때까지다."""
     run, ledger, seen = dead(tmp_path), tmp_path / "ledger.tsv", []
@@ -1834,6 +1877,27 @@ def test_the_failed_line_of_a_run_that_died(tmp_path):
     assert row["metrics_sha256"] == sha256_hex((run / "metrics.jsonl").read_bytes())
     # 끝난 구간의 비용은 있다. 묻는 도중에 죽었으면 장부에 그 구간의 행이 없어 계산 열이 모두 빈다
     assert row["feed_calls"] == 0 and row["tiers"] is None
+
+
+def test_a_dead_run_with_a_whole_task_has_no_scores(tmp_path, monkeypatch):
+    def no_end_mark(*args, **kwargs):
+        raise OSError(errno.EIO, "the end mark could not be written")
+
+    monkeypatch.setattr(records, "write_done", no_end_mark)
+    with running(config=world_config(1)) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ask("i1")
+        assert client.refused("shutdown") == INTERNAL
+    assert client.exit_code == 1
+    run, ledger = tmp_path / "runs/r1", tmp_path / "ledger.tsv"
+    assert not (run / "DONE").exists()
+    fail(ledger, run)
+    (row,) = verify_ledger(ledger.read_bytes())
+    assert (row["run_id"], row["status"]) == ("r1", "FAILED")
+    assert (row["tiers"], row["task_answer_requests"]) == ("in", 1)
+    assert (row["task_score"], row["result_sha256"]) == (None, None)
 
 
 @pytest.mark.parametrize("damage", ["gone", "torn"])

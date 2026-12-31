@@ -174,6 +174,16 @@ class Question:
         return record
 
 
+def question_request_sha256(question: Question, mode: str) -> str:
+    """읽기 방식과 문항의 정규 JSON hash. 선택지가 없으면 null이고, 있으면 받은 순서 그대로다."""
+    return hash_obj({
+        "item_id": question.item_id,
+        "question": question.question,
+        "options": question.options,
+        "mode": mode,
+    })
+
+
 # --- oracle: 세계의 잠재 구조 -----------------------------------------------------
 
 _SLOT_SCHEMAS = {

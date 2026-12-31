@@ -54,6 +54,7 @@ def load_group_adapter(
 # 표에 있는 이름은 아직 없어도 유효한 arm 이름이고, run manifest는 이 표의 이름을 모두 받는다.
 # 군은 이름을 따른다: `hope`, `hope-nosleep`은 hope, `mel-`로 시작하는 것은 melete, 나머지는
 # transformer. `hope`, melete, `*-adapt`, `ft-*`는 "P1", 그 밖은 "P0-2"다(docs/18 §4).
+# `replay-only`는 이름 규칙의 예외다. melete의 `mel-full` 세션 안에서 도는 대조다.
 ARMS: Mapping[str, Mapping[str, str | None]] = {
     "transformer": {
         "base": None,
@@ -100,6 +101,7 @@ ARMS: Mapping[str, Mapping[str, str | None]] = {
         "mel-randjudge": "P1",
         "mel-revalloc": "P1",
         "mel-untrained": "P1",
+        "replay-only": "P1",
     },
 }
 

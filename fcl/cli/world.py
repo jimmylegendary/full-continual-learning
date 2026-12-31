@@ -14,7 +14,8 @@
 
 **요청의 차례**(`cell_requests`)는 arm을 보지 않는다. 칸마다 새 조각이 있으면 `experience_add` 하나와
 `end_feed`, 없으면 `end_feed` 하나, 그 뒤에 문항마다 `ask` 하나다. 둘째 칸부터는 첫 요청에
-`reopen: true`가 붙는다.
+`reopen: true`가 붙는다. 부르는 쪽이 `sleep`을 켜면 새 조각이 있는 칸의 `end_feed` 앞에 `sleep` 하나가
+든다. 새 조각이 없는 칸에는 들지 않는다.
 """
 
 from __future__ import annotations
@@ -219,12 +220,18 @@ def piece_record(piece: Piece, rendering: str) -> dict:
     return {"kind": rendering, **piece.to_record()}
 
 
-def feed_requests(pieces: Sequence[Mapping], *, reopen: bool) -> list[Request]:
-    """칸 하나의 투입. `pieces`는 새 조각의 레코드이고, `reopen`은 앞 칸의 투입이 닫혀 있다는 뜻이다."""
+def feed_requests(
+    pieces: Sequence[Mapping], *, reopen: bool, sleep: bool = False
+) -> list[Request]:
+    """칸 하나의 투입. `pieces`는 새 조각의 레코드이고, `reopen`은 앞 칸의 투입이 닫혀 있다는 뜻이다.
+
+    `sleep`이면 새 조각을 넣은 뒤 투입을 닫기 앞에 한 번 잔다.
+    """
     again = {"reopen": True} if reopen else {}
     if not pieces:
         return [("end_feed", again)]
-    return [("experience_add", {"pieces": list(pieces), **again}), ("end_feed", {})]
+    slept = [("sleep", {})] if sleep else []
+    return [("experience_add", {"pieces": list(pieces), **again}), *slept, ("end_feed", {})]
 
 
 def ask_requests(questions: Sequence[Question], mode: str) -> list[Request]:
@@ -233,7 +240,12 @@ def ask_requests(questions: Sequence[Question], mode: str) -> list[Request]:
 
 
 def cell_requests(
-    pieces: Sequence[Mapping], questions: Sequence[Question], mode: str, *, reopen: bool
+    pieces: Sequence[Mapping],
+    questions: Sequence[Question],
+    mode: str,
+    *,
+    reopen: bool,
+    sleep: bool = False,
 ) -> list[Request]:
     """칸 하나의 요청 전부를 보낼 차례로."""
-    return feed_requests(pieces, reopen=reopen) + ask_requests(questions, mode)
+    return feed_requests(pieces, reopen=reopen, sleep=sleep) + ask_requests(questions, mode)

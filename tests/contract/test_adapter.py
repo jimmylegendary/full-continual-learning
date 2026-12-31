@@ -197,7 +197,7 @@ def _members(protocol):
 
 
 def test_meter_interface():
-    assert _members(Meter) == {"call", "write_step", "store_move", "tool_call", "state"}
+    assert _members(Meter) == {"call", "write_step", "store_move", "tool_call", "state", "tagged"}
     assert {"call_kind", "n_forward", "n_backward"} <= set(_parameters(Meter.call))
 
 
@@ -260,6 +260,8 @@ def test_backend_interface():
     }  # fmt: skip
     assert {"hidden", "ffn"} == {field.name for field in fields(adapter.Activations)}
     assert {"device", "dtype"} <= {field.name for field in fields(adapter.BackendSpec)}
+    flag = inspect.signature(Backend.generate).parameters["token_logprobs"]
+    assert flag.kind == flag.KEYWORD_ONLY and flag.default is False
 
 
 def test_the_backend_says_its_longest_input_and_where_its_weights_come_from():
@@ -294,12 +296,24 @@ def test_when_a_group_may_use_the_model_is_written_down():
     allowed, elsewhere = doc.split("모델을 부를 수 있는 때.")[1].split("그 밖")
     for name in ("generate", "loglik", "activations", "autograd", "tool_call", "write_step",
                  "store_move", "feed_piece", "end_feed", "retract_source", "replace_source",
-                 "ask"):  # fmt: skip
+                 "sleep", "ask"):  # fmt: skip
         assert f"`{name}`" in allowed
+    assert "`store`의 이동" in allowed and "`store`의 조회" in elsewhere
     for name in ("open_session", "save", "restore", "state_digest", "capabilities",
                  "arm_manifest", "diff"):  # fmt: skip
         assert f"`{name}`" in elsewhere
     assert "BAD_REQUEST" in elsewhere
+
+
+def test_what_a_store_does_is_written_down():
+    doc = " ".join(GroupAdapter.store.__doc__.split())
+    for sentence in (
+        "조회(`ls`, `show`)는 state를 바꾸지 않고 모델과 계량기를 쓰지 않는다",
+        "모르는 id는 BAD_REQUEST(ContractError)다",
+        "이미 그 층에 있는 항목의 이동은 예외가 아니다: 이동 행 없이 같은 state를 돌려준다",
+        "층의 자리가 state digest에 드는지는 군이 정한다",
+    ):
+        assert sentence in doc
 
 
 def test_which_end_feed_changes_nothing_is_written_down():

@@ -8,6 +8,10 @@
 없거나 다른 run의 이름이 적힌 장부의 비용, INVALID인 run의 점수가 그렇다. 세계에 문항이 있는데 run이 돌지 않은
 칸은 `tiers_not_run`에 있고, 칸마다의 표에 값이 모두 `NOT RUN`인 행으로 나온다.
 
+**복사본에 묻기.** `probes`는 run이 state의 복사본에 물은 것을 칸과 구간마다 더한 것이다(요청 수, 문항 수, 걸린
+시간의 합). `events.jsonl`에서 온다. 이 시간은 그 구간의 시간에 이미 들어 있고 빼지 않는다. 과제 구간의 시간에는
+질문과 복사본에 묻기 사이에 쉰 시간도 드는데, `elapsed_ms`는 복사본에 묻는 데 든 시간만이고 그 쉰 시간은 드러내지 않는다.
+
 모든 행은 run_id와 그 run의 표시(무작위 초기화 모델인가, 근거 자격이 있는가)로 시작한다. 과제 종류를 합친
 값은 「보조」의 자리에만 있다. 글 전체가 가장 낮은 등급의 문구 검사(`wording`)를 지나야 파일을 쓴다.
 """
@@ -19,13 +23,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from fcl.bench.eval import integrity, places, wording
-from fcl.bench.eval.score import check_scored
+from fcl.bench.eval.score import check_scored_with_done
 from fcl.contracts import ledger, scoring, vocab
-from fcl.contracts.canon import json_bytes, sha256_file
+from fcl.contracts.canon import json_bytes, parse_json, sha256_hex
 from fcl.contracts.errors import ContractError, FormatError
+from fcl.runtime.manifest import EVENTS_NAME
 from fcl.runtime.recorder import METRICS_NAME
 
-REPORT_SCHEMA_VERSION = "fcl.eval-report/v1"
+REPORT_SCHEMA_VERSION = "fcl.eval-report/v2"
 REPORT_JSON, REPORT_MARKDOWN = places.REPORT_FILES
 MISSING = "NOT RUN"
 
@@ -41,19 +46,53 @@ _SEGMENT_FIELDS = (
 # --- run 하나의 값 ---------------------------------------------------------------------------
 
 
-def _rows(run: integrity.Run, done: Mapping | None) -> list | None:
-    """비용을 계산할 장부. `DONE`이 적은 그 파일이 아니거나, 끝난 이 run의 것이 아니면 None이다."""
+def _listed(run: integrity.Run, done: Mapping | None, name: str) -> bytes | None:
+    """`DONE`이 적은 그 파일의 내용. 아니면 None이다."""
     if done is None:
         return None
     try:
-        listed = done["outputs"].get(METRICS_NAME)
-        data = (run.path / METRICS_NAME).read_bytes()
-        if sha256_file(run.path / METRICS_NAME) != listed:
-            return None
+        data = (run.path / name).read_bytes()
+    except OSError:
+        return None
+    return data if sha256_hex(data) == done["outputs"].get(name) else None
+
+
+def _rows(run: integrity.Run, done: Mapping | None) -> list | None:
+    """비용을 계산할 장부. `DONE`이 적은 그 파일이 아니거나, 끝난 이 run의 것이 아니면 None이다."""
+    data = _listed(run, done, METRICS_NAME)
+    if data is None:
+        return None
+    try:
         rows = ledger.check_metrics(ledger.parse_metrics(data), complete=True)
-    except (ContractError, OSError, ValueError, RecursionError):
+    except (ContractError, ValueError, RecursionError):
         return None
     return None if integrity.other_names(run, rows) else rows
+
+
+def _probes(run: integrity.Run, done: Mapping | None) -> list[dict] | None:
+    """칸과 구간마다 복사본에 물은 것의 합. 이벤트가 `DONE`이 적은 그 파일이 아니거나 꼴이 다르면 None이다."""
+    data = _listed(run, done, EVENTS_NAME)
+    if data is None:
+        return None
+    found: dict[tuple[int, int], list[Mapping]] = {}
+    tiers, segments = tuple(vocab.TIERS), tuple(SEGMENT_NAMES)
+    try:
+        for event in map(parse_json, data.splitlines()):
+            if event["event"] == "probed":
+                place = tiers.index(event["tier"]), segments.index(event["segment"])
+                found.setdefault(place, []).append(event)
+        return [
+            {
+                "tier": tiers[tier],
+                "segment": segments[segment],
+                "requests": len(events),
+                "items": sum(event["count"] for event in events),
+                "elapsed_ms": ledger.sum_ms(event["elapsed_ms"] for event in events),
+            }
+            for (tier, segment), events in sorted(found.items(), key=lambda pair: pair[0])
+        ]
+    except (ContractError, KeyError, TypeError, ValueError, RecursionError):
+        return None
 
 
 def _storage(rows: Sequence[Mapping]) -> dict[str, dict]:
@@ -128,15 +167,9 @@ def _costs(rows: Sequence[Mapping], tiers: Iterable[str]) -> tuple[dict, dict]:
 def describe_run(run_dir: Path) -> dict:
     """run 폴더 하나의 보고. 없는 값은 None이다."""
     run = integrity.open_run(run_dir)
-    result, meta = check_scored(run)
+    result, meta, done = check_scored_with_done(run)
     wording.check_label(result["status"], result["grade"])
     valid = not result["invalid_reasons"]
-    try:
-        done, _ = integrity.read_end_mark(run.path)
-    except ContractError:
-        if valid:
-            raise
-        done = None  # 이미 무효인 run은 비용 없이 싣는다
     rows = _rows(run, done)
     costs, by_tier = (None, {}) if rows is None else _costs(rows, result["tiers"])
     model, execution = run.manifest["model"], run.execution
@@ -159,6 +192,7 @@ def describe_run(run_dir: Path) -> dict:
         "contaminated": meta["contaminated"],
         "invalid_reasons": result["invalid_reasons"],
         "costs": costs,
+        "probes": _probes(run, done),
         "tiers": {
             tier: {
                 "costs": by_tier.get(tier),
@@ -241,6 +275,11 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
 
     lines = ["# 채점 보고서", ""]
     lines += [f"없는 값은 {MISSING}이다. 비용은 그 run의 장부에서 계산했다.", ""]
+    lines += [
+        "`question_match`는 첫 질문의 요청, 원시 출력이나 되묻기 틀에 따른 답, 불가의 입력 길이 근거를 "
+        "확인한다. null은 이 대조를 수행할 수 없었다는 뜻이다.",
+        "",
+    ]
     lines += _table(
         "run",
         ["결과 상태", "근거 자격", "막은 조건", "군", "arm", "렌더링", "읽기 방식", "모델",
@@ -308,6 +347,13 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
         f"- {run['run_id']}: {again['tier']} 칸은 모든 문항을 앞 칸에서 옮길 수 있어, 과제 구간이 비지 "
         f"않게 모두 다시 물었다. 그래서 호출이 {_shown(again['extra_calls'])}건 늘었다"
         for run in runs for again in run["reasked_tiers"]
+    ]  # fmt: skip
+    idle = {"task": ". 그 앞에 쉰 시간도 과제 시간에 들지만 이 값에는 없다"}
+    notes += [
+        f"- {run['run_id']}: {probe['tier']} 칸의 {SEGMENT_NAMES[probe['segment']]} 구간에서 state의 복사본에 "
+        f"문항 {probe['items']}개를 물었다(요청 {probe['requests']}건). 걸린 {_shown(probe['elapsed_ms'])} ms는 "
+        f"{probe['tier']} 칸의 {SEGMENT_NAMES[probe['segment']]} 시간에 들어 있다{idle.get(probe['segment'], '')}"
+        for run in runs for probe in run["probes"] or ()
     ]  # fmt: skip
     notes += [f"- {run['run_id']}: INVALID. {reason}"
               for run in runs for reason in run["invalid_reasons"]]  # fmt: skip

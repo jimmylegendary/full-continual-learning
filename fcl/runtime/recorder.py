@@ -8,17 +8,20 @@
 | `outputs/calls.jsonl` | 모델 연산과 도구 호출마다 원시 출력 한 줄. call 행과 `call_index`로 짝이 맞는다 |
 | `outputs/predictions.jsonl` | (문항, 칸)마다 처음 받은 답. 과제 요청에 응답하기 전에 답마다 한 줄을 덧붙이고, 과제 구간을 닫을 때와 run을 닫을 때 통째로 다시 쓴다 |
 | `outputs/reasks.jsonl` | 다시 물은 요청의 답. 채점에 쓰지 않는다 |
+| `model_records.jsonl` | 군이 준 객체를 차례로 덧붙인다. 첫 줄을 받으면 만든다 |
 | `totals.json` | 닫을 때. 메모리에 쌓은 행의 합계(`ledger.report_totals`) |
 | `DONE` | 맨 끝. 위 파일의 sha256 목록과 끝 상태 |
 
-`events.jsonl`에 남기는 이벤트: `start`와 `end`(host 상태와 오염 표시, 그때 잰 기반 가중치의
-sha256. `resume`과 `suspend`도 같다), `segment-open`과 `segment-close`(state digest),
+`events.jsonl`에 남기는 이벤트: `start`, `end`, `resume`, `suspend`(host 상태와 오염 표시,
+그때 잰 기반 가중치의 sha256), `segment-open`과 `segment-close`(state digest),
 `asked`(군에 물은 질문 하나. 그 뒤의 state digest를 싣고, 재지 못했으면 싣지 않는다),
 `ask-failed`(답이 예측이 되지 못한 질문과 오류 코드. `asked` 바로 뒤다. 상한을 넘긴 질문, runtime이 잰
 digest로 세션이 끝난 질문(STATE_MUTATED), state를 확인하지 못한 질문에는 없다. 군의 `ask`가 스스로 올린
-STATE_MUTATED는 세션을 끝내지 않으므로 다른 실패처럼 실린다), `state-mutated`,
+STATE_MUTATED는 세션을 끝내지 않으므로 다른 실패처럼 실린다), `probed`(state의 복사본에 묻기 하나: 구간, 답한 문항의
+수, 걸린 시간, 그 뒤의 state digest. 실패한 것도 남는다), `slept`(Sleep 뒤의 state),
+`stored`(이동과 그 뒤의 state), `state-mutated`,
 `budget-exceeded`, `oracle-blocked`, `save`와 `restore`(저장본의 이름과 bundle의 sha256),
-`rebuild`(철회와 교체 뒤의 재구성: 다시 넣은 조각 수와 state 크기), `suspend`와 `resume`.
+`rebuild`(철회와 교체 뒤의 재구성: 다시 넣은 조각 수와 state 크기).
 
 **자기 점검.** 계약의 완전성 검사는 투입 밖의 state 행, 마지막 call 행, 마지막 구간의 행이
 빠진 것을 보지 못하고, 합계는 행 둘의 자리나 문항이 바뀐 것을 보지 못한다. 그래서 `DONE`을 쓰기
@@ -32,13 +35,14 @@ STATE_MUTATED는 세션을 끝내지 않으므로 다른 실패처럼 실린다)
 덧붙이고 예측을 통째로 다시 쓰므로 뒤에 보면 없어진 파일이 새로 생겨 있다. link와 폴더는 없는 것과
 같다. 어긋난 run은 중단하지 않고 `DONE`이 INVALID다.
 
-덧붙이는 네 파일(`events.jsonl`, `metrics.jsonl`, `outputs/calls.jsonl`, `outputs/reasks.jsonl`)은
+덧붙이는 파일(`events.jsonl`, `metrics.jsonl`, `outputs/calls.jsonl`, `outputs/reasks.jsonl`,
+그리고 줄을 받은 `model_records.jsonl`)은
 내용까지 본다. 줄을 쓸 때마다 파일별 sha256을 이어 두고, 그때 파일을 한 번 읽어 견준다. 자기 점검이
 보지 않는 것(값이 같고 글이 다른 줄, 번호와 종류와 id만 같은 남의 줄, 빠진 줄바꿈)과, 도중에 없어졌다가
 다음 쓰기가 다시 만든 파일이 여기서 드러난다. 쓰지 못한 줄은 들지 않는다. 이은 run은 이을 때 읽은
 내용(`events.jsonl`은 중단 줄까지)에서 이어 간다. `outputs/predictions.jsonl`은 닫을 때 통째로 다시
 쓰므로 내용을 보지 않는다. 답을 덧붙일 때 이 파일이 없으면 새로 만들지 않고 쓰지 못한 줄로 친다: 없어진
-것이 닫을 때까지 남는다.
+것이 닫을 때까지 남는다. 군의 줄을 받은 적이 없으면 `model_records.jsonl`이 없어야 한다.
 
 **쓰지 못한 줄.** 이벤트, 장부, `outputs/`의 줄을 쓰지 못하면 `faults`에 남고 예외가 올라간다. 그런
 run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤트 자체를 쓰지 못하면 `DONE`도 없다.
@@ -46,7 +50,7 @@ run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤�
 **`DONE`의 이유.** 찾은 것을 `; `로 이은 글이고, 어긋난 것의 전부가 아닐 수 있다: 까닭이 이미 있는 run은
 중단할 때의 source ledger와 저장본을 다시 읽지 않고(`session`), 글은 `_REASON_LIMIT`에서 잘린다.
 
-**봉인하지 못하는 폴더.** 봉인할 때 run 폴더에 `manifest.json`이나 `events.jsonl`이 이미 있으면(군이
+**봉인하지 못하는 폴더.** 봉인할 때 run 폴더에 `manifest.json`, `events.jsonl`이나 선택 기록 파일이 이미 있으면(군이
 여는 중에 만들었다. 비어 있어도 같다) 봉인하지 않는다: BAD_REQUEST이고 run 폴더에 아무것도 남기지 않는다.
 이벤트는 덧붙이는 것이라, 그대로 가면 남의 파일에 줄이 붙고 그 시작이 실패해도 되돌리지 못한다.
 `metrics.jsonl`이나 `outputs`가 이미 있으면 봉인한 뒤에 만들지 못해 실패하고, 있던 것은 그대로다. 기록
@@ -58,12 +62,13 @@ run은 중단하지 않고 `DONE`이 INVALID다. 끝 이벤트나 중단 이벤�
 
 **중단과 이어하기.** 중단은 `DONE`을 쓰지 않는다. 끝나지 않은 장부에 맞춘 자기 점검을 지나면
 `suspend` 이벤트가 마지막 줄이 되고, 거기에 봉인한 manifest, `metrics.jsonl`, `outputs/`의 세 파일,
-그 줄 앞까지의 `events.jsonl`, source ledger, 이어받을 저장본의 sha256이 실린다. 그 점검이 어긋난 것을
+그 줄 앞까지의 `events.jsonl`, source ledger, 이어받을 저장본의 sha256이 실린다. 선택 기록 파일은
+있을 때에만 hash가 실리고, hash가 없으면 파일도 없어야 한다. 그 점검이 어긋난 것을
 찾으면 중단하지 않고, 닫는 쪽의 점검이 그것을 다시 찾지 못해도 `DONE`의 이유에 남는다. `read_suspension`이
 그 값과 지금의 파일을 견준 run만 잇는다. 이을 때 쓰는 값이 하나라도 없는 이벤트로는 잇지 않는다. 중단 줄이
 줄바꿈으로 끝나지 않는 파일로도 잇지 않는다: 이으면 다음 이벤트가 그 줄에 붙는다. 이은 프로세스의 기록은
 `release`까지 메모리에 머문다: 저장본을 복원하지 못하고 끝난 프로세스는 run 폴더에 아무것도 남기지 않고, 그
-run은 다시 이을 수 있다.
+run은 다시 이을 수 있다. 군이 세션을 열 때마다 첫 줄을 내면 이은 파일에는 여는 줄이 두 번 있을 수 있다.
 
 **한계:** `events_sha256`은 중단 줄 앞까지의 것이라 그 줄 자신은 덮지 못한다. 이을 때 쓰는 값 하나를 고친 줄은
 그 값이 말하는 것(파일, 저장본, 가중치)과 달라 거부되지만, 여러 값을 서로 맞춰 고친 줄(다른 저장본의 이름과 그
@@ -120,12 +125,19 @@ METRICS_NAME = "metrics.jsonl"
 TOTALS_NAME = "totals.json"
 CALLS_NAME = "outputs/calls.jsonl"
 REASKS_NAME = "outputs/reasks.jsonl"
+MODEL_RECORDS_NAME = "model_records.jsonl"
+DERIVED_NAME = "outputs/derived.jsonl"
 # 중단 이벤트의 field → 그것이 hash인 파일
 _SUSPENDED_FILES = {
     "metrics_sha256": METRICS_NAME,
     "predictions_sha256": scoring.PREDICTIONS_FILE,
     "calls_sha256": CALLS_NAME,
     "reasks_sha256": REASKS_NAME,
+}
+# 줄을 받은 때에만 만드는 덧붙임 파일. 중단 이벤트에도 선택 field다.
+_OPTIONAL_APPENDED_FILES = {
+    "model_records_sha256": MODEL_RECORDS_NAME,
+    "derived_sha256": DERIVED_NAME,
 }
 # 이은 쪽이 중단 이벤트에서 읽는 값. 하나라도 없으면 무엇을 이을지 모른다
 _SUSPENDED_VALUES = (
@@ -181,6 +193,7 @@ def build_run_manifest(
     lock_sha256: str,
     arm_manifest: Mapping,
     arm_manifest_sha256: str,
+    checkpoint_sha256: str | None = None,
 ) -> dict:
     """session_start의 요청, 실행 설정, 연 backend에서 run manifest를 만든다.
 
@@ -188,9 +201,13 @@ def build_run_manifest(
     - 종료 token은 backend가 생성을 멈추는 것 그대로다(모델의 파일이 정한다).
     - 장치는 session_start 요청의 것이고, 읽기 방식은 실행 설정에 있을 때만 적는다.
     - 조각과 질문은 하나씩 넘긴다. 세계의 파일은 runtime이 읽지 않으므로 `inputs`는 비어 있다.
+    - checkpoint는 그 bytes의 hash와 거기서 만든 id로만 적는다. 경로와 파일 이름은 적지 않는다.
     - `environment.flags`는 실행 설정이 받은 것이고, 허용 목록의 검사를 여기서 한 번 더 거친다.
     """
     model, world, seeds = dict(backend.model_record), config.world, spec.seeds
+    checkpoint = checkpoint_sha256 and {
+        "id": f"sha256-{checkpoint_sha256[:16]}", "sha256": checkpoint_sha256,
+    }  # fmt: skip
     random_init = backend.weights_origin == "random-init"
     data = {
         "generator_version": None,
@@ -249,6 +266,7 @@ def build_run_manifest(
             contract_version=CONTRACT_VERSION,
             readout_mode=config.readout_mode,
             device=spec.device,
+            checkpoint=checkpoint,
         )
     except records.ManifestError as error:
         raise FormatError(str(error)) from None
@@ -258,7 +276,8 @@ def check_same_run(sealed: Mapping, now: Mapping) -> None:
     """이을 run의 봉인한 manifest와, 지금의 요청·설정·모델·코드로 만든 것이 같은가.
 
     `environment`(기계, 스레드 수, 환경 변수)는 견주지 않는다: 다른 기계에서 이을 수 있고 시간
-    값은 구간마다 `clock_id`로 갈린다. 모델이 다르면 REVISION_MISMATCH, 나머지는 BAD_REQUEST다.
+    값은 구간마다 `clock_id`로 갈린다. 모델이나 checkpoint가 다르면 REVISION_MISMATCH, 나머지는
+    BAD_REQUEST다.
     """
 
     def flat(manifest: Mapping) -> dict:
@@ -277,7 +296,8 @@ def check_same_run(sealed: Mapping, now: Mapping) -> None:
     if not different:
         return
     message = f"the suspended run has another {', '.join(different)}"
-    if any(name.startswith("model.") and name != "model.dtype" for name in different):
+    learned = {name for name in different if name.startswith("model.")} - {"model.dtype"}
+    if learned or "execution.checkpoint" in different:
         raise ContractError(REVISION_MISMATCH, message)
     raise FormatError(message)
 
@@ -296,6 +316,7 @@ class Suspension:
     predictions: list[scoring.Prediction]
     written: Mapping[str, hashlib._Hash]  # 파일마다 읽은 내용 전부의 sha256. 이은 쪽이 이어 간다
     saved: Mapping[str, str]  # 저장본의 이름마다 이 run이 마지막에 저장한 것의 bundle sha256
+    made: tuple[Mapping, ...] = ()
 
 
 def read_suspension(run_dir: Path) -> Suspension:
@@ -334,15 +355,38 @@ def read_suspension(run_dir: Path) -> Suspension:
         raise changed(records.EVENTS_NAME)
     read.update(lines[-1])
     bodies, written = {}, {records.EVENTS_NAME: read}
-    for field, name in _SUSPENDED_FILES.items():
+    for field, name in (_SUSPENDED_FILES | _OPTIONAL_APPENDED_FILES).items():
+        path = run_dir / name
         try:
-            bodies[name] = (run_dir / name).read_bytes()
+            if field in _OPTIONAL_APPENDED_FILES:
+                if field not in last:
+                    if records.may_exist(path):
+                        raise changed(name)
+                    continue
+                if not stat.S_ISREG(path.lstat().st_mode):
+                    raise changed(name)
+            bodies[name] = path.read_bytes()
         except OSError:
             raise changed(name) from None
         written[name] = hashlib.sha256(bodies[name])
         if written[name].hexdigest() != last[field]:
             raise changed(name)
     events = [parse_json(line) for line in lines]
+    try:
+        derived = [parse_json(line) for line in bodies.get(DERIVED_NAME, b"").splitlines()]
+        if any(not isinstance(row, Mapping) for row in derived):
+            raise FormatError("a derived record must be an object")
+        made = tuple(row for row in derived if row.get("kind") == "made")
+        for index, row in enumerate(made, 1):
+            roots = row.get("root_ids")
+            if (
+                type(row.get("index")) is not int or row["index"] != index
+                or not isinstance(row.get("text_sha256"), str) or not isinstance(roots, list)
+                or any(not isinstance(root, str) for root in roots)
+            ):
+                raise FormatError("invalid made text reference in the suspended run")
+    except FormatError:
+        raise changed(DERIVED_NAME) from None
     return Suspension(
         event=last,
         manifest=manifest,
@@ -353,6 +397,7 @@ def read_suspension(run_dir: Path) -> Suspension:
         saved={
             e["snapshot"]: e["bundle_sha256"] for e in events if e["event"] in ("save", "suspend")
         },
+        made=made,
     )
 
 
@@ -402,6 +447,23 @@ def is_running(run_dir: str | os.PathLike) -> bool:
 # --- 기록 ----------------------------------------------------------------------------
 
 
+def _check_record_keys(record: Mapping) -> None:
+    """공유되거나 순환하는 컨테이너는 한 번만 방문해 JSON 객체의 키를 검사한다."""
+    pending: list[object] = [record]
+    seen: dict[int, object] = {}
+    while pending:
+        value = pending.pop()
+        if not isinstance(value, (Mapping, list, tuple)) or id(value) in seen:
+            continue
+        seen[id(value)] = value  # 방문한 객체를 보관해 id가 재사용되지 않게 한다.
+        if isinstance(value, Mapping):
+            if any(not isinstance(key, str) for key in value):
+                raise FormatError("record keys must be strings")
+            pending.extend(value.values())
+        else:
+            pending.extend(value)
+
+
 class RunRecorder:
     """run 폴더 하나에 쓰는 유일한 쪽. `seal` 앞에는 아무것도 쓰지 않는다.
 
@@ -429,11 +491,17 @@ class RunRecorder:
             (item.item_id, item.tier): item for item in (resumed.predictions if resumed else ())
         }
         self._held: list[Callable[[], object]] | None = [] if resumed else None
+        self._generations: dict[int, Mapping] | None = None
         # 덧붙이는 파일마다 이 run이 쓴 줄 전부의 sha256
         self._written = {
             name: resumed.written[name].copy() if resumed else hashlib.sha256()
             for name in _APPENDED_FILES
         }
+        if resumed:
+            self._written.update(
+                (name, resumed.written[name].copy())
+                for name in _OPTIONAL_APPENDED_FILES.values() if name in resumed.written
+            )
 
     def seal(self, manifest: Mapping, *, host: Mapping, **fields) -> None:
         """폴더를 잠그고, `manifest.json`을 쓰고 봉인한 다음 첫 이벤트와 빈 파일들을 만든다.
@@ -442,25 +510,37 @@ class RunRecorder:
         `manifest.json`이나 `events.jsonl`이 있는 폴더면 BAD_REQUEST이고 아무것도 남기지 않는다. 다른 쪽이
         잠근 폴더면 STATE_LOCKED다. 봉인하지 못했으면 잠금도 놓는다.
         """
-        existed = self.run_dir.exists()
-        self.run_dir.mkdir(parents=True, exist_ok=True)
         try:
-            if not self._lock.take():
-                existed = True  # 다른 쪽이 쓰는 폴더다. 비어 있어도 지우지 않는다
+            self.run_dir.mkdir(parents=True)
+        except FileExistsError:
+            if not self.run_dir.is_dir():
+                raise
+            created = False
+        else:
+            created = True
+        locked = False
+        try:
+            locked = self._lock.take()
+            if not locked:
                 raise ContractError(STATE_LOCKED, "another session has this run folder open")
             there = set(os.listdir(self.run_dir))  # 봉인하기 앞부터 있던 항목
             if records.EVENTS_NAME in there:  # 덧붙이면 남의 파일이 바뀐다
                 raise FormatError("the run folder already has an events file")
+            for name in _OPTIONAL_APPENDED_FILES.values():
+                if records.may_exist(self.run_dir / name):
+                    raise FormatError(f"the run folder already has {name}")
             self.manifest_sha256 = records.write_manifest(self.run_dir, manifest)
         except Exception as error:
-            if not existed:
+            if locked and created:
                 with contextlib.suppress(OSError):
                     self.run_dir.rmdir()
-            self._lock.release()
+            if locked:
+                with contextlib.suppress(OSError):
+                    self._lock.release()
             if isinstance(error, FileExistsError):
                 raise FormatError("the run folder already has a manifest") from None
             raise
-        self._new_folder = not existed
+        self._new_folder = created
         self._started = [n for n in _STARTED_ENTRIES if Path(n).parts[0] not in there]
         self.event("start", manifest_sha256=self.manifest_sha256, host=host,
                    contaminated=contaminated(host), **fields)  # fmt: skip
@@ -510,18 +590,43 @@ class RunRecorder:
 
         self._do(write)
 
+    def _line(self, name: str, record: Mapping) -> bytes:
+        try:
+            return json_bytes(record) + b"\n"
+        except FormatError:
+            self.faults.append(f"a line of {name} could not be written")
+            raise
+
+    def _write_line(self, name: str, line: bytes) -> None:
+        new_file = name not in self._written
+        try:
+            with open(self.run_dir / name, "xb" if new_file else "ab") as stream:
+                if new_file and self._started:
+                    self._started.insert(0, name)
+                stream.write(line)
+        except OSError:
+            self.faults.append(f"a line of {name} could not be written")
+            raise
+        if new_file:
+            self._written[name] = hashlib.sha256()
+        self._written[name].update(line)
+
     def _append(self, name: str, record: Mapping) -> None:
         def write() -> None:
-            try:
-                line = json_bytes(record) + b"\n"
-                with open(self.run_dir / name, "ab") as stream:
-                    stream.write(line)
-            except (FormatError, OSError):
-                self.faults.append(f"a line of {name} could not be written")
-                raise
-            self._written[name].update(line)
+            self._write_line(name, self._line(name, record))
 
         self._do(write)
+
+    def append_optional(self, name: str, record: Mapping) -> None:
+        """선택 파일에 붙일 객체. 이어받기에서도 먼저 검사하고 쓸 bytes를 쥐고 있는다."""
+        if name not in _OPTIONAL_APPENDED_FILES.values():
+            raise ValueError("not an optional append-only file")
+        if not isinstance(record, Mapping):
+            raise FormatError("a record must be an object")
+        obj = dict(record)
+        _check_record_keys(obj)
+        line = self._line(name, obj)
+        self._do(lambda: self._write_line(name, line))
 
     def row(self, row: Mapping) -> None:
         """기록기가 검사한 장부의 행 하나."""
@@ -529,6 +634,18 @@ class RunRecorder:
 
     def raw(self, record: Mapping) -> None:
         self._append(CALLS_NAME, record)
+        if self._generations is not None and record.get("call_kind") == "generate":
+            self._generations[record["call_index"]] = record
+
+    @contextlib.contextmanager
+    def capture_generations(self) -> Iterator[Mapping[int, Mapping]]:
+        """이번 군 호출이 남긴 생성의 원시 줄만 함께 본다."""
+        captured: dict[int, Mapping] = {}
+        self._generations = captured
+        try:
+            yield captured
+        finally:
+            self._generations = None
 
     def answer(
         self, item_id: str, tier: str, answer: Mapping, *, ask_index: int, state_digest: str
@@ -573,17 +690,11 @@ class RunRecorder:
             raise
 
     def changed_files(self) -> list[str]:
-        """봉인한 manifest가 그대로이고 기록 파일이 모두 있으며, 덧붙이는 네 파일의 내용이 이 run이
+        """봉인한 manifest가 그대로이고 기록 파일이 모두 있으며, 덧붙이는 파일의 내용이 이 run이
         쓴 줄 그대로인가. 어긋난 파일마다의 까닭을 준다.
 
         닫는 쪽이 run 폴더에 무엇을 쓰기 앞에 부른다. link는 따라가지 않는다.
         """
-
-        def is_file(name: str) -> bool:
-            try:
-                return stat.S_ISREG(os.lstat(self.run_dir / name).st_mode)
-            except OSError:
-                return False
 
         def is_sealed() -> bool:
             try:
@@ -592,19 +703,36 @@ class RunRecorder:
                 return False
             return True
 
-        def is_written(name: str) -> bool:
-            try:
-                return sha256_file(self.run_dir / name) == self._written[name].hexdigest()
-            except OSError:
-                return False
-
         found = []
-        if not (is_file(records.MANIFEST_NAME) and is_sealed()):
+        if not (self._is_file(records.MANIFEST_NAME) and is_sealed()):
             found.append(f"{records.MANIFEST_NAME} is not the one that was sealed")
         for name in (records.EVENTS_NAME, *_SUSPENDED_FILES.values()):
-            if not is_file(name):
+            if not self._is_file(name):
                 found.append(f"{name} is missing or not a plain file")
-            elif name in self._written and not is_written(name):
+            elif name in self._written and not self._is_written(name):
+                found.append(f"{name} is not the one this run wrote")
+        return found + self._changed_optional_files()
+
+    def _is_file(self, name: str) -> bool:
+        try:
+            return stat.S_ISREG((self.run_dir / name).lstat().st_mode)
+        except OSError:
+            return False
+
+    def _is_written(self, name: str) -> bool:
+        try:
+            return sha256_file(self.run_dir / name) == self._written[name].hexdigest()
+        except OSError:
+            return False
+
+    def _changed_optional_files(self) -> list[str]:
+        found = []
+        for name in _OPTIONAL_APPENDED_FILES.values():
+            if name in self._written:
+                matches = self._is_file(name) and self._is_written(name)
+            else:
+                matches = not records.may_exist(self.run_dir / name)
+            if not matches:
                 found.append(f"{name} is not the one this run wrote")
         return found
 
@@ -624,6 +752,7 @@ class RunRecorder:
             self.write_predictions()
         found = [*reasons, *self.faults]
         found += self_check(self.run_dir, rows=rows, used=used, tiers=tiers)
+        found += [reason for reason in self._changed_optional_files() if reason not in found]
         if records.hash_outputs(self.run_dir)[1]:
             found.append(_IRREGULAR)
         found += [reason for reason in self._unsuspended if reason not in found]
@@ -658,6 +787,7 @@ class RunRecorder:
         with contextlib.suppress(OSError):  # faults에 남는다
             self.write_predictions()
         found = self_check(self.run_dir, rows=rows, used=used, tiers=tiers, complete=False)
+        found += self._changed_optional_files()  # 중단용 save도 군의 줄을 낼 수 있다.
         if records.hash_outputs(self.run_dir)[1]:
             found.append(_IRREGULAR)
         if found or self.faults:
@@ -668,6 +798,10 @@ class RunRecorder:
             field: records.sha256_file(self.run_dir / name)
             for field, name in {**_SUSPENDED_FILES, "events_sha256": records.EVENTS_NAME}.items()
         }
+        hashes.update(
+            (field, self._written[name].hexdigest())
+            for field, name in _OPTIONAL_APPENDED_FILES.items() if name in self._written
+        )
         self.event(
             "suspend", host=host, contaminated=contaminated(host),
             manifest_sha256=self.manifest_sha256, **hashes, **taken,
@@ -700,9 +834,12 @@ def self_check(
             found.append(f"{name}: {detail}")
 
     def compare_tiers() -> None:
-        asked = [r["tier"] for r in rows_of_file
-                 if r["row_type"] == "segment" and r["segment"] == "task"]  # fmt: skip
-        asked = list(dict.fromkeys(asked))
+        inputs: Counter = Counter()  # 차례는 칸의 첫 과제 구간의 것이다
+        for row in rows_of_file:
+            if row["row_type"] == "segment" and row["segment"] == "task":
+                inputs[row["tier"]] += row["n_inputs"]
+        # 복사본에만 물은 칸의 과제 구간에는 물은 문항이 없다
+        asked = [tier for tier, count in inputs.items() if count]
         if asked != list(tiers if complete else tiers[: len(asked)]):
             raise FormatError(f"asked in {asked}, configured {list(tiers)}")
 

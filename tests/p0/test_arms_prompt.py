@@ -327,12 +327,19 @@ def test_the_answer_room_fits_exactly_or_nothing_is_called(tmp_path, tiny_dir, m
     assert answer["trace"] == {
         "unavailable": {
             "reason": "context limit", "tokens_in": n, "reserve_tokens": 40, "served_w": n + 39,
+            "text_sha256": sha256_hex(GEN["ctx-full"].encode()),
         }
     }  # fmt: skip
     run = tmp_path / "over/runs/r1"
     assert forwards == [] and call_rows(tmp_path / "over") == []
     assert (run / "outputs/calls.jsonl").read_bytes() == b""
     assert not any(b"Question:" in path.read_bytes() for path in files_under(run))
+    (unavailable,) = events(tmp_path / "over", "unavailable")
+    assert {k: v for k, v in unavailable.items() if k != "at"} == {
+        "event": "unavailable", "tier": "in", "item_id": "i1", "ask_index": 1,
+        "text_sha256": sha256_hex(GEN["ctx-full"].encode()), "tokens_in": n,
+        "reserve_tokens": 40, "served_w": n + 39,
+    }  # fmt: skip
 
     with tiny_session(tmp_path / "fits", tiny_dir, "ctx-full", n + 40, forwards=forwards) as client:
         feed_words(client)

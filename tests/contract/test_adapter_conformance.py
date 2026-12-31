@@ -1,7 +1,8 @@
 """transformer 군의 두 arm이 계약 시험 묶음(`conformance.py`)을 지나는가.
 
 **초안. 실제 가중치 통과는 NOT RUN, 확정은 P0-2.** 무작위 초기화 소형 모델(CPU)과 실제 backend,
-실제 runtime으로 돈다. 일부러 state를 바꾸는 어댑터를 이 묶음이 잡는 것도 본다(그 어댑터는 시험용이고
+실제 runtime으로 돈다. 투입하면서 학습하고 sleep과 store가 있는 시험의 군(`path_group.py`)도 같은 묶음을
+지난다. 일부러 state를 바꾸는 어댑터를 이 묶음이 잡는 것도 본다(그 어댑터는 시험용이고
 통과를 말하는 데 쓰지 않는다).
 """
 
@@ -10,9 +11,11 @@ from __future__ import annotations
 import pytest
 
 from fcl.bench.arms.adapter import TransformerAdapter
+from fcl.contracts.adapter import Capabilities, GroupAdapter
 from fcl.contracts.errors import STATE_MUTATED
 from tests.contract.conformance import AdapterConformance, Subject
 from tests.p0 import tiny_model
+from tests.p0.path_group import PathGroup
 
 TINY = "local:fcl-tests/random-init-tiny"
 
@@ -41,6 +44,12 @@ class TestCtxFullConformance(AdapterConformance):
         return subject_of(tiny_dir, "ctx-full")
 
 
+class TestPathGroupConformance(AdapterConformance):
+    @pytest.fixture
+    def subject(self, tiny_dir):
+        return subject_of(tiny_dir, "ctx-full", PathGroup)
+
+
 class ForgettingWhileAnswering(TransformerAdapter):
     """답하면서 state를 바꾼다(가장 오래된 조각을 버린다)."""
 
@@ -56,11 +65,18 @@ class ForgettingWhileSaving(TransformerAdapter):
         self._pieces = self._pieces[1:]
 
 
+class ForgettingWhileDiffing(TransformerAdapter):
+    def diff(self):
+        self._pieces = self._pieces[1:]
+        return super().diff()
+
+
 @pytest.mark.parametrize(
     ("make_adapter", "check"),
     [
         (ForgettingWhileAnswering, "test_a_question_keeps_the_state"),
         (ForgettingWhileSaving, "test_save_and_restore_give_the_same_state_and_answers"),
+        (ForgettingWhileDiffing, "test_the_reads_of_a_declared_capability_are_answered"),
     ],
 )
 def test_the_suite_catches_an_adapter_that_changes_its_state(
@@ -69,3 +85,21 @@ def test_the_suite_catches_an_adapter_that_changes_its_state(
     subject = subject_of(tiny_dir, "ctx-full", make_adapter)
     with pytest.raises(AssertionError, match=STATE_MUTATED):
         getattr(AdapterConformance(), check)(subject, tmp_path)
+
+
+class ReopenOnly(TransformerAdapter):
+    """조회의 능력을 하나도 표시하지 않은 군. `diff`는 계약의 기본(거부)이다."""
+
+    def capabilities(self):
+        return Capabilities(reopen_feed=True)
+
+    def diff(self):
+        return GroupAdapter.diff(self)
+
+
+@pytest.mark.parametrize("check", [
+    "test_the_reads_of_a_declared_capability_are_answered",
+    "test_ops_without_a_capability_are_refused",
+])  # fmt: skip
+def test_a_group_that_declares_no_read_passes_as_it_is(tiny_dir, tmp_path, check):
+    getattr(AdapterConformance(), check)(subject_of(tiny_dir, "base", ReopenOnly), tmp_path)

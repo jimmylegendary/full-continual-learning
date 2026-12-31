@@ -37,7 +37,8 @@ from fcl.contracts.adapter import (
     StateSize,
     digest_state,
 )
-from fcl.contracts.canon import json_bytes, parse_json
+from fcl.contracts.canon import json_bytes, parse_json, sha256_hex
+from fcl.contracts.errors import BAD_REQUEST, ContractError
 from fcl.contracts.files import Question
 from fcl.contracts.matching import extract_answer_line, is_hold, needs_retry, normalize
 from fcl.contracts.prompt import render_retry
@@ -56,6 +57,8 @@ class TransformerAdapter(GroupAdapter):
         return Capabilities(diff=True, reopen_feed=True)
 
     def open_session(self, spec: SessionSpec, backend: Backend, meter: Meter) -> None:
+        if spec.checkpoint is not None:  # 받고 쓰지 않으면 manifest가 쓴 것으로 남는다
+            raise ContractError(BAD_REQUEST, "the transformer group reads no checkpoint")
         self._arm = spec.arm
         self._backend = backend
         self._chat_template = backend.model_record["chat_template_sha256"] is not None
@@ -125,6 +128,7 @@ class TransformerAdapter(GroupAdapter):
             return None
         return {
             "reason": "context limit",
+            "text_sha256": sha256_hex(text.encode()),
             "tokens_in": tokens_in,
             "reserve_tokens": reserve,
             "served_w": window,

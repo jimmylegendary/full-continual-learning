@@ -26,7 +26,11 @@ MAX_NEW_TOKENS = 40
 
 def arm_module(arm: str) -> ModuleType:
     """arm의 context를 만드는 모듈. 등록표에 없는 이름은 BAD_REQUEST, 뒤 phase의 것은
-    ARM_NOT_AVAILABLE이다."""
+    ARM_NOT_AVAILABLE이다.
+
+    `CONTEXT_FROM_RECORDS = True`인 모듈은 질문에 기록한 parts를 `build_context`에 받는다.
+    나머지 모듈은 칸까지의 조각 전부를 받는다.
+    """
     registry.check_arm("transformer", arm)
     module = ARM_MODULES.get(arm)
     if module is None:

@@ -50,6 +50,8 @@ READOUT_MODES = vocab.READOUT_MODES
 PIECE_KINDS = (*vocab.RENDERINGS, "user-answer")
 ASK_BACK_KINDS = vocab.ASK_BACK_KINDS
 STORE_ACTIONS = ("ls", "show", "offload", "load")  # docs/21 §8.1 ⑧
+STORE_READS = ("ls", "show")  # 조회. 나머지는 항목의 층을 옮긴다
+STORE_MOVES = tuple(name for name in STORE_ACTIONS if name not in STORE_READS)
 STORE_LAYERS = vocab.STORE_LAYERS
 SEEDS = ("world_seed", "init_seed", "order_seed", "sample_seed", "harness_seed")
 DTYPES = ("float32", "bfloat16", "float16")
@@ -622,7 +624,7 @@ _ROWS: Mapping[str, tuple[State | str, State | str, State | str]] = {
     "source_retract": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
     "source_replace": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
     "sleep": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
-    "store": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
+    "store": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),  # 이동. 조회는 diff의 줄이다(next_state)
     "restore": (_NO_SESSION, _OPEN, errors.FEED_CLOSED),
     # 투입의 끝
     "end_feed": (_NO_SESSION, _CLOSED, errors.FEED_CLOSED),
@@ -654,15 +656,19 @@ def next_state(
     다음 칸에 새 조각이 있으면 experience_add로 열고 end_feed로 닫는다. 새 조각이 없으면
     `reopen: true`인 end_feed 하나가 빈 투입을 열고 닫으므로 상태는 투입 닫힘 그대로다. 투입이
     열려 있을 때는 `reopen`의 값이 아무것도 바꾸지 않는다.
+
+    store의 조회(`STORE_READS`)는 state를 바꾸지 않아 diff와 같은 줄이고, `reopen`이 아무것도 바꾸지
+    않는다. 이동(`STORE_MOVES`)은 state를 바꾸는 op다.
     """
     state = State(state)
     needed = _op(op).capability
     if needed is not None and needed not in capabilities:
         raise ContractError(errors.UNSUPPORTED_OP, f"{op}: this group does not support it")
+    row = "diff" if op == "store" and payload.get("action") in STORE_READS else op
     if payload.get("reopen") is True and "reopen_feed" in capabilities:
-        cell = REOPEN_TRANSITIONS.get((state, op), TRANSITIONS[state, op])
+        cell = REOPEN_TRANSITIONS.get((state, row), TRANSITIONS[state, row])
     else:
-        cell = TRANSITIONS[state, op]
+        cell = TRANSITIONS[state, row]
     if not isinstance(cell, State):
         raise ContractError(cell, f"{op}: not accepted in the state {state}")
     return cell

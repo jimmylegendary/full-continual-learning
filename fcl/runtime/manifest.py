@@ -212,8 +212,10 @@ import jsonschema
 
 from fcl.contracts import CONTRACT_VERSION, canon, registry, vocab
 from fcl.contracts.budget import Budget
-from fcl.contracts.errors import ERROR_CODES, ContractError, FormatError
-from fcl.contracts.protocol import BUDGET_SCHEMA, OPS
+from fcl.contracts.errors import ERROR_CODES, INTERNAL, ContractError, FormatError
+from fcl.contracts.protocol import BUDGET_SCHEMA, OPS, STORE_MOVES
+from fcl.runtime.guard import ORACLE_DIR
+from fcl.runtime.paths import real_path
 
 MANIFEST_SCHEMA_VERSION = "fcl.run-manifest/v1"
 MANIFEST_V0_SCHEMA_VERSION = "fcl.run-manifest/v0"
@@ -354,8 +356,18 @@ EVENT_VALUE_FORMATS = {
     "predictions_sha256": _HEX_SHA256,
     "calls_sha256": _HEX_SHA256,
     "reasks_sha256": _HEX_SHA256,
+    "model_records_sha256": _HEX_SHA256,
+    "derived_sha256": _HEX_SHA256,
     "events_sha256": _HEX_SHA256,
     "error_code": {"enum": list(ERROR_CODES)},
+    "action": {"enum": list(STORE_MOVES)},  # 조회는 이벤트를 남기지 않는다
+    "elapsed_ms": {"type": "number", "minimum": 0},  # 복사본에 묻는 데 든 시간
+    "request_sha256": _HEX_SHA256,
+    "text_sha256": _HEX_SHA256,
+    "ask_index": {"type": "integer", "minimum": 1},
+    "tokens_in": _NON_NEGATIVE,
+    "reserve_tokens": _NON_NEGATIVE,
+    "served_w": {"type": "integer", "minimum": 1},
 }
 EVENT_FIELD_ALLOWLIST = (
     "pid",
@@ -1051,6 +1063,29 @@ def sha256_file(path: Path) -> str:
         for block in iter(lambda: stream.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def checkpoint_file(path: str | os.PathLike) -> tuple[Path, str]:
+    """checkpoint로 받은 파일의 푼 경로와 bytes의 sha256.
+
+    준 자리와 푼 자리가 모두 일반 파일이어야 한다(link와 폴더와 없는 것은 거부한다). 어느 쪽도 정답 폴더의 이름을
+    가진 폴더 아래가 아니어야 한다. 자리를 알 수 없어도 거부하고 BAD_REQUEST다. 읽지 못하면 INTERNAL이다. 오류의
+    글에는 경로를 싣지 않는다. 파일의 내용이 무엇인지는 보지 않는다.
+    """
+    try:
+        place = real_path(path)
+        regular = all(stat.S_ISREG(os.lstat(one).st_mode) for one in (path, place))
+    except (OSError, ValueError) as error:
+        raise FormatError(f"checkpoint: not a file here ({type(error).__name__})") from None
+    if not regular:
+        raise FormatError("checkpoint: a regular file, not a link or a folder")
+    if ORACLE_DIR in (*Path(path).parts, *place.parts):
+        raise FormatError(f"checkpoint: not under a folder named {ORACLE_DIR}")
+    try:
+        return place, sha256_file(place)
+    except OSError as error:
+        message = f"checkpoint: the file cannot be read ({type(error).__name__})"
+        raise ContractError(INTERNAL, message) from None
 
 
 def may_exist(path: str | os.PathLike) -> bool:

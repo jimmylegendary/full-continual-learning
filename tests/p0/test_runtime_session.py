@@ -11,9 +11,9 @@ from dataclasses import replace
 
 import pytest
 
-from fcl.contracts.adapter import Answer, Capabilities, GeneratedText
+from fcl.contracts.adapter import Answer, GeneratedText
 from fcl.contracts.budget import Budget, budget_values, check_budget
-from fcl.contracts.canon import root_id
+from fcl.contracts.canon import hash_obj, root_id
 from fcl.contracts.errors import (
     BAD_REQUEST,
     BUDGET_EXCEEDED,
@@ -25,8 +25,12 @@ from fcl.contracts.errors import (
     ContractError,
 )
 from fcl.contracts.ledger import build_ledger_row, check_metrics, five_values, tier_values
+from fcl.contracts.protocol import Request, encode_line
 from fcl.contracts.vocab import HOLD_ANSWER
 from fcl.runtime.config import RunConfig, Tier, read_config
+from fcl.runtime.recorder import RunLock
+from fcl.runtime.server import _Runtime
+from fcl.runtime.session import Session
 from tests.p0 import runtime_doubles as doubles
 from tests.p0.runtime_doubles import (
     ClockDouble,
@@ -47,6 +51,63 @@ from tests.p0.runtime_doubles import (
 def segments(rows):
     """segment 행의 (구간, 칸, n_inputs)."""
     return [(r["segment"], r["tier"], r["n_inputs"]) for r in rows if r["row_type"] == "segment"]
+
+
+@pytest.mark.parametrize("refused", [True, False], ids=["abandon", "release"])
+def test_a_lock_that_does_not_let_go_does_not_keep_the_state_folder(tmp_path, monkeypatch, refused):
+    payload, seen, failed = start_payload(tmp_path), [], []
+    config = world_config(0)  # 빈 투입을 끝내면 상태 폴더를 다음 run에 쓸 수 있다
+    runtime = _Runtime(
+        config=config, groups=doubles.table(doubles.AdapterDouble),
+        open_backend=OpenBackendDouble(), code_state=doubles.CODE,
+        monotonic_ns=ClockDouble(), utc_now=lambda: doubles.UTC,
+    )  # fmt: skip
+    start_data, release = Session.start_data, RunLock.release
+
+    def request(op, payload=None):
+        return runtime.answer(encode_line(Request("q", op, payload or {})))
+
+    def starting(session):
+        seen.append(session)
+        if refused:
+            raise ContractError(BAD_REQUEST, "the start was refused")
+        return start_data(session)
+
+    def releasing(lock):
+        release(lock)
+        if seen and lock is seen[0]._run_lock:
+            failed.append(lock)
+            raise OSError("could not close the run folder")
+
+    monkeypatch.setattr(Session, "start_data", starting)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(RunLock, "release", releasing)
+            if refused:
+                response = request("session_start", payload)
+            else:
+                assert request("session_start", payload).ok
+                assert request("end_feed").ok
+                assert request("ask", {**question("i1"), "mode": "gen"}).ok
+                response = request("shutdown")
+        monkeypatch.setattr(Session, "start_data", start_data)
+        another = start_payload(tmp_path, run_id="r2", state_dir=payload["state_dir"])
+        with running(config=config) as other:
+            other.ok("session_start", another)
+            other.ok("end_feed")
+            other.ask("i1")
+            other.ok("shutdown")
+        assert done(tmp_path, "r2")["status"] == "OK"
+        assert failed == [seen[0]._run_lock]
+        if refused:
+            assert response.error.code == BAD_REQUEST
+            assert response.error.message == "the start was refused"
+        else:
+            assert response.ok
+            assert done(tmp_path)["status"] == "OK"
+    finally:
+        for session in seen:
+            session.store.release()
 
 
 # --- 칸을 잇는 세션 ------------------------------------------------------------------------
@@ -572,6 +633,14 @@ def test_a_failed_question_says_why_in_the_events(tmp_path, text, code):
     task = [e["event"] for e in events(tmp_path)][3:]
     assert task == ["segment-open", "asked", "ask-failed", "asked", "segment-close", "end"]
     assert {e["state_digest"] for e in events(tmp_path, "asked")} == {digest}
+    failed, answered = events(tmp_path, "asked")
+    assert failed["request_sha256"] == hash_obj({
+        **question("i1", text), "options": None, "mode": "gen",
+    })  # fmt: skip
+    assert answered["request_sha256"] == hash_obj({
+        **question("i2"), "options": None, "mode": "gen",
+    })  # fmt: skip
+    assert text not in failed.values()
     assert [r["item_or_piece_id"] for r in calls(metrics(tmp_path))] == ["i1", "i2"]
     predictions = lines(tmp_path / "runs/r1/outputs/predictions.jsonl")
     assert [line["item_id"] for line in predictions] == ["i2"]
@@ -600,6 +669,10 @@ def test_a_question_that_ended_the_session_is_not_a_failed_one(tmp_path, text):
         assert client.refused("ask", {**question("i1", text), "mode": "gen"}) == STATE_MUTATED
         client.ok("shutdown")
     assert failed_questions(tmp_path) == [] and len(events(tmp_path, "state-mutated")) == 1
+    (asked,) = events(tmp_path, "asked")
+    assert asked["request_sha256"] == hash_obj({
+        **question("i1", text), "options": None, "mode": "gen",
+    })  # fmt: skip
     assert done(tmp_path)["status"] == "INVALID"
 
 
@@ -2217,39 +2290,38 @@ def test_only_a_measured_digest_ends_the_session(tmp_path, reach, op):
 # --- 능력 목록 ---------------------------------------------------------------------------------------
 
 
-class AbleAdapterDouble(doubles.DiffAdapterDouble):
-    """다섯 능력을 모두 표시한다. 그 op들이 불리면 state가 바뀐다."""
+ABILITY_OPS = [
+    ("sleep", {}),
+    ("store", {"action": "ls"}),
+    *[("store", {"action": name, "item_id": "p1"}) for name in ("show", "offload", "load")],
+]
 
-    def capabilities(self):
-        return Capabilities(fork_probe=True, sleep=True, store=True, diff=True, reopen_feed=True)
 
-    def _change_and_break(self, *args):
-        self.pieces.append(GeneratedText("a note"))
-        raise RuntimeError("the adapter broke")
-
-    fork_probe = sleep = _change_and_break
+def check_refused_in_both_states(client, root, ops):
+    """투입이 열렸을 때도 닫혔을 때도 UNSUPPORTED_OP이고 남는 것이 없다."""
+    client.feed(1)
+    for state in ("feed_open", "feed_closed"):
+        before = client.ok("status")
+        assert before["state"] == state
+        rows = metrics(root)
+        for op, payload in ops:
+            assert client.refused(op, payload) == UNSUPPORTED_OP, (state, op)
+        assert client.ok("status") == before and metrics(root) == rows
+        if state == "feed_open":
+            client.ok("end_feed")
 
 
 def test_the_capabilities_are_what_this_runtime_takes(tmp_path):
-    ops = [
-        ("fork_probe", batch("i1", mode="gen")),
-        ("sleep", {}),
-        ("store", {"action": "ls"}),
-    ]
-    with running(config=world_config(1, 2), adapter=AbleAdapterDouble) as client:
+    probe = ("fork_probe", batch("i1", mode="gen"))
+    taken = ["fork_probe", "sleep", "store", "diff", "reopen_feed"]
+    # 다섯 능력을 모두 표시한 군
+    with running(config=world_config(1, 2), adapter=doubles.ProbeAdapterDouble) as client:
         started = client.ok("session_start", start_payload(tmp_path))
-        assert started["capabilities"] == ["diff", "reopen_feed"]
-        assert client.ok("status")["session"]["capabilities"] == ["diff", "reopen_feed"]
+        assert started["capabilities"] == taken
+        assert client.ok("status")["session"]["capabilities"] == taken
         client.feed(1)
-        for state in ("feed_open", "feed_closed"):
-            before = client.ok("status")
-            assert before["state"] == state
-            rows = metrics(tmp_path)
-            for op, payload in ops:
-                assert client.refused(op, payload) == UNSUPPORTED_OP, (state, op)
-            assert client.ok("status") == before and metrics(tmp_path) == rows
-            if state == "feed_open":
-                client.ok("end_feed")
+        client.ok("end_feed")
+        assert len(client.ok(*probe)["answers"]) == 1
         assert client.ok("diff") == {"changes": {"added": ["Piece 1."]}}
         client.ask("i1")
         client.feed(2, reopen=True)
@@ -2260,6 +2332,8 @@ def test_the_capabilities_are_what_this_runtime_takes(tmp_path):
     # 능력은 arm의 설정이 아니다
     with running(config=world_config(1, 2)) as client:
         other = client.ok("session_start", start_payload(tmp_path / "other"))
+        # 표시하지 않은 군에서는 store의 네 action이 모두 거부된다
+        check_refused_in_both_states(client, tmp_path / "other", [probe, *ABILITY_OPS])
     assert other["capabilities"] == ["reopen_feed"]
     assert other["arm_manifest_sha256"] == started["arm_manifest_sha256"]
     sealed = [json.loads((root / "runs/r1/manifest.json").read_bytes())

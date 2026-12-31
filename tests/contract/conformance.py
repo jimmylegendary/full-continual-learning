@@ -16,7 +16,8 @@ fixture로 `Subject`를 준다. 군의 이름과 arm은 등록표(`registry`)에
             return Subject(MyAdapter, arm="ctx-full", model_dir=str(model_dir), base="local:…")
 
 보는 것: 투입 전 질문 거부, 질문의 state 불변, 저장·복원 동등, 철회와 교체의 동등, 모든 모델 호출이
-계량기에 남음, 정답 경로 없음, 능력이 없는 op 거부, 칸을 잇는 다시 투입, arm 설정의 봉인.
+계량기에 남음, 정답 경로 없음, 능력이 없는 op 거부, 능력을 표시한 조회의 성공, 칸을
+잇는 다시 투입, arm 설정의 봉인.
 
 보지 않는 것: 답의 품질, 실제 가중치, 장치 사이의 결정성, 만든 글의 origin 표시(어댑터의 state를
 읽을 일반적인 길이 없어 arm마다의 시험이 본다).
@@ -270,11 +271,30 @@ class AdapterConformance:
                 ("fork_probe", payload, "fork_probe"), ("sleep", {}, "sleep"),
                 ("store", {"action": "ls"}, "store"), ("diff", {}, "diff"),
             ):  # fmt: skip
-                if name in capabilities:
-                    client.ok(op, body)
-                else:
+                if name not in capabilities:
                     assert client.refused(op, body) == UNSUPPORTED_OP, op
             assert client.digest() == before
+            ask(client, "a", "gen")  # 물은 문항이 없는 run은 끝난 run이 아니다
+            client.ok("shutdown")
+        assert_ended_ok(tmp_path)
+
+    def test_the_reads_of_a_declared_capability_are_answered(self, subject, tmp_path):
+        """표시한 능력만 부른다. 표시하지 않은 것의 거부는 위의 시험이 본다."""
+        with Harness(subject, tmp_path).session() as client:
+            capabilities = client.started["capabilities"]
+            probe = {"questions": [{"item_id": "i1", "question": QUESTION}], "mode": "gen"}
+            reads = [(op, body) for op, body in (
+                ("diff", {}), ("store", {"action": "ls"}), ("fork_probe", probe),
+            ) if op in capabilities]  # fmt: skip
+            client.ok("experience_add", pieces(1, 2))
+            for state in ("feed_open", "feed_closed"):
+                assert client.ok("status")["state"] == state
+                before = client.digest()
+                for op, body in reads:
+                    client.ok(op, body)
+                    assert client.digest() == before, f"{op} changed the state ({state})"
+                if state == "feed_open":
+                    client.ok("end_feed")
             ask(client, "a", "gen")  # 물은 문항이 없는 run은 끝난 run이 아니다
             client.ok("shutdown")
         assert_ended_ok(tmp_path)

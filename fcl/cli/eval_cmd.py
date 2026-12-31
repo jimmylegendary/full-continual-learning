@@ -5,7 +5,8 @@
 프로세스로 부른다. 정답 폴더와 봉인 파일은 그 프로세스에만 넘긴다.
 
 **차례.** 거부할 것을 모두 본다(인자, 봉인, 세계, 장부의 사슬) → run마다 세션, 칸마다의 투입과 과제, `DONE`,
-옮긴 기록(`carried.jsonl`), 채점, 장부의 줄 → 보고서 하나.
+옮긴 기록(`carried.jsonl`), 채점, 장부의 줄 → 보고서 하나. 세션을 연 응답의 능력에 `sleep`이 있으면 새 조각이 있는
+칸마다 투입을 닫기 앞에 한 번 잔다. arm의 이름은 보지 않는다. run id는 세션을 열기 앞에 정해지므로 능력이 들지 않는다.
 
 **자리.** run 폴더들의 폴더에 `ledger.tsv`, `<run id>/`, `<run id>.state`(상태 폴더)와 그 통신 폴더,
 `eval-<hash>.report/`가 생긴다. run id에는 점이 없어 곁의 폴더와 섞이지 않는다. `--out-dir`은 어느 세계 폴더나
@@ -13,7 +14,8 @@ run 폴더의 안도, 이 요청이 만들 run 폴더의 이름 안도 아니어
 
 **run id**는 요청(`_request`의 항목 전부)에서 정해진다. 세계의 것은 내용의 hash, 분할, 봉인의 hash, 생성기의
 판, 기준 tokenizer의 hash, seed가 모두 든다: 내용이 같아도 하나라도 다르면 다른 run이다. 코드의 commit과 모델
-파일의 hash는 들지 않는다: 코드를 고친 뒤에 새로 재려면 다른 `--runs-dir`을 준다. 세계의 항목이 내용의 hash와
+파일의 hash는 들지 않는다. checkpoint를 주면 경로가 아니라 그 bytes의 sha256이 들고, 주지 않으면 그 자리가 없어
+이름이 앞과 같다. 코드를 고친 뒤에 새로 재려면 다른 `--runs-dir`을 준다. 세계의 항목이 내용의 hash와
 seed뿐이던 때의 폴더에서 다시 부르면 이름이 모두 달라 처음부터 돈다. 앞의 run 폴더와 줄은 그대로 남는다.
 
 **다시 부르기.** 이미 있는 run 폴더는 다음 가운데 하나다(`_Batch.one`).
@@ -57,7 +59,15 @@ from fcl.bench.arms.carry import CARRIED_FILE, CarryPlan, Cell, plan_carry, writ
 from fcl.bench.eval import places
 from fcl.bench.eval.integrity import open_run
 from fcl.bench.eval.ledger_line import LEDGER_FILE
-from fcl.bench.eval.score import SCORE_META_FILE, check_ledger_line, check_scored, read_meta
+from fcl.bench.eval.score import (
+    SCORE_META_FILE,
+    MissingDoneHash,
+    ScoringFilesFormatError,
+    check_ledger_inputs,
+    check_ledger_line,
+    check_scored,
+    read_meta,
+)
 from fcl.cli import commands, output, parser
 from fcl.cli import world as worlds
 from fcl.cli.commands import CommandError, Context
@@ -109,6 +119,7 @@ def add_arguments(own: argparse.ArgumentParser) -> None:
                      help=f"다섯을 모두 적은 것만 받는다: {','.join(vocab.TASK_TYPES)}")  # fmt: skip
     own.add_argument("--mode", choices=vocab.READOUT_MODES, default="gen", help="읽기 방식. 기본값 gen")
     parser._model(own)
+    parser._checkpoint(own, "생략하면 없이 돈다")
     own.add_argument("--runs-dir", type=Path,
                      help=f"run 폴더들과 {LEDGER_FILE}을 둘 폴더. 기본값은 {DEFAULT_RUNS_DIR}이고 "
                      f"{RESULTS_DIR_ENV}이 있으면 그 아래의 runs다")  # fmt: skip
@@ -133,6 +144,7 @@ class Job:
     revision: str | None  # 요청의 revision. 생략한 것은 고정 표의 것이고 무작위 초기화면 null이다
     config: Mapping  # 실행 설정
     payload: Mapping  # session_start의 요청에서 두 폴더를 뺀 것
+    checkpoint_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -221,9 +233,13 @@ def _revision(base: str) -> str | None:
     return commands._revision(given or None)
 
 
-def _request(job: Mapping, config: Mapping, revision: str | None) -> dict:
-    """run id가 되는 것. 하나라도 다르면 다른 run이다."""
+def _request(
+    job: Mapping, config: Mapping, revision: str | None, checkpoint_sha256: str | None = None
+) -> dict:
+    """run id가 되는 것. 하나라도 다르면 다른 run이다. checkpoint의 key는 주었을 때만 있다."""
+    learned = {} if checkpoint_sha256 is None else {"checkpoint_sha256": checkpoint_sha256}
     return {
+        **learned,
         "world": config["world"],
         "group": job["group"],
         "arm": job["arm"],
@@ -275,6 +291,9 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
     if records.may_exist(runs / LEDGER_FILE):
         ledger.verify_ledger((runs / LEDGER_FILE).read_bytes())
 
+    checkpoint, digest = commands._checkpoint(options), None
+    if checkpoint:
+        _, digest = records.checkpoint_file(checkpoint["checkpoint"])
     placement = commands._placement(options)
     asked = {"group": options.group, "base": options.base, **placement}
     schema = {"base": options.base, **placement}
@@ -295,6 +314,7 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
             }
             payload = {
                 **asked,
+                **checkpoint,
                 "arm": arm,
                 "seeds": {
                     **dict.fromkeys(("init_seed", "order_seed", "sample_seed")),
@@ -303,9 +323,11 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
                 },
                 "budget": budget,
             }
-            digest = hash_obj(_request(payload, config, revision))[:16]
-            name = f"{re.sub(r'[^a-z0-9-]', '-', arm)}-{rendering}-{digest}"
-            jobs.append(Job(name, arm, rendering, cells[rendering], revision, config, payload))
+            request = hash_obj(_request(payload, config, revision, digest))[:16]
+            name = f"{re.sub(r'[^a-z0-9-]', '-', arm)}-{rendering}-{request}"
+            jobs.append(
+                Job(name, arm, rendering, cells[rendering], revision, config, payload, digest)
+            )
     if out is None:
         name = f"eval-{hash_obj([job.name for job in jobs])[:16]}.report"
         out = places.report_dir(runs / name, context.environ)
@@ -439,29 +461,36 @@ class _Batch:
         return True
 
     def _start(self, attempt: Attempt) -> None:
-        failure = self._session(attempt)
+        failure, accepted = self._session(attempt)
         if records.may_exist(attempt.folder / records.DONE_NAME):
             return self._settle(attempt, ran=True)
         failure = failure or ContractError(INTERNAL, "the runtime ended without DONE")
         if records.may_exist(attempt.folder / records.MANIFEST_NAME):
+            if not accepted:
+                self._check(attempt, Run(attempt.folder).manifest())
             self._bury(attempt, _told(failure), own=True)
         else:
             code = getattr(failure, "code", INTERNAL)
             self._not_started(attempt, _told(failure).removeprefix(f"{code}: "), code)
         return None
 
-    def _session(self, attempt: Attempt) -> Exception | None:
-        """세션 하나를 처음부터 끝까지. 끝났을 때 runtime은 없다. 도중의 오류를 돌려준다.
+    def _session(self, attempt: Attempt) -> tuple[Exception | None, bool]:
+        """세션 하나를 처음부터 끝까지. 도중의 오류와 시작 요청이 받아들여졌는지를 돌려준다.
 
         run이 어떻게 끝났는지는 이 값이 아니라 `DONE`으로 본다.
         """
+        accepted = False
         try:
             with self.link.launch(attempt.state, Launch(attempt.job.config, self.plan.environ)) as channel:
                 try:
-                    channel.call("session_start", attempt.payload)
+                    opened = channel.call("session_start", attempt.payload)
+                    accepted = True
                     manifest = Run(attempt.folder).manifest()
                     self._check(attempt, manifest)
-                    self._feed_and_ask(channel, attempt.job, self._carry(attempt.job, manifest))
+                    self._feed_and_ask(
+                        channel, attempt.job, self._carry(attempt.job, manifest),
+                        sleep="sleep" in opened["capabilities"],
+                    )  # fmt: skip
                     channel.call("shutdown")
                 except ContractError as error:
                     if error.code == BUDGET_EXCEEDED:  # 장부가 온전하다. 닫으면 채점이 INVALID로 적는다
@@ -470,10 +499,10 @@ class _Batch:
                 finally:
                     self.link.end(attempt.state)
         except (ContractError, OSError) as error:
-            return error
-        return None
+            return error, accepted
+        return None, accepted
 
-    def _feed_and_ask(self, channel: Channel, job: Job, plan: CarryPlan) -> None:
+    def _feed_and_ask(self, channel: Channel, job: Job, plan: CarryPlan, *, sleep: bool) -> None:
         moved = {(line.item_id, line.tier) for line in plan.carried}
         stream, start = self.plan.streams[job.rendering], 0
         for place, cell in enumerate(job.cells):
@@ -482,7 +511,9 @@ class _Batch:
                 question for question in self.plan.world.questions(cell, self.plan.mode)
                 if (question.item_id, cell.tier) not in moved
             ]  # fmt: skip
-            for op, payload in worlds.cell_requests(pieces, questions, self.plan.mode, reopen=place > 0):
+            for op, payload in worlds.cell_requests(
+                pieces, questions, self.plan.mode, reopen=place > 0, sleep=sleep
+            ):
                 channel.call(op, payload)
             start = cell.pieces
 
@@ -504,9 +535,10 @@ class _Batch:
         """
         payload, data = attempt.payload, manifest["data"]
         config = {**attempt.job.config, "flags": manifest["environment"]["flags"]}
-        commands._check_sealed(manifest, payload, config)
+        commands._check_sealed(manifest, payload, config, attempt.job.checkpoint_sha256)
         sealed = commands._payload_of(manifest, attempt.state, attempt.folder)
-        different = [name for name in payload if name != "base" and sealed[name] != payload[name]]
+        compared = [name for name in payload if name not in ("base", "checkpoint")]
+        different = [name for name in compared if sealed[name] != payload[name]]
         different += [name for name, value in config["world"].items() if data.get(name) != value]
         if commands._revision(manifest["model"]["revision"]) != attempt.job.revision:
             different.append("revision")  # 위의 대조는 요청이 revision을 생략하면 보지 않는다
@@ -523,21 +555,30 @@ class _Batch:
     def _settle(self, attempt: Attempt, *, ran: bool = False) -> None:
         """채점하고 장부에 한 번 붙인다. 이미 다 된 것은 건너뛴다.
 
-        건너뛰기 앞에 채점한 것이 지금의 run 폴더의 것인지 보고, 장부의 줄은 어느 길로 왔든 지금의 파일과
-        견준다. 어긋나면 LEDGER_MISMATCH가 올라가고 보고서에 들지 않는다.
+        채점 파일의 형식이나 DONE hash를 고쳐야 할 때에는 장부의 원천 파일 둘이 맞으면 다시 채점한다.
+        어느 길로 왔든 장부의 줄을 지금의 파일과 견준다. 어긋나면 LEDGER_MISMATCH가 올라가고 보고서에
+        들지 않는다.
         """
         folder, line = attempt.folder, self._line(attempt.run_id)
+        if line is not None and line["status"] == "FAILED":
+            raise ContractError(LEDGER_MISMATCH, "the ledger line is FAILED but the run has DONE")
         manifest = Run(folder).manifest()
         self._check(attempt, manifest)
         result = folder / scoring.RESULT_FILE
         scored = all(records.may_exist(folder / name) for name in (scoring.RESULT_FILE, SCORE_META_FILE))
         did, refusal = "ran" if ran else "scored", None
         run = open_run(folder)
-        if line is not None and scored:
-            check_scored(run)
-            did = "skipped"
-        else:
-            if not records.may_exist(folder / CARRIED_FILE):
+        reuse = line is not None and scored
+        if reuse:
+            try:
+                check_scored(run)
+            except (ScoringFilesFormatError, MissingDoneHash):
+                check_ledger_inputs(run, line)
+                did = "scored"
+            else:
+                did = "skipped"
+        if did != "skipped":
+            if not reuse and not records.may_exist(folder / CARRIED_FILE):
                 self._write_carried(attempt, self._carry(attempt.job, manifest))
             own = ("--run-dir", folder, "--oracle-dir", self.plan.world.path / "oracle", *self.plan.seal)
             self._evaluate("score", *own, "--mode", self.plan.mode)
@@ -631,6 +672,8 @@ def evaluate(options: argparse.Namespace, context: Context) -> dict:
             batch._evaluate("report", *folders, "--out-dir", plan.out)
         except ContractError as error:
             trouble = error
+        except OSError as error:
+            trouble = ContractError(INTERNAL, _told(error))
     data = {
         "suite": options.suite,
         "layer": options.layer,

@@ -9,6 +9,7 @@ runtime과 실제 어댑터를 끝까지 돌린다. backend만 대역(`Scripted`
 from __future__ import annotations
 
 import ast
+import builtins
 import json
 import os
 import random
@@ -23,10 +24,11 @@ import pytest
 
 from fcl.bench.arms import carry
 from fcl.bench.arms.adapter import TransformerAdapter
-from fcl.bench.eval import integrity, main
+from fcl.bench.eval import integrity, main, score
 from fcl.contracts import canon, files, ledger, registry, scoring
 from fcl.contracts.adapter import Generation, Score
 from fcl.contracts.askback import render_askback
+from fcl.contracts.errors import FormatError
 from fcl.contracts.seal import derive_sealed_seed
 from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig
@@ -34,7 +36,7 @@ from tests.contract import mini_worlds
 from tests.contract.test_seal import BODY, BODY_SHA256
 from tests.p0 import clean_tree
 from tests.p0 import runtime_doubles as doubles
-from tests.p0.test_cli_journey import places_in, rewrite_manifest
+from tests.p0.test_cli_journey import places_in, rewrite_manifest, watch_opens
 
 GIT = {**doubles.CODE, "source": "git"}
 
@@ -82,7 +84,9 @@ class Scripted(doubles.BackendDouble):
         for text in continuations:
             value = -1.0 if text.strip() == answer else -9.0
             value = -5.0 if context == "Answer:" else value
-            raw = {"ll_sum": value, "continuation_sha256": canon.sha256_hex(text.encode())}
+            raw = {
+                "ll_sum": value, "n_tokens": 1, "continuation_sha256": canon.sha256_hex(text.encode())
+            }
             tokens_in = self.count_tokens(f"{context} {text}")
             self._report("loglik", context, raw, tokens_in_logical=tokens_in, tokens_out=1)
             scores.append(Score(value, 1))
@@ -359,6 +363,84 @@ def test_scoring_again_writes_the_same_bytes_and_leaves_the_run(tmp_path, f1, go
     assert doubles.tree(run) == first
     meta = json.loads(first["score_meta.json"])
     assert meta["result_sha256"] == canon.sha256_hex(first["result.json"])
+
+
+def test_the_end_record_and_its_hash_come_from_one_read(tmp_path, f1, good, monkeypatch):
+    run = copy_run(good, tmp_path / "whole")
+    mark = run / "DONE"
+    digest = canon.sha256_hex(mark.read_bytes())
+    with monkeypatch.context() as patch:
+        opened = watch_opens(patch)
+        binding = doubles.fault_on_read(patch, mark, 0)
+        _, meta = scored(run, f1)
+    listed = opened.count(str(mark)) - binding.met
+    assert (meta["done_sha256"], meta["evidence_eligible"]) == (digest, True)
+
+    for number in range(1, binding.met + listed + 1):
+        case = copy_run(good, tmp_path / str(number))
+        with monkeypatch.context() as patch:
+            if number <= binding.met:
+                fault = doubles.fault_on_read(patch, case / "DONE", number)
+            else:
+                # 목록을 견줄 때는 sha256_file이 일반 open으로 읽는다.
+                fault = doubles._fault(patch, case / "DONE", number - binding.met, builtins, "open")
+            code = main.main(
+                ["score", "--run-dir", str(case), "--oracle-dir", str(f1 / "oracle"), "--mode", "gen"]
+            )
+        assert fault.failed == 1, number
+        if code == 0:
+            written = json.loads((case / "score_meta.json").read_bytes())
+            assert (written["done_sha256"], written["evidence_eligible"]) != (None, True), number
+
+    # 레코드와 그 hash를 얻는 읽기 한 번, 목록을 대조하는 읽기 한 번이다.
+    assert (binding.met, listed) == (1, 1)
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
+def test_a_failed_read_is_not_a_reason_of_the_run(tmp_path, f1, good_base, monkeypatch, existing):
+    reasked = score._reasked
+
+    def call_with_fault(run, number):
+        faults = []
+
+        def recompute(opened, world, moved, chat_template):
+            for name in ("stream", "cuts", "_questions"):
+                del vars(world)[name]
+            stream = world.root / files.STREAM_FILES[world.rendering]
+            with monkeypatch.context() as patch:
+                faults.append(doubles.fault_on_read(patch, stream, number))
+                return reasked(opened, world, moved, chat_template)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(score, "_reasked", recompute)
+            code = main.main(
+                ["score", "--run-dir", str(run), "--oracle-dir", str(f1 / "oracle"), "--mode", "gen"]
+            )
+        (fault,) = faults
+        return code, fault
+
+    code, visits = call_with_fault(copy_run(good_base, tmp_path / "whole"), 0)
+    assert code == 0 and visits.met > 0 and visits.failed == 0
+    for number in range(1, visits.met + 1):
+        run = copy_run(good_base, tmp_path / str(number))
+        if existing:
+            scored(run, f1)
+        before = doubles.tree(run)
+        code, fault = call_with_fault(run, number)
+        assert fault.failed == 1, number
+        assert code == 2, number
+        assert doubles.tree(run) == before
+
+
+def test_a_carry_format_error_is_a_reason_of_the_run(tmp_path, f1, good_base, monkeypatch):
+    def bad_record(*args):
+        raise FormatError("the learner record is malformed")
+
+    monkeypatch.setattr(score, "_reasked", bad_record)
+    result, _ = scored(copy_run(good_base, tmp_path), f1, code=3)
+    assert result["invalid_reasons"] == [
+        "옮길 수 있는 문항을 다시 계산하지 못함: the learner record is malformed"
+    ]
 
 
 def test_another_mode_than_the_sealed_one_writes_nothing(tmp_path, f1, good):
@@ -659,13 +741,27 @@ def test_a_line_of_an_operation_that_broke_is_read(tmp_path, f1, mode):
     assert meta["question_match"] is True  # 예측이 있는 문항은 모두 맞다
 
 
-def test_lines_without_a_text_hash_are_not_errors(tmp_path, f1, good):
+class TrainingFeed(TransformerAdapter):
+    def end_feed(self):
+        prompt = "Learn from the feed."
+        self._backend._report(
+            "train", prompt, {}, tokens_in_logical=self._backend.count_tokens(prompt),
+            tokens_out=0, n_backward=1,
+        )
+        return super().end_feed()
+
+
+def test_lines_without_a_text_hash_are_not_errors(tmp_path, f1):
     """학습이나 Sleep의 줄에는 `prompt_sha256`이 없고 `input_sha256`이 null이다."""
-    run = copy_run(good, tmp_path)
+    run = play(tmp_path, f1, adapter=TrainingFeed)
 
     def change(lines):
-        return [*lines, {"call_index": 99, "call_kind": "train", "input_sha256": None,
-                         "item_or_piece_id": None}]  # fmt: skip
+        training = [line for line in lines if line["call_kind"] == "train"]
+        assert training
+        for line in training:
+            del line["prompt_sha256"]
+            line["input_sha256"] = None
+        return lines
 
     edit_lines(run / "outputs/calls.jsonl", change)
     relist(run)
@@ -740,7 +836,8 @@ def test_every_response_category_comes_out(tmp_path, f1):
         "F1-q6": ("confab", "confab_nearest"),
     }
     assert result["tiers"]["over2"]["by_type"]["transfer"]["scored"] == 0
-    assert meta["question_match"] is True  # 부르지 않은 문항은 견줄 줄이 없어 뺀다
+    assert meta["question_match"] is False
+    assert meta["question_difference"] == {"kind": "unavailable", "item_id": "F1-q4", "tier": "near"}
 
 
 def test_the_other_ways_to_hold_come_out(tmp_path, f1):
