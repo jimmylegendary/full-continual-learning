@@ -297,7 +297,9 @@ FACTS = {
     ),
     "the libraries that are compared": (
         SCOPE, ["설정과 견주는 라이브러리는 python, torch, transformers, safetensors의 넷이다.",
-                "그 밖의 판본은 uv.lock으로 고정되고 실행 단위의 manifest에 적히지만 설정과 견주지 않는다."],
+                "그 밖의 package의 판본은 uv.lock으로 고정된다. 실행 단위의 manifest에는 그 판본들이 아니라 "
+                "uv.lock의 sha256이 적힌다. uv.lock은 코드 경로의 내용 hash에 들어 있어 설정을 만든 때와 다르면 "
+                "실행 준비가 거부한다. 네 라이브러리 밖의 설치된 판본은 견주지 않는다(한계)."],
     ),
     "one command at a time": (
         REMOTE, ["결과 폴더(`<results>`) 하나에", "한 번에 하나만", "`watch`가 도는 동안",
@@ -436,7 +438,8 @@ FACTS = {
     ),
     "the settings of a repeat are given its own runs": (
         "(j)", ["되풀이 설정에는 되풀이의 run 폴더를 준다.",
-                "표 D의 칸이 모두 NOT RUN이면 폴더를 잘못 준 것이다."],
+                "표 D의 칸이 모두 NOT RUN이면 폴더를 잘못 주었거나 그 폴더에 시작한 쓰기 실행 단위가 하나도 "
+                "없는 것이다: 준 폴더와 그 run의 `stage.json`을 본다."],
     ),
     "a repeat on another instance": (
         "(j)", ["새 인스턴스에서 같은 커밋으로 `prepare`를 먼저 부르고", "`--remaining-from`에 주는 폴더는 (f)와 "
@@ -464,6 +467,11 @@ def test_the_runbook_states_the_fact_in_one_paragraph(fact):
     title, words = FACTS[fact]
     found = [one for one in paragraphs(title) if all(word in one for word in words)]
     assert len(found) == 1, f"{title}: {words}"
+
+
+def test_the_replaced_sentences_of_the_runbook_are_gone():
+    assert "그 밖의 판본은 uv.lock으로 고정되고 실행 단위의 manifest에 적히지만 설정과 견주지 않는다." not in text()
+    assert "표 D의 칸이 모두 NOT RUN이면 폴더를 잘못 준 것이다." not in text()
 
 
 def test_the_two_cases_of_an_invalid_repeat_have_the_words_of_the_criteria():

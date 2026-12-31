@@ -148,6 +148,7 @@ NOT_ASKED = {
     "two hops": ("write", ("solo", "hop2", "write", "solo-p1"), "solo의 hop2"),
     "same surface of the control": ("control", ("solo", "same", "ctx", None), "solo의 same"),
     "cumulative of the control": ("control", ("v5", "hop2", "base", None), "v5의 hop2"),
+    "two hops of the control": ("control", ("solo", "hop2", "base", None), "solo의 hop2"),
 }
 
 

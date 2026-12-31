@@ -308,6 +308,24 @@ def test_auxiliary_readings_use_the_questions_that_every_run_condition_answered(
     assert found["answered"] == {"base": 2400, "ctx": 2399, "write": 2400, "wrong": 0}
 
 
+def test_a_missing_answer_of_another_reading_takes_out_only_its_question():
+    """누적 `v5`의 다른 표면에서 `write` 한 행이 없으면 그 질문만 네 조건에서 빠진다(criteria.md 3절).
+
+    본 판정의 같은 질문은 그대로라 유효한 조각 쌍은 60쌍이다. 누적의 `base`는 조각 직후의 답을 다시 쓴다.
+    """
+    sheet = Sheet(GOOD, aux=True)
+    gone = sheet.questions(sheet.pieces(sheet.pairs[0])[0])[0]  # 쌍의 첫 문항이라 base가 맞힌다
+    sheet.missing.add((gone, "v5", "write"))
+    observed = observe(sheet.build())
+    found = readings.cumulative(observed)
+    assert (found["planned"], found["questions"]) == (2400, 2399)
+    assert found["answered"] == {"base": 2400, "ctx": 2400, "write": 2399, "wrong": 2400}
+    # base는 쌍마다 40문항 가운데 4개를 맞힌다(GOOD). 60쌍이면 240개이고 빠진 질문이 그 하나다.
+    assert found["accuracy"]["base"] == F(239, 2399)
+    assert [found["accuracy"][c] for c in ("ctx", "write", "wrong")] == [1, 1, 1]
+    assert [len(world.valid_pairs) for world in observed.worlds] == [20, 20, 20]
+
+
 def test_the_answers_that_were_not_generated_are_counted_as_rows():
     """발산한 조각 하나의 `write` 20행은 생성하지 않은 행이다. 다른 조각의 세 행은 아예 없다."""
     sheet = Sheet(GOOD, aux=True)

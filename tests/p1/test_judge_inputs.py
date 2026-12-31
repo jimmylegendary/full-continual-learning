@@ -31,9 +31,10 @@ from tests.p1.test_judge_files import (
     SKIPPED,
     Maker,
     make_settings,
+    register_invented,
     save,
 )
-from tests.p1.test_judge_cli import table
+from tests.p1.test_judge_cli import Measured, table
 from tests.p1.test_judge_settings import REPEATED
 from tests.p1.test_world_common import world as real_world
 
@@ -1734,3 +1735,54 @@ def test_a_cumulative_reading_without_a_common_question(written, main, tmp_path)
     (row,) = table((tmp_path / "out/tables.md").read_text(encoding="utf-8"), "C")
     column = list(tables.HEADERS["C"]).index("누적 다른 표면 acc(ρ_판정)")
     assert row[column] == ("정의되지 않음" if written else "NOT RUN")
+
+
+# --- 보정의 INVALID로 끝난 shard ---------------------------------------------------------------
+
+
+def test_an_invalid_write_of_a_base_that_stopped_at_the_gate_is_not_read(
+    tmp_path, monkeypatch, capsys
+):
+    """criteria.md 4절 7번의 한계: 관문에 걸린 기반에서 손으로 돌려 INVALID로 끝난 쓰기는 보지 않는다.
+
+    두 기반이 모두 관문에 걸린다. 보정은 멈추지 않고 360M의 η는 고르지 않는다.
+    """
+    register_invented(monkeypatch)
+    measured = Measured(tmp_path, registered=True)
+    for base in ("s135", "s360"):
+        measured.controls(base)
+        measured.general_text(base)
+    given = {"world_sha256": measured.world, "general_text_sha256": measured.text}
+    done = measured.maker.shard(
+        measured.runs, "s360", CAL, k=1, eta="0.1", invalid="it failed", config=given
+    )
+    assert done.status == "INVALID"
+    code, shown = measured.call(capsys)
+    assert (code, shown["state"]) == (0, "chosen") and measured.out.is_file()
+    assert shown["bases"]["s360"]["gate"]["conditions"] == ["바닥이 높다"]
+    assert json.loads(measured.out.read_bytes())["bases"]["s360"]["k"] == {}
+
+
+@pytest.mark.parametrize("kind", ["control", "general-text"])
+def test_an_invalid_control_or_text_shard_stops_the_calibration(kind, tmp_path, monkeypatch, capsys):
+    """control이나 빈 가지의 일반 글 shard가 INVALID로 끝났으면 관문과 상관없이 멈춘다(종료 코드 1)."""
+    register_invented(monkeypatch)
+    measured = Measured(tmp_path, registered=True)
+    measured.controls("s135")
+    measured.general_text("s135")
+    if kind == "control":
+        measured.general_text("s360")
+        config = {"world_sha256": measured.world}
+        done = measured.maker.shard(measured.runs, "s360", CAL, invalid="it failed", config=config)
+    else:
+        measured.controls("s360")  # 360M은 관문에 걸린다
+        config = {"world_sha256": measured.text}
+        done = measured.maker.shard(measured.runs, "s360", None, invalid="it failed", config=config)
+    assert done.status == "INVALID"
+    assert done.shard_id == {
+        "control": f"spk1_s360_{CAL}_control", "general-text": "spk1_s360_empty_general-text",
+    }[kind]  # fmt: skip
+    code, shown = measured.call(capsys)
+    assert (code, shown["state"]) == (1, "stopped") and not measured.out.exists()
+    (problem,) = shown["problems"]
+    assert problem.startswith(f"{done.shard_id}: ")
