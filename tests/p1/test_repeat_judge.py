@@ -148,7 +148,6 @@ NOT_ASKED = {
     "two hops": ("write", ("solo", "hop2", "write", "solo-p1"), "solo의 hop2"),
     "same surface of the control": ("control", ("solo", "same", "ctx", None), "solo의 same"),
     "cumulative of the control": ("control", ("v5", "hop2", "base", None), "v5의 hop2"),
-    "two hops of the control": ("control", ("solo", "hop2", "base", None), "solo의 hop2"),
 }
 
 
@@ -162,6 +161,20 @@ def test_an_answer_that_a_repeat_does_not_ask_is_invalid(name, sources, tmp_path
     )
     where = WRITE if part == "write" else f"spk1_s135_{REPEATED[0]}_control"
     why = f"{where}: 되풀이에서 묻지 않는 판독({what})의 {condition} 답: 1행"
+    assert (found["order"], found["problems"]) == (1, [why])
+
+
+def test_a_base_answer_of_the_two_hops_of_the_piece_in_a_repeat_is_invalid(sources, tmp_path):
+    """조각 직후 2-hop은 `base`를 만드는 자리라 멈추지 않지만 되풀이는 묻지 않으므로 순서 1이다(criteria.md 3절)."""
+    world = REPEATED[0]
+    asked = sorted(
+        row["question_id"] for row in real_world(world)["questions.jsonl"]
+        if row["question_id"].startswith(f"{world}/c0/") and row["question_id"].endswith("/hop2")
+        and "solo" in row["pieces"]
+    )[0]  # fmt: skip
+    one = {**aux_row(world, "solo", "hop2", "base", None), "question_id": asked}
+    found = judged("repeat", sources, tmp_path, control={"rewrite": lambda listed: [*listed, one]})
+    why = f"spk1_s135_{world}_control: 되풀이에서 묻지 않는 판독(solo의 hop2)의 base 답: 1행"
     assert (found["order"], found["problems"]) == (1, [why])
 
 
