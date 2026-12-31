@@ -1,6 +1,6 @@
 # 유료 실행 전의 전수 검사 (V0-19, V0-36)
 
-**상태:** 2026-12-30에 앞 판(fcl-world-1.1)의 세계 열 개를 SmolLM2-135M-Instruct의 tokenizer로 검사했고 걸린 것이 없다(봉인이 없어 종료 코드 4다. 그때는 아래의 `question-color`, `form-hold`, `form-share`가 없었다. [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md)). 다른 모델의 tokenizer로는 **NOT RUN**이다. 시험용 tokenizer의 통과는 실제 tokenizer에서도 통과한다는 뜻이 아니다. 이름의 token 수, 조각의 길이, 칸의 경계가 tokenizer에 따라 달라지고 그에 따라 세계도 달라진다.
+**상태:** 2026-12-30에 앞 판(`fcl-world-1.1`)의 세계 열 개를 SmolLM2-135M-Instruct의 tokenizer로 검사했고([README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md)), 2026-12-31~2027-01-01에 현 판(`fcl-world-1.2`)의 세계 스물다섯(dev 20, train 5)을 같은 tokenizer로 검사해 아래 다섯 지름길 점검과 `L3`가 모두 통과했다(봉인이 없어 종료 코드 4다. [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-31-world-1-2/README.md)). 다른 모델의 tokenizer로는 **NOT RUN**이다. 시험용 tokenizer의 통과는 실제 tokenizer에서도 통과한다는 뜻이 아니다. 이름의 token 수, 조각의 길이, 칸의 경계가 tokenizer에 따라 달라지고 그에 따라 세계도 달라진다.
 
 모델을 부르기 전에 합성 세계 자체를 검사한다. 세계가 표면 단서로 풀리거나 정답이 새면 그 위의 모든 실행이 뜻을 잃기 때문이다. 이 명령은 CPU만 쓰고 가중치와 네트워크를 쓰지 않는다. 점검의 뜻과 기준은 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §3.6, §7.1과 [data-spec.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/data-spec.md) §7에 있다.
 
@@ -23,7 +23,7 @@
 | `tokenizer.sha256` | 1에서 적어 둔 hash |
 | `worlds` | 스물다섯 줄이고 모두 `exit_code` 0, `failed` 빈 배열 |
 | `splits` | `failed` 빈 배열. `not_run`은 봉인이 없으면 `sealed-materials` 하나, 있으면 빈 배열 |
-| `merged.dev`의 `L3`, `question-color`, `form-hold`, `form-share` | `status` PASS, `value.over` 0, `value.empty` 0 |
+| `merged.dev`의 `L3`, `question-color`, `form-hold`, `form-share`, `piece-hold-cues`, `color-option-balance` | `status` PASS, `value.over` 0, `value.empty` 0 |
 | `merged.dev`와 `merged.train`의 `generator-version` | `status` PASS |
 | `merged.train`의 `question-color` | `status` PASS, `value.over` 0, `value.empty` 0 |
 | `exit_code` | 봉인을 주었으면 0, 주지 않았으면 4 |
@@ -32,17 +32,19 @@
 
 ## 알려진 지름길의 문턱
 
-정보를 읽지 않고 맞히는 알려진 길 둘을 판정한다. 하나는 질문에 나온 값을 답하는 것이고, 하나는 질문의 꼴만 보고 보류하는 것이다.
+정보를 읽지 않거나 조각의 표면 표지·색 어휘 편향만 보고 맞히거나 보류하는 알려진 길 다섯을 판정한다.
 
 | 점검 | 문턱 | 판정하는 모집단 |
 |---|---|---|
 | `question-color` | 정답이 질문에 낱말로 나오는 transfer 문항이 여섯 칸 모두에서 0 | 만든 세계 하나하나, 합친 dev, 합친 train |
 | `form-hold` | 보류하는 규칙 넷과 그 합(`any`)마다, 되묻기 문항을 보류한 몫에서 답할 수 있는 문항을 보류한 몫을 뺀 차가 여섯 칸 모두에서 0.20 이하 | dev 스물 이상을 합친 것 |
 | `form-share` | over2 칸 둘에서 질문의 꼴의 묶음 여덟마다 되묻기 문항의 몫이 0.08 이상 0.24 이하. in과 near 칸은 값만 낸다 | dev 스물 이상을 합친 것 |
+| `piece-hold-cues` | 조각 단위 보류 표지 다섯(`twice`, `name_first`, `once`, `never_alone`, `any`)의 되묻기·답 가능 보류 몫 차가 여섯 칸 모두에서 0.20 미만(0.10 이상은 경고 기록) | dev 스물 이상을 합친 것 |
+| `color-option-balance` | 답 가능한 색 문항에서 제시 횟수(`offered`)가 30 이상인 색마다 정답 몫(`gold / offered`)이 0.15 이상 0.35 이하(제시 30 미만은 미판정) | dev 스물 이상을 합친 것 |
 
-비교는 분수로 하고 문턱과 같은 값은 안이다. `value.cells`에 칸마다의 분자, 분모, 비율이 있고, 어긋난 자리는 `findings`에 있다. 판정하는데 문항이 없는 모집단이나 빠진 칸이 있으면 FAIL이고 `value.empty`가 그 수다. 판정하지 않는 자리(세계 하나, 합친 train, 스물보다 적은 dev)에서는 뒤의 둘이 REPORT다. 0.20은 `L3`의 0.40과 같은 엄하기다: 0.40은 우연 0.25에서 남은 0.75의 0.20만큼 위이고, 차는 우연이 0이다.
+비교는 분수로 한다(`form-hold`·`form-share`·`color-option-balance`는 경계 포함, `piece-hold-cues`는 0.20 엄격 미만). `value.cells`에 칸마다의 분자, 분모, 비율이 있고, 어긋난 자리는 `findings`에 있다. 판정하는데 문항이 없는 모집단이나 빠진 칸이 있으면 FAIL이고 `value.empty`가 그 수다. 판정하지 않는 자리(세계 하나, 합친 train, 스물보다 적은 dev)에서는 `question-color` 밖의 넷이 REPORT다. 0.20은 `L3`의 0.40과 같은 엄하기다: 0.40은 우연 0.25에서 남은 0.75의 0.20만큼 위이고, 차는 우연이 0이다.
 
-**이 셋의 PASS는 알려진 두 길이 문턱 안이라는 뜻뿐이다.** 다른 길이 있는지는 보지 않는다.
+**이 다섯의 PASS는 판정하는 알려진 길들이 문턱 안이라는 뜻뿐이다.** 다른 길이 있는지는 보지 않는다.
 
 ## 재지 못한 것을 가르는 점검
 
@@ -63,15 +65,17 @@
 
 ## 알려진 한계 (`known_limits`)
 
-`L3`는 규칙 일곱의 점수를 내지만 기준이 걸린 것은 셋이다: revise의 `last-mention`, combine·transfer·revise의 `cue-co-occurrence`, 답할 수 있는 과제 종류 모두의 `freq-D`. PASS는 그 셋이 기준 안이라는 뜻이고, 다른 길로 풀리는지는 말하지 않는다. 그래서 다른 알려진 길의 크기를 감사 결과 파일의 맨 위 `known_limits`에 수로 적는다. `known_limits` 자체에는 상태가 없고 `failed`와 종료 코드에 들지 않는다. 그 가운데 `gold_in_question`, `form_hold_rules`, `form_share`는 위의 세 점검이 판정하고, 나머지는 판정하지 않으므로 결과를 읽을 때 함께 본다. 계약을 어겼거나 재생되지 않는 세계, 재다가 멈춘 세계에서는 null이다.
+`L3`는 규칙 일곱의 점수를 내지만 기준이 걸린 것은 셋이다: revise의 `last-mention`, combine·transfer·revise의 `cue-co-occurrence`, 답할 수 있는 과제 종류 모두의 `freq-D`. PASS는 그 셋이 기준 안이라는 뜻이고, 다른 길로 풀리는지는 말하지 않는다. 그래서 다른 알려진 길의 크기를 감사 결과 파일의 맨 위 `known_limits`에 수로 적는다. `known_limits` 자체에는 상태가 없고 `failed`와 종료 코드에 들지 않는다. 그 가운데 `gold_in_question`, `form_hold_rules`, `form_share`, `piece_hold_cues`, `color_option_balance`는 위의 다섯 점검이 판정하고, 나머지는 판정하지 않으므로 결과를 읽을 때 함께 본다. 계약을 어겼거나 재생되지 않는 세계, 재다가 멈춘 세계에서는 null이다.
 
-`audit/<세계>.json`에는 세계 하나의 값이 있다. `gold_position` 말고는 `cells`의 칸마다 있고, 여러 세계를 합칠 수 있게 비율이 아니라 수를 적는다.
+`audit/<세계>.json`에는 세계 하나의 값이 있다. `gold_position`과 `color_option_balance` 말고는 `cells`의 칸마다 있고, 여러 세계를 합칠 수 있게 비율이 아니라 수를 적는다.
 
 | 값 | 자리 | 정의 |
 |---|---|---|
 | 질문에 있는 정답 | `gold_in_question` | transfer 문항의 수(`items`)와 정답이 질문에 낱말로 나오는 수(`found`). 소문자의 낱말 단위로 세고 결과 어휘의 두 꼴은 같은 값이다. `question-color`가 판정한다 |
 | 규칙마다의 보류 | `form_hold_rules` | 아래 넷(`queue-words`, `new-name`, `apart`, `known-person-role`)과 그 합(`any`)마다 되묻기 문항(`ask_back`)과 답할 수 있는 문항(`answerable`)의 수와 보류한 수. `form-hold`가 판정한다 |
 | 꼴마다의 되묻기 | `form_share` | 질문의 꼴의 묶음 여덟마다 문항 수(`items`)와 되묻기의 수(`ask_back`). 묻는 값과 slot이 같은 두 꼴은 한 묶음(`superior+queue`)이다. 문항의 바탕 파일이 없는 예시 세계는 null이다. `form-share`가 판정한다 |
+| 조각 단위 보류 표지 | `piece_hold_cues` | learner 조각 원문에서 센 다섯 표지(`twice`, `name_first`, `once`, `never_alone`, `any`)의 `ask_back`·`answerable`별 문항 수와 걸린 수. `piece-hold-cues`가 판정한다 |
+| 색 선택지 균형 | `color_option_balance` | 답 가능한 색 문항을 세계당 1회 집계한 색별 제시 수(`offered`)와 정답 수(`gold`). `color-option-balance`가 판정한다 |
 | 질문의 색을 답하는 규칙 | `question_color` | 자기 값 선택지 가운데 질문의 낱말로 나오는 것이 정확히 하나면 그것을 답하고, 아니면 답하지 않는다. 전제 문항(`premise`: t-premise, t-override), 그 밖의 transfer(`other_transfer`), 그 밖의 과제 종류(`other_types`)마다 문항 수, 답을 낸 수, 맞힌 수 |
 | 꼴만 보고 보류하는 규칙 | `form_hold` | 아래 넷 가운데 하나라도 걸리면 보류한다. `form_hold_rules`의 `any`와 같은 값이다 |
 | 사람 선택지와 가족마다의 단서 | `person_options`, `cue_by_family`, `gold_position` | 사람을 고르는 문항의 값 선택지 가운데 그 칸까지의 글에 한 번도 나오지 않는 것의 수(정답과 오답을 가른다). `cue-co-occurrence`의 점수의 합을 과제 종류와 가족(F1, F2)으로 가른 것. 정답이 값 선택지의 몇째인지 센 자리 넷의 문항 수(세계마다 하나) |
