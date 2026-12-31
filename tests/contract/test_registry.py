@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import fcl.contracts
-from fcl.contracts import registry
+from fcl.contracts import canon, protocol, registry
 from fcl.contracts.adapter import GroupAdapter
 from fcl.contracts.errors import ContractError
 from fcl.contracts.registry import Command
@@ -101,6 +101,71 @@ def test_unknown_arms():
     assert _code(lambda: registry.check_arm("transformer", "ctx")) == "BAD_REQUEST"
     assert _code(lambda: registry.check_arm("hope", "base")) == "BAD_REQUEST"
     registry.check_arm("hope", "hope", {"hope": {"hope": None}})
+
+
+# docs/18 §4와 실행 행렬, docs/09의 절제 arm, docs/21의 적응 arm에서 손으로 옮긴 40개.
+TRANSFORMER_NOW = ("base", "ctx-full")
+TRANSFORMER_P0_2 = (
+    "ctx-compact", "rag", "np0", "agent", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill",
+    "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
+)  # fmt: skip
+TRANSFORMER_P1 = (
+    "ctx-full-adapt", "rag-adapt", "ft-full", "ft-lora", "ft-replay", "ft-full-adapt",
+    "ft-lora-adapt", "ft-replay-adapt",
+)  # fmt: skip
+HOPE_ARMS = ("hope", "hope-nosleep")
+MELETE_ARMS = (
+    "mel-full", "mel-alwayswrite", "mel-fixdepth", "mel-lexroute", "mel-noask", "mel-nosleep",
+    "mel-nostore", "mel-nostore-cap", "mel-noswitch", "mel-oracle", "mel-randalloc",
+    "mel-randdelta", "mel-randjudge", "mel-revalloc", "mel-untrained",
+)  # fmt: skip
+ALL_ARMS = (
+    *TRANSFORMER_NOW, *TRANSFORMER_P0_2, *TRANSFORMER_P1, *HOPE_ARMS, *MELETE_ARMS,
+)
+
+
+def test_the_table_holds_the_forty_arm_names_once():
+    names = [name for arms in registry.ARMS.values() for name in arms]
+    assert len(ALL_ARMS) == 40
+    assert len(names) == len(set(names)) == 40
+    assert set(names) == set(ALL_ARMS)
+
+
+def test_the_group_of_an_arm_follows_its_name():
+    assert set(registry.ARMS) == {"transformer", "hope", "melete"}
+    assert set(registry.ARMS["hope"]) == set(HOPE_ARMS)
+    assert set(registry.ARMS["melete"]) == set(MELETE_ARMS)
+    assert set(registry.ARMS["transformer"]) == {
+        *TRANSFORMER_NOW, *TRANSFORMER_P0_2, *TRANSFORMER_P1
+    }
+
+
+def test_each_arm_says_from_which_phase_on_it_can_be_there():
+    phases = {
+        name: phase for arms in registry.ARMS.values() for name, phase in arms.items()
+    }
+    expected = dict.fromkeys(TRANSFORMER_NOW)
+    expected |= dict.fromkeys(TRANSFORMER_P0_2, "P0-2")
+    expected |= dict.fromkeys((*TRANSFORMER_P1, *HOPE_ARMS, *MELETE_ARMS), "P1")
+    assert phases == expected
+
+
+@pytest.mark.parametrize(
+    "group, arm",
+    [("transformer", a) for a in (*TRANSFORMER_P0_2, *TRANSFORMER_P1)]
+    + [("hope", a) for a in HOPE_ARMS]
+    + [("melete", a) for a in MELETE_ARMS],
+)
+def test_only_base_and_ctx_full_can_be_used_now(group, arm):
+    with pytest.raises(ContractError) as caught:
+        registry.check_arm(group, arm)
+    assert caught.value.code == "ARM_NOT_AVAILABLE"
+
+
+def test_every_arm_name_fits_the_protocol():
+    check = canon.compile_schema(protocol.OPS["session_start"].payload["properties"]["arm"])
+    for name in ALL_ARMS:
+        assert check.is_valid(name), name
 
 
 # --- 확장 명령 ----------------------------------------------------------------------

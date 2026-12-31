@@ -1,14 +1,24 @@
-"""인스턴스에서 도는 부분: revision을 고정해 모델을 받고 파일별 sha256을 남긴다."""
+"""인스턴스에서 도는 부분: revision을 고정해 모델을 받고 파일별 sha256을 남긴다.
+
+모델을 올리는 데 필요한 파일이 없거나, 가중치가 0바이트이거나, 색인을 읽을 수 없으면 실패하고 hash
+목록을 남기지 않는다.
+
+상한: 이 검사는 파일이 있고 비어 있지 않으며 hash를 냈다는 것까지다. 가중치의 내용이 옳은지, 다른
+파일이 온전한지는 보지 않는다. 그것은 고정한 revision의 hash와 견주거나 모델을 올려 봐야 안다.
+"""
 
 from __future__ import annotations
 
-import argparse
 import json
+import os
 import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
+from fcl.contracts.canon import parse_json
+from fcl.contracts.errors import FormatError
+from fcl.runtime.args import StrictParser
 from fcl.runtime.manifest import sha256_file
 from fcl.runtime.remote.connection import UsageError
 
@@ -49,16 +59,17 @@ def _is_shard_name(name: object) -> bool:
 
 
 def _index_shards(snapshot: Path) -> list[str]:
-    """가중치 색인이 가리키는 조각 이름. 색인이 없으면 빈 목록이다.
+    """가중치 색인이 가리키는 조각 이름. 색인이라는 이름이 아예 없으면 빈 목록이다.
 
-    읽을 수 없거나 조각 이름이 규칙에 어긋나면 `ValueError`다.
+    이름이 있는데 읽을 수 없거나(대상 없는 link, 폴더), 같은 키가 두 번 있거나, 조각 이름이 규칙에
+    어긋나면 `ValueError`다. 색인이 덜 받아진 모델을 조각 하나짜리로 읽으면 안 된다.
     """
     index = snapshot / _WEIGHT_INDEX
-    if not index.is_file():
+    if not os.path.lexists(index):
         return []
     try:
-        names = list(json.loads(index.read_bytes())["weight_map"].values())
-    except (ValueError, KeyError, TypeError, AttributeError):
+        names = list(parse_json(index.read_bytes())["weight_map"].values())
+    except (OSError, FormatError, KeyError, TypeError, AttributeError):
         names = []
     if not names:
         raise ValueError(f"a readable weight_map in {_WEIGHT_INDEX}")
@@ -72,17 +83,20 @@ def _index_shards(snapshot: Path) -> list[str]:
 
 
 def missing_files(snapshot: Path) -> list[str]:
-    """모델을 올리는 데 필요한데 snapshot에 없는 것. 빈 목록이면 다 있다."""
+    """모델을 올리는 데 필요한데 snapshot에 없거나 비어 있는 것. 빈 목록이면 다 있다."""
     missing = []
     if not (snapshot / "config.json").is_file():
         missing.append("config.json")
     if not any((snapshot / name).is_file() for name in _TOKENIZER_FILES):
         missing.append("a tokenizer file (" + " or ".join(_TOKENIZER_FILES) + ")")
-    if not any(path.is_file() for path in snapshot.glob("*.safetensors")):
+    weights = sorted(path for path in snapshot.glob("*.safetensors") if path.is_file())
+    if not weights:
         missing.append(
             "safetensors weights (this project loads only safetensors; a model published "
             "only in other formats is not accepted)"
         )
+    # 색인의 조각은 모두 snapshot 바로 아래의 이름이라 이 목록에 있다. 크기는 link의 대상을 본다.
+    missing += [f"{path.name} (the file is empty)" for path in weights if not path.stat().st_size]
     try:
         missing += [name for name in _index_shards(snapshot) if not (snapshot / name).is_file()]
     except ValueError as error:
@@ -119,7 +133,7 @@ def download(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m fcl.runtime.remote.models")
+    parser = StrictParser(prog="python -m fcl.runtime.remote.models")
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--model", required=True, action="append")
     parser.add_argument("--pattern", action="append")

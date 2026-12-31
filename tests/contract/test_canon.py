@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import random
+import struct
 
 import pytest
 
@@ -235,3 +238,81 @@ def test_error_codes():
     assert SealError("why").code == "SEAL_INVALID"
     with pytest.raises(ValueError):
         ContractError("NO_SUCH_CODE", "why")
+
+
+# --- 파일에 쓰는 JSON은 읽을 수 있는 수만 쓴다 ----------------------------------------
+
+# 정수 값인데 가장 짧은 표기(1e+23 따위)의 십진 값이 실제 값과 다른 실수
+MISSTATED = [1e23, 1e30, -1e23, float(2**60)]
+
+
+@pytest.mark.parametrize("value", MISSTATED)
+def test_file_json_refuses_the_floats_that_the_reader_refuses(value):
+    with pytest.raises(FormatError):
+        canon.parse_json(json.dumps(value).encode())
+    nested = ([value], (value,), {"a": value}, {"a": [1, {"b": ("x", [value])}]}, [10**5000, value])
+    for obj in (value, *nested):
+        with pytest.raises(FormatError):
+            canon.json_bytes(obj)
+
+
+@pytest.mark.parametrize(
+    ("number", "text"),
+    [
+        (0.1, b"0.1"),
+        (1e22, b"1e+22"),
+        (9007199254740992.0, b"9007199254740992.0"),
+        (10**23, b"100000000000000000000000"),
+        (-(10**23), b"-100000000000000000000000"),
+        # str(int)의 자릿수 한도(4300)보다 길다
+        ((10**5000 - 1) // 9 * 7, b"7" * 5000),
+        (-((10**5000 - 1) // 9 * 7), b"-" + b"7" * 5000),
+    ],
+    ids=["0.1", "1e22", "2**53", "10**23", "-10**23", "5000-digits", "-5000-digits"],
+)
+def test_file_json_writes_the_numbers_that_the_reader_takes(number, text):
+    assert canon.json_bytes(number) == text
+    read = canon.parse_json(text)
+    assert read == number and type(read) is type(number)
+
+
+def test_a_long_integer_does_not_change_the_rest_of_the_bytes():
+    long = 10**5000
+    record = {"é": [long, True, None, 0.5, -0.0, '"\n'], "b": {"d": (), "c": {}}, "a": False}
+    expected = (
+        '{"a":false,"b":{"c":{},"d":[]},"é":[1' + "0" * 5000 + ',true,null,0.5,-0.0,"\\"\\n"]}'
+    )
+    assert canon.json_bytes(record) == expected.encode()
+
+
+def _sample_numbers():
+    """씨를 고정한 수 수백 개: 크기가 다른 정수, 임의의 bit를 가진 유한한 실수, 경계값."""
+    draw = random.Random(20261223)
+    numbers = [0, -1, 2**53 + 1, 2**64, 0.0, -0.0, 0.1, 0.25, 1e-300, 5e-324, 1e15, 1e16, 1e22]
+    numbers += [float(2**power) for power in range(40, 90)]
+    numbers += [float(10**power) for power in range(15, 40)]
+    numbers += [draw.randrange(-(10 ** draw.randrange(1, 60)), 10**40) for _ in range(150)]
+    while len(numbers) < 600:
+        (value,) = struct.unpack("<d", draw.randbytes(8))
+        if math.isfinite(value):
+            numbers.append(value)
+    return numbers
+
+
+def test_what_file_json_takes_is_what_the_reader_gives_back():
+    """쓰기가 받는 것은 읽기가 같은 값과 자료형으로 돌려주고, 거부하는 것은 읽기도 거부한다."""
+    taken, refused = [], 0
+    for number in _sample_numbers():
+        try:
+            canon.parse_json(json.dumps(number).encode())
+        except FormatError:
+            refused += 1
+            with pytest.raises(FormatError):
+                canon.json_bytes(number)
+            continue
+        read = canon.parse_json(canon.json_bytes(number))
+        assert read == number and type(read) is type(number), repr(number)
+        taken.append(number)
+    assert refused >= 20 and len(taken) >= 300
+    nested = {"rows": [{"n": number, "pair": [number, [number]]} for number in taken], "none": None}
+    assert canon.parse_json(canon.json_bytes(nested)) == nested

@@ -49,7 +49,11 @@ def load_group_adapter(
 
 # --- arm -------------------------------------------------------------------------
 
-# 군 → arm → 들어오는 phase. None이면 지금 쓸 수 있다.
+# 군 → arm → 그 phase보다 앞에는 없다는 표시. None이면 지금 쓸 수 있다. 이 값은 그 phase에
+# 반드시 들어온다는 약속이 아니다(선택 arm과 진단 arm이 있다). 이름이 유효한지와도 별개다:
+# 표에 있는 이름은 아직 없어도 유효한 arm 이름이고, run manifest는 이 표의 이름을 모두 받는다.
+# 군은 이름을 따른다: `hope`, `hope-nosleep`은 hope, `mel-`로 시작하는 것은 melete, 나머지는
+# transformer. `hope`, melete, `*-adapt`, `ft-*`는 "P1", 그 밖은 "P0-2"다(docs/18 §4).
 ARMS: Mapping[str, Mapping[str, str | None]] = {
     "transformer": {
         "base": None,
@@ -58,6 +62,44 @@ ARMS: Mapping[str, Mapping[str, str | None]] = {
         "rag": "P0-2",
         "np0": "P0-2",
         "agent": "P0-2",
+        "oracle-ctx": "P0-2",
+        "oracle-ctx+k": "P0-2",
+        "oracle-ctx-fill": "P0-2",
+        "base-agent": "P0-2",
+        "np1": "P0-2",
+        "np2": "P0-2",
+        "insight": "P0-2",
+        "concept": "P0-2",
+        "ctx-trunc": "P0-2",
+        "ctx-full-adapt": "P1",
+        "rag-adapt": "P1",
+        "ft-full": "P1",
+        "ft-lora": "P1",
+        "ft-replay": "P1",
+        "ft-full-adapt": "P1",
+        "ft-lora-adapt": "P1",
+        "ft-replay-adapt": "P1",
+    },
+    "hope": {
+        "hope": "P1",
+        "hope-nosleep": "P1",
+    },
+    "melete": {
+        "mel-full": "P1",
+        "mel-alwayswrite": "P1",
+        "mel-fixdepth": "P1",
+        "mel-lexroute": "P1",
+        "mel-noask": "P1",
+        "mel-nosleep": "P1",
+        "mel-nostore": "P1",
+        "mel-nostore-cap": "P1",
+        "mel-noswitch": "P1",
+        "mel-oracle": "P1",
+        "mel-randalloc": "P1",
+        "mel-randdelta": "P1",
+        "mel-randjudge": "P1",
+        "mel-revalloc": "P1",
+        "mel-untrained": "P1",
     },
 }
 

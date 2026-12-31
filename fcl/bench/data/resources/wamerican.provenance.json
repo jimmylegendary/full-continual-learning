@@ -1,0 +1,14 @@
+{
+  "package": "wamerican",
+  "package_version": "2020.12.07-2",
+  "source_file": "american-english",
+  "source_sha256": "9f513f1ceadb6a01c5485b7dbdfd5118dc66cd70b59cae2851292112d4066a32",
+  "extract_command": "LC_ALL=C grep -E '^[a-z]{4,}$' american-english",
+  "list_file": "american-english-4plus.txt",
+  "list_lines": 63072,
+  "list_bytes": 589704,
+  "list_sha256": "646ca21c1a00c092ffea3338c47d18c53c286494b36e8316f3c12f0023da9ada",
+  "license_file": "wamerican.copyright",
+  "license_sha256": "1d7c0128f6c72d2270bf1b271b37a3a21267f759161b68c4dc6c501574c0892e",
+  "note": "The list is the package's American English word list filtered to lowercase words of four letters or more. No frequency ranking is used."
+}

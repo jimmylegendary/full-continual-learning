@@ -9,8 +9,9 @@ import sys
 from collections.abc import Mapping
 from pathlib import Path
 
+from fcl.runtime.args import StrictParser, command_words
 from fcl.runtime.remote import bootstrap as bootstrap_module
-from fcl.runtime.remote import jobs
+from fcl.runtime.remote import inspection, jobs
 from fcl.runtime.remote.connection import (
     DEFAULT_REMOTE_DIR,
     ENV_PREFIX,
@@ -23,7 +24,7 @@ from fcl.runtime.remote.connection import (
 
 
 def build_parser() -> argparse.ArgumentParser:
-    connection = argparse.ArgumentParser(add_help=False)
+    connection = StrictParser(add_help=False)
     group = connection.add_argument_group("connection (or environment variables)")
     for flag, text in (
         ("--host", "host name or IPv4 address"),
@@ -44,18 +45,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     results_help = f"local results folder [{ENV_PREFIX}RESULTS_DIR]"
 
-    parser = argparse.ArgumentParser(
+    parser = StrictParser(
         prog="python -m fcl.runtime.remote",
         description="Work on an existing instance over SSH. It never creates or ends one.",
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    commands.add_parser(
+        "inspect", parents=[connection],
+        help="show OS, CPU, memory, free disk and GPU before anything is installed",
+        description="Print one JSON object about an instance that need not be prepared: OS, CPU, "
+        "memory, free disk of the home folder, GPUs and driver, and whether rsync and curl are "
+        "there. It creates nothing on the instance and needs no Python there. A value that "
+        "cannot be known is null.",
+    )
 
     boot = commands.add_parser(
         "bootstrap", parents=[connection],
         help="install uv, sync the clean HEAD, uv sync, record facts, fetch pinned models",
         description="Prepare an existing instance. 한 원격 작업 폴더에 준비는 한 번에 하나: "
         "run only one bootstrap at a time per remote work folder. Two that overlap do not "
-        "block each other and can leave a success marker that does not match what is installed.",
+        "block each other and can leave a success marker that does not match what is installed. "
+        "Each step prints how many seconds it took; the last line is a JSON object with the "
+        "commit, the content hash and the steps.",
     )
     boot.add_argument("--variant", required=True, choices=bootstrap_module.VARIANTS)
     boot.add_argument("--repo", default=".", help="repository to send (default: .)")
@@ -122,21 +134,24 @@ def main(
     environ: Mapping[str, str] | None = None,
     runner: Runner = subprocess_runner,
 ) -> int:
-    options = build_parser().parse_args(argv)
+    parser = build_parser()
+    options = parser.parse_args(argv)
     environ = os.environ if environ is None else environ
     try:
         connection = resolve_connection(options, environ)
-        if options.command == "bootstrap":
-            source = bootstrap_module.bootstrap(
+        if options.command == "inspect":
+            print(json.dumps(inspection.inspect(connection, runner), indent=2))
+        elif options.command == "bootstrap":
+            source, steps = bootstrap_module.bootstrap(
                 connection, runner, repo=options.repo, variant=options.variant,
                 models=options.model, patterns=options.model_file_pattern,
                 uv_version=options.uv_version,
                 results_dir=_results_dir(options, environ),
             )
-            print(json.dumps({"commit": source.commit,
-                              "content_sha256": source.content_sha256}))
+            print(json.dumps({"commit": source.commit, "content_sha256": source.content_sha256,
+                              "steps": steps}))
         elif options.command == "run":
-            command = options.job[1:] if options.job[:1] == ["--"] else options.job
+            command = command_words(parser, options.job)
             pid = jobs.launch(connection, runner, options.run_id, command, options.expect)
             print(json.dumps({"run_id": options.run_id, "pid": pid}))
         elif options.command == "status":

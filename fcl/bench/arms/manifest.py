@@ -1,0 +1,54 @@
+"""transformer 군의 arm 설정(docs/22 C5). torch를 올리지 않는다.
+
+어댑터의 `arm_manifest()`는 `arm_settings`의 값을 그대로 돌려주고, 채점기도 arm 이름과 chat template을
+썼는지(run manifest의 `model.chat_template_sha256`이 null이 아닌가)만으로 같은 설정을 만든다. hash는
+계약의 `arm_manifest_sha256`으로만 낸다.
+
+두 arm의 설정은 `arm`과 `context` 말고 모두 같다.
+
+최대 출력 40 token, 멈춤 규칙, 재질문 1회, choice-pmi의 사전 문맥과 후보 앞의 구분 글자는 정해 둔
+기본값이고 기반 선택 실험 뒤에 확정한다.
+"""
+
+from __future__ import annotations
+
+from types import ModuleType
+
+from fcl.bench.arms import base, ctx_full
+from fcl.contracts import registry
+from fcl.contracts.errors import FormatError
+from fcl.contracts.prompt import ANSWER_CUE, PROMPT_TEMPLATE_SHA256, RETRY_LIMIT
+from fcl.runtime.manifest import STOP_RULES
+
+ARM_MODULES = {module.NAME: module for module in (base, ctx_full)}
+MAX_NEW_TOKENS = 40
+
+
+def arm_module(arm: str) -> ModuleType:
+    """arm의 context를 만드는 모듈. 등록표에 없는 이름은 BAD_REQUEST, 뒤 phase의 것은
+    ARM_NOT_AVAILABLE이다."""
+    registry.check_arm("transformer", arm)
+    module = ARM_MODULES.get(arm)
+    if module is None:
+        raise FormatError(f"arm '{arm}': no implementation")
+    return module
+
+
+def arm_settings(arm: str, chat_template: bool) -> dict:
+    """답에 영향을 주는 설정 전부. `chat_template`은 backend가 chat template을 적용하는가다."""
+    if type(chat_template) is not bool:
+        raise FormatError("arm settings: chat_template is a boolean")
+    return {
+        "arm": arm,
+        "context": arm_module(arm).CONTEXT_SCHEME,
+        "prompt_template_sha256": PROMPT_TEMPLATE_SHA256,
+        "chat_template_applied": chat_template,
+        "max_new_tokens": MAX_NEW_TOKENS,
+        # backend의 `generate`는 멈춤 규칙을 받지 않아 그 기본값이 곧 이것이다
+        "stop_rule": STOP_RULES[0],
+        "retry_limit": RETRY_LIMIT,
+        # 읽기 방식 셋이 같은 답의 여유. 입력과 이것의 합이 served W를 넘으면 부르지 않는다
+        "answer_reserve_tokens": MAX_NEW_TOKENS,
+        "pmi_prior_context": ANSWER_CUE,
+        "pmi_option_prefix": "" if chat_template else " ",
+    }

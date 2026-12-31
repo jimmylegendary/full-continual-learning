@@ -31,6 +31,8 @@ run 폴더(`pid`, `DONE`, 이벤트 기록 가운데 하나라도 있다)면 명
 - 세션이 빈 뒤 작업 폴더(코드 폴더)를 `SYNC.json`과 한 번 더 대조한다. 명령이 상대 경로로
   파일을 써서 코드가 바뀌었거나 대조하지 못하면 OK로 닫지 않는다.
 - 시작 이벤트 뒤에는 어떤 예외가 나도 명령을 끝내고 FAILED인 `DONE`과 끝 이벤트를 남긴다.
+  정리의 결과는 셋이다. 끝난 것을 확인했으면 이유에 오류만 적고, 남아 있거나 확인하지
+  못했으면 그 말을 더한다. 결과 목록은 어느 때든 비어 있다.
 
 한계:
 
@@ -38,8 +40,11 @@ run 폴더(`pid`, `DONE`, 이벤트 기록 가운데 하나라도 있다)면 명
   않으며, `DONE`이 쓰인 뒤에도 결과를 바꿀 수 있다. 명령을 `setsid`로 시작해도 그렇다.
   그런 자손이 살아 있거나 subreaper가 되지 못하면(`prctl` 실패) kernel의 답을 쓸 수 없어
   훑기와 `killpg`로만 가린다. 그러면 fork하고 끝나기를 되풀이하는 프로세스를 놓칠 수 있다.
-- 감싸개가 오류로 끝날 때 프로세스 목록도 못 읽고 subreaper도 아니면 첫 그룹의 유무만
-  본다. 다른 그룹에 남은 자손은 놓친다.
+- 감싸개가 오류로 끝날 때 `/proc` 전체와 직접 자식 목록을 둘 다 읽지 못하면 다른 그룹으로
+  옮겨 간 자손에게는 신호가 가지 않는다. 자식이 없다는 kernel의 답이 없으면 이유에
+  「확인하지 못했다」고 적을 뿐이다.
+- 감싸개가 오류로 끝날 때 `/proc`도 못 훑고 subreaper도 아니면 첫 그룹의 유무만 본다. 다른
+  그룹에 남은 자손은 놓치므로, 첫 그룹이 비어도 「확인하지 못했다」고 적는다.
 - 감싸개가 오류로 끝날 때 subreaper인데 프로세스 목록을 계속 읽지 못하고 `setsid`로 빠져나간
   자손이 살아 있으면, 정리는 유예 시간(`--grace-seconds`)에 더해 `KILL_WAIT_SECONDS`(30초)까지
   기다린다.
@@ -66,6 +71,7 @@ from collections.abc import Sequence, Set
 from pathlib import Path
 from typing import NamedTuple
 
+from fcl.runtime.args import StrictParser, command_words
 from fcl.runtime.facts import host_state, utc_now
 from fcl.runtime.manifest import (
     DONE_NAME,
@@ -98,7 +104,14 @@ _SURVIVOR_REASON = (
     "processes did not end after SIGKILL and remain in the session, "
     "so the list of results was not made"
 )
+_UNCONFIRMED_REASON = (
+    "could not confirm whether processes of the command remain, "
+    "so the list of results was not made"
+)
 _NO_CODE_REASON = "command not started: SYNC.json gives no code commit and content hash"
+# 감싸개가 오류로 끝날 때 한 정리의 결과
+_ENDED, _LEFT, _UNCONFIRMED = "ended", "left", "unconfirmed"
+_CLEANUP_REASONS = {_ENDED: None, _LEFT: _SURVIVOR_REASON, _UNCONFIRMED: _UNCONFIRMED_REASON}
 
 
 # --- processes -------------------------------------------------------------
@@ -314,27 +327,38 @@ def _supervise(
     )
 
 
-def _session_is_gone(child: subprocess.Popen, subreaper: bool) -> bool:
+def _cleanup_state(child: subprocess.Popen, subreaper: bool) -> str:
+    """정리의 결과. 남았다는 것도 끝났다는 것도 알 수 없으면 `_UNCONFIRMED`다."""
     if child.poll() is None:
-        return False
+        return _LEFT
     try:
-        return _left_in_session(child.pid, subreaper) is None
-    except Exception:  # 목록을 못 읽는다.
-        if subreaper:  # 자식이 하나도 없다는 kernel의 답만 끝으로 친다.
-            return not _reap_orphans(None)
-        return not _group_exists(child.pid)
+        return _ENDED if _left_in_session(child.pid, subreaper) is None else _LEFT
+    except Exception:  # `/proc` 전체를 훑지 못한다. 아래의 둘로 가린다.
+        pass
+    if subreaper and not _reap_orphans(None):
+        return _ENDED  # 자식이 하나도 없다는 kernel의 답
+    # 직접 자식이 보이지 않아도 끝난 것은 아니다. 목록을 못 읽었거나, 세션을 떠난 자식 밑에
+    # 세션의 자손이 있거나, subreaper가 아니라 고아가 넘어오지 않았을 수 있다.
+    if any(process.alive for process in _own_children(child.pid)):
+        return _LEFT
+    return _UNCONFIRMED
 
 
-def _terminate_session(child: subprocess.Popen, grace: float, subreaper: bool) -> None:
-    """감싸개가 오류로 끝나기 전에 명령을 끝낸다. 프로세스 목록을 못 읽어도 신호는 간다.
+def _terminate_session(child: subprocess.Popen, grace: float, subreaper: bool) -> str:
+    """감싸개가 오류로 끝나기 전에 명령을 끝내고 그 결과를 돌려준다(`_CLEANUP_REASONS`의 key).
 
-    목록을 못 읽으면 자기 자식만 보인다. 부모가 끝나야 넘어오는 자손이 있으므로, 기다리는
-    동안 새로 보이는 그룹에도 신호를 보낸다.
+    프로세스 목록을 못 읽어도 신호는 간다. 목록을 못 읽으면 자기 자식만 보인다. 부모가 끝나야
+    넘어오는 자손이 있으므로, 기다리는 동안 새로 보이는 그룹에도 신호를 보낸다.
     """
     for signum, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, KILL_WAIT_SECONDS)):
         deadline = time.monotonic() + wait
         signalled: set[int] = set()
-        while not _session_is_gone(child, subreaper):
+        while True:
+            state = _cleanup_state(child, subreaper)
+            if state == _ENDED:
+                return state
+            if state == _UNCONFIRMED and not subreaper and not _group_exists(child.pid):
+                return state  # 아는 그룹은 비었다. 더 기다려도 알게 되는 것이 없다.
             try:
                 members = _live_members(child.pid)
             except Exception:
@@ -343,8 +367,7 @@ def _terminate_session(child: subprocess.Popen, grace: float, subreaper: bool) -
             if time.monotonic() >= deadline:
                 break
             time.sleep(_POLL_SECONDS)
-        else:
-            return
+    return _cleanup_state(child, subreaper)
 
 
 # --- run --------------------------------------------------------------------
@@ -421,19 +444,21 @@ def _verdict(
 
 
 def _write_fallback_done(
-    run_dir: Path, run_id: str, child: subprocess.Popen | None, error: BaseException
+    run_dir: Path, run_id: str, child: subprocess.Popen | None, error: BaseException, cleanup: str
 ) -> None:
     """정상 경로가 실패했을 때의 최소한의 `DONE`과 같은 내용의 끝 이벤트.
 
-    결과 목록은 만들지 않는다. `DONE`이 이미 있으면 그것이 기준이므로 더하지 않는다.
+    결과 목록은 만들지 않는다. `DONE`이 이미 있으면 그것이 기준이므로 더하지 않는다. `cleanup`은
+    정리의 결과이고, 끝난 것을 확인하지 못했으면 이유에 적는다.
     """
     if os.path.lexists(run_dir / DONE_NAME):
         return
     code = None if child is None else child.poll()
+    reasons = (f"wrapper error: {type(error).__name__}", _CLEANUP_REASONS[cleanup])
     ending = {
         "exit_code": 1 if code is None else code,
         "status": "FAILED",
-        "reason": f"wrapper error: {type(error).__name__}",
+        "reason": "; ".join(reason for reason in reasons if reason is not None),
     }
     finished_at = utc_now()
     try:
@@ -507,11 +532,12 @@ def _run(
         )
         return 0 if status == "OK" else 1
     except BaseException as error:  # 끝 표지 없이 죽지 않는다.
+        cleanup = _ENDED if child is None else _UNCONFIRMED  # 정리까지 실패하면 이대로 남는다.
         try:
             if child is not None:
-                _terminate_session(child, grace, subreaper)
+                cleanup = _terminate_session(child, grace, subreaper)
         finally:
-            _write_fallback_done(run_dir, run_id, child, error)
+            _write_fallback_done(run_dir, run_id, child, error, cleanup)
             traceback.print_exception(error)
         return 1
 
@@ -695,7 +721,7 @@ def _result_path(text: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog=f"python -m {_MODULE}")
+    parser = StrictParser(prog=f"python -m {_MODULE}")
     commands = parser.add_subparsers(dest="action", required=True)
     run = commands.add_parser("run")
     run.add_argument("--run-dir", required=True, type=Path)
@@ -714,7 +740,7 @@ def main(argv: list[str] | None = None) -> int:
     if options.action == "status":
         print(json.dumps(job_status(options.run_dir, options.tail), indent=2))
         return 0
-    command = options.command[1:] if options.command[:1] == ["--"] else options.command
+    command = command_words(parser, options.command)
     if not command:
         parser.error("run needs a command after --")
     problem = _name_problem(options.run_dir, options.run_id)

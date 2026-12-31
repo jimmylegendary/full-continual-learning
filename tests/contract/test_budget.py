@@ -8,7 +8,8 @@ from fractions import Fraction
 
 import pytest
 
-from fcl.contracts import budget, clock, vocab
+from fcl.contracts import budget, clock, ledger, vocab
+from fcl.contracts.canon import json_bytes, parse_json
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from tests.contract.test_ledger import call, sample_run, segment, state, two_tier_run
 
@@ -85,6 +86,24 @@ def test_storage_is_judged_at_its_peak_not_at_the_end():
     assert verdict.exceeded == (budget.Excess("state_bytes", 500, 300),)
 
 
+def test_a_state_that_grows_when_the_feed_ends_is_judged_at_that_size():
+    """조각 뒤에는 25 bytes, 투입이 끝난 뒤(요약 등)에는 1,041 bytes다."""
+
+    def fed(*after):
+        rows = [segment("feed", 1, n_inputs=1), segment("task", 2), state(1, 25, seq=1)]
+        return [*rows, *(state(None, size, seq=1) for size in after)]
+
+    limits = {"state_bytes": 35}
+    over = budget.check_budget(fed(1041), limits)
+    assert (over.status, over.exceeded) == ("초과", (budget.Excess("state_bytes", 1041, 35),))
+    assert budget.budget_values(fed(1041))["state_bytes"] == 1041
+    within = budget.check_budget(fed(), limits)
+    assert (within.status, within.values["state_bytes"]) == ("통과", 25)
+    # 같은 투입 구간에 둘이고 앞의 것이 크다
+    assert budget.budget_values(fed(1041, 30))["state_bytes"] == 1041
+    assert budget.check_budget(fed(1041, 30), limits).status == "초과"
+
+
 def test_the_limits_are_for_the_whole_run_and_not_for_a_tier():
     """두 칸의 run: 모델 연산은 준비 1, in 3, near 5다. 어느 칸도 혼자서는 5를 넘지 않는다."""
     assert budget.check_budget(two_tier_run(), {"calls": 9}).status == "통과"
@@ -136,6 +155,55 @@ def test_the_value_and_the_exact_sum_are_on_the_same_side_of_any_limit():
             assert (verdict.values["wall_ms"] > limit) is over
             seen.add((limit == near, over))
     assert seen >= {(True, True), (True, False)}  # 경계의 양쪽을 모두 지났다
+
+
+def _judged_from_files(walls, limits):
+    """metrics와 상한을 파일의 글로 쓰고 다시 읽어 판정한다. 판정의 기록도 글을 거친다."""
+    rows = ledger.parse_metrics(b"".join(ledger.encode_row(row) for row in _walls(*walls)))
+    verdict = budget.check_budget(rows, parse_json(json_bytes(limits)))
+    record = verdict.to_record()
+    assert parse_json(json_bytes(record)) == record
+    return verdict
+
+
+@pytest.mark.parametrize(
+    "walls, limit, status, used",
+    [
+        # 2^53 + 1은 double로 적히지 않는다
+        ((9007199254740993,), 9007199254740993, "통과", 9007199254740993),
+        ((9007199254740992, 1), 9007199254740993, "통과", 9007199254740993),
+        ((9007199254740993,), 9007199254740992, "초과", 9007199254740993),
+        ((10**23,), 10**23 - 1, "초과", 10**23),
+        ((10**23,), 10**23, "통과", 10**23),
+        ((10**23 - 1, 1), 10**23, "통과", 10**23),
+        # 정수가 아닌 합은 정확한 합보다 작지 않은 값으로 보인다
+        ((10**23, 0.5), 10**23, "초과", 10**23 + 1),
+        ((9007199254740993, 0.5), 9007199254740994, "통과", 9007199254740994),
+        ((10**400, 10**400), 2 * 10**400 - 1, "초과", 2 * 10**400),
+        ((1.0004,), 1.0, "초과", 1.0004),
+        ((1.00051,), 1.0006, "통과", 1.00051),
+        ((0.1, 0.2), 0.3, "통과", 0.3),
+        ((0.5, 1.5), 2, "통과", 2),
+    ],
+)
+def test_the_exact_sum_is_compared_with_the_exact_limit(walls, limit, status, used):
+    verdict = _judged_from_files(walls, {"wall_ms": limit})
+    assert (verdict.status, verdict.values["wall_ms"]) == (status, used)
+
+
+@pytest.mark.parametrize("item", ["calls", "tokens_in", "tokens_out", "state_bytes", "tool_calls"])
+def test_a_limit_too_large_for_a_double(item):
+    for limit in (10**400, 10**5000):
+        assert _judged_from_files((1,), {item: limit}).status == "통과"
+        assert budget.Budget.from_mapping({item: limit}) == budget.Budget(**{item: limit})
+
+
+@pytest.mark.parametrize("item, column", [("tokens_in", "tokens_in_logical"), ("tokens_out",) * 2])
+def test_large_token_counts_are_compared_exactly(item, column):
+    rows = [*_walls(1), call(1, seq=2, **{column: 10**23}), call(2, seq=2, **{column: 1})]
+    for limit, status in ((10**23 + 1, "통과"), (10**23, "초과")):
+        verdict = budget.check_budget(rows, {item: limit})
+        assert (verdict.status, verdict.values[item]) == (status, 10**23 + 1)
 
 
 def test_the_clock_does_not_round_a_segment_down_to_the_limit():
@@ -247,6 +315,8 @@ def test_a_contradictory_ledger_is_refused_even_for_an_unfinished_run(rows):
         {"calls": True},
         {"wall_ms": float("nan")},
         {"wall_ms": float("inf")},
+        {"wall_ms": 1e23},  # 가장 짧은 표기와 실제 값이 달라 파일에 쓸 수 없다
+        {"wall_ms": -(10**400)},
         {"tokens_in": "100"},
     ],
 )

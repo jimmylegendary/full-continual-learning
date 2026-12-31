@@ -74,8 +74,8 @@ _REQUIRED_FILES = (
 # --- schema의 부품 --------------------------------------------------------------
 
 # 점과 `/`가 없어 파일 이름으로도 쓸 수 있다.
-_ID = pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-_SHA256 = pattern(r"[0-9a-f]{64}")
+_ID = pattern(vocab.ITEM_ID_PATTERN)
+_SHA256 = pattern(vocab.SHA256_PATTERN)
 _NAME = pattern(r"[A-Za-z]{1,64}")
 _TEXT = {"type": "string", "minLength": 1}
 _BOOL = {"type": "boolean"}
@@ -108,7 +108,7 @@ _PIECE = compile_schema(
         }
     )
 )
-_OPTIONS = _unique(_TEXT, minItems=5, maxItems=5)
+_OPTIONS = _unique(_TEXT, minItems=vocab.OPTION_COUNT, maxItems=vocab.OPTION_COUNT)
 _QUESTION = {
     "gen": compile_schema(closed_object({"item_id": _ID, "question": _TEXT})),
     "choice": compile_schema(
@@ -450,8 +450,8 @@ _ITEM = compile_schema(
             "option_types": {
                 "type": "array",
                 "items": _enum(vocab.OPTION_TYPES),
-                "minItems": 5,
-                "maxItems": 5,
+                "minItems": vocab.OPTION_COUNT,
+                "maxItems": vocab.OPTION_COUNT,
             },
             "evidence_stmts": _IDS,
             "superseded_stmts": _IDS,
@@ -565,6 +565,10 @@ class ItemRecord:
 
         칸의 정답이 `gold`와 다르면(수정 앞의 칸) 그 칸의 정답이 gold다. 문항의 정답은 그
         칸에서 아직 어디에도 나오지 않은 값이므로 neutral이다.
+
+        칸마다 정답이 다른 문항의 오답 유형은 그 칸의 정답만 바꿔 계산한다. 그래서 두 번
+        고쳐지는 문항의 앞 칸에서 아직 나오지 않은 값은 가려내지 않는다. 생성 규칙(data-spec
+        §5.8)은 모든 수정 문장이 든 칸에서만 문항을 유효로 하므로 그런 칸을 만들지 않는다.
         """
         if cell not in self.gold_by_cell:
             raise FormatError(f"item {self.item_id} is not valid in this cell")
@@ -604,6 +608,9 @@ def _check_item(record: Mapping) -> None:
         raise FormatError(f"item: only the last option is '{vocab.HOLD_ANSWER}' (type hold)")
     for option in options[:-1]:
         _check_value(domain, option, "item: an option")
+    # 채점은 casefold로 견주므로 대소문자만 다른 두 선택지는 같은 답이다
+    if len({option.casefold() for option in options}) != len(options):
+        raise FormatError("item: two options are the same answer (letter case only)")
     golds = [option for option, kind in zip(options, types, strict=True) if kind == "gold"]
     if golds != ([record["gold"]] if subtype.answerable else []):
         raise FormatError("item: the option typed gold does not match the gold answer")
@@ -1081,6 +1088,13 @@ def validate_world_dir(path: str | os.PathLike) -> list[Violation]:
     정답 폴더도 읽으므로 runtime에서 부르지 않는다. 형식이 깨진 파일은 그 위반만 내고
     짝 맞추기에서 뺀다(고친 뒤 다시 돌린다). 근거가 정답을 정하는지, 칸 안에 근거가 다
     들어 있는지 같은 내용 검사는 생성기의 감사가 한다.
+
+    문항이 쓰는 이름은 세계와 글자 그대로 견준다(id 위반).
+
+    - 값 영역이 person인 문항의 선택지(보류 선택지 제외. 답 가능 문항의 칸별 정답도 그
+      안에 있다)는 `world_names(world)["person"]`에 있어야 한다.
+    - `nearest.name`은 `vocab.NEAREST_NAME_KINDS`가 그 `kind`에 허용하는 종류의 이름이어야
+      한다. 실제로 가장 가까운 후보인지는 생성기의 감사가 본다.
     """
     root = Path(path)
     if not root.is_dir():
@@ -1208,10 +1222,21 @@ def validate_world_dir(path: str | os.PathLike) -> list[Violation]:
                     mismatch(PIECES_FILE, f"{piece_id}: unknown context {part['context']}")
                 elif any(part[field] != context[field] for field in ("schema", "family")):
                     mismatch(PIECES_FILE, f"{piece_id}: schema or family differs from its context")
+        names = world_names(world)
         for item in items or ():
             used = {*item.evidence_stmts, *item.superseded_stmts, *item.anti_stmts}
             if unknown := sorted(used - statements):
                 mismatch(ITEMS_FILE, f"{item.item_id}: unknown statements {unknown}")
+            # 칸별 정답이 선택지 안에 있음은 문항 레코드의 검사가 이미 본다
+            if item.value_domain == "person" and set(item.options[:-1]) - set(names["person"]):
+                mismatch(ITEMS_FILE, f"{item.item_id}: an option is not a person of the world")
+            if nearest := item.nearest:
+                kinds = vocab.NEAREST_NAME_KINDS[nearest.kind]
+                if not any(nearest.name in names[kind] for kind in kinds):
+                    mismatch(
+                        ITEMS_FILE,
+                        f"{item.item_id}: nearest.name is not a {'/'.join(kinds)} of the world",
+                    )
     if manifest is not None:
         world_ids = {item.world_id for item in items or ()}
         if world is not None:

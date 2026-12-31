@@ -6,7 +6,6 @@ host 이름, 주소, 사용자, 경로는 모으지 않는다.
 
 from __future__ import annotations
 
-import argparse
 import importlib.metadata
 import json
 import os
@@ -15,6 +14,8 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+
+from fcl.runtime.args import StrictParser
 
 FACTS_SCHEMA_VERSION = "fcl.env-facts/v0"
 
@@ -77,6 +78,7 @@ def collect_facts() -> dict:
             "torch": _version("torch"),
             "transformers": _version("transformers"),
             "safetensors": _version("safetensors"),
+            "tokenizers": _version("tokenizers"),
         },
         "torch": {"cuda_build": None, "cuda_available": False},
         "gpus": [],
@@ -121,7 +123,7 @@ def host_state() -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="python -m fcl.runtime.facts")
+    parser = StrictParser(prog="python -m fcl.runtime.facts")
     parser.add_argument("--out", required=True)
     parser.add_argument("--require-cuda", action="store_true")
     options = parser.parse_args(argv)

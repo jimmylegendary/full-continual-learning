@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
+import stat
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 from fcl.runtime.manifest import (
+    DONE_NAME,
     ManifestError,
     check_relpath,
     read_done,
@@ -27,6 +30,9 @@ from fcl.runtime.remote.connection import (
 
 # 받는 중인 사본을 두는 폴더. 점으로 시작하므로 어떤 run id와도 겹치지 않는다.
 PARTIAL_DIR = ".partial"
+PID_WAIT_SECONDS = 30  # 감싸개가 pid 파일을 낼 때까지 기다리는 시간
+# 전송 전에 받는 자리의 옛 항목에 거는 수정 시각(1973년). `_mark_old`를 본다.
+_OLD_TIME_NS = 123_456_788 * 10**9
 
 
 def launch_script(
@@ -34,7 +40,8 @@ def launch_script(
 ) -> str:
     """run 폴더를 만들고 명령을 분리 프로세스로 띄운 뒤 pid 파일을 출력하는 원격 script.
 
-    bootstrap이 끝까지 성공한 코드가 기록 그대로일 때만 띄운다.
+    bootstrap이 끝까지 성공한 코드가 기록 그대로일 때만 띄운다. 감싸개를 띄우기 전에 거부하면
+    0이 아닌 코드로 끝난다. 띄웠는데 pid 파일이 생기지 않으면 아무것도 출력하지 않고 0으로 끝난다.
     """
     check_run_id(run_id)
     if not command:
@@ -69,11 +76,11 @@ def launch_script(
         f'  --run-dir "$run" --run-id {run_id}{expected} -- {shlex.join(command)} \\\n'
         '  < /dev/null > "$run/log.txt" 2>&1 &\n'
         "tries=0\n"
-        'while [ ! -s "$run/pid" ] && [ "$tries" -lt 300 ]; do\n'
+        f'while [ ! -s "$run/pid" ] && [ "$tries" -lt {PID_WAIT_SECONDS * 10} ]; do\n'
         "  sleep 0.1\n"
         "  tries=$((tries + 1))\n"
         "done\n"
-        'cat "$run/pid"\n'
+        'if [ -s "$run/pid" ]; then cat "$run/pid"; fi\n'
     )
 
 
@@ -99,7 +106,11 @@ def launch(
     fields = lines[-1].split() if lines else []
     # pid 파일의 한 줄: PID와 그 프로세스의 시작 시각.
     if len(fields) != 2 or not all(field.isdigit() for field in fields):
-        raise RemoteError("run: the remote job did not report its PID")
+        # 이유는 원격의 log.txt에만 있다. 원격의 글을 옮기지 않으므로 경로와 주소가 실리지 않는다.
+        raise RemoteError(
+            "run: the wrapper did not start (it reported no PID); the reason is in "
+            f"runs/{run_id}/log.txt under the remote work folder"
+        )
     return int(fields[0])
 
 
@@ -155,6 +166,54 @@ def _not_a_folder(path: Path) -> bool:
     return os.path.lexists(path) and (path.is_symlink() or not path.is_dir())
 
 
+# --- 받는 자리의 옛 항목 ------------------------------------------------------------
+# rsync는 원본에서 link나 특수 파일이 된 이름을 건너뛰고, 그 이름이 원본에 있으므로 `--delete`로도
+# 지우지 않는다. 그래서 앞서 받은 같은 이름의 파일이 남아 이번에 받은 것처럼 보인다. 남은 것을
+# 가려내려고 전송 전에 옛 항목의 수정 시각을 `_OLD_TIME_NS`로 바꾼다. rsync(`-t`)는 보낸 것의 시각을
+# 모두 원본에 맞추므로(내용이 같아 다시 보내지 않은 파일도), 전송 뒤에도 이 시각이면 이번에 오지
+# 않은 것이다. 대조는 내용으로 하므로(`--checksum`) 시각을 바꿔도 다시 보내지 않는다.
+# 원본의 시각이 우연히 이 값이면 받은 파일을 지우고, 그러면 회수가 실패한다(성공으로 틀리지 않는다).
+
+
+def _received(folder: Path) -> Iterator[tuple[str, os.stat_result]]:
+    """폴더 아래의 일반 파일과 폴더(위의 것부터). link는 세지도 따라가지도 않는다."""
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for directory, subdirectories, files in os.walk(folder, onerror=fail):
+        for name in subdirectories + files:
+            path = os.path.join(directory, name)
+            status = os.lstat(path)
+            if stat.S_ISREG(status.st_mode) or stat.S_ISDIR(status.st_mode):
+                yield path, status
+
+
+def _mark_old(partial: Path) -> None:
+    """전송 전: 옛 일반 파일 `DONE`을 지우고 나머지 옛 항목에 표시한다.
+
+    원본의 `DONE`이 일반 파일이 아니면 오지 않는데, 옛 것이 남으면 그 run의 기록으로 읽힌다.
+    `DONE`이라는 이름의 link나 특수 파일은 지우지 않는다. 읽는 쪽이 거부한다.
+    """
+    done = partial / DONE_NAME
+    if os.path.lexists(done) and stat.S_ISREG(os.lstat(done).st_mode):
+        os.unlink(done)
+    for path, _ in list(_received(partial)):
+        os.utime(path, ns=(_OLD_TIME_NS, _OLD_TIME_NS), follow_symlinks=False)
+
+
+def _remove_old(partial: Path) -> None:
+    """전송 뒤: 이번에 오지 않은 옛 파일과, 그래서 빈 옛 폴더를 지운다."""
+    old = [(path, status.st_mode) for path, status in _received(partial)
+           if status.st_mtime_ns == _OLD_TIME_NS]
+    for path, mode in reversed(old):  # 안의 것부터
+        if stat.S_ISREG(mode):
+            os.unlink(path)
+            continue
+        with contextlib.suppress(OSError):  # 셀 수 없는 것이 남은 폴더는 대조가 알린다
+            os.rmdir(path)
+
+
 def fetch(connection: Connection, runner: Runner, run_id: str, results_dir: Path) -> dict:
     """`<results_dir>/.partial/<run_id>`로 받아 대조가 끝난 것만 `<run_id>`로 옮긴다."""
     final = results_dir / check_run_id(run_id)
@@ -167,11 +226,16 @@ def fetch(connection: Connection, runner: Runner, run_id: str, results_dir: Path
         raise RemoteError("fetch: this run is already in the results folder; not overwriting")
     try:
         partial.mkdir(parents=True, exist_ok=True)  # 앞서 받다 만 것은 이어 받는다.
+        _mark_old(partial)
     except OSError as error:
-        raise RemoteError(f"fetch: cannot make the receiving folder: {error.strerror}") from None
+        raise RemoteError(f"fetch: cannot use the receiving folder: {error.strerror}") from None
     # rsync의 출력은 stderr로 돌린다. stdout에는 JSON 보고만 나간다.
     result = run_step(runner, fetch_argv(connection, run_id, partial), "fetch", capture=True)
     print(f"{result.stdout or ''}{result.stderr or ''}", end="", file=sys.stderr)
+    try:
+        _remove_old(partial)
+    except OSError as error:
+        raise RemoteError(f"fetch: cannot remove an old file: {error.strerror}") from None
     report = check_fetched(partial, run_id)
     if report["copy_ok"]:
         partial.rename(final)

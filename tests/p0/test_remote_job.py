@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from fcl.runtime import manifest
+from fcl.runtime import manifest, remote
 from fcl.runtime.remote import codecheck
 from fcl.runtime.remote import cli as remote_cli
 from fcl.runtime.remote import connection as remote_connection
@@ -1041,6 +1041,155 @@ def test_cleanup_waits_the_grace_period_for_another_group_and_then_kills(
     assert ended and 1.0 <= waited < 15.0
 
 
+# --- 오류로 끝날 때 정리의 결과를 적는다 -----------------------------------------------
+# 결과는 셋이다: 끝난 것을 확인함, 남아 있음, 확인하지 못함. 어느 것이든 FAILED이고 목록은 비어 있다.
+
+
+def _hide_the_process_lists(patch, children=True):
+    """`/proc` 전체와, `children`이면 직접 자식 목록도 읽지 못하게 한다."""
+    real_listdir, real_read_text = os.listdir, Path.read_text
+
+    def listdir(path="."):
+        if os.fspath(path) == "/proc":
+            raise PermissionError(13, "injected: process list")
+        return real_listdir(path)
+
+    def read_text(self, *args, **kwargs):
+        if children and self.name == "children":
+            raise PermissionError(13, "injected: children list")
+        return real_read_text(self, *args, **kwargs)
+
+    patch.setattr(os, "listdir", listdir)
+    patch.setattr(Path, "read_text", read_text)
+
+
+def _failed_wrapper(run, code, error):
+    """`DONE`과 끝 이벤트가 같은 말을 하는 FAILED인지 보고, 오류 이름 뒤의 이유를 돌려준다."""
+    done = manifest.read_done(run)
+    assert (code, done["status"]) == (1, "FAILED")
+    assert done["outputs"] == {} and done["irregular"] == []
+    end = _events(run)[-1]
+    assert (end["event"], end["status"], end["reason"]) == ("end", "FAILED", done["reason"])
+    assert done["reason"].startswith(f"wrapper error: {error}")
+    return done["reason"].removeprefix(f"wrapper error: {error}")
+
+
+SLEEPER = ["sh", "-c", 'sleep 60 & echo $! > "$FCL_RUN_DIR/child"; echo x > "$FCL_RESULTS_DIR/x"']
+
+
+def test_cleanup_that_the_kernel_confirms_adds_nothing_to_the_reason(tmp_path, monkeypatch):
+    # 목록 둘을 모두 못 읽어도, 자식이 하나도 없다는 kernel의 답이 있으면 끝난 것이다.
+    with monkeypatch.context() as patch:
+        _hide_the_process_lists(patch)
+        run, code = _run_here(tmp_path, SLEEPER, grace_seconds=20.0)
+    assert not _alive(_written_pid(run / "child"))
+    assert _failed_wrapper(run, code, "PermissionError") == ""
+
+
+@pytest.mark.parametrize("listing", ["proc", "children-only"])
+def test_a_process_left_after_the_cleanup_is_told_in_the_reason(tmp_path, monkeypatch, listing):
+    # 신호가 듣지 않는 것을 주입한다(커널에서 멈춘 프로세스는 만들 수 없다). 자식은 실제로 산다.
+    real = remote_job._session_members
+    calls = []
+
+    def broken(session):
+        calls.append(session)
+        if listing == "children-only" or len(calls) == 1:
+            raise RuntimeError("injected: cannot list processes")
+        return real(session)
+
+    monkeypatch.setattr(remote_job, "KILL_WAIT_SECONDS", 0.2)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(remote_job, "_session_members", broken)
+            patch.setattr(remote_job, "_signal_session", lambda *args: set())
+            run, code = _run_here(tmp_path, SLEEPER, grace_seconds=0.1)
+        assert _alive(_written_pid(run / "child"))
+        reason = _failed_wrapper(run, code, "RuntimeError")
+        assert "remain in the session" in reason and "confirm" not in reason
+    finally:
+        _kill_escaped(tmp_path)
+
+
+def test_a_command_that_does_not_end_is_told_even_without_the_process_lists(
+    tmp_path, monkeypatch
+):
+    # 주 명령이 아직 돈다는 것은 목록 없이도 안다.
+    monkeypatch.setattr(remote_job, "KILL_WAIT_SECONDS", 0.2)
+
+    def supervision(*args):
+        raise RuntimeError("injected: supervision")
+
+    try:
+        with monkeypatch.context() as patch:
+            _hide_the_process_lists(patch)
+            patch.setattr(remote_job, "_supervise", supervision)
+            patch.setattr(remote_job, "_signal_session", lambda *args: set())
+            run, code = _run_here(tmp_path, ["sleep", "60"], grace_seconds=0.1)
+        assert _processes_of(tmp_path)
+        assert "remain in the session" in _failed_wrapper(run, code, "RuntimeError")
+    finally:
+        _kill_escaped(tmp_path)
+
+
+@pytest.mark.parametrize("subreaper", [True, False], ids=["subreaper", "without-subreaper"])
+def test_a_cleanup_that_cannot_be_confirmed_is_told_in_the_reason(
+    tmp_path, monkeypatch, subreaper
+):
+    # 다른 그룹으로 옮겨 간 자손은 두 목록이 없으면 보이지 않는다. 신호도 가지 않는다(알려진 한계).
+    monkeypatch.setattr(remote_job, "KILL_WAIT_SECONDS", 0.2)
+    if not subreaper:
+        monkeypatch.setattr(remote_job, "_set_subreaper", lambda on: False)
+    try:
+        with monkeypatch.context() as patch:
+            _hide_the_process_lists(patch)
+            began = time.monotonic()
+            run, code = _run_here(
+                tmp_path, [PY, "-c", OTHER_GROUP.format(stays=False, setup="")],
+                # subreaper가 아니고 첫 그룹이 비었으면 더 볼 것이 없어 유예를 기다리지 않는다.
+                grace_seconds=0.1 if subreaper else 20.0,
+            )
+            assert time.monotonic() - began < 10.0
+        assert _alive(_written_pid(run / "child"))
+        reason = _failed_wrapper(run, code, "PermissionError")
+        assert "could not confirm" in reason and "SIGKILL" not in reason
+    finally:
+        _kill_escaped(tmp_path)
+
+
+def test_a_cleanup_that_itself_fails_is_not_confirmed(tmp_path, monkeypatch):
+    def broken(*args):
+        raise RuntimeError("injected: cleanup")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(remote_job, "_supervise", broken)
+            patch.setattr(remote_job, "_terminate_session", broken)
+            with pytest.raises(RuntimeError, match="cleanup"):
+                _run_here(tmp_path, ["sleep", "60"])
+        run = tmp_path / "runs" / "r1"
+        assert "could not confirm" in _failed_wrapper(run, 1, "RuntimeError")
+    finally:
+        _kill_escaped(tmp_path)
+
+
+def test_a_wrapper_error_before_the_command_says_nothing_about_processes(tmp_path, monkeypatch):
+    def broken():
+        raise RuntimeError("injected: before the command")
+
+    monkeypatch.setattr(remote_job, "_code_record", broken)
+    run, code = _run_here(tmp_path, ["true"])
+    assert _failed_wrapper(run, code, "RuntimeError") == ""
+
+
+def test_the_limits_of_the_cleanup_are_documented():
+    text = " ".join(remote_job.__doc__.split())
+    assert "직접 자식 목록을 둘 다 읽지 못하면 다른 그룹으로 옮겨 간 자손에게는 신호가 가지 않는다" in text
+    kept, not_kept = " ".join(remote.__doc__.split()).split("지키지 않는 것(한계):")
+    assert "남아 있거나 끝났는지 확인하지 못했으면 이유에 적는다" in kept
+    assert "프로세스 목록 두 가지(`/proc` 전체와 직접 자식 목록)를 모두 읽지 못하는 경우" in not_kept
+
+
 def test_name_that_is_not_utf8_does_not_lose_done(start):
     run, process = start(
         _python("open(os.path.join(os.fsencode(r), b'bad\\xff'), 'wb').write(b'x')")
@@ -1159,6 +1308,29 @@ def test_expected_output_must_be_inside_the_results_folder(tmp_path, path):
     )
     assert result.returncode == 2 and "argument --expect" in result.stderr
     assert sorted(p.name for p in run.iterdir()) == ["results"]
+
+
+# --- 인자 ----------------------------------------------------------------------
+
+
+def test_the_arguments_of_the_command_are_passed_as_they_are(start):
+    # 되풀이와 줄임의 거부는 감싸개의 인자에만 건다. `--` 뒤는 명령의 것이다.
+    given = ["--run-id", "a", "--run-id", "b", "--grace", "1", "--expect", "x", "--exp=y", "--"]
+    run, process = start([*_python("import json, sys; "
+                                   "json.dump(sys.argv[1:], open(r + '/argv', 'w'))"), *given],
+                         "--expect", "argv")
+    assert _done(run)["status"] == "OK"
+    assert json.loads((run / "results" / "argv").read_text()) == given
+
+
+@pytest.mark.parametrize("word", ["--expec=a b", "--grace-second=1 2", "-x"])
+def test_an_unknown_option_is_not_taken_for_the_command(tmp_path, capsys, word):
+    # argparse는 빈칸이 든 모르는 인자를 위치 인자로 읽는다. 그러면 줄여 쓴 인자가 명령이 된다.
+    run = _empty_run(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        remote_job.main(["run", "--run-dir", str(run), "--run-id", "r1", word, "--", "true"])
+    assert stopped.value.code == 2 and "unrecognized arguments" in capsys.readouterr().err
+    assert list(run.iterdir()) == [run / "results"]
 
 
 # --- 상태 조회 ----------------------------------------------------------------
