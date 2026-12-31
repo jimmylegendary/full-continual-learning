@@ -163,4 +163,5 @@ def test_a_tier_that_could_be_carried_whole_is_asked_again(tmp_path, worlds):
     run = play(tmp_path, worlds / "ex_f2", arm="base", rendering="obs")
     result, meta = scored(run, worlds / "ex_f2")
     assert result["ledger_match"] is True
-    assert meta["carried_items"] == {"near": 2} and meta["reasked_tiers"] == ["over2"]
+    # in 칸의 문항은 F2-q5 하나다(F2-q4의 근거는 p06까지라 near부터다)
+    assert meta["carried_items"] == {"near": 1} and meta["reasked_tiers"] == ["over2"]

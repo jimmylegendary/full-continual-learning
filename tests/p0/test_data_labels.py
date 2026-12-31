@@ -29,8 +29,9 @@ OBS = {
         "FFFAAASASSN",
         "FAAAFAAASSN",
         "o---s--r--r",
-        "new_fact new_fact derived derived new_fact new_fact derived revise(edge) derived anti "
-        "neutral",
+        # p02에는 끊긴 보고선(EDGE)과 그 윗사람을 부르는 중립 문장이 함께 있다
+        "new_fact new_fact+neutral derived derived new_fact new_fact derived revise(edge) derived "
+        "anti neutral",
     ),
 }
 # 조각 표의 수(data-examples의 요약): form, accommodate, assimilate, none

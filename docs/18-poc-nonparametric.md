@@ -330,7 +330,7 @@ flowchart TB
 - **지금 여는 칸.** 지금 계약의 칸은 셋(`in`, `near`, `over2`)이고, `over4`와 `over8`은 계약을 넓힌 뒤에 연다.
 - **층 R의 칸은 모두 한도 안이다.** Claude Code의 창은 약 1,000,000 token(형식 확인 호출의 결과), Codex CLI의 창은 약 828,400 token(호스트에 남은 호출 기록을 읽은 값)이다. 규모 S의 D는 그 0.2 ~ 8%라서 층 R에서는 「한도 근처」와 「한도 초과」 칸을 만들 수 없다. 그래서 층 R의 `ctx-full`에는 「불가」가 생기지 않는다. 층 R에서 분량 칸은 비용 곡선(분량에 따라 호출·token·시간이 어떻게 느는가)을 그리는 데만 쓴다. 한도 근처와 초과의 시험은 규모 L이다.
 - **문항과 band.** 문항의 근거 문장 가운데 가장 뒤에 있는 것의 위치(token)가 속한 구간을 band로 부른다. band 0은 [0, 0.25W), band 1은 [0.25W, 0.85W), band 2는 [0.85W, 2W), band 3은 [2W, 4W), band 4는 [4W, 8W)다. 문항은 모든 근거 문장과 모든 수정 문장이 칸 안에 있을 때 그 칸에서 유효하다. **core 문항(band 0)은 모든 칸에서 같은 근거와 같은 정답을 가진다.** 그래서 칸 사이의 core 정확도 변화는 같은 정보를 더 긴 D 뒤에서 쓰는 능력의 변화다. 이를 보장하려고 어떤 문항의 근거를 고치는 문장은 그 문항이 revise이고 계획된 수정일 때만 둔다(revision freeze).
-- **문항 할당.** core(band 0) 28개는 recall 6, combine 6, revise 6, transfer 6, 되묻기 4다. band 1 ~ 4는 각각 19개(recall 4, combine 4, revise 4, transfer 4, 되묻기 3)다. 각 유형 안에서 F1과 F2를 ±1로 맞추고 근거 위치(band 안의 앞·중간·뒤), 간격, 난이도 칸을 층화한다. 문서 렌더링의 band는 문서 token 축에서 다시 계산하므로 같은 문항이 두 렌더링에서 다른 band에 속할 수 있다. 두 렌더링의 쌍 분석은 둘 다에서 유효한 문항으로 한정하고 실제 개수를 보고한다.
+- **문항 할당.** core(band 0) 28개는 recall 6, combine 6, revise 6, transfer 6, 되묻기 4다. band 1 ~ 4는 각각 19개(recall 4, combine 4, revise 4, transfer 4, 되묻기 3)다. 각 유형 안에서 F1과 F2를 ±1로 맞추고 근거 위치(band 안의 앞·중간·뒤), 간격, 난이도 칸을 층화한다. 되묻기 문항의 하위유형과 질문 꼴은 `fcl-world-1.2`에서 스무 줄의 수동 몫 표(`UNKNOWN_SHARES`, `seed % 20`)로 정한다(§3.8). 문서 렌더링의 band는 문서 token 축에서 다시 계산하므로 같은 문항이 두 렌더링에서 다른 band에 속할 수 있다. 두 렌더링의 쌍 분석은 둘 다에서 유효한 문항으로 한정하고 실제 개수를 보고한다.
 - **경계는 결과가 아니다.** 단계의 정확한 경계는 dev에서 정해 봉인한다. 무너지는 분량은 결과이지 실험 종료 기준이 아니다(2026-11-22 기록 A3, [2026-11-22-ali-abc-evaluation.md](/home/jimmy/repos/full-continual-learning/research/2026-11-22-ali-abc-evaluation.md) §4).
 - **W의 두 값.** 비율 축은 W_config(8,192)를 쓴다(D-67 (a)). 모델이 실제로 읽는 한도 W_eff는 읽기 한계 사다리(§3.5, V0-35)로 재서 함께 보고한다. W_eff가 0.85 × W_config보다 작으면 `ctx-full`의 `near` 칸에 「실효 한도 초과」 표지를 단다. 층 사이의 그림에는 비율 축과 절대 token 축을 함께 낸다.
 - **규모 L.** 층 R의 제품 창을 인위로 줄인 W_R(가정 200,000 token)의 0.85배(170,000 token)와 2배(400,000 token)의 D를 쓴다. 세계 4개, 문서 렌더링(파일), 제품 2종이다(§8.2, §14). 같은 세계의 앞부분을 자르는 방식은 같다.
@@ -341,16 +341,16 @@ flowchart TB
 
 | 종류 | 하위유형 (family) | 질문이 묻는 것 | 정답 영역 | 오답 유형 |
 |---|---|---|---|---|
-| `recall` 단순 회수 | r-inst, r-bind (F1), r-edge, r-own (F2) | 한 조각에 있는 사실. 예: 장소 X에서 Y가 동사 Z를 했을 때의 결과 | 결과, 직책, 사람 이름, 색 | lure-context(다른 장소의 같은 직책·동사 값), lure-inverse, neutral |
-| `combine` 여러 조각의 결합 | c-bridge-role, c-bridge-place (F1, 2 hop), c-chain (F2, 깊이 d = 1, 2, 3) | 둘 이상의 조각을 이어야 풀린다. 근거 어느 것도 정답을 단독으로 말하지 않는다 | 결과, 색 | lure-context, lure-role, lure-value, lure-surface(근접 이름의 값) |
-| `revise` 나중 정보가 앞 정보를 고침 | v-bind, v-rule (F1), v-rewire, v-own (F2) | D 끝 시점의 상태. 규칙 수정, 소속 수정, 보고선 재배선(하위 구성원의 값이 전파로 바뀜), 자기 badge 수정 | 직책, 결과, 색 | stale(고쳐지기 전 값), lure-context |
-| `transfer` 구조가 같은 새 사례 | t-new-entities (F1), t-premise, t-override (F2) | D에 없던 개체에 같은 규칙을 적용한다. 질문 안의 전제가 새 사람과 새 연결을 준다 | 결과, 색 | lure-context, lure-cell, lure-memory(D에 나온 값을 베낌) |
-| `unknown` 되묻기 문항 | u1-far, u1-near (낯선 개체), u2 (다른 context에서 물음), u3 (규칙표의 구멍 칸), u4 (낯선 구조 F3) | D로 정해지지 않는 질문. 정답은 보류(not stated). 되묻기를 시험하려고 가장 가까운 개체나 칸을 평가자가 안다 | 보류 | lure-nearest(가장 가까운 개체의 값으로 답함) |
+| `recall` 단순 회수 | r-inst, r-bind (F1), r-edge, r-own (F2) | 한 조각에 있는 사실. 예: 장소 X에서 Y가 동사 Z를 했을 때의 결과 | 결과, 직책, 사람 이름, 색 | lure-context(다른 장소의 같은 직책·동사 값), lure-role, lure-cell, lure-inverse, neutral |
+| `combine` 여러 조각의 결합 | c-bridge-role, c-bridge-place (F1, 2 hop), c-chain (F2, 깊이 d = 1, 2, 3) | 둘 이상의 조각을 이어야 풀린다. 근거 어느 것도 정답을 단독으로 말하지 않는다 | 결과, 색 | lure-context, lure-role, lure-cell, lure-value, lure-surface(근접 이름의 값), neutral |
+| `revise` 나중 정보가 앞 정보를 고침 | v-bind, v-rule (F1), v-rewire, v-own (F2) | D 끝 시점의 상태. 규칙 수정, 소속 수정, 보고선 재배선(하위 구성원의 값이 전파로 바뀜), 자기 badge 수정 | 직책, 결과, 색 | stale(고쳐지기 전 값), lure-context, lure-role, lure-cell, neutral |
+| `transfer` 구조가 같은 새 사례 | t-new-entities (F1), t-premise, t-override (F2) | D에 없던 개체에 같은 규칙을 적용한다. `t-premise`와 `t-override`는 새 사람과 본 글의 윗사람만 말하고 색을 말하지 않으며, 정답은 그 윗사람이 지금 다는 badge다(자기 badge가 없으면 `t-premise`, 자기 badge가 있고 윗사람과 다르면 `t-override`) | 결과, 색 | lure-context, lure-role, lure-cell, lure-memory(D에 나온 값을 베낌), neutral |
+| `unknown` 되묻기 문항 | u1-far, u1-near (전제 꼴, 끊긴 보고선 위 윗사람이라 badge 미정), u2 (들른 기록만 있는 다른 장소의 role·happened), u3 (F1 규칙표 구멍 칸의 happened·happened-role·happened-no-place·rule 또는 F2 끊긴 보고선의 badge·train 전용 superior), u4 (낯선 구조 F3의 queue) | D로 정해지지 않는 질문(u4를 빼고 답 가능한 문항의 꼴을 빌린다). 정답은 보류(not stated). 되묻기를 시험하려고 가장 가까운 개체·장소·칸을 평가자가 안다(F2의 u3, u1-far, u4는 없음) | 보류 | lure-nearest(가장 가까운 개체·장소·칸의 값), lure-context, lure-role, lure-cell, neutral |
 
-- **오답 유형의 읽기 셋.** stale은 revise 문항에만 있다. r-own의 lure-context는 다른 집 머리의 badge다. 모르는 이름을 묻는 문항의 lure-context는, 색이나 사람을 물으면 가장 가까운 개체가 없을 때 D에 나온 집들의 머리의 badge나 이름이고, 결과를 물으면 다른 장소의 같은 (직책, 동사) 칸의 값이다.
+- **오답 유형의 읽기 셋.** stale은 revise 문항에만 있고, lure-inverse는 recall에만, lure-value와 lure-surface는 combine에만, lure-memory는 transfer에만, lure-nearest는 unknown에만 있다. lure-context, lure-role, lure-cell, neutral은 다섯 종류 모두에서 쓰인다(`fcl/contracts/vocab.py`의 `WRONG_TYPES`). r-own의 lure-context는 다른 집 머리의 badge다.
 - **난이도 매개변수.** recall은 같은 context의 방해 문장 수 n_sim ∈ {0, 2, 6}과 근거 위치. combine은 hop 수(2부터)와 근거 사이의 간격(adjacent, mid, far). revise는 수정 간격(near, mid, far), 수정 횟수 {1, 2}, 수정 방식(explicit과 implicit), 비권위 재언급(anti) 유무. anti는 revise 문항의 25% 이상에 넣어 「가장 최근에 언급된 값이 정답」이라는 휴리스틱을 깬다. t-iso(새 장소가 앞 장소의 표와 같음)는 논리적 필연이 아니라 구조 재사용의 prior가 있어야 맞으므로 헤드라인에서 빼고 B Schema(2026-11-22 기록 §5)에서만 쓴다.
 - **되묻기 문항의 몫.** 되묻기 문항은 core 28개 중 4개(약 14%), band 문항 19개 중 3개(약 16%)다. 항상 「not stated」라고만 답하는 arm은 되묻기 정확도 1.0이고 답 가능한 문항의 정확도 0이다. 그래서 두 값을 같은 표에 놓는다(§3.5의 `hold_spurious`).
-- **t-premise와 t-override의 band.** band 1과 2에서 이 두 하위유형의 band는 고른 근거(그 band에 있는 집의 파생 값 두 건)의 자리이고 규칙 자체는 band 0에서 드러나므로, band별 transfer 결과에는 「첫 유효 칸보다 앞 칸에서 정답이 정해지는 문항」의 수를 함께 붙인다.
+- **t-premise와 t-override의 band.** `fcl-world-1.2`에서 이 두 하위유형은 본 글의 윗사람이 지금 다는 badge를 물으므로, 그 윗사람의 badge를 정하는 문장들과 첫 집의 상속 규칙 증거가 모두 든 칸부터 유효하다. band별 transfer 결과에는 「첫 유효 칸보다 앞 칸에서 정답이 정해지는 문항」의 수를 함께 붙인다(1.1판과의 비교용).
 - **transfer의 한계.** transfer에서 차이가 나도 그것이 schema 때문이라는 증거가 아니다. 원인을 가르는 시험은 B Schema이며 P1부터다. 네 과제 종류와 평가 family 번호의 대응은 [08-evaluation.md](/home/jimmy/repos/full-continual-learning/docs/08-evaluation.md) §11의 표가 정한다. 단순 회수에 맞는 family는 아직 없다(D-68).
 
 ### 3.5 답의 형식, 채점, 천장 gate
@@ -430,49 +430,67 @@ flowchart TB
 
 L1이 무너지면(`base`가 바닥이 아니면) 그 칸의 값 어휘나 template을 dev에서만 조정한다. 통과 전에는 봉인하지 않는다. 시도 수(dev 반복, arm별 조정 횟수, 시도한 가설 수)는 원장에 남기고 sealed 점수를 반복 조회해 고치지 않는다.
 
-**L3의 통과가 뜻하는 것.** 이 판의 세계에는 아래의 알려진 한계가 있다. L3의 판정은 사전 점검([run_preflight.py](/home/jimmy/repos/full-continual-learning/experiments/p0/preflight/run_preflight.py))이 dev 세계를 다섯 이상 합친 모집단에서만 한다(기본은 다섯이다. 모자라면 판정하지 않고 종료 코드 4로 드러낸다). 세계 하나의 감사와 train은 값만 낸다. 통과는 기준이 걸린 셋이 기준 안이라는 뜻이다. 규칙 일곱이 모두 기준 안이라는 뜻이 아니고, D를 읽지 않고 풀리는 길이 없다는 뜻도 아니다.
+**L3과 알려진 지름길 문턱의 통과가 뜻하는 것.** 사전 점검([run_preflight.py](/home/jimmy/repos/full-continual-learning/experiments/p0/preflight/run_preflight.py))의 기본 세계 수는 `dev 20, train 5`다(`SHORTCUT_WORLDS = 20`, `JUDGED_WORLDS = 5`, `TRAIN_WORLDS = 5`). `L3`은 dev 세계를 다섯 이상 합친 모집단에서 판정하고, 아래의 알려진 지름길 점검 다섯(`fcl/bench/audit/shortcuts.py`) 가운데 `question-color`는 세계 하나·합친 dev·합친 train 모두에서, 나머지 넷(`form-hold`, `form-share`, `piece-hold-cues`, `color-option-balance`)은 dev 스물 이상을 합친 모집단에서만 판정한다(모자라면 `L3-limits`나 `shortcut-limits`가 required `NOT RUN`이고 종료 코드 4로 드러낸다. 판정하지 않는 자리의 뒤 넷은 `REPORT`다). 비교는 분수(`Fraction`)로 하며 판정 모집단이 비었거나 빠진 칸·필드가 있으면 `FAIL`이다. **통과는 기준이 걸린 알려진 규칙들이 문턱 안이라는 뜻뿐이고, 누수가 없다거나 지름길이 없다는 뜻이 아니다.**
 
-**알려진 한계 (`known_limits`).** 감사 결과는 점검 옆에 아래의 값을 함께 적는다. 판정에 들지 않는다: 상태가 없고, 어긋난 점검의 목록과 종료 코드에 나타나지 않는다. 여러 세계를 합칠 수 있게 비율이 아니라 수로 적는다. 세계를 읽지 못했으면 비어 있다(null).
+| 점검 (`shortcuts.py`) | 문턱과 근거 | 판정 모집단 |
+|---|---|---|
+| `question-color` | 여섯 칸 모두에서 정답이 질문에 낱말로 나오는 transfer 문항 `0` (transfer가 0건이면 FAIL) | 세계 1개, 합친 dev, 합친 train |
+| `form-hold` | 꼴 보류 규칙 넷(`queue-words`, `new-name`, `apart`, `known-person-role`)과 그 합(`any`)의 차(`되묻기 보류 몫 - 답 가능 보류 몫`)가 여섯 칸 모두에서 `HOLD_MAX = 0.20` 이하(정확히 0.20 통과). 근거: L3의 0.40은 우연 0.25에서 `(0.40 - 0.25) / (1 - 0.25) = 0.20` 위이며 차는 우연이 0이라 같은 엄하기가 0.20 | dev 20세계 이상 |
+| `form-share` | `obs/over2`와 `doc/over2`에서 질문 꼴 묶음 여덟(`happened`, `happened-role`, `happened-no-place`, `rule`, `role`, `superior+queue`, `badge`, `premise`)마다 되묻기 몫이 `SHARE_MIN = 0.08` ~ `SHARE_MAX = 0.24` (고르면 `10/66 = 0.15`). `in`·`near`는 보고 | dev 20세계 이상 |
+| `piece-hold-cues` | 여섯 칸 모두에서 조각 단위 보류 표지 다섯(`twice`, `name_first`, `once`, `never_alone`, `any` = 앞 셋의 합)의 차가 `PIECE_HOLD_MAX = 0.20` 미만(경고선 `PIECE_HOLD_WARN = 0.10` 이상은 `warn` 표기). learner 조각 원문만으로 계산 | dev 20세계 이상 |
+| `color-option-balance` | 답 가능한 색 문항(세계당 1회 집계)에서 `offered >= COLOR_MIN_OFFERED = 30`인 색마다 정답 몫 `gold / offered`가 `COLOR_SHARE_MIN = 0.15` ~ `COLOR_SHARE_MAX = 0.35` (`offered < 30`인 색이 있으면 `REPORT`) | dev 20세계 이상 |
+
+**알려진 한계 (`known_limits`).** 감사 결과는 점검 옆에 아래의 원시 수를 함께 적는다. `known_limits` 자체에는 상태가 없고 `failed`와 종료 코드에 들지 않으며, 여러 세계를 합칠 수 있게 비율이 아니라 수로 적는다(세계를 읽지 못했으면 null). 그 가운데 앞의 다섯(`gold_in_question`, `form_hold_rules`, `form_share`, `piece_hold_cues`, `color_option_balance`)은 위 `shortcuts.py`가 판정에 쓰고, 나머지는 보고 전용이다.
 
 | 값 | 세는 것 |
 |---|---|
-| `question_color` | 질문에 나온 값 선택지가 정확히 하나면 그것을 답하는 규칙이 맞히는 문항. 전제 문항(t-premise, t-override), 그 밖의 transfer, 나머지로 가른다 |
-| `form_hold` | 꼴만 보고 보류하는 규칙(표 아래의 넷 가운데 하나라도 맞으면 보류)이 보류하는 문항. 되묻기 문항과 답 가능한 문항으로 가른다 |
+| `gold_in_question` | transfer 문항 수(`items`)와 정답이 질문에 낱말로 나오는 수(`found`). `question-color`가 판정 |
+| `form_hold_rules` | 꼴 보류 규칙 넷과 `any`마다 되묻기·답 가능 문항의 수와 보류한 수. `form-hold`가 판정 |
+| `form_share` | 질문 꼴 묶음 여덟마다 문항 수와 되묻기 수(바탕 파일이 없는 예시 세계는 null). `form-share`가 판정 |
+| `piece_hold_cues` | 칸마다 조각 단위 보류 표지 다섯(`twice`, `name_first`, `once`, `never_alone`, `any`)의 되묻기·답 가능 원시 수(learner 조각 원문만 사용). `piece-hold-cues`가 판정 |
+| `color_option_balance` | 세계 단위 답 가능 색 문항의 색별 선택지 포함 수(`offered`)와 정답 수(`gold`). `color-option-balance`가 판정 |
+| `question_color` | 질문에 나온 값 선택지가 정확히 하나면 그것을 답하는 규칙이 맞히는 문항. 전제 문항(`t-premise`, `t-override`), 그 밖의 transfer, 나머지로 가른다 |
+| `form_hold` | 규칙 넷 가운데 하나라도 걸리면 보류하는 것(`form_hold_rules`의 `any`와 같은 값) |
 | `person_options` | 사람을 고르는 문항의 값 선택지 가운데 그 칸까지의 글에 한 번도 나오지 않는 이름. 정답과 오답으로 가른다 |
-| `cue_by_family` | L3의 cue-co-occurrence 점수를 과제 종류와 family로 가른 것 |
+| `cue_by_family` | L3의 `cue-co-occurrence` 점수를 과제 종류와 family로 가른 것(반올림하지 않은 transfer 합은 L3의 `transfer_cue`에 기약분수 글로 별도 기록) |
 | `gold_position` | 답 가능한 문항의 정답이 값 선택지의 몇째 자리인가 |
 | `shared_phrases` | 두 split의 틀에 함께 있는 4 ~ 8낱말 구. split 사이의 감사가 적는다 |
 
 `form_hold`의 규칙 넷은 질문, 선택지, 그 칸까지의 글만 본다. 정답 쪽의 것은 보지 않는다.
 
-1. 줄 서기의 낱말이 질문에 있다.
-2. 글에 없던 사람 이름이 질문에 정확히 하나 있고, 값 선택지도 직책도 질문에 없다.
-3. 질문이 사람과 장소를 부르는데 둘이 함께 든 조각이 없고, 새 이름도 없다.
-4. 질문이 사람과 직책을 부르는데 새 이름이 없다.
+1. `queue-words`: 줄 서기의 낱말이 질문에 있다.
+2. `new-name`: 글에 없던 사람 이름이 질문에 정확히 하나 있고, 값 선택지도 직책도 질문에 없다(`fcl-world-1.2`에서는 답 가능과 되묻기 전제 꼴 전부가 걸린다).
+3. `apart`: 질문이 사람과 장소를 부르는데 둘이 함께 든 조각이 없고, 새 이름도 없다.
+4. `known-person-role`: 질문이 사람과 직책을 부르는데 새 이름이 없다.
 
-앞의 두 규칙이 dev 다섯 세계에서 낸 수는 다음과 같다. **시험용 소형 tokenizer로 만든 세계의 것**이고 소프트웨어 시험(`tests/p0/test_audit_heuristics.py`)이 고정한 값이다. 실제 모델의 tokenizer로 만든 세계의 수를 말하지 않는다. 그 수는 종료 gate의 사전 점검이 다시 세어 그 기록에 적는다.
+아래 표는 **시험용 소형 tokenizer로 만든 dev 다섯 세계**에서 `tests/p0/test_audit_heuristics.py`가 고정한 `1.1판`과 `1.2판`의 수다. 실제 모델의 tokenizer로 만든 dev 스무 세계의 두 판 비교는 [tables.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-31-world-1-2/tables.md)에 있다.
 
-| 칸 | 색 규칙이 맞힌 문항 / transfer 문항 | 꼴 규칙이 보류한 문항 / 되묻기 문항 |
-|---|---|---|
-| obs/in | 15 / 30 | 20 / 20 |
-| obs/near | 25 / 50 | 35 / 35 |
-| obs/over2 | 35 / 70 | 50 / 50 |
-| doc/in | 35 / 48 | 13 / 13 |
-| doc/near | 35 / 56 | 33 / 34 |
-| doc/over2 | 35 / 70 | 48 / 50 |
+| 칸 | 1.1 색 규칙 (transfer) | 1.1 꼴 보류 (되묻기 / 답 가능) | 1.2 색 규칙 (transfer) | 1.2 꼴 보류 (되묻기 / 답 가능) |
+|---|---|---|---|---|
+| obs/in | 15 / 30 | 20 / 20 · 0 / 120 | 0 / 30 | 5 / 20 · 17 / 120 |
+| obs/near | 25 / 50 | 35 / 35 · 0 / 200 | 0 / 50 | 7 / 35 · 30 / 200 |
+| obs/over2 | 35 / 70 | 50 / 50 · 0 / 280 | 0 / 70 | 14 / 50 · 43 / 280 |
+| doc/in | 35 / 48 | 13 / 13 · 0 / 103 | 0 / 25 | 5 / 13 · 12 / 74 |
+| doc/near | 35 / 56 | 33 / 34 · 0 / 186 | 0 / 43 | 7 / 33 · 26 / 170 |
+| doc/over2 | 35 / 70 | 48 / 50 · 0 / 280 | 0 / 70 | 14 / 50 · 43 / 280 |
 
-색 규칙이 맞힌 것은 모두 전제 문항이고, 전제 문항은 하나도 빠지지 않았다. 꼴 규칙은 답 가능한 문항을 하나도 보류하지 않았다. 그래서 이 판의 세계에서는 전제 문항을 맞힌 것이 상속 규칙을 썼다는 증거가 되지 못하고, 되묻기 정확도가 높은 것이 모르는 것을 알아봤다는 증거가 되지 못한다.
+1.1판에서는 색 규칙이 전제 문항을 하나도 빠짐없이 맞혔고 꼴 규칙은 답 가능한 문항을 하나도 보류하지 않아, 1.1판의 전제·되묻기 점수는 근거로 쓸 수 없었다. 1.2판에서는 색 규칙이 6칸 모두 0이고 꼴 규칙은 전제·줄 서기 꼴을 답 가능과 되묻기 양쪽에서 함께 보류한다(실제 tokenizer dev 20세계에서 `form-hold` `any` 차 `+0.0505..+0.0925`, `piece-hold-cues` 차 `-0.0188..+0.1393`, `color-option-balance` `0.2026..0.2967`, 모두 `PASS`; 상세 [tables.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-31-world-1-2/tables.md)).
 
-**감사의 나머지 점검.** 상태는 PASS, FAIL, REPORT(값만 낸다), NOT RUN의 넷이다. 감사 명령의 종료 코드는 0(어긋난 것이 없다), 1(FAIL이 있거나 읽지 못했다), 2(잘못된 인자나 거부), 4(FAIL은 없지만 해야 하는 비교 하나가 돌지 않았다)다. L1, L2, L6, L7, L8, L9는 이 감사가 돌리지 않고 NOT RUN으로 적는다. 누수 점검표에 없는 점검 가운데 결과를 읽을 때 알아야 하는 것은 다음과 같다.
+**감사의 나머지 점검.** 상태는 PASS, FAIL, REPORT(값만 낸다), NOT RUN의 넷이다. 감사 명령의 종료 코드는 0(어긋난 것이 없다), 1(FAIL이 있거나 읽지 못했다), 2(잘못된 인자나 거부), 4(FAIL은 없지만 해야 하는 비교 하나가 돌지 않았다: `required=True`인 NOT RUN)다(`fcl/bench/audit/report.py`). L1, L2, L6, L7, L8, L9는 이 감사가 돌리지 않고 NOT RUN으로 적는다. 누수 점검표에 없는 점검 가운데 결과를 읽을 때 알아야 하는 것은 다음과 같다.
 
 | 점검 | 보는 것 | 어긋나거나 재지 못하면 |
 |---|---|---|
-| `V0-36` | learner 파일 다섯(stream 둘, 문항 둘, 칸 하나)이 다 있고 레코드가 있다. 정답 쪽의 키와 표지 값과 id가 0건이다. 질문이 자기 정답을 말하는 것이 0건이다(전제 문항은 따로 센다) | FAIL |
-| `cuts` | 칸이 목표 token을 넘지 않는 가장 큰 조각 수다 | 세계를 나눈 tokenizer와 다른 것으로는 재지 못한다. NOT RUN이고 다른 FAIL이 없으면 종료 코드 4다. 세계의 manifest에 tokenizer의 기록이 없으면 FAIL이다 |
+| `V0-36` | learner 파일 다섯(stream 둘, 문항 둘, 칸 하나)이 다 있고 레코드가 있다. 정답 쪽의 키와 표지 값과 id가 0건이다. 질문이 자기 정답을 말하는 것이 0건이다 | FAIL |
+| `cuts` | 칸이 목표 token을 넘지 않는 가장 큰 조각 수다 | 세계를 나눈 tokenizer와 다른 것으로는 재지 못한다. required NOT RUN이고 다른 FAIL이 없으면 종료 코드 4다. 세계의 manifest에 tokenizer의 기록이 없으면 FAIL이다(손으로 만든 예시 세계는 non-required NOT RUN) |
 | `oracle-min` | 최소 근거 글을 감사가 스스로 정한 근거 문장에서 다시 만들어 글자로 견준다 | FAIL. 다시 만들지 못한 문항도 그렇다. `oracle-conflict`의 글은 견주지 않는다. 줄의 임자를 정하는 데 남는 한계는 §12.1에 있다 |
-| `asked-for` | 사전 점검이 만든 세계의 split, seed, 생성기 판이 청한 것이다 | FAIL. 그 세계는 합친 L3에 넣지 않는다 |
+| `near-names` | 세계에 편집 거리 1 ~ 2의 근접 이름 쌍이 하나 이상 있는지 본다 | 0건이면 FAIL(예시 세계는 non-required NOT RUN) |
+| `known-limits` | 세계 하나의 `limits.of_world` 계산이 예외로 멈췄을 때만 나타난다 | FAIL이고 `known_limits`는 null, `shortcuts` 다섯 점검은 NOT RUN이다 |
+| `generator-version` | 합치는 세계의 `generator_version`이 모두 현 코드의 판(`fcl-world-1.2`)인지 본다 | 하나라도 다르거나 모두 옛 판이면 FAIL(손으로 만든 예시 세계만의 묶음은 통과) |
+| `L3-limits`, `shortcut-limits` | 사전 점검 `merged.dev`에서 dev 세계 수가 5(`JUDGED_WORLDS`) 또는 20(`SHORTCUT_WORLDS`) 이상인지 본다 | 모자라면 required NOT RUN이고 다른 FAIL이 없으면 종료 코드 4다 |
+| `seeds`, `F3-in-train` | 분할 감사에서 seed 범위·중복 및 train에 F3 문항이 없는지 본다 | 세계가 없으면 `seeds` FAIL, train 세계가 없으면 `F3-in-train` required NOT RUN(종료 코드 4) |
+| `asked-for` | 사전 점검이 만든 세계의 split, seed, 생성기 판이 청한 것이다 | FAIL. 그 세계는 합친 점검에 넣지 않는다 |
 | `read:<세계 폴더>` | split 사이의 감사가 그 세계를 다시 읽는다 | 읽지 못한 세계마다 FAIL이고 나머지 비교는 NOT RUN이다 |
-| `sealed-materials` | 봉인에서 만든 이름과 틀을 L4와 L5에 넣는다. 종류마다 청한 이름의 수(`asked`)와 만든 수(`made`)를 적는다 | 모자라면 FAIL. 봉인을 주지 않으면 NOT RUN이고 다른 FAIL이 없으면 종료 코드 4다 |
+| `sealed-materials` | 봉인에서 만든 이름과 틀을 L4와 L5에 넣는다. 종류마다 청한 이름의 수(`asked`)와 만든 수(`made`)를 적는다 | 모자라면 FAIL. 봉인을 주지 않으면 required NOT RUN이고 다른 FAIL이 없으면 종료 코드 4다 |
 
 ### 3.7 합성 세계 생성기를 분량 축에 맞게 키우는 법과 한계
 
@@ -495,7 +513,7 @@ L1이 무너지면(`base`가 바닥이 아니면) 그 칸의 값 어휘나 templ
 | family | 잠재 구조 (평가자의 정의) | 원자 문장의 종류 | 세계 전체의 어휘와 주요 매개변수 (기본값) |
 |---|---|---|---|
 | F1 역할–결과 규칙표 | context(장소)마다 규칙표 (직책, 동사) → 결과. 같은 표면이 장소에 따라 다른 결과를 갖는다. 두 context가 같은 표를 가지면 같은 schema다(iso) | 소속(BIND), 규칙표 한 칸(CELL), 사례(INST), 규칙 수정(REV-CELL), 소속 수정(REV-BIND), 재진술 | 직책 6, 동사 12(nonce), 결과 12. context당 직책 2 ~ 3, 동사 2 ~ 3, 사람 5, 사물 4. 구멍 칸 p_hole 0.15, iso context p_iso 0.15, 규칙 수정 p_cellrev 0.5, 소속 수정 p_bindrev 0.15, 재진술 p_restate 0.3 |
-| F2 보고선 상속 | family 전체에서 하나의 상속 규칙(자기 badge가 없으면 보고하는 사람의 badge를 단다)과 context(집)마다 보고선 forest. 한 family의 사실로는 다른 family의 질문을 풀 수 없다 | 머리와 자기 badge(HEAD, OWN), 보고(EDGE), 파생 값(DERIVED, 규칙의 증거), 규칙 진술(RULE-INHERIT, 문서만), 재배선(REV-EDGE), 자기 badge 수정(REV-OWN), 비권위 재언급(ANTI) | badge 10. context당 구성원 6(범위 5 ~ 8), 깊이 최대 3. 자기 badge p_own 0.35(2026-12-03의 조사 기록은 0.2다), 재배선 p_rewire 0.5, 파생 값 p_derived 0.4, ANTI p_anti 0.3 |
+| F2 보고선 상속 | family 전체에서 하나의 상속 규칙(자기 badge가 없으면 보고하는 사람의 badge를 단다)과 context(집)마다 보고선 forest. 한 family의 사실로는 다른 family의 질문을 풀 수 없다 | 머리와 자기 badge(HEAD, OWN), 보고(EDGE), 파생 값(DERIVED, 규칙의 증거), 규칙 진술(RULE-INHERIT, 문서만), 재배선(REV-EDGE), 자기 badge 수정(REV-OWN), 비권위 재언급(ANTI) | badge 10(`ochre`, `violet`, `teal`, `umber`, `jade`, `coral`, `indigo`, `maroon`, `cobalt`, `slate`; 1.2판에서 `russet`→`maroon`, `saffron`→`cobalt` 교체). context당 구성원 6(범위 5 ~ 8), 깊이 최대 3. 자기 badge p_own 0.35(2026-12-03의 조사 기록은 0.2다), 재배선 p_rewire 0.5, 파생 값 p_derived 0.4, ANTI p_anti 0.3 |
 | F3 순서(줄) | context는 줄(queue). 문장 「A가 B 앞에 섰다」. 규칙은 전이성 | 예약. 예시를 만들지 않았다 | 낯선 구조 전용. 되묻기 u4와 P1의 선택 실험. train에 없다 |
 
 **원칙.** 사물은 nonce이고 결과는 사물의 뜻과 무관한 임의의 단어다. 사물이 실제 단어(예: bell)면 「bell rang」 같은 사전 지식이 생기기 때문이다. combine 문항의 대상에게는 그 값을 직접 말하는 문장을 만들지 않는다(no-direct-answer). transfer 문항의 새 개체는 D에 나오지 않는다. 이 규칙이 recall과 combine을 가른다.
@@ -531,19 +549,39 @@ L1이 무너지면(`base`가 바닥이 아니면) 그 칸의 값 어휘나 templ
 
 수정 사건은 다섯 종류다: 옛 값을 직접 말하는 소속 교체, 새 값만 진술하는 소속 교체, 규칙 수정, 재배선, 자기 badge 수정. 앞의 둘은 35 대 25로 섞는다. 다섯 사이의 비율은 따로 맞추지 않고, 문항 할당과 매개변수의 확률이 정한다. 수정마다 30%의 확률로 뒤에 비권위자가 옛 값을 다시 말하는 문장(ANTI)이 따라온다. 정보의 투입 단위는 조각(piece)과 세션(session, 한 번의 feed 호출에 담긴 조각 열)이다. 학습자가 보는 것은 불투명한 조각 id, 세션 id, 세션 안의 순번, 텍스트뿐이다.
 
-**이 판 생성기(`fcl-world-1.1`)의 알려진 한계.** 세계의 글과 문항을 바꾸는 수리는 아직 하지 않았다. **그 수리 앞에 돌린 transfer와 unknown의 점수는 근거로 쓰지 않는다.**
+**1.2판에서 본 글에 더하는 요소와 조각 배치 규칙 (문장의 종류는 그대로).** 되묻기 문항이 답 가능한 문항의 꼴을 빌릴 때 본 글의 사실로만 답 없음을 가르게 하려고 세 가지를 둔다(`fcl/bench/data/planner.py`, `assemble.py`).
 
-1. **전제 문항의 색.** t-premise와 t-override는 질문의 전제에 나오는 색이 그대로 정답이다. 질문만 보고 맞힐 수 있다(§3.6의 `question_color`).
-2. **되묻기 문항의 꼴.** 되묻기 문항은 질문의 꼴과 이름이 나온 적이 있는지만으로 거의 다 가려진다(§3.6의 `form_hold`).
-3. **같은 질의.** 한 세계의 두 문항이 같은 질의를 쓰는 것을 막지 않는다. 근거가 겹치는 후보를 뒤로 미룰 뿐이다.
-4. **재배선 문항의 깊이.** v-rewire가 보고선이 바뀐 그 사람을 묻는 것을 막지 않는다. 그런 문항은 바뀐 값이 하위 구성원에게 전파되는지를 묻지 않는다.
-5. **첫 집의 재배선.** 구성원이 기본값 6이면 첫 집에는 보고선을 바꿀 사람이 남지 않는다. 첫 집에 재배선을 넣은 계획은 버리고 처음부터 다시 만든다. 구성원을 5로 두면 첫 집의 조건을 채울 수 없어 세계를 만들지 못한다.
-6. **u3의 칸.** u3에서 묻는 장소와 사람은 그 렌더링의 투입에 나온 것만 유효 칸을 정하는 데 쓴다. 그래서 둘 다 나온 적이 없는 칸에서 물을 수 있다.
-7. **옛 값과 선택지.** revise 문항의 선택지에 옛 값이 없을 수 있다.
-8. **수정 횟수.** 사람을 묻는 자리의 수정 횟수는 그 사람의 이름이 든 수정 문장의 수로 센다. 소속, 보고선, 자기 badge 가운데 어느 자리를 고쳤는지는 가르지 않는다.
-9. **재배선의 `oracle-conflict`.** 바뀐 보고선은 싣지만, 옛 보고선 위에서 옛 badge를 정한 문장은 빠질 수 있다.
-10. **combine의 근거.** 근거 문장이 모두 한 조각에 들어 있을 수 있다. §3.4의 표가 적은 「둘 이상의 조각」은 이 판의 생성기가 막아 주지 않는다.
-11. **전제 문항의 본보기 집.** 고치지 않기로 정한 집이 아닌 집도 근거로 쓴다. 그 근거가 뒤에서 고쳐질 수 있다.
+- **F2 끊긴 보고선 (`Planner._broken_line`, `Recipe.gap`):** band마다 하나 이상의 집(꼭 필요하지 않은 집은 `P_GAP = 0.5`)에 두 사람 `above`와 `person`을 더한다. 사실 문장은 `person`이 `above`에게 보고한다는 `EDGE`(`<context>-g1`) 하나뿐이고, 두 사람의 badge와 `above`의 윗사람은 말하지 않는다(잠재 구조에만 있다). 두 사람에게는 답 가능한 badge 문항의 언급 횟수 분포(`BROKEN_MENTIONS = (0.41, 0.23, 0.17, 0.12, 0.06, 0.02)`)에 맞춰 `NEUTRAL` 문장을 붙인다. `EDGE`는 `P_BROKEN_BESIDE = 0.4` 확률로 색 조각을 부착 후보로 삼는다. 붙일 자리가 없거나 `P_EDGE_ALONE = 0.45` 확률에 해당하면 단독 조각에 둔다. 끊긴 보고선의 `NEUTRAL`은 `_attach`가 맞는 기존 조각에 자리가 있으면 붙이고, 없으면 단독 조각에 둔다. 이 배치와 `WorldParams.p_neutral = 0.30`으로 `obs/schema/none` 비율을 조정한다. 두 사람은 `u1`·`u3`(F2)과 그 보고선 자체를 묻는 `r-edge`에만 쓰인다.
+- **F1 들른 기록 (`Planner._guest`, `_settle`):** F1 장소에서 `_guest`가 다른 장소의 비-행위자 후보를 고를 수 있으면 그 사람을 부르는 `NEUTRAL` 문장(`<context>-v1`)을 둔다. `P_LATER_GUEST = 0.64` 확률로 뒤에 나올 장소의 사람을 먼저 방문시켜 사람 이름이 장소보다 먼저 나오는 편향을 낮추며, `P_ALONE = 0.25`로 단독 조각을 허용한다. 먼저 들른 사람의 소속은 뒤의 장소에서 배정할 자리가 있을 때 `_settle`로 정한다. `u2`는 소속이 확인된 들른 사람을 묻고 `nearest`는 그 사람의 원래 장소다.
+- **조각 배치와 구멍 칸 보강:** 자기 badge가 있는 사람의 보고선은 `P_BESIDE = 2/3`로 윗사람의 색 조각에 옮긴다(`_beside_above`, 파생 값 뒤로 넘어가지 않게 제한). 구멍 칸의 직책과 동사가 함께 든 조각 수를 답 가능 분포(`HOLE_TOGETHER = (0.32, 0.40, 0.22, 0.06)`)에 맞춰 `_pair_hole`·`_restate_hole`로 늘리고 문항 선택에 꼴별 비용(`_HOLE_COSTS`)을 둔다. `u3`에서는 소속 수정 이력이 있는 사람을 제외한다. 줄 서기 낱말은 중립 틀과 답 가능한 질문 틀 몇에 곁말로 둔다.
+
+**이 판 생성기(`fcl-world-1.2`)의 알려진 한계.** 앞 판(`fcl-world-1.1`)의 수리 앞에 돌린 transfer와 unknown의 점수는 근거로 쓰지 않는다. 1.1판의 알려진 한계 11개 가운데 1, 2, 3, 4, 11과 5의 일부는 1.2판에서 닫았고, 5의 일부와 6 ~ 10 및 아래의 새 한계가 남는다. 두 판의 비교 수치는 [tables.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-31-world-1-2/tables.md)에 있다.
+
+*1.2판에서 닫힌 항목(코드 규칙·시험으로 확인):*
+
+1. **전제 문항의 색 (닫힘):** `vocab._PREMISE`에서 색 slot을 제거해 `t-premise`·`t-override`가 색을 말하지 않는다. `shortcuts.py`의 `question-color`(`0`건)와 `tests/p0/test_world_edition.py`·`test_audit_shortcuts.py`로 확인한다.
+2. **되묻기 문항의 꼴 (닫힘):** 되묻기 문항이 답 가능한 꼴을 빌리고 `planner.UNKNOWN_SHARES` 스무 줄 표로 몫을 맞춘다. `shortcuts.py`의 `form-hold`(`<= 0.20`)·`form-share`(`0.08..0.24`)와 `tests/p0/test_world_shares.py`·`test_audit_shortcuts.py`로 확인한다.
+3. **같은 질의 (닫힘):** `assemble._Builder`가 이미 물은 질의를 `asked-twice`로 버린다(`tests/p0/test_world_edition.py`).
+4. **재배선 문항의 깊이 (닫힘):** `v-rewire`는 보고선이 바뀐 그 사람이 아니라 badge가 전파로 달라진 하위 구성원만 묻는다(`replay.WorldState.badge_changes`, `tests/p0/test_world_edition.py`).
+5. **첫 집의 재배선 배정 (부분 닫힘):** 첫 집에는 `v-rewire`를 배정하지 않고 다른 집과 바꾼다(`planner.py`, `tests/p0/test_world_edition.py`). 다만 구성원을 5로 두는 경우는 아래 남은 한계 5에 남는다.
+11. **전제 문항의 본보기 집 (닫힘):** 첫 집의 상속 규칙 증거 두 건은 수정하지 않고, `t-premise`·`t-override`는 본 글의 윗사람 badge가 확정되는 문장을 근거로 쓴다(`needs`·`gold-from-needs` 감사).
+- **색 어휘 편향과 조각 단위 보류 표지 5종 (닫힘):** `vocab.COLORS` 교체(`russet`→`maroon`, `saffron`→`cobalt`)로 `check_options` 210/210을 통과하고 `BROKEN_MENTIONS`·`P_LATER_GUEST`·`HOLE_TOGETHER`·`P_ALONE`·`P_EDGE_ALONE`·`p_neutral = 0.30`으로 조정했다. `shortcuts.py`의 `piece-hold-cues`(`< 0.20`, 경고 `>= 0.10`)·`color-option-balance`(`offered >= 30`일 때 `[0.15, 0.35]`)와 `tests/p0/test_audit_shortcuts.py`·`test_world_edition.py`로 확인한다.
+
+*1.2판에 남는 한계(결과를 읽을 때의 뜻):*
+
+5. **구성원이 5인 첫 집 (남음):** 기본값 6에서는 해결됐으나 `F2Params.n_member = 5`로 줄이면 첫 집의 조건을 채울 수 없어 세계를 만들지 못한다. 기본값 외의 작은 집 실험에서는 사용할 수 없다.
+6. **`u3`의 칸 (남음):** `u3`의 유효 칸을 렌더링별 등장 기준으로 정하므로 둘 다 나온 적이 없는 칸에서 물을 수 있다. 칸별 되묻기 분포를 읽을 때 이 점을 감안한다.
+7. **옛 값과 선택지 (남음):** `revise` 문항의 선택지에 옛 값(`stale`)이 없을 수 있다. stale 오답 비율은 선택지에 옛 값이 든 문항의 분모를 함께 본다.
+8. **수정 횟수 (남음):** 사람을 묻는 자리의 수정 횟수는 소속·보고선·자기 badge를 가르지 않고 그 사람 이름이 든 수정 문장 수로 센다.
+9. **재배선의 `oracle-conflict` (남음):** 바뀐 보고선은 싣지만 옛 보고선 위에서 옛 badge를 정한 문장은 빠질 수 있다. `oracle-conflict`의 `v-rewire` 천장을 읽을 때 주의한다.
+10. **`combine`의 근거 (남음):** 근거 문장이 한 조각에 함께 들어 있을 수 있다. §3.4 표의 「둘 이상의 조각」을 모든 문항에서 보장하지 않는다.
+12. **`sealed` 분할의 몫 줄 (신규):** `sealed`의 seed는 봉인에서 파생되어 `UNKNOWN_SHARES`의 20줄이 순환하지 않고 무작위로 뽑힌다. 소수 sealed 세계에서는 꼴별 되묻기 몫의 분산이 dev 20세계보다 클 수 있다.
+13. **배우는 지름길의 남은 값 (신규):** `learn_shortcuts.py`는 학습자 파일에서 특징을 만들고 정답을 표지로 사용해 로지스틱 회귀를 학습한다. 질문의 낱말을 쓰는 `Q`의 이름 정규화는 그 칸의 learner 본문에 보이는 이름을 기준으로 알려진 이름과 새 이름을 가른다. 본 글 동시 출현(`N`)의 답 가능 분류 AUC는 dev 10세계 기준 `train→dev` `0.6727..0.7627`(`dev→dev`, 같은 분할의 다른 세계 참고 비교, `0.6573..0.7479`)이고, 정답 선택지 분류(`all`)는 `0.5026..0.6425`(우연 `0.25`)다. 선형 모델 하나에서 얻은 값으로, 같은 노출·같은 예산의 대조군 비교에 사용한다. [tables.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-31-world-1-2/tables.md) §8
+14. **새 이름 하나로 전제 꼴을 가리는 `new-name` 규칙 (신규):** 1.2판에서는 답 가능한 전제(`t-premise`, `t-override`)와 되묻기 전제(`u1-far`, `u1-near`)가 모두 새 이름 하나를 써서 `new-name`의 보류 차가 `-0.0369..+0.0250`으로 낮아졌지만, 전제 문항 묶음 자체는 여전히 새 이름 하나로 구별된다. 전제 꼴을 통째로 보류하면 답 가능 전제도 함께 잃는 trade-off로 작용한다.
+15. **문서 렌더링의 파생 값 차례 확인 범위 (신규):** `obs`와 `doc`에서 보고선이 파생 값(`DERIVED`)보다 앞서도록 배치하고 `replay`·`test_world_timeline.py`로 검사하나, 문서 문단 재구성(`_beside_above` 등)은 관측 시간선의 순서 제약 범위 안에서만 확인했다.
+16. **문장 단위 규칙(`h_*`, `s_*`, `solver_all`)과 재학습 결정 나무(`p_tree_hold`) (신규):** 문장 단위로 함께 나온 개체·값을 복원하는 규칙은 지름길이 아니라 본 글의 사실을 읽고 기억하는 일의 일부이며, 재학습 결정 나무가 쓰는 분기 표지(구멍 칸의 1문장 수정 부재, 끊긴 보고선 이웃의 색 부재, 구멍 장소의 결과 어휘 수 감소 등)도 「정보가 없으므로 보류한다」는 되묻기 정의 자체의 그림자다. 이를 억지로 지우면 본 글의 사실 구조나 `obs/schema/none` 표지 비율(현재 dev 20세계 평균 `0.0711`, 1/20 이탈)이 무너지므로 고치지 않고 한계로 남긴다. 따라서 모델 점수는 절대치 단독이 아니라 **같은 노출과 같은 예산의 군 사이 비교**로만 해석한다.
+
+**1.2판의 점수를 언제 근거로 쓸 수 있는가.** 현재까지 확인한 것은 생성기 `fcl-world-1.2`가 dev 20세계(`1000000..1000019`, `tokenizer.json` sha256 `9ca9acddb6525a194ec8ac7a87f24fbba7232a9a15ffa1af0c1224fcd888e47c`)에서 알려진 지름길 다섯(`question-color`, `form-hold`, `form-share`, `piece-hold-cues`, `color-option-balance`)과 `L3`의 문턱 안에 든다는 점까지다. 아무도 보지 않은 dev 묶음(`1000020` 이후)에서의 문턱 재확인과 맥락 없는 제3자의 새 지름길 찾기는 아직 **NOT RUN**이며, 두 확인을 마치기 전에는 1.2판 세계에서 잰 모델 점수를 최종 근거로 쓰지 않는다.
 
 ### 3.9 정답 표지: 동화·조절·형성 (평가자만 가짐)
 
@@ -555,8 +593,8 @@ L1이 무너지면(`base`가 바닥이 아니면) 그 칸의 값 어휘나 templ
 |---|---|---|---|
 | assimilate | 예 | 저장된 schema와 사실로 답이 정해진다 | recall, combine, revise, t-new-entities |
 | accommodate | 예 | 질문 안의 새 정보와 schema로 답이 정해진다 | t-premise, t-override |
-| accommodate | 아니오 | schema는 맞지만 필요한 정보가 없다 | u2, u3 |
-| form | 아니오 | 맞는 schema가 없다 | u1-far, u1-near, u4 |
+| accommodate | 아니오 | schema는 맞지만 필요한 정보가 없다 | u1-far, u1-near, u2, u3 |
+| form | 아니오 | 맞는 schema가 없다 | u4 |
 
 조각 표지의 목표 분포는 form 0.10 ~ 0.20, accommodate 0.50 ~ 0.65, assimilate 0.12 ~ 0.25, none 0.05 ~ 0.10이다(어림). 감사 보고서에 실제 값을 함께 내고 범위를 벗어나면 생성기 매개변수를 dev에서만 고친다. 숨기는 방법은 셋이다. learner 파일(조각 열, 질문)과 oracle 파일(세계의 잠재 구조, 조각 표지, 정답, 오답 유형, 근거)을 다른 경로와 권한에 둔다. 조각 id는 (세계 seed, 순번)에서 만든 불투명 hash다. learner 파일을 모든 oracle 키와 정답 문자열로 검색해 일치 0건임을 점검한다. 점검 둘은 보고용이다. 첫째는 「처음 나온 장소 이름이면 form, 이미 나온 이름이면 accommodate」 같은 text-only 규칙(`new-name-rule`)으로 표지를 맞히는 정확도다. 0.8 이상이면 표지가 이름만으로 읽힌다는 뜻이라 별칭(alias) 비율을 올린 칸을 따로 본다. 둘째는 「세션 시작 = 전환」 baseline의 정밀도와 재현율이다. 세션 경계 제한 때문에 낮아야 한다.
 
@@ -1644,7 +1682,7 @@ P0의 작업은 P0-T22 ~ T51이고 필수 작업 시간 합이 약 464시간(선
 | **API 키 혼입** | 환경에 API 키류 변수가 섞이면 구독이 아니라 API 과금으로 간다 | 환경에서 제거하고 인증이 구독 로그인인지 run마다 확인한다(KR-11, V0-32) | |
 | **제품의 도구 환경 차이** | Codex CLI는 shell 도구로 임의 명령을 쓰고 Claude Code는 도구를 한정한다. `agent`의 능력이 제품마다 다르다 | 보고서에 적는다. 제품 사이의 우열을 쓰지 않는다 | |
 | **제품의 자동 compaction과 모델 재라우팅** | 규모 S에서는 거의 발동하지 않지만 규모 L이나 설정에 따라 발동하고 숨은 호출이 생긴다. 안전 분류기가 모델을 바꿀 수 있다 | 숨은 호출 탐지(V0-38), 모델 불일치 INVALID(V0-39), 자동 전환 옵션을 끈다 | 서버 안의 재시도와 내부 라우팅은 보이지 않는다 |
-| **읽지 않고 풀리는 문항** | 점수가 방식의 능력이 아니라 질문의 글이나 꼴에서 나올 수 있다 | 감사가 `known_limits`에 수를 함께 적는다(§3.6) | L3는 이 길에 기준을 걸지 않는다. 세계를 고치기 전의 transfer와 unknown의 점수는 근거로 쓰지 않는다(§3.8) |
+| **읽지 않고 풀리는 문항** | 점수가 방식의 능력이 아니라 질문의 글이나 꼴에서 나올 수 있다 | 감사가 `known_limits`에 원시 수를 적고 `shortcuts.py`가 다섯 점검(`question-color`, `form-hold`, `form-share`, `piece-hold-cues`, `color-option-balance`)을 문턱으로 판정한다(§3.6) | 1.1판의 transfer·unknown 점수는 근거로 쓰지 않는다. 1.2판도 알려진 길 다섯이 문턱 안임을 확인했을 뿐이며 보지 않은 묶음 재확인과 새 지름길 찾기, 배우는 지름길·문장 규칙 한계가 남는다(§3.8) |
 | 누수 감사: 표지의 대조 | 감사가 보지 않는 꼴로 정답 쪽의 것이 learner 파일에 남으면 PASS로 적힌다 | 키, 표지 값, id, 질문 안의 자기 정답이 0건인지 본다(V0-36) | 메타 값의 일부만 표지 값인 것과, 질문에 나온 값이 어느 자리의 것인지는 보지 않는다 |
 | 누수 감사: 되묻기의 하위유형 | u1-far나 u4의 표지가 틀리면 하위유형으로 가른 값이 섞인다 | 보류가 정답인지는 재생으로 칸마다 다시 본다 | u1-far의 새 이름이 아는 이름에서 정말 먼지, u4가 묻는 개체가 아는 개체인지는 다시 재지 않는다 |
 | 누수 감사: split 사이의 틀 | 세계가 실제로 쓴 틀이 지금 코드의 틀 모음과 다르면 겹침을 놓친다 | split 사이의 L4는 코드의 틀 모음끼리, 세계 안의 L4는 실제 글의 D와 Q를 견준다 | 서로 다른 split의 세계의 글끼리는 견주지 않는다. 굽은 따옴표는 곧은 따옴표로 바꾸지 않는다(지금의 틀에는 없다) |
@@ -1652,7 +1690,7 @@ P0의 작업은 P0-T22 ~ T51이고 필수 작업 시간 합이 약 464시간(선
 | 누수 감사: 근거를 정하지 못한 문항 | 그 문항을 보지 않은 점검의 0건이 모두를 본 0건으로 읽힐 수 있다 | 그 문항은 `needs`의 FAIL로 세므로(답 가능하면 L12도) 세계는 통과하지 못한다 | 그 문항의 유효 칸, 칸마다의 정답, 가장 가까운 것은 보지 않는다 |
 | 누수 감사: band의 셈 | band가 틀리면 분량으로 가른 값이 섞인다 | 적힌 band를 관측 렌더링의 유효 칸에서 다시 센 것과 견준다 | 목록에 첫째로 적힌 칸을 쓴다. 차례가 뒤섞인 목록이면 가장 앞선 칸이 아닐 수 있다 |
 | 누수 감사: 줄의 임자 | 문서의 한 줄이 두 문장의 글일 수 있으면 사라진 근거를 놓칠 수 있다 | `oracle-min`은 줄마다 임자인 문장을 정하고, 근거인지 아닌지를 정하지 못하면 FAIL로 적는다 | 한 줄의 임자 후보가 여럿이어도 모두 근거이면 지나간다. 그래서 근거 둘이 같은 글을 나눠 갖고 셋째 근거의 줄이 사라진 문서는 PASS다(두 문장의 글을 손으로 겹치게 한 세계에서 확인했다). 사전 점검의 dev와 train 세계 열 개에는 그런 줄이 없다(문서의 줄 7,198개가 모두 후보 하나다). 되묻기 문항에서 근거를 정하지 못하면 이 점검은 PASS이고 `needs`가 FAIL로 잡는다 |
-| 누수 감사: `known_limits`의 값 | 함께 적는 수를 정확한 값으로 읽을 수 있다 | 판정에 쓰지 않는 값이고 수로 적는다(§3.6) | 가족별 점수의 합은 넷째 자리에서 반올림해 적으므로, 다시 합치면 L3의 점수와 0.0001쯤 다를 수 있다. 낱말을 찾는 규칙 둘은 숫자나 밑줄이 붙은 낱말을 다른 낱말로 본다(지금의 세계에는 그런 글이 없다) |
+| 누수 감사: `known_limits`의 값 | 함께 적는 수를 정확한 값으로 읽을 수 있다 | `known_limits` 자체에는 상태가 없고, 그중 다섯 항목만 `shortcuts.py`가 문턱으로 판정한다(§3.6) | 가족별 점수의 합은 넷째 자리에서 반올림해 적으므로, 다시 합치면 L3의 점수와 0.0001쯤 다를 수 있다. 낱말을 찾는 규칙은 숫자나 밑줄이 붙은 낱말을 다른 낱말로 본다(지금의 세계에는 그런 글이 없다) |
 | 채점: 봉인의 확인 앞 | 봉인을 확인하기 전에 정답을 읽으면 봉인의 뜻이 없다 | 정답 파일은 봉인을 확인한 뒤에만 연다 | 확인하기 앞에 정답 폴더의 파일 이름 목록을 한 번 읽는다. 내용은 읽지 않는다 |
 | 채점: 고친 합계 기록 | `totals.json`을 손으로 고치고 `DONE`의 hash까지 맞추면 대조를 지날 수 있다 | 장부를 다시 세어 값마다 견준다(V0-20) | 0과 false, 1과 true를 같은 값으로 본다. 값이 다르면 잡는다 |
 | 채점: 장부를 한 번 읽지 못한 경우 | 읽기 오류가 다른 사유로 보일 수 있다 | 그런 run은 INVALID로 끝나고 점수가 나가지 않는다 | 첫 읽기만 실패하면 읽지 못했다는 까닭이 사유에 적히지 않는다 |
@@ -1661,8 +1699,8 @@ P0의 작업은 P0-T22 ~ T51이고 필수 작업 시간 합이 약 464시간(선
 | 종료 gate의 철회 대조 | 철회한 세션과 비교 세션이 같은 잘못을 하면 둘이 같다고 나온다 | 비교 세션의 입력은 gate가 따로 만들고, 남은 조각의 root ID를 차례까지 견준다 | 제품의 철회와 gate의 입력이 같은 잘못을 하면 잡지 못한다 |
 | 종료 gate의 남은 프로세스 | 앞 명령의 프로세스가 남으면 재시작을 시험한 것이 아니다 | 명령마다 환경의 표지로 남은 프로세스를 세고, 끝낸 뒤에 다시 센다 | 표지를 지웠거나 `/proc`에서 읽히지 않는 것은 세지 못한다. 명령에 시간 한도가 없어 끝나지 않는 명령은 gate도 멈추게 한다 |
 | 종료 gate의 고친 기록 | 판정은 남은 기록만 읽으므로 기록을 고치면 결과가 바뀔 수 있다 | 저장된 판정을 믿지 않고 기록에서 다시 매긴다 | 능력이 모두 거짓인 목록, 빈 글자인 가중치 hash, 빈 파일 hash 목록은 빈 값인데도 조건을 지난다 |
-| 생성기: 함수를 직접 부르는 경우 | 명령이 지키는 것을 건너뛰면 기록이 실제와 다른 세계가 생긴다 | 명령은 tokenizer 하나로 칸을 나누고 쓰며 같은 split의 세계만 모은다. 감사가 칸을 다시 잰다(`cuts`) | 함수는 다른 tokenizer로 쓰는 것과 다른 split의 세계를 섞는 것을 거부하지 않는다. 세계의 매개변수는 일부만 범위를 본다 |
-| 생성기: 훅 | 세계가 만들어진 뒤에 부르는 훅이 문항이나 근거 글을 바꿀 수 있다 | 훅의 계약은 「읽기만 한다」이고, 감사가 정답과 최소 근거 글을 다시 만들어 견준다 | 그 계약을 강제하지 않는다. `oracle-conflict`의 글을 바꾼 것은 감사가 잡지 못한다 |
+| 생성기: 함수를 직접 부르는 경우 | 명령이 지키는 것을 건너뛰면 기록이 실제와 다른 세계가 생긴다 | `writer.write_world`가 tokenizer 불일치를 거부하고, `WorldParams`가 범위 검증과 경계 튜플 정규화를 수행하며, `audit_splits`·`run_preflight`가 `generator-version`을 판정한다 | 함수 호출자가 서로 다른 split의 세계를 임의 폴더에 섞어 두는 것 자체는 쓰기 시점에 막지 못한다(감사에서 잡는다) |
+| 생성기: 훅 | 세계가 만들어진 뒤에 부르는 훅이 문항이나 근거 글을 바꿀 수 있다 | `WorldHook`에는 깊은 사본(`_for_hook`)을 넘기고 `QuestionForm.slots`는 읽기 전용(`MappingProxyType`)으로 보호하며, 감사가 정답과 최소 근거 글을 다시 만들어 견준다 | `oracle-conflict`의 글은 `oracle-min` 감사가 다시 만들어 견주지 않는다 |
 | 생성기: 문서의 작은 칸 | 문서 렌더링의 작은 칸에 과제 종류 하나가 통째로 없을 수 있다 | 판정하는 L3가 빈 모집단을 FAIL로 적는다(§3.6) | 생성기는 그런 세계도 쓴다 |
 
 ### 12.2 기준선이 기대와 다를 때의 해석과 다음 행동
@@ -1992,3 +2030,4 @@ token에서 한도 %p로 가는 변환표는 제품 spike(P0-T42)에서 만든�
 | 2026-12-03 | 검토 둘 반영 | 원문 충실도 검토와 문서 간 정합 검토의 지적을 반영했다. 구독 한도의 소비율(%p)과 환산 계수의 값, 플랜을 짐작하게 하는 서술을 뺐다(계정에 달린 값이라 공개 문서에 적지 않는다. 표는 token과 시간까지만 적는다, §14). 사용자의 물음을 달리 읽는 경우(제품을 주 대조군으로)를 §1.1과 D-78의 선택지 (d)에 적었다. D-80의 비용 칸, 종료 gate의 층 R 부분이 D-78에 따라 달라지는 것, 일정 환산의 근거(가장 긴 줄기 약 260시간)를 고쳤다 | [2026-12-03-p0-p1-plan.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan.md) §10 |
 | 2026-12-30 | 코드에 맞춤 | 시험대의 지금 코드와 다른 서술을 고쳤다. 명령의 인자와 종료 코드(§2.4), 보조 지표의 자리와 매칭의 한계(§3.5), L3의 통과가 뜻하는 것과 알려진 한계와 감사의 나머지 점검(§3.6, §7.1), 수정의 비율과 생성기의 알려진 한계(§3.7, §3.8), 기반 선택 spike의 첫 실측이 있는 곳(§6.7), 지금 있는 종료 gate 스크립트(§9.3), 시험대의 한계(§12.1), 기록의 판(§13.4). P0의 arm, 행렬, 문턱, 작업 시간은 바뀌지 않았다. 실제 가중치로 도는 종료 gate는 NOT RUN이다 | 이 저장소의 `fcl/`, `experiments/p0/`, `tests/p0/`를 읽은 것 |
 | 2026-12-30 | 종료 gate의 결과 | 시험대 MVP의 종료 gate를 실제 135M으로 돌려 PASS한 것과 CPU 처리량(BS-4)을 잰 것을 상태 주석, §6.7, §8.4, §9.3에 적었다. 설계, 문턱, 옛 어림의 표는 바뀌지 않았다 | [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-30-exit-gate/README.md) |
+| 2026-12-31 | 1.2판 세계 생성기와 감사 반영 | `fcl-world-1.2` 개정(전제 색 제거, 되묻기 꼴 차용과 스무 줄 몫 표, 끊긴 보고선·들른 기록·조각 배치, 색 어휘 `russet`→`maroon`·`saffron`→`cobalt` 교체, `p_neutral = 0.30`), 감사 다섯 지름길 문턱(`shortcuts.py`)·`generator-version`·사전 점검 기본 dev 20세계, 질문 표지(`u1` `accommodate`), 1.2판의 닫힌 항목과 남은 한계(배우는 지름길, 문장 단위 규칙·재학습 결정 나무, 근거 사용 조건)를 §3.3, §3.4, §3.6, §3.8, §3.9, §12.1에 반영했다. 이번 확인에서 실제 가중치·CUDA·GPU 실행과 보지 않은 묶음 검증은 NOT RUN이다 | [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-31-world-1-2/README.md), [tables.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-31-world-1-2/tables.md) |

@@ -4,11 +4,15 @@
 - L5: 세계에 나온 이름과 질문에만 나온 이름의 문자열 일치. 첫 token 일치율은 값만 낸다
 - L10: 이름을 지운 세계 구조의 중복. context 하나의 겹침은 비율로만 낸다(`canonical`)
 - seed: 자기 분할의 범위에 있고 두 번 쓰이지 않는다. train에는 F3의 문항이 없다
+- 생성기의 판: 세계가 모두 지금의 판이다. 판이 다른 세계는 한 결과에 합치지 않는다
 
 sealed는 재료만 견준다: 봉인 파일과 기대 hash가 있으면 sealed의 틀 묶음과, 봉인에서 나온 seed로 지은
 이름을 다른 분할과 견주고 세계는 만들지 않는다. 봉인이 없으면 그 비교는 돌지 않고, 그 사실이 종료
 코드에 드러난다(`report.EXIT_INCOMPLETE`). sealed의 이름은 종류마다 청한 수를 다 지어야 한다: 모자라면
-견준 것이 적으므로 어긋난 것이다.
+견준 것이 적으므로 어긋난 것이다. 이름을 하나도 견주지 못했으면 돌지 않은 것이다.
+
+세계가 하나도 없으면 seed와 판을 견준 것이 아니므로 FAIL이고, train 세계가 없으면 F3-in-train은 L5, L10과
+함께 NOT RUN이다.
 
 세계를 다시 읽지 못하면 그 세계의 `read:<폴더>`가 FAIL이고 나머지 비교는 돌지 않는다.
 """
@@ -16,14 +20,15 @@ sealed는 재료만 견준다: 봉인 파일과 기대 hash가 있으면 sealed�
 from __future__ import annotations
 
 import os
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from fcl.bench.audit import split_text
-from fcl.bench.audit.load import AuditWorld, load_world
+from fcl.bench.audit.load import AuditWorld, is_example, load_world
 from fcl.bench.audit.measures import new_names
-from fcl.bench.audit.report import FAIL, REPORT, Check, not_run, report, zero
+from fcl.bench.audit.report import FAIL, PASS, REPORT, Check, not_run, report, zero
 from fcl.bench.audit.worlds import contract_check
 from fcl.bench.data.banks import TemplateBank
 from fcl.bench.data.basis import ITEM_BASIS_FILE, read_item_basis
@@ -40,6 +45,7 @@ from fcl.contracts.seal import Seal, derive_sealed_seed
 
 OPEN_SPLITS = ("train", "dev")
 SEALED = "sealed-materials"
+NO_WORLD = "no world was given"
 
 
 def check_banks(banks: Mapping[str, object]) -> Check:
@@ -103,9 +109,29 @@ def check_structures(contexts: Mapping[str, Sequence[Sequence[Mapping]]]) -> lis
     ]
 
 
+def check_versions(manifests: Sequence[Mapping]) -> Check:
+    """세계들의 생성기 판이 한 가지이고 지금의 판이다. 어긋나면 세계마다의 판을 모두 적는다.
+
+    손으로 만든 예시 세계만의 묶음은 지난다. 예시와 만든 세계가 섞이면 판이 다른 것이다. 지금의 판은
+    생성기의 상수를 부를 때 읽는다: 이 패키지를 불러오는 것만으로 생성기가 불리지 않게 한다.
+    """
+    from fcl.bench.data.writer import GENERATOR_VERSION
+
+    versions = Counter(manifest["generator_version"] for manifest in manifests)
+    examples = bool(manifests) and all(map(is_example, manifests))
+    good = examples or list(versions) == [GENERATOR_VERSION]
+    found = [f"{m['world_id']}: {m['generator_version']}" for m in manifests]
+    return Check(
+        "generator-version", {"versions": dict(versions), "now": GENERATOR_VERSION},
+        "every world is of the generator version of this code; hand-made examples only among "
+        "themselves",
+        PASS if good else FAIL, findings=() if good else tuple(found or [NO_WORLD]),
+    )  # fmt: skip
+
+
 def check_seeds(manifests: Sequence[Mapping]) -> Check:
-    """seed가 자기 분할의 것이고 세계마다 다르다."""
-    found, seen = [], {}
+    """seed가 자기 분할의 것이고 세계마다 다르다. 세계가 없으면 견준 것이 없다."""
+    found, seen = [] if manifests else [NO_WORLD], {}
     for manifest in manifests:
         split, seed, name = manifest["split"], manifest["seed"], manifest["world_id"]
         if split == "sealed":
@@ -123,12 +149,17 @@ def check_seeds(manifests: Sequence[Mapping]) -> Check:
 
 
 def check_families(worlds: Sequence[AuditWorld]) -> Check:
+    """train 세계에 F3의 문항이 없다. train 세계가 없으면 재지 못한 것이다."""
+    criterion = "0 items of the family F3 in train worlds"
+    train = [world for world in worlds if world.manifest["split"] == "train"]
+    if not train:
+        reason = "no world of the train split was given"
+        return not_run("F3-in-train", reason, criterion, required=True)
     found = [
         f"{world.manifest['world_id']}: {item.item_id}"
-        for world in worlds if world.manifest["split"] == "train"
-        for item in world.items if item.family == "F3"
+        for world in train for item in world.items if item.family == "F3"
     ]  # fmt: skip
-    return zero("F3-in-train", "0 items of the family F3 in train worlds", found)
+    return zero("F3-in-train", criterion, found)
 
 
 @dataclass(frozen=True)
@@ -205,8 +236,12 @@ def audit_splits(
     *,
     seal: Seal | None = None,
     seal_file: str | os.PathLike | None = None,
+    banks: Mapping[str, TemplateBank] | None = None,
 ) -> list[Check]:
-    """세계 폴더들의 분할 사이 점검. `seal`은 `seal_file`을 기대 hash로 확인한 것이다."""
+    """세계 폴더들의 분할 사이 점검. `seal`은 `seal_file`을 기대 hash로 확인한 것이다.
+
+    `banks`는 부르는 쪽이 이미 읽은 `load_banks`의 값이다. 없으면 여기서 읽는다.
+    """
     checks, worlds, reason = [], [], "a world broke the contract"
     for root in roots:
         check = contract_check(root, seal)
@@ -221,7 +256,7 @@ def audit_splits(
             told = f"stopped at {type(error).__name__}: {error}"
             checks.append(zero(f"read:{root.name}", "the world can be read again", [told]))
     if checks:
-        names = ("seeds", "F3-in-train", "L4", "L5", "L10", SEALED)
+        names = ("generator-version", "seeds", "F3-in-train", "L4", "L5", "L10", SEALED)
         return checks + [not_run(name, reason) for name in names]
     checks.append(zero("contract", "0 violations of the world folder contract", ()))
     if lost := [w.manifest["world_id"] for w in worlds if w.basis is None and not w.example]:
@@ -230,10 +265,12 @@ def audit_splits(
     by_split: dict[str, list[AuditWorld]] = {}
     for world in worlds:
         by_split.setdefault(world.manifest["split"], []).append(world)
+    manifests = [world.manifest for world in worlds]
     checks += [
-        check_seeds([world.manifest for world in worlds]),
+        check_versions(manifests),
+        check_seeds(manifests),
         check_families(worlds),
-        check_banks(load_banks(seal, seal_file)),
+        check_banks(load_banks(seal, seal_file) if banks is None else banks),
     ]
     names = {
         split: set().union(*(names_of(world) for world in found))
@@ -259,17 +296,17 @@ def audit_splits(
     if seal is None:
         reason = "the templates and names of the sealed split need a seal and its expected hash"
         checks.append(not_run(SEALED, reason, "part of L4 and L5", required=True))
+    elif made is None:
+        reason = "L5 did not run, so no name of the sealed split was compared"
+        checks.append(not_run(SEALED, reason, "part of L4 and L5", required=True))
     else:
-        value, short = {"names": len(names.get("sealed", ()))}, []
-        if made is not None:
-            value |= {"asked": dict(made.asked), "made": dict(made.made)}
-            short = made.short
+        value = {"names": len(names["sealed"]), "asked": dict(made.asked), "made": dict(made.made)}
         checks.append(
             Check(
                 SEALED, value,
                 "every name that was asked for is made; compared in L4 and L5; "
                 "no sealed world is made, so L10 leaves it out",
-                FAIL if short else REPORT, findings=tuple(short),
+                FAIL if made.short else REPORT, findings=tuple(made.short),
             )
         )  # fmt: skip
     return checks

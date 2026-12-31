@@ -28,6 +28,10 @@ class MaterialError(Exception):
     """세계나 문항을 마련하지 못했다. 글에 세계와 모자란 것이 있다."""
 
 
+class DocMismatch(MaterialError):
+    """문서 렌더링의 유효 칸이 없거나 그 정답이 관측 in 칸의 정답과 다르다."""
+
+
 def world_count(small: bool) -> int:
     return 2 if small else 10
 
@@ -54,10 +58,42 @@ def choose_items(items: Sequence[ItemRecord], per_type: int, seed: int) -> dict[
     return chosen
 
 
+def smallest_tier(item: ItemRecord, rendering: str, seed: int) -> str:
+    """그 렌더링에서 문항이 유효한 가장 작은 칸. 없으면 DocMismatch다."""
+    for tier in vocab.TIERS:
+        if files.cell_key(rendering, tier) in item.valid_cells:
+            return tier
+    raise DocMismatch(f"world {seed}, item {item.item_id}: no valid {rendering} cell")
+
+
+def check_doc_items(
+    items: Sequence[ItemRecord], chosen: Mapping[str, Sequence[str]], seed: int
+) -> dict[str, str]:
+    """고른 문항마다 유효한 가장 작은 문서 칸을 찾고, 그 정답이 obs/in과 같은지 본다."""
+    by_id = {item.item_id: item for item in items}
+    obs_cell = files.cell_key(RENDERING, TIER)
+    doc_tiers: dict[str, str] = {}
+    for kind in TYPES:
+        for item_id in chosen[kind]:
+            item = by_id[item_id]
+            tier = smallest_tier(item, "doc", seed)
+            doc_cell = files.cell_key("doc", tier)
+            obs_gold = item.gold_by_cell[obs_cell]
+            doc_gold = item.gold_by_cell[doc_cell]
+            if doc_gold != obs_gold:
+                raise DocMismatch(
+                    f"world {seed}, item {item_id}: gold in {doc_cell} ({doc_gold}) "
+                    f"differs from {obs_cell} ({obs_gold})"
+                )
+            doc_tiers[item_id] = tier
+    return doc_tiers
+
+
 def prepare(tokenizer_dir: Path, out: Path, small: bool) -> bool:
     """세계를 `worlds/<seed>/`에 만들고 worlds.json을 쓴다. 마련했는가를 돌려준다.
 
-    마련하지 못하면 worlds.json에 까닭만 남기고 만든 세계는 지운다(같은 seed로 다시 만들어진다).
+    문서 칸의 대조가 어긋나면 만든 세계를 지우고 DocMismatch를 그대로 올린다. 그 밖의 실패는
+    worlds.json에 까닭만 남기고 만든 세계는 지운다(같은 seed로 다시 만들어진다).
     """
     rows, seed = [], None
     try:
@@ -67,8 +103,12 @@ def prepare(tokenizer_dir: Path, out: Path, small: bool) -> bool:
             digest = writer.generate(materials, seed, counter, folder)
             items = files.read_items(folder / files.ITEMS_FILE)
             chosen = choose_items(items, items_per_type(small), seed)
+            check_doc_items(items, chosen, seed)
             rows.append({"seed": seed, "world_hash": digest, "item_ids": chosen})
         reason = None
+    except DocMismatch:
+        shutil.rmtree(out / WORLDS_DIR, ignore_errors=True)
+        raise
     except Exception as error:  # 까닭을 결과에 남기고 모델을 올리지 않는다
         text = str(error) if isinstance(error, MaterialError) else f"world {seed}: {error}"
         reason = {"kind": "exception", "name": type(error).__name__, "text": text}
@@ -165,9 +205,15 @@ class World:
         basis = self._basis[item_id]
         return replay.resolve(basis.subtype, basis.slots, state, basis.value_domain).value
 
-    def evidence(self, item_id: str) -> tuple[str, str | None]:
+    def tier_for(self, item_id: str, rendering: str = RENDERING) -> str:
+        """그 렌더링에서 문항을 채점할 칸. obs는 in, doc는 유효한 가장 작은 문서 칸이다."""
+        if rendering == RENDERING:
+            return TIER
+        return smallest_tier(self.items[item_id], rendering, self.seed)
+
+    def evidence(self, item_id: str, rendering: str = RENDERING) -> tuple[str, str | None]:
         """근거 글 둘: (근거만, 고쳐진 옛 문장까지). 뒤의 것은 없으면 None이다."""
-        record = files.read_oracle_ctx(self.folder / files.oracle_ctx_file(item_id))[RENDERING]
+        record = files.read_oracle_ctx(self.folder / files.oracle_ctx_file(item_id))[rendering]
         return record["min"], record["conflict"]
 
 

@@ -18,6 +18,7 @@ ENDINGS_FILE = "endings.json"  # 부모가 본 자식마다의 끝
 QUICK_FILE, SPIKE_FILE, TABLES_FILE = "quick.json", "spike.json", "tables.md"
 PARTS, RAW, LOGS = "parts", "raw", "logs"
 
+RUN_SCHEMA = "fcl.spike-run/v1"
 PART_SCHEMA = "fcl.spike-part/v0"
 OUTCOMES = ("ok", "oom", "error", "timeout")
 VALUED = ("ok", "oom")  # 값을 낸 것

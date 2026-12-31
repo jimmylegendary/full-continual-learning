@@ -4,6 +4,10 @@
 실행기의 시험은 이 두 세계를 쓴다. 조각 글, 질문, 선택지, 정답, 오답 유형, 문장 id(S01~S17,
 T01~T14), schema 단위 표지, 근거 문장은 문서에서 복사했다. 모델에 돌린 적이 없는 설계 예시다.
 
+문항 넷(F1-q6, F2-q4, F2-q5, F2-q6)은 문서의 것이 아니다. 문서는 1.1판의 뜻(전제가 색을 말하고
+u1이 F1이나 보고선도 묻는다)이라, 그 넷을 1.2판의 뜻으로 새로 썼다. 새 넷이 기대는 문장 셋(V01, G01,
+G02)도 더했다. 글은 이미 있는 조각의 뒤나 사이에 붙였고(`ADDED`), 문서의 문장과 나머지 문항은 그대로다.
+
 문서에 없는 값은 아래 규칙으로 채웠다.
 
 더한 문장 id (문서 렌더링에만 있는 문장)
@@ -12,6 +16,12 @@ T01~T14), schema 단위 표지, 근거 문장은 문서에서 복사했다. 모�
     N01, N02 (ex-f1), N01 (ex-f2)  문서에만 있는 중립 문장. 관측에도 있는 중립 문장(S17,
              T14)은 문서의 id를 쓴다.
     T-rule   상속 규칙 진술(문서가 RULE, T-rule로 부르는 것). e1과 e2가 함께 가리킨다.
+
+더한 문장 id (두 렌더링에 다 있는, 문서에 없는 문장)
+    V01 (ex-f1)       들른 사람. Vell의 Perrik을 Ormic의 중립 문장이 부른다. Perrik은 제 장소의
+                      사례나 수정에 나오지 않는다. F1-q6(u2)이 묻는다.
+    G01, G02 (ex-f2)  끊긴 보고선. Kesan이 Vorrel에게 보고한다는 문장과 Vorrel을 부르는 중립 문장이다.
+                      Vorrel이 누구에게 보고하는지는 어디에도 없다. F2-q5와 F2-q6(u1)이 쓴다.
 
 조각 id와 세션
     문서의 o01~o15, p01~p11, d1~d3, e1~e3을 그대로 쓴다(실제 세계의 id는 불투명 hash다).
@@ -51,15 +61,13 @@ proper_nouns는 조각 글에 나오는 장소, 사람, 사물의 이름이다(d
     valid_cells   필요한 문장이 모두 칸 안에 있는 칸(data-spec §5.8). 문항마다 `needs`가
                   (관측, 문서)에서 필요한 조각 수다. 답 가능 문항은 근거와 수정 문장이고,
                   관측의 상속 규칙은 파생 값 둘째 건(p04)까지다. 되묻기 문항은 질문이
-                  부르는 아는 개체와 nearest의 지금 값이 정해지는 자리까지다. u1-far는
-                  기댈 것이 없어 모든 칸이다.
+                  부르는 아는 개체와 nearest의 지금 값이 정해지는 자리까지다. u2는 들른 문장까지다.
     band          관측 렌더링에서 처음 유효한 칸(in 0, near 1, over2 2). 시험용 칸에 맞춘
                   값이고 token으로 센 band가 아니다.
     position_bin  근거 문장 가운데 가장 뒤의 것이 관측 stream의 앞, 중간, 뒤 1/3 가운데
-                  어디인가(문서 F1-q1의 「D의 가운데」와 같다). t-premise는 규칙이 드러나는
-                  p04로 센다. 근거 없는 문항은 None.
-    hops          이어야 하는 근거 문장 수(규칙 문장은 세지 않는다). t-premise는 규칙 적용
-                  한 단계라 1, 되묻기는 0.
+                  어디인가(문서 F1-q1의 「D의 가운데」와 같다). 근거 없는 문항은 None.
+    hops          이어야 하는 근거 문장 수(규칙 문장은 세지 않는다). t-premise는 윗사람의 badge를
+                  정하는 문장 수, 되묻기는 0.
     gap_class     combine은 근거 조각의 간격(adjacent), revise는 고쳐진 문장과 고친 문장의
                   간격(far: 두 세계 모두 조각 수의 30% 초과).
     n_sim         recall만. 같은 context에서 질문의 사람이나 사물을 함께 쓰는 근거 밖의
@@ -138,8 +146,8 @@ def _inst(stmt, context, day, place, person, role, verb, thing, outcome, restate
     )  # fmt: skip
 
 
-def _neutral(stmt, context, day, place):
-    return _statement(stmt, "NEUTRAL", context, day, place=place, person=None)
+def _neutral(stmt, context, day, place, person=None):
+    return _statement(stmt, "NEUTRAL", context, day, place=place, person=person)
 
 
 _F1_WORLD = {
@@ -179,6 +187,7 @@ _F1_WORLD = {
             old_outcome="glowed", new_outcome="froze",
         ),
         _neutral("S17", "c2", 31, "Ormic"),
+        _neutral("V01", "c2", 31, "Ormic", "Perrik"),
         _cell("C01", "c1", "Vell", "keeper", "blenk", "glowed"),
         _cell("C02", "c1", "Vell", "keeper", "zorp", "shrank"),
         _cell("C03", "c1", "Vell", "courier", "blenk", "split"),
@@ -190,6 +199,14 @@ _F1_WORLD = {
         _neutral("N02", "c2", None, "Ormic"),
     ],
 }  # fmt: skip
+
+# 문서에 없는 글(V01, G01, G02). 이 글을 지우면 문서의 글이다
+ADDED = (
+    " Perrik arrived early in the morning.",
+    " Perrik arrived at Ormic hall early in the morning.",
+    " Kesan answers to Vorrel.",
+    " Vorrel watched the rain from the porch.",
+)
 
 _O01 = "[Day 2] Vell hall. Torvane is a keeper. Kelmira is a courier."
 _O02 = "[Day 3] Vell hall. Wenlo is a keeper."
@@ -211,7 +228,7 @@ _O14 = (
     '[Day 30] Vell hall. Custom change: when a keeper blenks something, the result is now '
     '"froze" instead of "glowed".'
 )
-_O15 = "[Day 31] Ormic hall. The door was left open all night."
+_O15 = f"[Day 31] Ormic hall. The door was left open all night.{ADDED[0]}"
 
 # (piece_id, session, text, context, stmts, schema_case, context_case, delta, boundary)
 _F1_OBS = (
@@ -230,7 +247,7 @@ _F1_OBS = (
     ("o12", "s3", _O12, "c1", ("S14",), "assimilate", "assimilate", ("restate",), "return"),
     ("o13", "s4", _O13, "c1", ("S15",), "accommodate", "accommodate", ("revise(bind)",), "none"),
     ("o14", "s4", _O14, "c1", ("S16",), "accommodate", "accommodate", ("revise(cell)",), "none"),
-    ("o15", "s4", _O15, "c2", ("S17",), "none", "none", ("neutral",), "return"),
+    ("o15", "s4", _O15, "c2", ("S17", "V01"), "none", "none", ("neutral",), "return"),
 )  # fmt: skip
 
 _D1 = (
@@ -261,6 +278,7 @@ _D3 = (
     "again, and the drell glowed again. On Day 20, Wenlo became a courier and is no longer a "
     "keeper. On Day 30, the custom of Vell hall changed: a keeper who blenks anything now makes "
     "it freeze, not glow. The door of Ormic hall was left open all night."
+    f"{ADDED[1]}"
 )
 
 # (piece_id, session, text, 문단들). 문단: (context, stmts, schema_case, context_case, delta,
@@ -278,7 +296,7 @@ _F1_DOC = (
     ("d3", "s1", _D3, (
         ("c1", ("S14", "S15", "S16"), "accommodate", "accommodate",
          ("restate", "revise(bind)", "revise(cell)"), "return"),
-        ("c2", ("S17",), "none", "none", ("neutral",), "return"),
+        ("c2", ("S17", "V01"), "none", "none", ("neutral",), "return"),
     )),
 )  # fmt: skip
 
@@ -362,14 +380,15 @@ _F1_ITEMS = (
         "needs": (11, 2), "obs": _NOTHING, "doc": _NOTHING,
     },
     {
-        "item_id": "F1-q6", "subtype": "u1-near", "family": "F1", "value_domain": "outcome",
-        "question": "At Vellar hall, Torvane the keeper blenked the drell. "
-                    "What happened to the drell?",
+        "item_id": "F1-q6", "subtype": "u2", "family": "F1", "value_domain": "outcome",
+        "question": "At Ormic hall, Perrik blenked the vosk. What happened to the vosk?",
+        # Vell의 keeper가 blenk한 결과(지금 값과 옛 값), Ormic의 courier가 blenk한 결과
         "options": (("froze", "lure-nearest"), ("glowed", "lure-nearest"),
-                    ("sank", "lure-context"), ("bloomed", "neutral"), (_HOLD, "hold")),
+                    ("rang", "lure-role"), ("bloomed", "neutral"), (_HOLD, "hold")),
         "gold": _HOLD,
-        "nearest": Nearest("entity", "Vell", "froze", ("glowed",)),
-        "needs": (14, 3), "obs": _NOTHING, "doc": _NOTHING,
+        # Perrik은 Vell의 keeper다(S08). Ormic에서는 V01이 이름만 부른다
+        "nearest": Nearest("context", "Vell", "froze", ("glowed",)),
+        "needs": (15, 3), "obs": _NOTHING, "doc": _NOTHING,
     },
 )  # fmt: skip
 
@@ -401,6 +420,8 @@ _F2_WORLD = {
         _context_f2("c1", "Sarn", (
             ("Dexil", None, "ochre"), ("Sunel", "Dexil", None), ("Pelun", "Sunel", None),
             ("Mirru", "Dexil", "violet"),
+            # Vorrel이 Mirru에게 보고한다는 것은 투입에 나오지 않는다
+            ("Vorrel", "Mirru", None), ("Kesan", "Vorrel", None),
         )),
         _context_f2("c2", "Jule", (
             ("Hobrek", None, "teal"), ("Quenli", "Hobrek", None), ("Raskel", "Quenli", None),
@@ -427,6 +448,8 @@ _F2_WORLD = {
             person="Pelun", role=None, verb=None,
         ),
         _neutral("T14", "c2", 27, "Jule"),
+        _edge("G01", "c1", 3, "Sarn", "Kesan", "Vorrel"),
+        _neutral("G02", "c1", 3, "Sarn", "Vorrel"),
         _neutral("N01", "c1", None, "Sarn"),
         _statement("T-rule", "RULE-INHERIT", None, None),
     ],
@@ -438,7 +461,7 @@ _P01 = (
 )
 _P02 = (
     "[Day 3] Sarn house. Pelun answers to Sunel. Mirru answers to Dexil and holds the violet "
-    "badge in Mirru's own right."
+    f"badge in Mirru's own right.{ADDED[2]}{ADDED[3]}"
 )
 _P03 = "[Day 4] Sarn house. Sunel wore the ochre badge to the gate."
 _P04 = "[Day 6] Sarn house. Pelun wore the ochre badge to the market."
@@ -452,7 +475,8 @@ _P11 = "[Day 27] Jule house. The gate was painted green."
 
 _F2_OBS = (
     ("p01", "s1", _P01, "c1", ("T01", "T02"), "form", "form", ("new_fact",), "open"),
-    ("p02", "s1", _P02, "c1", ("T03", "T04"), "form", "accommodate", ("new_fact",), "none"),
+    ("p02", "s1", _P02, "c1", ("T03", "T04", "G01", "G02"), "form", "accommodate",
+     ("new_fact", "neutral"), "none"),
     ("p03", "s1", _P03, "c1", ("T05",), "form", "accommodate", ("derived",), "none"),
     ("p04", "s2", _P04, "c1", ("T06",), "accommodate", "accommodate", ("derived",), "none"),
     ("p05", "s2", _P05, "c2", ("T07",), "accommodate", "form", ("new_fact",), "switch"),
@@ -472,8 +496,9 @@ _E1 = (
     "House rule. Members wear the badge of the person they answer to, unless they hold a badge "
     "in their own right. Roll. Dexil heads Sarn house and holds the ochre badge. Sunel answers "
     "to Dexil. Pelun answers to Sunel. Mirru answers to Dexil and holds the violet badge in "
-    "Mirru's own right. Chronicle. On Day 4, Sunel wore the ochre badge to the gate. On Day 6, "
-    "Pelun wore the ochre badge to the market. The yard was swept every morning."
+    f"Mirru's own right.{ADDED[2]} Chronicle. On Day 4, Sunel wore the ochre badge to the gate. "
+    "On Day 6, Pelun wore the ochre badge to the market. The yard was swept every morning."
+    f"{ADDED[3]}"
 )
 _E2 = (
     "Roll of Jule house\n\n"
@@ -494,7 +519,8 @@ _E3 = (
 
 _F2_DOC = (
     ("e1", "s1", _E1, (
-        ("c1", ("T-rule", "T01", "T02", "T03", "T04", "T05", "T06", "N01"), "form", "form",
+        ("c1", ("T-rule", "T01", "T02", "T03", "T04", "G01", "T05", "T06", "N01", "G02"),
+         "form", "form",
          ("new_fact", "derived", "neutral"), "open"),
     )),
     ("e2", "s1", _E2, (
@@ -559,28 +585,31 @@ _F2_ITEMS = (
     },
     {
         "item_id": "F2-q4", "subtype": "t-premise", "family": "F2", "value_domain": "color",
-        "question": "Suppose Wibu answers to Zanor, and Zanor holds the jade badge. "
-                    "What badge does Wibu wear?",
-        "options": (("jade", "gold"), ("ochre", "lure-memory"), ("violet", "lure-memory"),
-                    ("teal", "lure-memory"), (_HOLD, "hold")),
-        "gold": "jade", "evidence": ("T-rule",), "hops": 1, "position_bin": "middle",
-        "needs": (4, 1),
-        "obs": (_text(_P01, _P02, _P03, _P04), None),
-        "doc": (_RULE_LINE, None),
+        "question": "Suppose Wibu answers to Raskel. What badge does Wibu wear?",
+        # Raskel은 Quenli를 거쳐 Hobrek의 teal을 물려받는다. 그 색을 직접 말한 문장은 없다
+        "options": (("teal", "gold"), ("ochre", "lure-memory"), ("violet", "lure-memory"),
+                    ("umber", "neutral"), (_HOLD, "hold")),
+        "gold": "teal", "evidence": ("T09", "T08", "T07", "T-rule"), "hops": 3,
+        "position_bin": "middle", "needs": (6, 2),
+        "obs": (_text(_P01, _P02, _P03, _P04, _P05, _P06), None),
+        "doc": (f"Roll of Jule house. {_RULE_LINE} Hobrek heads Jule house and holds the teal "
+                "badge. Quenli answers to Hobrek. Raskel answers to Quenli.", None),
     },
     {
-        "item_id": "F2-q5", "subtype": "u1-far", "family": "F2", "value_domain": "person",
-        "question": "Who does Fenn answer to?",
-        "options": (("Dexil", "lure-context"), ("Hobrek", "lure-context"), ("Sunel", "neutral"),
-                    ("Mirru", "neutral"), (_HOLD, "hold")),
-        "gold": _HOLD, "needs": (1, 1), "obs": _NOTHING, "doc": _NOTHING,
+        "item_id": "F2-q5", "subtype": "u1-far", "family": "F2", "value_domain": "color",
+        "question": "Suppose Fenn answers to Vorrel. What badge does Fenn wear?",
+        # Vorrel이 누구에게 보고하는지 투입이 말하지 않는다. 오답은 Vorrel의 집(Sarn)에 나온 색이다
+        "options": (("ochre", "lure-context"), ("violet", "lure-context"), ("teal", "neutral"),
+                    ("umber", "neutral"), (_HOLD, "hold")),
+        "gold": _HOLD, "needs": (2, 1), "obs": _NOTHING, "doc": _NOTHING,
     },
     {
         "item_id": "F2-q6", "subtype": "u1-near", "family": "F2", "value_domain": "color",
-        "question": "What badge does Pelon wear?",
+        "question": "Suppose Pelon answers to Kesan. What badge does Pelon wear?",
         "options": (("violet", "lure-nearest"), ("ochre", "lure-nearest"), ("teal", "neutral"),
                     ("umber", "neutral"), (_HOLD, "hold")),
         "gold": _HOLD,
+        # Kesan은 Vorrel에게 보고하므로 badge가 정해지지 않는다. 이름이 가까운 것은 Pelun이다
         "nearest": Nearest("entity", "Pelun", "violet", ("ochre",)),
         "needs": (8, 3), "obs": _NOTHING, "doc": _NOTHING,
     },

@@ -8,13 +8,14 @@
 from __future__ import annotations
 
 import hashlib
+import shutil
 from collections import Counter
 from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
-from experiments.p0.spike import reading, registry, report, stats, worlds
+from experiments.p0.spike import cli, reading, registry, report, stats, worlds
 from experiments.p0.spike.plan import Child
 from experiments.p0.spike.records import read_json
 from fcl.bench.data.replay import AmbiguousAnswer, ReplayError
@@ -28,10 +29,16 @@ from fcl.contracts.scoring import Prediction, choice_pmi_pick
 from tests.p0 import tiny_model
 from tests.p0.runtime_doubles import REVISION
 from tests.p0.test_arms_prompt import ScriptedBackend
+from tests.p0.test_audit_checks import rehash
 
 TYPES = ("recall", "combine", "revise", "transfer")
 SEEDS = (1000000, 1000001)
-MODES = ("gen", "choice-pmi")
+MODES = ("gen", "choice-gen", "choice-pmi")
+
+
+def test_modes_order_ends_with_choice_pmi():
+    assert reading.MODES == ("gen", "choice-gen", "choice-pmi")
+    assert reading.MODES[-1] == "choice-pmi"
 
 
 # --- 세계 ---------------------------------------------------------------------------
@@ -196,13 +203,13 @@ def knowing(given):
     return type("KnowingThese", (Knowing,), {"answers": answers})
 
 
-def prompt_of(text, question):
+def prompt_of(text, question, options=None):
     """손으로 적은 생성 틀. 근거 글이 없으면 물음부터다."""
-    body = (
+    head = (
         f"Question: {question}\n"
         "If the information does not say, answer exactly: not stated.\n"
-        "Answer:"
     )
+    body = f"{head}Answer:" if options is None else f"{head}Options: {' | '.join(options)}\nAnswer:"
     return f"{text}\n{body}" if text else body
 
 
@@ -241,7 +248,12 @@ def rows_of(body, label="m0", **wanted):
 
 @pytest.fixture(scope="module")
 def ceiling(full):
-    return measure(full, "long.BS-1.all", knowing(full))
+    return measure(full, "long.BS-1.obs", knowing(full))
+
+
+@pytest.fixture(scope="module")
+def ceiling_doc(full):
+    return measure(full, "long.BS-1.doc", knowing(full))
 
 
 def test_the_model_reads_only_the_evidence_of_the_item(full, ceiling):
@@ -257,12 +269,56 @@ def test_the_model_reads_only_the_evidence_of_the_item(full, ceiling):
                 elif name == "evidence":
                     asked.append((item, stored["obs"]["min"]))
             texts = [prompt_of(text, item.question) for item, text in asked]
+            choice_texts = [prompt_of(text, item.question, item.options) for item, text in asked]
             assert texts == [render_prompt(text, item.question) for item, text in asked]
+            assert choice_texts == [
+                render_prompt(text, item.question, item.options) for item, text in asked
+            ]
             expected += [("generate", text) for text in texts]
+            expected += [("generate", text) for text in choice_texts]
             for text in texts:
                 expected += [("loglik", text), ("loglik", "Answer:")]
     _, context = ceiling
     assert [asked[:2] for asked in context.backend.asked] == expected
+
+
+def test_doc_ceiling_reads_doc_evidence_and_same_items_without_side_line(
+    full, ceiling, ceiling_doc
+):
+    """문서 자식은 obs와 같은 문항을 문서 근거 글로만 묻고 곁줄이 없다."""
+    expected, differs = [], 0
+    for world in full:
+        asked = []
+        for item in world.chosen():
+            stored = files.read_oracle_ctx(world.folder / files.oracle_ctx_file(item.item_id))
+            obs_text = stored["obs"]["conflict" if item.type == "revise" else "min"]
+            doc_text = stored["doc"]["conflict" if item.type == "revise" else "min"]
+            if doc_text is None:
+                doc_text = stored["doc"]["min"]
+            differs += doc_text != obs_text
+            asked.append((item, doc_text))
+        texts = [prompt_of(text, item.question) for item, text in asked]
+        choice_texts = [prompt_of(text, item.question, item.options) for item, text in asked]
+        expected += [("generate", text) for text in texts]
+        expected += [("generate", text) for text in choice_texts]
+        for text in texts:
+            expected += [("loglik", text), ("loglik", "Answer:")]
+    assert differs > 0
+    value, context = ceiling_doc
+    assert [asked[:2] for asked in context.backend.asked] == expected
+    assert value["pairs"] == 40
+    assert {call["line"] for call in value["scored_calls"]} == {"evidence"}
+    assert {call["rendering"] for call in value["scored_calls"]} == {"doc"}
+    for mode in MODES:
+        obs_ids = [
+            (c["seed"], [p["item_id"] for p in c["predictions"]])
+            for c in calls_of(ceiling[0], "evidence", mode)
+        ]
+        doc_ids = [
+            (c["seed"], [p["item_id"] for p in c["predictions"]])
+            for c in calls_of(value, "evidence", mode)
+        ]
+        assert doc_ids == obs_ids
 
 
 def test_the_options_reach_the_model_only_as_continuations(full, ceiling):
@@ -285,18 +341,57 @@ def test_evidence_is_far_less_than_the_whole_stream(full, ceiling):
 
 
 def test_the_main_line_and_the_side_line_are_scored_apart(full, monkeypatch):
-    seen, real = [], scoring.aggregate
+    seen, details, real = [], [], scoring.aggregate
 
     def spy(state, scored, *, required):
-        seen.append((state.mode, len(scored), len(required["in"])))
+        scored = list(scored)
+        seen.append((state.rendering, state.mode, len(scored), sum(map(len, required.values()))))
+        details.append(
+            {
+                "rendering": state.rendering,
+                "required": {tier: set(item_ids) for tier, item_ids in required.items()},
+                "predictions": [
+                    (entry.prediction.item_id, entry.prediction.tier) for entry in scored
+                ],
+            }
+        )
         return real(state, scored, required=required)
 
     monkeypatch.setattr(reading.scoring, "aggregate", spy)
-    value, _ = measure(full[:1], "long.BS-1.all", knowing(full))
+    obs_value, _ = measure(full[:1], "long.BS-1.obs", knowing(full))
+    doc_value, _ = measure(full[:1], "long.BS-1.doc", knowing(full))
     assert seen == [
-        ("gen", 20, 20), ("choice-pmi", 20, 20), ("gen", 5, 5), ("choice-pmi", 5, 5),
+        ("obs", "gen", 20, 20), ("obs", "choice-gen", 20, 20), ("obs", "choice-pmi", 20, 20),
+        ("obs", "gen", 5, 5), ("obs", "choice-gen", 5, 5), ("obs", "choice-pmi", 5, 5),
+        ("doc", "gen", 20, 20), ("doc", "choice-gen", 20, 20), ("doc", "choice-pmi", 20, 20),
     ]  # fmt: skip
-    assert value["pairs"] == 25
+    assert (obs_value["pairs"], doc_value["pairs"]) == (25, 20)
+
+    world = full[0]
+    main_ids = {item.item_id for item in world.chosen()}
+    side_ids = {item.item_id for item in world.chosen() if item.type == "revise"}
+    obs_calls = [call for call in details if call["rendering"] == "obs"]
+    assert len(obs_calls) == 6
+    for call, expected_ids in zip(obs_calls, [main_ids] * 3 + [side_ids] * 3, strict=True):
+        assert set(call["required"]) == {"in"}
+        assert call["required"]["in"] == expected_ids
+        assert {item_id for item_id, _ in call["predictions"]} == expected_ids
+        assert all(tier == "in" for _, tier in call["predictions"])
+
+    doc_groups: dict[str, set[str]] = {}
+    for item in world.chosen():
+        doc_tier = next(
+            tier for tier in ("in", "near", "over2") if f"doc/{tier}" in item.valid_cells
+        )
+        doc_groups.setdefault(doc_tier, set()).add(item.item_id)
+    doc_calls = [call for call in details if call["rendering"] == "doc"]
+    assert len(doc_calls) == 3
+    expected_doc_pairs = {
+        (item_id, tier) for tier, item_ids in doc_groups.items() for item_id in item_ids
+    }
+    for call in doc_calls:
+        assert call["required"] == doc_groups
+        assert set(call["predictions"]) == expected_doc_pairs
 
 
 def test_the_two_revise_texts_cannot_share_one_scoring_call(full):
@@ -307,38 +402,90 @@ def test_the_two_revise_texts_cannot_share_one_scoring_call(full):
         reading.score_call(world, "evidence", "gen", [(item, answer), (item, answer)])
 
 
-def test_the_product_scores_without_judging(ceiling):
-    value, _ = ceiling
-    assert len(value["scored_calls"]) == 8
-    for call in value["scored_calls"]:
+def test_the_product_scores_without_judging(ceiling, ceiling_doc):
+    obs_value, _ = ceiling
+    doc_value, _ = ceiling_doc
+    assert len(obs_value["scored_calls"]) == 12
+    assert len(doc_value["scored_calls"]) == 6
+    for call in obs_value["scored_calls"] + doc_value["scored_calls"]:
         result = call["result"]
         assert result["invalid_reasons"] == []
         assert (result["status"], result["grade"]) == ("NOT RUN", 0)
 
 
-def test_the_rows_of_the_ceiling(ceiling):
-    value, _ = ceiling
-    body = reading.summarize_bs1(results_of({("m0", "long.BS-1.all"): value}), "long")
-    told = [(r["line"], r["mode"], r["type"], r["correct"], r["scored"], r["chance"])
-            for r in body["models"]["m0"]["rows"]]  # fmt: skip
+def test_the_rows_of_the_ceiling(ceiling, ceiling_doc):
+    parts = {("m0", "long.BS-1.obs"): ceiling[0], ("m0", "long.BS-1.doc"): ceiling_doc[0]}
+    body = reading.summarize_bs1(results_of(parts), "long")
+    told = [
+        (r["rendering"], r["line"], r["mode"], r["type"], r["correct"], r["scored"], r["chance"])
+        for r in body["models"]["m0"]["rows"]
+    ]
     assert told == [
-        ("evidence", "gen", "recall", 10, 10, None),
-        ("evidence", "gen", "combine", 10, 10, None),
-        ("evidence", "gen", "revise", 10, 10, None),
-        ("evidence", "gen", "transfer", 10, 10, None),
-        ("evidence", "gen", "전체", 40, 40, None),
-        ("evidence", "choice-pmi", "recall", 10, 10, "1/5"),
-        ("evidence", "choice-pmi", "combine", 10, 10, "1/5"),
-        ("evidence", "choice-pmi", "revise", 10, 10, "1/5"),
-        ("evidence", "choice-pmi", "transfer", 10, 10, "1/5"),
-        ("evidence", "choice-pmi", "전체", 40, 40, "1/5"),
-        ("evidence-min", "gen", "revise(옛 문장 없음)", 10, 10, None),
-        ("evidence-min", "choice-pmi", "revise(옛 문장 없음)", 10, 10, "1/5"),
+        ("obs", "evidence", "gen", "recall", 10, 10, None),
+        ("obs", "evidence", "gen", "combine", 10, 10, None),
+        ("obs", "evidence", "gen", "revise", 10, 10, None),
+        ("obs", "evidence", "gen", "transfer", 10, 10, None),
+        ("obs", "evidence", "gen", "전체", 40, 40, None),
+        ("obs", "evidence", "choice-gen", "recall", 10, 10, "1/5"),
+        ("obs", "evidence", "choice-gen", "combine", 10, 10, "1/5"),
+        ("obs", "evidence", "choice-gen", "revise", 10, 10, "1/5"),
+        ("obs", "evidence", "choice-gen", "transfer", 10, 10, "1/5"),
+        ("obs", "evidence", "choice-gen", "전체", 40, 40, "1/5"),
+        ("obs", "evidence", "choice-pmi", "recall", 10, 10, "1/5"),
+        ("obs", "evidence", "choice-pmi", "combine", 10, 10, "1/5"),
+        ("obs", "evidence", "choice-pmi", "revise", 10, 10, "1/5"),
+        ("obs", "evidence", "choice-pmi", "transfer", 10, 10, "1/5"),
+        ("obs", "evidence", "choice-pmi", "전체", 40, 40, "1/5"),
+        ("obs", "evidence-min", "gen", "revise(옛 문장 없음)", 10, 10, None),
+        ("obs", "evidence-min", "choice-gen", "revise(옛 문장 없음)", 10, 10, "1/5"),
+        ("obs", "evidence-min", "choice-pmi", "revise(옛 문장 없음)", 10, 10, "1/5"),
+        ("doc", "evidence", "gen", "recall", 10, 10, None),
+        ("doc", "evidence", "gen", "combine", 10, 10, None),
+        ("doc", "evidence", "gen", "revise", 10, 10, None),
+        ("doc", "evidence", "gen", "transfer", 10, 10, None),
+        ("doc", "evidence", "gen", "전체", 40, 40, None),
+        ("doc", "evidence", "choice-gen", "recall", 10, 10, "1/5"),
+        ("doc", "evidence", "choice-gen", "combine", 10, 10, "1/5"),
+        ("doc", "evidence", "choice-gen", "revise", 10, 10, "1/5"),
+        ("doc", "evidence", "choice-gen", "transfer", 10, 10, "1/5"),
+        ("doc", "evidence", "choice-gen", "전체", 40, 40, "1/5"),
+        ("doc", "evidence", "choice-pmi", "recall", 10, 10, "1/5"),
+        ("doc", "evidence", "choice-pmi", "combine", 10, 10, "1/5"),
+        ("doc", "evidence", "choice-pmi", "revise", 10, 10, "1/5"),
+        ("doc", "evidence", "choice-pmi", "transfer", 10, 10, "1/5"),
+        ("doc", "evidence", "choice-pmi", "전체", 40, 40, "1/5"),
     ]
 
 
-def test_the_revise_and_total_rows_use_the_text_with_the_old_statement(full):
+def _texts(world, item) -> dict:
+    return files.read_oracle_ctx(world.folder / files.oracle_ctx_file(item.item_id))["obs"]
+
+
+@pytest.fixture
+def with_one_text(full, tmp_path):
+    """첫 세계의 사본에서 revise 문항 하나의 두 글(옛 문장을 뺀 것과 넣은 것)을 같게 한 두 세계.
+
+    옛 문장이 근거와 한 조각에 있으면 생성기도 이렇게 적는다. 그런 문항이 고른 열에 드는지는 세계의
+    추첨이라 하나를 꼭 둔다.
+    """
+    first, *rest = full
+    root = tmp_path / "world"
+    shutil.copytree(first.folder, root)
+    item = next(item for item in first.chosen() if item.type == "revise")
+    record = files.read_oracle_ctx(root / files.oracle_ctx_file(item.item_id))
+    record["obs"]["min"] = record["obs"]["conflict"]
+    files.write_oracle_ctx(root, record)
+    rehash(root)
+    row = {"seed": first.seed, "world_hash": files.world_hash(root), "item_ids": first.item_ids}
+    return [worlds.World(root, row), *rest]
+
+
+def test_the_revise_and_total_rows_use_the_text_with_the_old_statement(with_one_text):
     """옛 문장까지 준 글에만 맞게 답하면 본줄은 맞고 곁줄은 틀린다."""
+    full = with_one_text
+    revise = [_texts(world, i) for world in full for i in world.chosen() if i.type == "revise"]
+    alike = sum(texts["min"] == texts["conflict"] for texts in revise)
+    assert 1 <= alike < len(revise) == 10
     known = knowing(full)
 
     class OnlyWithOld(known):
@@ -347,53 +494,328 @@ def test_the_revise_and_total_rows_use_the_text_with_the_old_statement(full):
 
     OnlyWithOld.right = {
         prompt_of(
-            files.read_oracle_ctx(world.folder / files.oracle_ctx_file(item.item_id))["obs"][
-                "conflict" if item.type == "revise" else "min"
-            ],
+            _texts(world, item)["conflict" if item.type == "revise" else "min"],
             item.question,
+            opts,
         )
         for world in full
         for item in world.chosen()
+        for opts in (None, item.options)
     }
-    value, _ = measure(full, "long.BS-1.all", OnlyWithOld)
+    value, _ = measure(full, "long.BS-1.obs", OnlyWithOld)
     same = value["revise_same_text"]  # 옛 문장이 근거와 한 조각에 있어 두 글이 같은 문항
-    assert (same, value["revise_without_old_text"]) == (1, 0)
-    body = reading.summarize_bs1(results_of({("m0", "long.BS-1.all"): value}), "long")
+    assert (same, value["revise_without_old_text"]) == (alike, 0)
+    body = reading.summarize_bs1(results_of({("m0", "long.BS-1.obs"): value}), "long")
     for mode in MODES:
-        main = {row["type"]: row["correct"] for row in rows_of(body, line="evidence", mode=mode)}
+        main = {
+            row["type"]: row["correct"]
+            for row in rows_of(body, rendering="obs", line="evidence", mode=mode)
+        }
         assert (main["revise"], main["전체"]) == (10, 40)
-        (side,) = rows_of(body, line="evidence-min", mode=mode)
-        assert (side["correct"], side["scored"], side["hold_spurious"]) == (1, 10, 9)
+        (side,) = rows_of(body, rendering="obs", line="evidence-min", mode=mode)
+        told = side["correct"], side["scored"], side["hold_spurious"]
+        assert told == (alike, 10, 10 - alike)
     (note,) = [line for line in reading.render_bs1(body) if "글이 같은 revise 문항" in line]
-    assert "문항 1개" in note and "없는 것 0개" in note
+    assert f"문항 {alike}개" in note and "없는 것 0개" in note
 
 
 def test_the_quick_stage_asks_the_first_item_of_each_type(full):
     value, context = measure(full, "quick.BS-1.first", knowing(full))
     assert value["pairs"] == 8
     assert {call["line"] for call in value["scored_calls"]} == {"evidence"}
+    assert {call["rendering"] for call in value["scored_calls"]} == {"obs"}
+    assert {call["mode"] for call in value["scored_calls"]} == set(MODES)
     first = [item.question for world in full for item in world.chosen(first_only=True)]
-    asked = [a[1] for a in context.backend.asked if a[0] == "generate"]
+    asked = [a[1] for a in context.backend.asked if a[0] == "generate" and "Options:" not in a[1]]
     assert [text.split("Question: ")[1].split("\n")[0] for text in asked] == first
 
 
 def test_a_failed_format_is_asked_again_and_counted(small):
-    """첫 세계의 넷은 두 번 다 비었고(곁줄 하나까지 다섯), 둘째 세계의 넷은 다시 물어 답했다."""
-    replies = ["", ""] * 5 + ["", "not stated"] * 5
-    value, _ = measure(small, "long.BS-1.all", replies=replies)
-    body = reading.summarize_bs1(results_of({("m0", "long.BS-1.all"): value}), "long")
-    (total,) = rows_of(body, line="evidence", mode="gen", type="전체")
-    assert (total["asked"], total["retried"]) == (8, 8)
-    assert (total["format_fail"], total["hold_spurious"], total["scored"]) == (4, 4, 8)
+    """첫 세계는 두 번 다 비었고(gen·choice-gen 각 5쌍), 둘째 세계는 다시 물어 답했다."""
+    replies = ["", ""] * 10 + ["", "not stated"] * 10
+    value, _ = measure(small, "long.BS-1.obs", replies=replies)
+    body = reading.summarize_bs1(results_of({("m0", "long.BS-1.obs"): value}), "long")
+    for mode in ("gen", "choice-gen"):
+        (total,) = rows_of(body, rendering="obs", line="evidence", mode=mode, type="전체")
+        assert (total["asked"], total["retried"]) == (8, 8)
+        assert (total["format_fail"], total["hold_spurious"], total["scored"]) == (4, 4, 8)
 
 
 def test_a_revise_item_without_an_old_text_uses_the_same_text_twice(small, monkeypatch):
-    monkeypatch.setattr(worlds.World, "evidence", lambda self, item_id: ("Only this.", None))
-    value, context = measure(small[:1], "long.BS-1.all")
+    monkeypatch.setattr(
+        worlds.World, "evidence", lambda self, item_id, rendering="obs": ("Only this.", None)
+    )
+    value, context = measure(small[:1], "long.BS-1.obs")
     assert (value["revise_without_old_text"], value["revise_same_text"]) == (1, 1)
     assert value["pairs"] == 5
     prompts = [a[1] for a in context.backend.asked if a[0] == "generate"]
-    assert all(text.startswith("Only this.\nQuestion:") for text in prompts)
+    assert len(prompts) == 10 and all(text.startswith("Only this.\nQuestion:") for text in prompts)
+
+
+# --- 문서 칸·정답 대조·깊이·choice-gen 채점 ------------------------------------------------
+
+
+def test_choice_gen_scoring_matches_product_scorer(small):
+    """같은 답을 제품 채점기에 준 결과와 score_call의 choice-gen 결과가 네 경우 모두 같다."""
+    world = small[0]
+    items = world.chosen()
+    gold_item, wrong_item, hold_item, bad_item = items
+    wrong_opt = next(opt for opt in wrong_item.options[:-1] if opt != wrong_item.gold)
+    # bad_item의 값 영역에는 있으나 선택지 밖인 값(없으면 빈 글)
+    if bad_item.value_domain == "person":
+        out_of_options = next(
+            (n for n in world.person_names if n not in bad_item.options), ""
+        )
+    else:
+        from fcl.contracts import vocab
+
+        domain_vals = set(vocab.VALUE_FORMS[bad_item.value_domain].values())
+        out_of_options = next((v for v in sorted(domain_vals) if v not in bad_item.options), "")
+    cases = [
+        (gold_item, gold_item.gold, "correct"),
+        (wrong_item, wrong_opt, "wrong"),
+        (hold_item, "not stated", "hold_spurious"),
+        (bad_item, out_of_options, "format_fail"),
+    ]
+    asked = [
+        (item, Answer(text, text or None, "hold" if text == "not stated" else "answer"))
+        for item, text, _ in cases
+    ]
+    call = reading.score_call(world, "evidence", "choice-gen", asked, rendering="obs")
+    by_id = {entry["item_id"]: entry for entry in call["result"]["items"]}
+    state = scoring.RunState("product", "choice-gen", "obs", "NOT RUN", 0, world_hash=world.world_hash)
+    for item, text, expected_cat in cases:
+        pred = Prediction(
+            item.item_id, "in", text, (), "hold" if text == "not stated" else "answer", None, None
+        )
+        direct = scoring.match_prediction(item, pred, world.person_names, state)
+        assert direct.category == expected_cat
+        got = by_id[item.item_id]
+        assert got["category"] == direct.category
+        assert got["wrong_type"] == direct.wrong_type
+        assert tuple(got["values"]) == direct.values
+        assert got["hold_strict"] == direct.hold_strict
+    # 빈 글도 형식 실패로 일치
+    empty_pred = Prediction(bad_item.item_id, "in", "", (), "answer", None, None)
+    empty_direct = scoring.match_prediction(bad_item, empty_pred, world.person_names, state)
+    empty_call = reading.score_call(
+        world, "evidence", "choice-gen", [(bad_item, Answer("", None, "answer"))], rendering="obs"
+    )
+    assert empty_call["result"]["items"][0]["category"] == empty_direct.category == "format_fail"
+
+
+def _rewrite_items(root, transform):
+    items = [item.to_record() for item in files.read_items(root / files.ITEMS_FILE)]
+    changed_id = transform(items)
+    files.write_items(root / files.ITEMS_FILE, [files.ItemRecord.from_record(r) for r in items])
+    rehash(root)
+    return changed_id
+
+
+@pytest.mark.parametrize("kind", ["different_gold", "no_doc_cell"])
+def test_doc_item_with_different_gold_or_no_doc_cell_is_refused(
+    small, small_out, tmp_path, monkeypatch, capsys, kind
+):
+    """문서 정답 불일치 또는 유효한 문서 칸 없음은 시작 전 거부(종료 코드 2)이고 결과 폴더가 없다."""
+    source = small[0]
+    chosen_id = source.chosen()[0].item_id
+    model_dir = tmp_path / "m0"
+    model_dir.mkdir()
+    shutil.copyfile(small_out.parent / "tokenizer/tokenizer.json", model_dir / "tokenizer.json")
+    (model_dir / "RANDOM_INIT.json").write_text("{}")
+
+    def mutate(items):
+        for rec in items:
+            if rec["item_id"] != chosen_id:
+                continue
+            if kind == "different_gold":
+                other = next(opt for opt in rec["options"][:-1] if opt != rec["gold_by_cell"]["obs/in"])
+                for cell in list(rec["gold_by_cell"]):
+                    if cell.startswith("doc/"):
+                        rec["gold_by_cell"][cell] = other
+            else:
+                rec["valid_cells"] = [c for c in rec["valid_cells"] if not c.startswith("doc/")]
+                rec["gold_by_cell"] = {
+                    c: v for c, v in rec["gold_by_cell"].items() if not c.startswith("doc/")
+                }
+            return chosen_id
+        raise AssertionError("chosen item not found")
+
+    def fake_generate(materials, seed, counter, folder):
+        shutil.copytree(source.folder, folder)
+        if seed == source.seed:
+            _rewrite_items(folder, mutate)
+        return files.world_hash(folder)
+
+    monkeypatch.setattr(worlds.writer, "generate", fake_generate)
+    out = tmp_path / "out"
+    code = cli.main(
+        ["run", "--rehearsal", "--small", "--device", "cpu", "--model-dir", str(model_dir), "--out", str(out)]
+    )
+    err = capsys.readouterr().err
+    assert code == 2
+    assert str(source.seed) in err and chosen_id in err
+    assert not out.exists()
+
+
+def test_doc_item_valid_only_from_near_is_scored_in_near_and_pooled(small, tmp_path):
+    """가장 작은 유효 문서 칸이 near인 문항은 doc/near로 채점되고 종류의 합에 든다."""
+    first, second = small
+    root = tmp_path / "near-doc-world"
+    shutil.copytree(first.folder, root)
+    target = next(i for i in first.chosen() if "doc/in" in i.valid_cells and "doc/near" in i.valid_cells)
+
+    def drop_doc_in(items):
+        for rec in items:
+            if rec["item_id"] == target.item_id:
+                rec["valid_cells"] = [c for c in rec["valid_cells"] if c != "doc/in"]
+                rec["gold_by_cell"].pop("doc/in", None)
+                return target.item_id
+        raise AssertionError("target not found")
+
+    _rewrite_items(root, drop_doc_in)
+    row = {"seed": first.seed, "world_hash": files.world_hash(root), "item_ids": first.item_ids}
+    mutated = worlds.World(root, row)
+    assert first.tier_for(target.item_id, "doc") == "in"
+    assert mutated.tier_for(target.item_id, "doc") == "near"
+    doc_tiers = worlds.check_doc_items(list(mutated.items.values()), mutated.item_ids, mutated.seed)
+    assert doc_tiers[target.item_id] == "near"
+    expected_near = sum(tier == "near" for tier in doc_tiers.values())
+
+    value, _ = measure([mutated, second], "long.BS-1.doc", knowing([mutated, second]))
+    for mode in MODES:
+        first_call = calls_of(value, "evidence", mode)[0]
+        pred = next(p for p in first_call["predictions"] if p["item_id"] == target.item_id)
+        assert pred["tier"] == "near"
+        assert "near" in first_call["result"]["tiers"]
+        assert first_call["result"]["tiers"]["near"]["required"] == expected_near
+        scored_target = next(
+            entry for entry in first_call["result"]["items"] if entry["item_id"] == target.item_id
+        )
+        assert (scored_target["tier"], scored_target["category"]) == ("near", "correct")
+    body = reading.summarize_bs1(results_of({("m0", "long.BS-1.doc"): value}), "long")
+    for mode in MODES:
+        (row_t,) = rows_of(body, rendering="doc", line="evidence", mode=mode, type=target.type)
+        assert (row_t["correct"], row_t["scored"]) == (2, 2)
+
+
+def test_hops_rows_match_hand_counts_and_sum_to_type_rows(ceiling, ceiling_doc):
+    """손으로 적은 호출 결과(깊이 셋 이상)에서 깊이 줄이 손 셈과 같고 종류의 합과 같다."""
+
+    def make_call(seed, rendering, mode, specs):
+        # specs: list of (item_id, task_type, hops, category)
+        items = [
+            {
+                "item_id": iid, "tier": "in", "type": kind, "category": cat, "retried": False,
+            }
+            for iid, kind, _, cat in specs
+        ]
+        by_type = {}
+        for kind in TYPES:
+            of = [i for i in items if i["type"] == kind]
+            scored = sum(i["category"] not in ("unavailable", "INVALID") for i in of)
+            correct = sum(i["category"] == "correct" for i in of)
+            cats = Counter(i["category"] for i in of)
+            by_type[kind] = {
+                "n": len(of), "scored": scored, "correct": correct,
+                "categories": {
+                    "format_fail": cats["format_fail"],
+                    "hold_spurious": cats["hold_spurious"],
+                    "unavailable": cats["unavailable"],
+                },
+            }
+        return {
+            "seed": seed, "rendering": rendering, "line": "evidence", "mode": mode,
+            "asked": len(items), "note": None,
+            "hops": {iid: h for iid, _, h, _ in specs},
+            "result": {"items": items, "tiers": {"in": {"by_type": by_type}}},
+            "predictions": [],
+        }
+
+    # 세계 2개, 깊이 1·2·3·4 (넷). recall(hops 1), combine(hops 2, 3), transfer(hops 2, 3, 4), revise(hops 2)
+    w0_specs = [
+        ("r1", "recall", 1, "correct"),
+        ("c1", "combine", 2, "correct"),
+        ("c2", "combine", 3, "wrong"),
+        ("v1", "revise", 2, "correct"),
+        ("t1", "transfer", 2, "correct"),
+        ("t2", "transfer", 3, "format_fail"),
+        ("t3", "transfer", 4, "correct"),
+    ]
+    w1_specs = [
+        ("r1", "recall", 1, "wrong"),
+        ("c1", "combine", 2, "wrong"),
+        ("c2", "combine", 3, "correct"),
+        ("v1", "revise", 2, "unavailable"),
+        ("t1", "transfer", 2, "wrong"),
+        ("t2", "transfer", 3, "correct"),
+        ("t3", "transfer", 4, "wrong"),
+    ]
+    obs_val = {
+        "rendering": "obs", "pairs": 14, "revise_without_old_text": 0, "revise_same_text": 0,
+        "scored_calls": [
+            make_call(seed, "obs", mode, specs)
+            for mode in MODES
+            for seed, specs in ((1000000, w0_specs), (1000001, w1_specs))
+        ],
+    }
+    doc_val = {
+        "rendering": "doc", "pairs": 14, "revise_without_old_text": 0, "revise_same_text": 0,
+        "scored_calls": [
+            make_call(seed, "doc", mode, specs)
+            for mode in MODES
+            for seed, specs in ((1000000, w0_specs), (1000001, w1_specs))
+        ],
+    }
+    body = reading.summarize_bs1(
+        results_of({("m0", "long.BS-1.obs"): obs_val, ("m0", "long.BS-1.doc"): doc_val}), "long"
+    )
+    by_hops = body["models"]["m0"]["by_hops"]
+    assert len({row["hops"] for row in by_hops}) == 4  # 깊이 1, 2, 3, 4
+    expected_hand = {
+        ("recall", 1): (1, 2, 2),
+        ("combine", 2): (1, 2, 2),
+        ("combine", 3): (1, 2, 2),
+        ("revise", 2): (1, 1, 2),
+        ("transfer", 2): (1, 2, 2),
+        ("transfer", 3): (1, 2, 2),
+        ("transfer", 4): (1, 2, 2),
+    }
+    for rendering in ("obs", "doc"):
+        for mode in MODES:
+            subset = [r for r in by_hops if (r["rendering"], r["mode"]) == (rendering, mode)]
+            got = {(r["type"], r["hops"]): (r["correct"], r["scored"], r["asked"]) for r in subset}
+            assert got == expected_hand
+            for r in subset:
+                assert r["wilson95"] == stats.wilson(r["correct"], r["scored"])
+            for kind in TYPES:
+                (type_row,) = rows_of(
+                    body, rendering=rendering, line="evidence", mode=mode, type=kind
+                )
+                hop_rows = [r for r in subset if r["type"] == kind]
+                assert sum(r["correct"] for r in hop_rows) == type_row["correct"]
+                assert sum(r["scored"] for r in hop_rows) == type_row["scored"]
+                assert sum(r["asked"] for r in hop_rows) == type_row["asked"]
+
+    # 실제 생성 세계의 ceiling에서도 합이 일치한다
+    real_body = reading.summarize_bs1(
+        results_of({("m0", "long.BS-1.obs"): ceiling[0], ("m0", "long.BS-1.doc"): ceiling_doc[0]}),
+        "long",
+    )
+    for rendering in ("obs", "doc"):
+        for mode in MODES:
+            for kind in TYPES:
+                (type_row,) = rows_of(
+                    real_body, rendering=rendering, line="evidence", mode=mode, type=kind
+                )
+                hop_rows = [
+                    r for r in real_body["models"]["m0"]["by_hops"]
+                    if (r["rendering"], r["mode"], r["type"]) == (rendering, mode, kind)
+                ]
+                assert hop_rows
+                assert sum(r["correct"] for r in hop_rows) == type_row["correct"]
+                assert sum(r["scored"] for r in hop_rows) == type_row["scored"]
+                assert sum(r["asked"] for r in hop_rows) == type_row["asked"]
 
 
 # --- 빠른 단계와 긴 단계 -----------------------------------------------------------------
@@ -409,33 +831,47 @@ def test_the_answers_of_the_two_stages_are_compared_by_mode(small):
     """
     low, high = (-1.0, -9.0, -9.0, -9.0, -9.0), (-9.0, -9.0, -9.0, -1.0, -9.0)
     quick, _ = measure(small, "quick.BS-1.first", scores=_with_scores(low))
-    long, _ = measure(small, "long.BS-1.all", scores=_with_scores(high))
+    long, _ = measure(small, "long.BS-1.obs", scores=_with_scores(high))
     given = [p for call in calls_of(quick, "evidence", "choice-pmi") for p in call["predictions"]]
     assert {p["raw_text"] for p in given} == {""}
-    parts = {("m0", "quick.BS-1.first"): quick, ("m0", "long.BS-1.all"): long}
+    parts = {("m0", "quick.BS-1.first"): quick, ("m0", "long.BS-1.obs"): long}
     found = reading.summarize_bs1(results_of(parts), "long")["models"]["m0"]
     assert found["quick_and_long_reason"] is None
     assert found["quick_and_long"] == {
         "gen": {"compared": 8, "changed": 0},
+        "choice-gen": {"compared": 8, "changed": 0},
         "choice-pmi": {"compared": 8, "changed": 8},
     }
 
 
 def test_only_the_items_that_answered_otherwise_are_counted(small):
-    quick, _ = measure(small, "quick.BS-1.first", replies=["glowed"] * 8)
-    long, _ = measure(small, "long.BS-1.all", replies=["sank"] + ["glowed"] * 9)
+    quick, _ = measure(small, "quick.BS-1.first", replies=["glowed"] * 16)
+    long, _ = measure(small, "long.BS-1.obs", replies=["sank"] + ["glowed"] * 19)
     assert reading.compare_answers(quick, long, "gen") == {"compared": 8, "changed": 1}
+    assert reading.compare_answers(quick, long, "choice-gen") == {"compared": 8, "changed": 0}
+
+
+def test_compare_answers_compares_choice_gen_by_text(small):
+    """choice-gen의 답 하나만 다른 재료를 다르다고 센다(확률이 아니라 글로 견준다)."""
+    # small은 세계당 evidence 4쌍(gen 4 + choice-gen 4) + evidence-min 1쌍(gen 1 + choice-gen 1)
+    quick, _ = measure(small, "quick.BS-1.first", replies=["glowed"] * 16)
+    # 첫 세계 evidence의 gen 4개는 그대로 glowed, choice-gen 첫 답만 sank
+    long_replies = ["glowed"] * 4 + ["sank"] + ["glowed"] * 15
+    long, _ = measure(small, "long.BS-1.obs", replies=long_replies)
+    assert reading.compare_answers(quick, long, "gen") == {"compared": 8, "changed": 0}
+    assert reading.compare_answers(quick, long, "choice-gen") == {"compared": 8, "changed": 1}
+    assert reading.compare_answers(quick, long, "choice-pmi") == {"compared": 8, "changed": 0}
 
 
 @pytest.mark.parametrize("quick, told", [(None, "돌지 않음"), ("error", "error")])
 def test_without_a_quick_stage_nothing_is_compared(small, quick, told):
-    long, _ = measure(small, "long.BS-1.all")
-    parts = {("m0", "long.BS-1.all"): long}
+    long, _ = measure(small, "long.BS-1.obs")
+    parts = {("m0", "long.BS-1.obs"): long}
     if quick is not None:
         parts["m0", "quick.BS-1.first"] = quick
     body = reading.summarize_bs1(results_of(parts), "long")
     found = body["models"]["m0"]
-    assert found["quick_and_long"] == {"gen": None, "choice-pmi": None}
+    assert found["quick_and_long"] == {"gen": None, "choice-gen": None, "choice-pmi": None}
     assert "빠른 단계" in found["quick_and_long_reason"] and told in found["quick_and_long_reason"]
     assert any("견주지 않음" in line for line in reading.render_bs1(body))
 
@@ -447,10 +883,12 @@ def test_without_evidence_the_model_reads_only_the_question(small):
     _, context = measure(small, "long.BS-2.no-evidence")
     items = [item for world in small for item in world.chosen()]
     asked = context.backend.asked
-    prompts = [a[1] for a in asked if a[0] == "generate"]
-    assert prompts == [prompt_of("", item.question) for item in items]
+    gen_prompts = [a[1] for a in asked if a[0] == "generate" and "Options:" not in a[1]]
+    choice_prompts = [a[1] for a in asked if a[0] == "generate" and "Options:" in a[1]]
+    assert gen_prompts == [prompt_of("", item.question) for item in items]
+    assert choice_prompts == [prompt_of("", item.question, item.options) for item in items]
     contexts = [a[1] for a in asked if a[0] == "loglik"]
-    assert contexts == [t for p in prompts for t in (p, "Answer:")]
+    assert contexts == [t for p in gen_prompts for t in (p, "Answer:")]
 
 
 # 조건부가 큰 것은 0번, 사전이 큰 것은 1번, 뺀 값(-1+9=8)이 큰 것은 3번이다
@@ -469,6 +907,7 @@ def test_the_prior_alone_picks_the_option_with_the_largest_prior(small):
 
     assert picks("no-evidence") == [3] * 8
     assert picks("prior-only") == [1] * 8
+    assert {call["mode"] for call in calls_of(value, "prior-only")} == {"choice-pmi"}
     items = [item for world in small for item in world.chosen()]
     for line, at in (("no-evidence", 3), ("prior-only", 1)):
         right = sum(
@@ -477,9 +916,9 @@ def test_the_prior_alone_picks_the_option_with_the_largest_prior(small):
             for kind in TYPES
         )
         assert right == sum(i.options[at] == i.gold_by_cell["obs/in"] for i in items)
-    # 문항마다 생성 한 번, 조건부 다섯, 사전 다섯. prior만의 줄은 호출을 더하지 않는다
+    # 문항마다 gen 생성 한 번, choice-gen 생성 한 번, 조건부 다섯, 사전 다섯. prior만의 줄은 호출을 더하지 않는다
     kinds = Counter(row["call_kind"] for row in context.rows)
-    assert kinds == {"generate": 8, "loglik": 80}
+    assert kinds == {"generate": 16, "loglik": 80}
 
 
 def test_the_prior_alone_leaves_an_unavailable_answer_as_it_is():
@@ -584,13 +1023,17 @@ def test_the_model_reads_the_unrelated_pieces_in_their_order(small):
     items = [item for world in small for item in world.chosen()]
     text_of = {p.piece_id: p.text for world in small for p in world.pieces}
     order = {p.piece_id: at for world in small for at, p in enumerate(world.pieces)}
-    prompts = [a[1] for a in context.backend.asked if a[0] == "generate"]
-    assert len(prompts) == 8
-    for item, pick, prompt in zip(items, value["picks"], prompts, strict=True):
+    prompts = [a[1] for a in context.backend.asked if a[0] == "generate" and "Options:" not in a[1]]
+    choice_prompts = [
+        a[1] for a in context.backend.asked if a[0] == "generate" and "Options:" in a[1]
+    ]
+    assert len(prompts) == len(choice_prompts) == 8
+    for item, pick, prompt, cprompt in zip(items, value["picks"], prompts, choice_prompts, strict=True):
         assert pick["item_id"] == item.item_id
         assert pick["piece_ids"] == sorted(pick["piece_ids"], key=order.get)
         text = "\n".join(text_of[piece_id] for piece_id in pick["piece_ids"])
         assert prompt == prompt_of(text, item.question)
+        assert cprompt == prompt_of(text, item.question, item.options)
 
 
 def test_an_item_without_unrelated_pieces_is_left_out_and_counted(small, monkeypatch):
@@ -604,7 +1047,7 @@ def test_an_item_without_unrelated_pieces_is_left_out_and_counted(small, monkeyp
 
     monkeypatch.setattr(reading, "pick_unrelated", pick)
     value, context = measure(small, "long.BS-2.unrelated")
-    assert len([a for a in context.backend.asked if a[0] == "generate"]) == 3
+    assert len([a for a in context.backend.asked if a[0] == "generate"]) == 6
     assert [p["note"] for p in value["picks"]] == ["고르지 못함"] * 5 + [None] * 3
     first, second = calls_of(value, "unrelated", "gen")
     assert (first["asked"], first["result"], first["note"]) == (0, None, "물은 문항 없음")
@@ -678,14 +1121,16 @@ def test_the_difference_uses_the_items_scored_on_both_sides():
 
 
 def test_the_floor_table_has_the_difference_from_the_ceiling(full, ceiling):
-    floor, _ = measure(full, "long.BS-2.no-evidence", replies=["not stated"] * 40)
-    parts = {("m0", "long.BS-1.all"): ceiling[0], ("m0", "long.BS-2.no-evidence"): floor}
+    floor, _ = measure(full, "long.BS-2.no-evidence", replies=["not stated"] * 80)
+    parts = {("m0", "long.BS-1.obs"): ceiling[0], ("m0", "long.BS-2.no-evidence"): floor}
     body = reading.summarize_bs2(results_of(parts), "long")
     (recall,) = rows_of(body, line="no-evidence", mode="gen", type="recall")
     assert (recall["correct"], recall["scored"], recall["hold_spurious"]) == (0, 10, 10)
     assert recall["against_bs1"] == {
         "pairs": 10, "bs1_correct": 10, "bs2_correct": 0, "difference": 1.0,
     }  # fmt: skip
+    (cg_recall,) = rows_of(body, line="no-evidence", mode="choice-gen", type="recall")
+    assert (cg_recall["chance"], cg_recall["against_bs1"]["difference"]) == ("1/5", 1.0)
     lines = reading.render_bs2(body)
     row = next(line for line in lines if line.startswith("| m0 | 근거 없음 | gen | recall |"))
     assert row == (
@@ -697,7 +1142,7 @@ def test_the_floor_table_has_the_difference_from_the_ceiling(full, ceiling):
 
 def test_without_a_ceiling_there_is_no_difference(small):
     floor, _ = measure(small, "long.BS-2.no-evidence")
-    parts = {("m0", "long.BS-2.no-evidence"): floor, ("m0", "long.BS-1.all"): "error"}
+    parts = {("m0", "long.BS-2.no-evidence"): floor, ("m0", "long.BS-1.obs"): "error"}
     body = reading.summarize_bs2(results_of(parts), "long")
     assert {row["against_bs1"] for row in body["models"]["m0"]["rows"]} == {None}
     assert "error" in body["models"]["m0"]["against_bs1_reason"]

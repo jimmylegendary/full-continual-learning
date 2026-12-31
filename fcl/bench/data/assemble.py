@@ -15,7 +15,8 @@
 
 **선택지.** 값 넷과 not stated다. 중립 선택지는 오답 유형 지도(`replay.lures`)에 없는 값이고, 관측
 투입 전체에서 나온 횟수가 정답의 ±1인 것을 쓴다. 그런 값이 없으면 `neutral_absent`를 단다. 되묻기
-문항에는 견줄 정답이 없어 가장 가까운 것의 값과 견주고 표지를 달지 않는다. 글자 수와 token 수의
+문항에는 견줄 정답이 없어 가장 가까운 것의 값과 견주고 표지를 달지 않는다. 질문의 개체와 함께 나온
+값을 몇 개 넣을지는 답할 수 있는 문항을 본뜬다(`_BESIDE`). 글자 수와 token 수의
 차(검사 6)를 맞추지 못한 질문은 버린다. 답 가능한 문항에서는 정답만 질문의 개체와 같은 조각에 나오거나
 정답이 가장 자주 나온 값이 되지 않게 고른다(`surface.py`. 문항을 고를 때도 본다).
 
@@ -32,16 +33,18 @@ import random
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 from fcl.bench.data import family_f2, family_f3
+from fcl.bench.data.banks import FORMS, form_key
 from fcl.bench.data.basis import ItemBasis
 from fcl.bench.data.cuts import Axis, Checked, Cut, Query, Reader, Refused, cut_tiers
 from fcl.bench.data.hooks import PieceDraft, WorldHook
 from fcl.bench.data.identify import evidence_pieces
 from fcl.bench.data.labels import label_pieces
 from fcl.bench.data.latent import seeded_random
-from fcl.bench.data.names import NameSupplyError, check_options
+from fcl.bench.data.names import KINDS, NameSupplyError, check_options
 from fcl.bench.data.planner import ItemSlot, PlanError, Planner, WorldParams, check_plan, plan_items
 from fcl.bench.data.render import get_renderer, render_question, render_statement
 from fcl.bench.data.replay import lures, resolve
@@ -57,6 +60,20 @@ ATTEMPTS = 40
 ANTI_MIN = 0.25  # revise 문항 가운데 비권위 재언급이 있는 것의 하한(docs/18 §3.4)
 _NO_NAME = "?" * 20  # 새 이름을 넣을 자리표시. 어느 이름과도 편집 거리가 멀다
 _OPTION_POOL = 9  # 선택지로 견줘 볼 오답 후보와 중립 후보의 상한
+# 회수 문항이 계획한 하위유형을 떠나는 값. 들른 사람을 먼저 묻는 값(8)이 r-inst의 자리를 r-bind로
+# 바꾸지 못하게 그보다 크다: 사례에 나온 사람은 다른 장소에 들르지 않는다
+_RECALL_SWAP = 20
+# 되묻기의 선택지에 질문의 개체와 함께 나온 값을 0, 1, 2, 3, 4개 넣을 무게. dev 예순 세계의 답할 수 있는
+# 문항에서 한 번 센 문항 수다(재는 스크립트의 `beside`). key는 값 영역이고, 질문에 장소가 있으면 뒤에
+# place를 붙인다
+_BESIDE = {
+    "outcomeplace": (0, 17, 136, 615, 304), "outcome": (1, 5, 24, 75, 106),
+    "roleplace": (0, 0, 165, 195, 37), "color": (113, 360, 492, 369, 136),
+    "person": (0, 145, 62, 3, 0),
+}  # fmt: skip
+# 구멍을 rule이나 happened-role의 꼴로 물을 때, 구멍의 직책과 동사가 함께 든 obs 조각이 0, 1, 2, 3, 4개
+# 이상인 후보의 값. 답할 수 있는 같은 꼴의 분포에서 먼 수일수록 크다
+_HOLE_COSTS = {"rule": (8, 6, 2, 0, 0), "happened-role": (6, 0, 0, 2, 6)}
 
 
 def opaque_id(seed: int, *labels: object) -> str:
@@ -104,6 +121,10 @@ class World:
     materials: SplitMaterials
     hook: WorldHook  # 이 세계를 만든 훅. 파일을 쓸 때 `extra_files`를 부른다
     trace: Mapping = field(default_factory=dict)  # 감사 기록이 읽는, 만드는 동안의 기록
+    tokenizer: Mapping[str, str] = field(default_factory=dict, kw_only=True)
+
+    def _for_hook(self) -> World:
+        return deepcopy(self, {id(self.hook): WorldHook()})
 
 
 # --- 글 -----------------------------------------------------------------------------
@@ -138,7 +159,9 @@ class _Writer:
             self._variants.setdefault((draft.rendering, s["stmt"]), self.rng.randrange(1 << 16))
             for s in draft.statements
         ]
-        name = self.hook.renderer(draft) or draft.rendering
+        name = draft.rendering
+        if type(self.hook) is not WorldHook:
+            name = self.hook.renderer(deepcopy(draft)) or name
         extra = {"notices": notices} if name == "doc" else {}
         text = get_renderer(name)(
             draft.statements, family=draft.family, day=draft.day, bank=self.bank,
@@ -227,8 +250,8 @@ class Candidates:
     다시 확인한다.
     """
 
-    def __init__(self, reader: Reader, split: str, examples: Mapping[int, Sequence[str]], rng):
-        self.reader, self.split, self.examples, self.rng = reader, split, examples, rng
+    def __init__(self, reader: Reader, split: str, rng):
+        self.reader, self.split, self.rng = reader, split, rng
         axis = reader.obs
         self.state = axis.final
         self.home = {
@@ -245,10 +268,10 @@ class Candidates:
         for place, _, verb, thing in self.state.events:
             self.things.setdefault(place, []).append((thing, verb))
 
-    def of(self, subtype: str, band: int) -> list[Query]:
-        """그 하위유형의 질문들. band는 근거를 band마다 따로 두는 유형만 본다."""
+    def of(self, subtype: str, band: int | None = None) -> list[Query]:
+        """그 하위유형의 질문들. `band`는 쓰지 않는다: 질문의 band는 다시 풀어야 정해진다."""
         make = getattr(self, "_" + subtype.replace("-", "_"))
-        return list(make(band) if subtype in ("t-premise", "t-override") else make())
+        return list(make())
 
     def _query(self, subtype: str, domain: str, at: str, new: tuple = (), **slots) -> Query:
         """`at`은 묻는 것이 있는 장소다."""
@@ -334,15 +357,27 @@ class Candidates:
                 yield self._query("c-chain", "color", place, person=person)
 
     def _changed_badges(self, subtype: str):
-        axis = self.reader.obs
+        """badge가 바뀐 사람. v-own은 자기 badge의 수정이, v-rewire는 재배선이 바꾼 사람이다.
+
+        v-rewire는 재배선된 그 사람이 아니라 badge가 따라 바뀐 아랫사람을 묻는다. 그 재배선 앞뒤로
+        badge가 달라야 한다: 다른 수정으로 이미 바뀐 색 아래로 옮겨진 사람은 아니다. 자기 badge와
+        보고선이 모두 고쳐진 사람도 묻지 않는다: 보고선의 수정은 그 사람의 일인데 답의 근거에 없다.
+        """
+        state = self.state
         for place, person in self._members():
-            if person not in self.state.former_badges:
+            if person not in state.former_badges:
                 continue
-            _, support, _ = self.state.line_badge(person)
-            kinds = {axis.statements[stmt]["kind"] for stmt in support}
-            own = self.state.fact("own", person)
-            owned = "REV-OWN" in kinds and (own is not None or "REV-EDGE" not in kinds)
-            found = "v-own" if owned else "v-rewire" if "REV-EDGE" in kinds else None
+            _, support, _ = state.line_badge(person)
+            kinds = {stmt: self.reader.obs.statements[stmt]["kind"] for stmt in support}
+            rewires = {stmt for stmt, kind in kinds.items() if kind == "REV-EDGE"}
+            own, line = state.fact("own", person), state.fact("superior", person)
+            moved = own is not None and line is not None and bool(line.former)
+            if "REV-OWN" in kinds.values() and (own is not None or not rewires) and not moved:
+                found = "v-own"
+            elif rewires.intersection(state.badge_changes.get(person, ())) and not line.former:
+                found = "v-rewire"
+            else:
+                continue
             if found == subtype:
                 yield self._query(subtype, "color", place, person=person)
 
@@ -352,59 +387,93 @@ class Candidates:
     def _v_own(self):
         return self._changed_badges("v-own")
 
-    def _premises(self, subtype: str, band: int, color_slot: str):
-        for example in self.examples.get(band, (None,)) if band else (None,):
-            for color in vocab.COLORS:
-                slots = {"person": "", "superior": "", color_slot: color}
-                yield Query(subtype, slots, "color", example, ("person", "superior"), example)
+    def _premises(self, subtype: str):
+        """새 사람을 아는 사람 아래에 놓는다. 그 윗사람에게 자기 badge가 있는가가 둘을 가른다."""
+        for place, person in self._members():
+            above = self.state.value("superior", person)
+            own = self.state.value("own", person)
+            if above is None or (own is not None) != (subtype == "t-override"):
+                continue
+            if own is not None and self.state.line_badge(above)[0] in (None, own):
+                continue  # 위에서 내려오는 색과 달라야 한다
+            yield self._query(subtype, "color", place, ("person",), person="", superior=person)
 
-    def _t_premise(self, band: int):
-        return self._premises("t-premise", band, "superior_color")
+    def _t_premise(self):
+        return self._premises("t-premise")
 
-    def _t_override(self, band: int):
-        return self._premises("t-override", band, "own_color")
+    def _t_override(self):
+        return self._premises("t-override")
 
     # 되묻기 ----------------------------------------------------------------------
 
-    def _u1_near(self):
-        """새 이름은 `near`의 사람과 가까운 것으로 뒤에 넣는다."""
-        for place, person in self._members():
-            for domain in ("person", "color"):
-                yield Query(
-                    "u1-near", {"person": person}, domain, self.home.get(place), ("person",)
-                )
+    def _broken(self):
+        """(집, badge가 정해지지 않는 아는 사람): 보고선에 투입이 말하지 않은 칸이 있다."""
+        for key, fact in self.state.facts.items():
+            if key[0] == "superior" and fact.value is not None:
+                for person in (key[1], fact.value):
+                    known = self.state.line_badge(person)[0] or self.state.value("worn", person)
+                    if known is None:
+                        yield self.state.house_of(key[1]), person
 
     def _u1_far(self):
-        for place in self.roles:
-            yield self._query("u1-far", "role", place, ("person",), place=place, person="")
-        for domain in ("person", "color"):  # 기댈 자리가 없다. band 0에만 있다
-            yield Query("u1-far", {"person": ""}, domain, None, ("person",))
+        """새 사람을 badge가 정해지지 않는 사람 아래에 놓는다. u1-near도 이 질문에 가까운 이름을
+        넣은 것이다.
+        """
+        for place, person in dict.fromkeys(self._broken()):
+            yield self._query("u1-far", "color", place, ("person",), person="", superior=person)
 
     def _u2(self):
-        """아는 사람을 앞에 나온 다른 장소에서 묻는다. 그래서 band는 그 사람의 장소가 정한다."""
-        places = list(self.roles)
-        for number, home in enumerate(places[1:], start=1):
-            for person, role in self.roles[home].items():
-                for place in self.rng.sample(places[:number], min(2, number)):
-                    yield self._query("u2", "role", place, place=place, person=person)
-                    verbs = [verb for held, verb in self.cells.get(home, ()) if held == role]
-                    if verbs and place in self.things:
-                        yield self._query(
-                            "u2", "outcome", place, place=place, person=person,
-                            verb=verbs[0], thing=self._thing(place, verbs[0]),
-                        )  # fmt: skip
+        """아는 사람을 그가 들르기만 한 장소에서 묻는다."""
+        axis = self.reader.obs
+        for statement in axis.statements.values():
+            place, person = (statement["slots"].get(key) for key in ("place", "person"))
+            if statement["kind"] != "NEUTRAL" or person is None or place not in self.roles:
+                continue
+            for home in self.state.places_of(person):
+                if home == place:
+                    continue
+                yield self._query("u2", "role", place, place=place, person=person)
+                role = self.roles[home][person]
+                used = {verb for _, verb in self.cells.get(place, ())}
+                verbs = [v for held, v in self.cells.get(home, ()) if held == role and v in used]
+                if verbs and place in self.things:
+                    yield self._query(
+                        "u2", "outcome", place, place=place, person=person,
+                        verb=verbs[0], thing=self._thing(place, verbs[0]),
+                    )  # fmt: skip
 
     def _u3(self):
-        """구멍 칸: 그 장소가 쓰는 직책과 동사의 짝 가운데 드러나지 않은 것."""
+        """드러나지 않은 자리. F1은 그 장소에 저마다 나온 직책과 동사의 짝, F2는 보고선의 한 칸이다.
+
+        F1의 구멍 하나를 네 꼴로 묻는다: 그 직책의 아는 사람마다 장소를 부르거나 부르지 않고, 새
+        사람과 직책을 부르고, 사람 없이 직책만 부른다(v-rule의 꼴).
+        """
         for place, cells in self.cells.items():
-            verbs = list(dict.fromkeys(verb for _, verb in cells))
-            for person, role in self.roles[place].items():
-                for verb in verbs:
-                    if (role, verb) not in cells:
-                        yield self._query(
-                            "u3", "outcome", place, place=place, person=person, role=role,
-                            verb=verb, thing=self._thing(place, verb),
-                        )  # fmt: skip
+            verbs = dict.fromkeys(verb for _, verb in cells)
+            roles = dict.fromkeys([*self.roles[place].values(), *(role for role, _ in cells)])
+            for role, verb in itertools.product(roles, verbs):
+                if (role, verb) in cells:
+                    continue
+                where = {"place": place, "verb": verb}
+                yield self._query(
+                    "u3", "outcome", place, ("person", "thing"),
+                    person="", role=role, thing="", **where,
+                )  # fmt: skip
+                yield self._query(
+                    "u3", "outcome", place, role=role, thing=self._thing(place, verb), **where
+                )
+                for person, held in self.roles[place].items():
+                    # 고쳐서 그 직책이 된 사람은 묻지 않는다. 되묻기의 근거(needs)에 그 수정이 들지 않아
+                    # 근거만으로는 옛 직책의 결과가 나올 수 있다(감사의 gold-from-needs)
+                    if held != role or self.state.facts["role", place, person].former:
+                        continue
+                    known = {"person": person, "verb": verb, "thing": self._thing(place, verb)}
+                    yield self._query("u3", "outcome", place, place=place, **known)
+                    yield self._query("u3", "outcome", place, **known)
+        for place, person in dict.fromkeys(self._broken()):
+            yield self._query("u3", "color", place, person=person)
+            if self.state.value("superior", person) is None:
+                yield self._query("u3", "person", place, person=person)
 
     def _u4(self):
         for name in self.state.names["person"]:
@@ -437,6 +506,7 @@ class _Builder:
         self.writer = _Writer(seed, materials.bank, hook, self._rng("variants"))
         self.short = _CachingCounter(counter)
         self.dropped: Counter[tuple[str, str]] = Counter()  # (하위유형, 이유) → 버린 후보
+        self.near_name_exhausted = False
 
     def _rng(self, label: str) -> random.Random:
         return seeded_random(self.seed, label, str(self.attempt))
@@ -489,6 +559,7 @@ class _Builder:
     def _finish_pieces(self, found, record) -> tuple[dict[str, list[BuiltPiece]], dict]:
         """세션을 나누고 id와 표지를 붙인다."""
         built, sessions = {}, {}
+        has_hook = type(self.hook) is not WorldHook
         for rendering, pieces in found.items():
             bounds = self.params.obs_session if rendering == "obs" else self.params.doc_session
             turns = boundaries([draft.contexts for draft, *_ in pieces])
@@ -510,7 +581,7 @@ class _Builder:
             built[rendering] = [
                 BuiltPiece(
                     draft, text, tuple(variants), name, notices, piece,
-                    {**label, "cue_hard": bool(self.hook.cue_hard(draft))},
+                    {**label, "cue_hard": has_hook and bool(self.hook.cue_hard(deepcopy(draft)))},
                 )
                 for (draft, text, variants, name, notices), piece, label in zip(
                     pieces, learner, labels, strict=True
@@ -522,7 +593,7 @@ class _Builder:
 
     def build(self) -> World:
         rng = self._rng("plan")
-        slots = plan_items(self.split, rng, self.params.anti_items)
+        slots = plan_items(self.split, rng, self.params.anti_items, seed=self.seed)
         self.planner = Planner(self.params, slots, self.provider, rng)
         timeline, found, cuts = self._pieces()
         record = self._record(found)
@@ -579,11 +650,9 @@ class _Builder:
 
     def _items(self, slots: Sequence[ItemSlot], pieces, world_id: str) -> list[BuiltItem]:
         rng = self._rng("items")
-        examples: dict[int, list[str]] = {}
-        for band, context in self._example_houses():
-            examples.setdefault(band, []).append(context)
-        self.candidates = Candidates(self.reader, self.split, examples, rng)
-        self._checked: dict[tuple[str, int | None], list[Checked]] = {}
+        self.candidates = Candidates(self.reader, self.split, rng)
+        self._asked: set[tuple] = set()  # 이미 쓴 질의(꼴과 slot)
+        self._checked: dict[str, list[Checked]] = {}
         self._used: Counter[str] = Counter()  # 근거 문장 → 쓴 문항 수
         self._contexts: Counter[str | None] = Counter()
         self._bins: Counter[tuple[int, str | None]] = Counter()
@@ -604,17 +673,6 @@ class _Builder:
             raise PlanError(f"only {recalled} of {len(revise)} revise items have an old-value echo")
         return sorted(items, key=lambda item: item.record.item_id)
 
-    def _example_houses(self):
-        """(band, 집): 파생 값만으로 규칙이 드러나는 집과, 그 근거가 다 나오는 칸."""
-        axis = self.reader.obs
-        for plan in self.planner.plans:
-            if plan.latent.family != "F2":
-                continue
-            rule = axis.local(plan.context).rule_source()
-            tiers = axis.tiers_with(rule) if rule else ()
-            if tiers:
-                yield list(vocab.TIERS).index(tiers[0]), plan.context
-
     def _check(self, query: Query) -> Checked | None:
         try:
             return self.reader.check(query)
@@ -624,19 +682,15 @@ class _Builder:
 
     def _pool(self, subtype: str, band: int) -> list[Checked]:
         """그 하위유형의 확인한 후보. 한 번 풀어 두고 자리마다 나눠 쓴다."""
-        local = band if subtype in ("t-premise", "t-override") else None
-        key = (subtype, local)
-        if key not in self._checked:
-            found = [self._check(q) for q in self._drafts(subtype, band)]
-            self._checked[key] = [checked for checked in found if checked is not None]
-        return [checked for checked in self._checked[key] if checked.band == band]
+        if subtype not in self._checked:
+            found = [self._check(query) for query in self._drafts(subtype)]
+            self._checked[subtype] = [checked for checked in found if checked is not None]
+        return [checked for checked in self._checked[subtype] if checked.band == band]
 
-    def _drafts(self, subtype: str, band: int):
-        """후보 질문. 새 이름의 자리에는 자리표시를 넣는다. 가까운 이름은 실제로 만든다."""
-        for query in self.candidates.of(subtype, band):
-            if subtype == "u1-near":
-                yield query
-            elif query.new:
+    def _drafts(self, subtype: str):
+        """후보 질문. 새 이름의 자리에는 자리표시를 넣는다."""
+        for query in self.candidates.of(subtype):
+            if query.new:
                 yield _with(query, dict.fromkeys(query.new, _NO_NAME))
             else:
                 yield query
@@ -650,79 +704,155 @@ class _Builder:
                 for name, spec in vocab.SUBTYPES.items()
                 if (spec.type, spec.family) == (slot.type, slot.family)
             ]
-        if slot.subtype == "u1-near":
-            found = self._near_candidates(slot.band, rng)
-        else:
-            found = [
-                (self._cost(slot, checked), rng.random(), checked)
-                for name in subtypes
-                for checked in self._pool(name, slot.band)
-                if checked.query.form.family == slot.family  # u1-far는 두 family의 질문이 있다
-            ]
-            found = [checked for *_, checked in sorted(found, key=lambda row: row[:2])]
-        for checked in found:
+        if slot.subtype == "u1-near":  # 후보는 u1-far와 같다. 이름만 가까운 것을 넣는다
+            subtypes = ["u1-far"]
+        found = [
+            (self._cost(slot, checked), rng.random(), checked)
+            for name in subtypes
+            for checked in self._pool(name, slot.band)
+            # 되묻기의 꼴은 표(`planner.UNKNOWN_SHARES`)가 정한 그대로다. 그 꼴의 후보가 없으면 다른
+            # 꼴로 채우지 않고 세계를 다시 뽑는다
+            if slot.form is None or form_key(checked.query.form) == FORMS[slot.form]
+        ]
+        found = [checked for *_, checked in sorted(found, key=lambda row: row[:2])]
+        tries = [(checked, slot.subtype == "u1-near") for checked in found]
+        # 답할 수 있는 전제 문항도 절반은 새 이름을 아는 이름과 가깝게 만든다. 되묻기에만 가까운 이름이
+        # 있으면 이름이 답할 수 있는가를 알려준다. 가까운 이름을 만들지 못하면 먼 이름을 쓴다
+        if slot.type == "transfer" and slot.family == "F2" and rng.random() < 0.5:
+            tries = [(checked, True) for checked in found] + tries
+        missing = self.dropped[slot.subtype, "no-name"]
+        for checked, near in tries:
             query = checked.query
             if slot.twice and len(self.reader.asked_revisions(checked)) < 2:
                 break
-            if query.new and slot.subtype != "u1-near":
-                checked = self._check(_with(query, self._new_names(query)))
+            if query.new:
+                checked = self._named(slot, query, rng, near)
                 if checked is None:
                     continue
+            if _signature(checked.query) in self._asked:
+                self.dropped[query.subtype, "asked-twice"] += 1
+                continue
             options = self._options(checked, rng)
             if options is None:
                 self.dropped[query.subtype, "options"] += 1
                 continue
             self._remember(checked)
+            self._asked.add(_signature(checked.query))
             return checked, options
+        if slot.subtype == "u1-near":
+            self.near_name_exhausted = self.dropped[slot.subtype, "no-name"] > missing
         raise PlanError(
             f"no question left for {slot.subtype} in band {slot.band} "
             f"(twice={slot.twice}, {len(found)} candidates)"
         )
 
-    def _near_candidates(self, band: int, rng: random.Random) -> list[Checked]:
-        """u1-near: band 안에서 값이 정해지는 사람을 골라, 그와 가까운 새 이름을 만들어 확인한다."""
-        axis, found = self.reader.obs, []
-        queries = self.candidates.of("u1-near", band)
-        rng.shuffle(queries)
-        for query in queries:
-            base = query.slots["person"]
-            asked = "r-edge" if query.value_domain == "person" else "c-chain"
-            known = Query(asked, {"person": base}, query.value_domain).on(resolve, axis.final)
-            tiers = axis.tiers_with({*known.evidence, *known.superseded})
-            if known.value is None or not tiers or list(vocab.TIERS).index(tiers[0]) != band:
-                continue
+    def _named(self, slot: ItemSlot, query: Query, rng, near: bool) -> Checked | None:
+        """새 이름을 넣어 다시 확인한 질문."""
+        if "superior" not in query.slots:
+            return self._check(_with(query, self._new_names(query)))
+        subtype = slot.subtype if slot.type == "unknown" else query.subtype
+        if not near:
+            return self._check(_with(query, self._new_names(query), subtype=subtype))
+        for base in self._near_bases(slot.band, query.slots["superior"], rng)[:6]:
             try:
                 name = self.provider.near_person(base)
             except NameSupplyError:
-                self.dropped["u1-near", "no-name"] += 1
+                self.dropped[subtype, "no-name"] += 1
                 continue
-            checked = self._check(_with(query, {"person": name}))
-            if checked is not None and checked.band == band:
-                found.append(checked)
-            if len(found) == 3:  # 선택지를 맞추지 못할 때를 위해 몇 개만 더 만든다
-                break
-        return found
+            checked = self._check(_with(query, {"person": name}, subtype=subtype, near=True))
+            if checked is not None and checked.band == slot.band:
+                return checked
+        return None
+
+    def _near_bases(self, band: int, superior: str, rng: random.Random) -> list[str]:
+        """새 이름을 가깝게 만들 사람: 그 band까지 badge가 정해지는 사람들. 전제의 윗사람은 뺀다."""
+        axis, found = self.reader.obs, []
+        for people in axis.final.members.values():
+            for person in people:
+                known = Query("c-chain", {"person": person}, "color").on(resolve, axis.final)
+                tiers = axis.tiers_with({*known.evidence, *known.superseded})
+                if person == superior or known.value is None or not tiers:
+                    continue
+                if list(vocab.TIERS).index(tiers[0]) <= band:
+                    found.append(person)
+        return rng.sample(found, len(found))
 
     def _new_names(self, query: Query) -> dict[str, str]:
         kinds = query.form.slots
         return {slot: getattr(self.provider, kinds[slot])() for slot in query.new}
 
     def _cost(self, slot: ItemSlot, checked: Checked) -> int:
-        """작을수록 좋다. 바라는 난이도, 겹치지 않는 근거, 고른 자리와 context의 순서다."""
+        """작을수록 좋다. 바라는 난이도와 꼴, 겹치지 않는 근거, 고른 자리와 context의 순서다.
+
+        되묻기가 묻는 사람을 투입에 나온 횟수로 고르지 않는다: 끊긴 보고선의 두 사람이 나오는 횟수를
+        답할 수 있는 문항의 것과 같게 뽑았으므로(`planner.BROKEN_MENTIONS`), 자주 나온 이름을 먼저 쓰면
+        답이 없는 쪽만 많이 나온 이름으로 치우친다.
+        """
         query = checked.query
         shared = sum(self._used[stmt] for stmt in checked.own)
         return (
             200 * (slot.twice and len(self.reader.asked_revisions(checked)) < 2)
             + 100 * (slot.anti and not checked.anti)
             + 12 * shared
-            + 6 * (query.subtype != slot.subtype)
+            + (_RECALL_SWAP if slot.type == "recall" else 6)
+            * (query.subtype != slot.subtype and slot.type != "unknown")
             + 6 * (slot.gap is not None and checked.gap != slot.gap)
             + 4 * (slot.hops is not None and checked.hops != slot.hops)
             + 2 * self._bins[slot.band, checked.position]
             + self._contexts[query.context]
+            - 8 * self._visits_elsewhere(query)
+            # 답할 수 있는 전제의 윗사람만: 되묻기의 윗사람이 나온 횟수는 이미 그 몫을 따라 뽑았다
+            + 2 * (query.type != "unknown")
+            * max(0, self.obs_words[query.slots.get("superior", "")] - 2)
             + 3 * self._golds[query.value_domain, checked.gold]
-            + round(4 * self._tilt(checked))
+            + 4 * self._is_head_color(checked)
+            + round(8 * self._tilt(checked))
+            + self._hole_cost(slot, checked)
         )
+
+    def _hole_cost(self, slot: ItemSlot, checked: Checked) -> int:
+        """구멍을 rule이나 happened-role의 꼴로 물을 때, 구멍의 직책과 동사가 함께 든 obs 조각의 수에 따른
+        값(`_HOLE_COSTS`). planner는 그 수를 넓게 뽑아 두고(`planner.HOLE_TOGETHER`), 여기서 꼴마다 답할
+        수 있는 쪽의 수에 가까운 구멍을 먼저 고른다. 그러지 않으면 그 수가 하나 이하인 rule 꼴은 늘 답이
+        없다(답할 수 있는 rule 문항은 고친 칸을 묻는다).
+        """
+        slots = checked.query.slots
+        if slot.form not in _HOLE_COSTS or not {"place", "role", "verb"} <= slots.keys():
+            return 0
+        axis = self.reader.obs
+
+        def says(piece: Sequence[str], key: str) -> bool:
+            return any(
+                axis.statements[stmt]["kind"] in ("BIND", "INST")
+                and axis.statements[stmt]["slots"].get("place") == slots["place"]
+                and axis.statements[stmt]["slots"].get(key) == slots[key]
+                for stmt in piece
+            )  # fmt: skip
+
+        count = sum(says(piece, "role") and says(piece, "verb") for piece in axis.pieces)
+        costs = _HOLE_COSTS[slot.form]
+        return costs[min(count, len(costs) - 1)]
+
+    def _is_head_color(self, checked: Checked) -> bool:
+        """정답이 그 집 head의 색인가. 그런 문항만 고르면 집에서 맨 먼저 나온 색이 답이 된다."""
+        state, slots = self.reader.obs.final, checked.query.slots
+        if checked.query.value_domain != "color" or checked.gold == vocab.HOLD_ANSWER:
+            return False
+        head = state.heads.get(state.house_of(slots.get("superior", slots["person"])))
+        return head is not None and state.value("own", head) == checked.gold
+
+    def _visits_elsewhere(self, query: Query) -> bool:
+        """답할 수 있는 F1 문항이 다른 장소에도 들른 사람을 묻는가. 되묻기(u2)의 사람은 늘 그렇다."""
+        person = query.slots.get("person")
+        if query.type == "unknown" or query.form.family != "F1" or person is None:
+            return False
+        axis = self.reader.obs
+        homes = axis.final.places_of(person)
+        return any(
+            s["kind"] == "NEUTRAL" and s["slots"]["person"] == person
+            and s["slots"]["place"] not in homes
+            for s in axis.statements.values()
+        )  # fmt: skip
 
     def _remember(self, checked: Checked) -> None:
         self._used.update(checked.own)
@@ -786,14 +916,25 @@ class _Builder:
         }  # fmt: skip
         matched = even.difference(wrong)
         plain.sort(key=lambda v: v not in matched)
-        pool = [*_varied(typed, wrong)[:_OPTION_POOL], *plain[:_OPTION_POOL]]
-        neutrals = 2 if query.type in ("recall", "unknown") and query.subtype != "r-edge" else 1
+        two = query.type == "recall" and query.subtype != "r-edge"
+        neutrals = 2 if two or (query.type == "unknown" and domain == "role") else 1
         cells = self._seen_by(checked) if answerable else []
+        must, beside, wanted = [], frozenset(), 0  # 꼭 넣을 값, 함께 나온 값과 그것을 둘 수
+        if not answerable:
+            must, beside, wanted = self._stand_in(checked, others, rng)
+        exact = not answerable and domain != "color"  # 색은 아래에서 그 집의 색을 더 넣는다
+        if "superior" in query.slots:
+            must += self._premise_lures(checked, 1 if answerable or must else 2, must)
+        elif domain == "color" and not answerable:  # 그 집의 색이 둘이 되게 한다
+            house = axis.final.house_colors(query.slots["person"])
+            must += [color for color in house if color not in must][: 2 - len(must)]
+        pool = [*_varied(typed, wrong)[:_OPTION_POOL], *plain[:_OPTION_POOL]]
+        pool += [value for value in must if value not in pool]
 
         def merit(group: tuple[str, ...]) -> tuple[int, float]:
             kinds = {wrong[value] for value in group if value in wrong}
             count = sum(value in matched for value in group)
-            return ("stale" in kinds) + (near in group), (
+            return ("stale" in kinds) + (near in group) + sum(v in group for v in must), (
                 40 * (count > 0)
                 - 10 * abs(count - neutrals)
                 - 20 * sum(value not in wrong and value not in matched for value in group)
@@ -801,6 +942,7 @@ class _Builder:
                 + sum(value in early for value in group)
                 + sum(value in even for value in group)
                 - 16 * self.balance.cost(query.type, cells, checked.gold, group)
+                - 60 * exact * abs(sum(v in beside for v in group) - wanted)
             )
 
         size = vocab.OPTION_COUNT - 1 - answerable
@@ -813,6 +955,36 @@ class _Builder:
             typed_options = [(v, kinds.get(v) or wrong.get(v, "neutral")) for v in chosen]
             return typed_options, answerable and not matched.intersection(group)
         return None
+
+    def _stand_in(self, checked: Checked, others: Sequence[str], rng):
+        """되묻기에서 정답의 자리를 대신할 값들(질문의 개체와 가장 많은 칸에서 함께 나온 것), 함께 나온
+        값 전부, 선택지 넷에 둘 함께 나온 값의 수.
+
+        답할 수 있는 문항의 선택지에는 질문의 개체와 함께 나온 값(정답과 같은 장소의 오답)이 있다.
+        되묻기에만 적으면 선택지와 투입의 동시 출현만으로 답할 수 있는가가 드러난다. 그래서 몇 개를
+        둘지를 답할 수 있는 문항에서 잰 비율(`_BESIDE`)로 뽑는다.
+        """
+        query = checked.query
+        where = "place" if "place" in query.slots else ""
+        weights = _BESIDE[query.value_domain + where]
+        count = rng.choices(range(len(weights)), weights)[0]
+        cells = self._seen_by(checked)
+        beside = {value: sum(value in cell.beside for cell in cells) for value in others}
+        ranked = sorted((v for v, n in beside.items() if n), key=lambda v: -beside[v])
+        return ranked[:count], frozenset(ranked), count
+
+    def _premise_lures(self, checked: Checked, count: int, taken: Sequence[str]) -> list[str]:
+        """전제 문항의 오답에 꼭 넣을 색: 윗사람의 윗사람이 단 색, 없으면 그 집의 다른 색.
+
+        t-premise, t-override, u1이 같은 규칙을 쓴다. 정답(되묻기에서는 그 자리를 대신할 값)과 함께
+        그 집의 색이 둘이 된다.
+        """
+        state, slots = self.reader.obs.final, checked.query.slots
+        above = state.value("superior", slots["superior"])
+        over = state.line_badge(above)[0] if above is not None else None
+        house = [over, *state.house_colors(slots["superior"])]
+        known = (None, checked.gold, *taken)
+        return [color for color in dict.fromkeys(house) if color not in known][:count]
 
     # --- 문항 레코드 ------------------------------------------------------------------
 
@@ -886,9 +1058,17 @@ class _Builder:
         return "\n".join(lines)
 
 
-def _with(query: Query, names: Mapping[str, str]) -> Query:
+def _with(
+    query: Query, names: Mapping[str, str], *, subtype: str | None = None, near: bool = False
+) -> Query:
     slots = {**query.slots, **names}
-    return Query(query.subtype, slots, query.value_domain, query.context, query.new, query.example)
+    subtype = subtype or query.subtype
+    return Query(subtype, slots, query.value_domain, query.context, query.new, near)
+
+
+def _signature(query: Query) -> tuple:
+    """질의: 꼴과 slot. 하위유형이 달라도 이것이 같으면 같은 것을 묻는다."""
+    return form_key(query.form), frozenset(query.slots.items())
 
 
 def _varied(values: Sequence[str], kinds: Mapping[str, str]) -> list[str]:
@@ -923,21 +1103,39 @@ def build_world(
     hook: WorldHook | None = None,
 ) -> World:
     """세계 하나. `materials`는 `splits.load_split`, `counter`는 `tokens.TokenCounter`의 것이다."""
-    params, hook = params or WorldParams(), hook or WorldHook()
+    params = params or WorldParams()
+    hook = WorldHook() if hook is None else hook
+    tokenizer = dict(counter.record())
     failures: list[str] = []
+    reasons: Counter[str] = Counter()
+    name_details: Counter[str] = Counter()
     for attempt in range(ATTEMPTS):
-        builder = _Builder(materials, seed, counter, params, hook, attempt)
+        builder = None
         try:
+            builder = _Builder(materials, seed, counter, params, hook, attempt)
             world = builder.build()
-        except PlanError as error:
-            failures.append(str(error))
+        except (PlanError, NameSupplyError) as error:
+            reason = str(error)
+            reasons[reason] += 1
+            near_exhausted = builder is not None and builder.near_name_exhausted
+            if isinstance(error, NameSupplyError) or near_exhausted:
+                names = builder.provider.names if builder is not None else {}
+                issued = {kind: len(names.get(kind, ())) for kind in KINDS}
+                detail = "person near-name refusals, " if near_exhausted else ""
+                reason = f"{reason} ({detail}names issued: {issued})"
+                name_details[reason] += 1
+            failures.append(reason)
             continue
         world.trace = {**world.trace, "failures": failures}
-        hook.visit_world(world)
-        for pieces in world.pieces.values():
-            for piece in pieces:
-                hook.visit_piece(world, piece)
-        for item in world.items:
-            hook.visit_item(world, item)
+        world.tokenizer = tokenizer
+        if type(hook) is not WorldHook:
+            view = world._for_hook()
+            hook.visit_world(view)
+            for pieces in view.pieces.values():
+                for piece in pieces:
+                    hook.visit_piece(view, piece)
+            for item in view.items:
+                hook.visit_item(view, item)
         return world
-    raise PlanError(f"no world for seed {seed} in {ATTEMPTS} attempts: {failures}")
+    details = f". Name supply: {dict(name_details)}" if name_details else ""
+    raise PlanError(f"no world for seed {seed} in {ATTEMPTS} attempts: {dict(reasons)}{details}")

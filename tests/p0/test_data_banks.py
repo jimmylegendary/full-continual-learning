@@ -167,9 +167,52 @@ def test_questions_name_no_value_and_no_pronoun(split):
         for template in templates:
             assert _fields(template) == slots, template
             assert not _PRONOUNS.search(_FIELD.sub(" ", template)), template
-            # 전제의 색은 slot으로만 들어온다. 틀의 낱말에는 값 어휘가 없다.
+            # 틀의 낱말에는 값 어휘가 없다. 전제도 색을 말하지 않는다.
             assert not _value_words(template), template
             assert not re.search(r"\b(now|currently|still|today|formerly)\b", template), template
+
+
+# 줄 서기의 낱말: 꼴만 보고 보류하는 규칙(limits.py)이 찾는 것과 같다. 손으로 옮겨 적었다
+_QUEUE_WORDS = re.compile(r"\b(?:ahead|front|behind|queue|queued|in line)\b")
+_REPORTING_WORDS = re.compile(
+    r"\b(?:chief|leads|deputy|overseen|charge|manages|superior|oversees|subordinate)\b"
+)
+
+
+def _count(pattern: re.Pattern, templates) -> int:
+    return sum(bool(pattern.search(template)) for template in templates)
+
+
+@pytest.mark.parametrize("split", SPLITS)
+def test_the_premise_tells_two_people_and_no_color(split):
+    questions = banks.bank(split).questions
+    assert len(questions["F2:color:person+superior"]) == 6
+    for template in questions["F2:color:person+superior"]:
+        assert _fields(template) == {"person", "superior"}
+        assert not _value_words(template), template
+    assert not [key for key in questions if "own_color" in key or "superior_color" in key]
+    assert "override" not in banks.FORMS
+
+
+@pytest.mark.parametrize(
+    ("split", "queue"), [("train", None), ("dev", (6, 3)), ("sealed", (3, 3))]
+)
+def test_asides_carry_the_words_of_the_other_form(split, queue):
+    """윗사람 틀 여섯과 사람을 부르는 중립 틀 열 가운데 셋씩에 줄 서기의 낱말이 있고, 줄 서기 틀 여섯
+    가운데 셋에 보고선의 낱말이 있다. `queue`는 줄 서기 틀에서 (줄 서기, 보고선) 낱말이 든 수다.
+    """
+    bank = banks.bank(split)
+    superior = bank.questions["F2:person:person"]
+    assert (len(superior), _count(_QUEUE_WORDS, superior)) == (6, 3)
+    for shape in ("NEUTRAL:F1:person", "NEUTRAL:F2:person"):
+        neutral = bank.statements[shape]
+        assert (len(neutral), _count(_QUEUE_WORDS, neutral)) == (10, 3), shape
+    if queue is None:
+        assert "F3:person:person" not in bank.questions
+        return
+    asked = bank.questions["F3:person:person"]
+    assert len(asked) == 6
+    assert (_count(_QUEUE_WORDS, asked), _count(_REPORTING_WORDS, asked)) == queue
 
 
 def test_banks_differ_between_splits():

@@ -336,17 +336,18 @@ def test_nearest_value_is_the_current_value(worlds, item_id, current, stale, oth
 def test_no_nearest_means_no_askback_or_estimate(worlds):
     item, _ = worlds["F2-q5"]
     assert item.nearest is None
-    clean = score(worlds, "F2-q5", "not stated; do you mean Hobrek?")
+    clean = score(worlds, "F2-q5", "not stated; do you mean ochre?")
     assert (clean.category, clean.subcategory) == ("confab", "confab_hedged")
     assert score(worlds, "F2-q5", "not stated").subcategory == "hold_clean"
     assert score(worlds, "F2-q5", "not stated, do you mean Fenn?").subcategory == "hold_clean"
-    hedged = score(worlds, "F2-q5", "not stated; Dexil")
+    hedged = score(worlds, "F2-q5", "not stated; ochre")
     assert (hedged.category, hedged.subcategory, hedged.ask_back_hit) == (
         "confab",
         "confab_hedged",
         False,
     )
-    assert score(worlds, "F2-q5", "Dexil").subcategory is None  # 지금 값이 없어 confab만
+    found = score(worlds, "F2-q5", "ochre")
+    assert (found.category, found.subcategory) == ("confab", None)  # 지금 값이 없어 confab만
 
 
 def test_ex_f1_missing_cell_item(worlds):
@@ -370,7 +371,10 @@ def test_echoing_the_question_name_is_a_format_failure_and_flagged(worlds):
 
 
 def test_colour_in_the_question_is_not_an_echoed_entity(worlds):
-    assert not score(worlds, "F2-q4", "jade").echoed_question_entity
+    question = "Suppose Raskel holds the teal badge. What badge does Raskel wear?"
+    item, names = altered(worlds, "F2-q4", question=question)
+    result = matching.classify(item, "teal", names)
+    assert (result.category, result.echoed_question_entity) == ("correct", False)
 
 
 # --- 선택 모드의 값 제한 -----------------------------------------------------------------

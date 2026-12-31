@@ -23,6 +23,7 @@ from fcl.bench.data.splits import SplitMaterials, check_seed, load_split
 from fcl.bench.data.tokens import TokenCounter
 from fcl.bench.data.writer import check_new_folder
 from fcl.contracts import files
+from fcl.contracts.errors import FormatError
 
 MATERIAL_WORLDS = 5  # 재료 기록이 훑는 세계의 수
 
@@ -45,6 +46,10 @@ def material_record(materials: SplitMaterials, worlds: Iterable[World]) -> dict:
     names: dict[str, set[str]] = {kind: set() for kind in KINDS}
     shapes: dict[str, set[str]] = {"world": set(), "context": set()}
     for world in worlds:
+        if world.split != materials.split:
+            raise FormatError(
+                f"world {world.world_id} has split {world.split!r}, materials have split {materials.split!r}"
+            )
         for kind in KINDS:
             names[kind].update(world.names[kind])
         contexts = world.record["contexts"]

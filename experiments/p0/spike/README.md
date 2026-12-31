@@ -1,6 +1,6 @@
 # 기반 선택 실험의 실측표 (BS-1, BS-2, BS-3, BS-5, BS-6, BS-7)
 
-**상태:** 무작위 초기화 소형 모델의 리허설까지 했다. 실제 가중치, 실제 tokenizer로 만든 세계 위의 실행, CUDA, 메모리 최댓값, 원격 실행은 **NOT RUN**이다.
+**상태:** 관측 렌더링(obs)의 gen과 choice-pmi 기준선은 2026-12-29에 실제 가중치와 CUDA로 한 번 쟀다([README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-29-base-spike/README.md)). 그 뒤에 넓힌 문서 렌더링(doc), 선택지를 보여 주는 읽기(choice-gen), 추론 깊이별 줄은 무작위 초기화 소형 모델의 리허설까지 했고, 실제 가중치의 실행은 NOT RUN이다.
 
 기반 모델 후보 둘(SmolLM2-135M-Instruct, SmolLM2-360M-Instruct)을 명령 하나로 잰다. 항목의 정의는 [18-poc-nonparametric.md](/home/jimmy/repos/full-continual-learning/docs/18-poc-nonparametric.md) §6.7에 있고, 거기서 정하지 않은 세부는 코드의 정의이며 이 실험 안에서만 쓴다.
 
@@ -8,8 +8,8 @@
 
 | 항목 | 재는 것 | 줄이지 않은 건수(모델마다) |
 |---|---|---|
-| BS-1 | 천장: 근거만 주었을 때의 정답률 | 문항·근거 쌍 250 |
-| BS-2 | 바닥: 근거 없음, 무관한 조각만, 정답 prior만 | 200문항 × 2(정답 prior는 앞의 답으로 센다) |
+| BS-1 | 천장: 근거만 주었을 때의 정답률(obs·doc, 읽기 방식 셋, 추론 깊이별) | 문항·근거 쌍 obs 250, doc 200 (읽기 방식 셋) |
+| BS-2 | 바닥: 근거 없음, 무관한 조각만, 정답 prior만(obs) | 200문항 × 2 (읽기 방식 셋; 정답 prior는 choice-pmi의 답으로 센다) |
 | BS-5 | 형식 준수 네 가지 | 200 |
 | BS-6 | 도구 loop의 완주 | 과제 50 |
 | BS-7 | 읽기 한계: 길이 넷 × 위치 다섯 | 200 |
@@ -68,7 +68,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m experiments.p0.spike run --rehears
   python -m experiments.p0.spike run --device cuda
 ```
 
-자식 58개가 하나씩 차례로 돈다. 빠른 단계(모델마다 넷)가 먼저이고, 긴 단계는 BS-1, BS-2, BS-5, BS-6, BS-7, BS-3의 차례다. 자식 하나의 시간 한도는 긴 단계 1,800초, 빠른 단계 600초이고 `--child-timeout`과 `--quick-timeout`으로 바꾼다. 전체는 40 ~ 75분으로 어림했다. 재어 본 값이 아니다.
+자식 60개가 하나씩 차례로 돈다. 빠른 단계(모델마다 넷)가 먼저이고, 긴 단계는 BS-1(모델마다 obs와 doc 둘), BS-2, BS-5, BS-6, BS-7, BS-3의 차례다. 자식 하나의 시간 한도는 긴 단계 1,800초, 빠른 단계 600초이고 `--child-timeout`과 `--quick-timeout`으로 바꾼다. 앞 실행의 실측(53분 15초, 3,195초. 자식 58개, [README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-29-base-spike/README.md))에 BS-1의 doc 자식 둘과 BS-1·BS-2의 choice-gen 호출을 더해 전체를 65 ~ 95분으로 어림했다. 잰 값이 아니다.
 
 ## 6. 빠른 단계의 표 보기
 
@@ -134,7 +134,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m experiments.p0.spike run --rehears
 
 ## 9. 알려진 한계
 
-- **NOT RUN:** 실제 가중치, 실제 tokenizer로 만든 세계 위의 실행, CUDA, 메모리 최댓값, 원격 실행. 자동 시험은 무작위 초기화 소형 모델과 대역으로 돌고, `torch.cuda`를 대역으로 바꾼 시험은 CUDA에서 잰 것이 아니다.
+- **NOT RUN:** 앞 실행([README.md](/home/jimmy/repos/full-continual-learning/research/p0/2026-12-29-base-spike/README.md)) 뒤에 넓힌 문서 렌더링(doc), 선택지를 보여 주는 읽기(choice-gen), 추론 깊이별 줄의 실제 가중치의 실행은 NOT RUN이다. 자동 시험은 무작위 초기화 소형 모델과 대역으로 돌고, `torch.cuda`를 대역으로 바꾼 시험은 CUDA에서 잰 것이 아니다.
 - **구간:** Wilson 95% 구간은 문항이 서로 독립이라고 본 값이다. 같은 세계의 문항은 묶여 있어 실제 불확실성은 더 클 수 있다.
 - **BS-3의 stub:** 층마다 mlp의 입력을 받아 출력에 더하는 두 층 망(d → d → d, 사이에 SiLU)이다. 자리를 채우는 것이고 실제 기제의 크기가 아니다.
 - **BS-3의 step:** forward + backward 한 번이고 optimizer step은 하지 않는다. optimizer가 쓰는 메모리는 들지 않는다. 시간은 프로세스의 첫 step을 한 번 잰 값이다.

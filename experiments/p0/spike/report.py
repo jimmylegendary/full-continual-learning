@@ -11,14 +11,16 @@ from collections import Counter
 from collections.abc import Collection, Mapping
 from pathlib import Path
 
-from experiments.p0.spike import records
+from experiments.p0.spike import reading, records, worlds
 from experiments.p0.spike.plan import QUICK
 from experiments.p0.spike.registry import ITEMS
 from experiments.p0.spike.stats import table
 from fcl.contracts.canon import json_bytes
 from fcl.contracts.errors import FormatError
 
-SPIKE_SCHEMA, ITEM_SCHEMA = "fcl.spike/v0", "fcl.spike-item/v0"
+SPIKE_SCHEMA, QUICK_SCHEMA = "fcl.spike/v0", "fcl.spike/v1"
+ITEM_SCHEMA = "fcl.spike-item/v0"
+ITEM_SCHEMAS = {"BS-1": "fcl.spike-item/v1", "BS-2": "fcl.spike-item/v1"}
 NOT_RUN = "NOT RUN"
 RAN = "RAN"
 
@@ -68,8 +70,25 @@ def _listed(folder: Path) -> set[tuple[str, str]]:
     return found
 
 
+def _planned_seeds(run: Mapping) -> set[int]:
+    fixed = run.get("fixed", {})
+    if isinstance(fixed, Mapping):
+        if "world seeds" not in fixed and isinstance(run.get("arguments"), Mapping):
+            small = run["arguments"].get("small")
+            if isinstance(small, bool):
+                return set(worlds.world_seeds(small))
+        seeds = fixed.get("world seeds")
+        if (
+            isinstance(seeds, list) and seeds
+            and all(type(seed) is int and seed >= 0 for seed in seeds)
+            and len(seeds) == len(set(seeds))
+        ):
+            return set(seeds)
+    raise Mismatch(f"{records.RUN_FILE}: invalid world seeds")
+
+
 def read_parts(
-    folder: Path, expected: Collection[tuple[str, str]]
+    folder: Path, expected: Collection[tuple[str, str]], *, run: Mapping | None = None
 ) -> dict[tuple[str, str], Mapping]:
     """계획한 part 전부. 없거나, 목록에 없거나, 읽히지 않는 것이 있으면 Mismatch다."""
     try:
@@ -80,12 +99,25 @@ def read_parts(
     problems = [f"no part: {'/'.join(file)}" for file in files if file not in listed]
     problems += [f"not in the plan: {'/'.join(file)}" for file in sorted(listed - files.keys())]
     found = {}
+    seeds = None
     for file, key in files.items():
         if file not in listed:
             continue
         try:
             record = records.read_json(records.part_path(folder, *key))
             records.check_part(record, *key)
+            if (
+                record["item"] in ("BS-1", "BS-2")
+                and record["outcome"] in records.VALUED
+                and record["value"] is not None
+            ):
+                if seeds is None:
+                    if run is None:
+                        run = records.read_json(folder / records.RUN_FILE)
+                    seeds = _planned_seeds(run)
+                reading.validate_saved_value(record, f"{records.PARTS}/{'/'.join(file)}", seeds)
+        except reading.SavedValueError as error:
+            problems.append(str(error))
         except (OSError, ValueError, FormatError) as error:
             problems.append(f"cannot read the part: {'/'.join(file)} ({type(error).__name__})")
         else:
@@ -98,10 +130,21 @@ def read_parts(
 def read_results(folder: Path) -> Results:
     try:
         run = records.read_json(folder / records.RUN_FILE)
-        expected = planned(run)
-    except (OSError, FormatError, KeyError, TypeError, AttributeError) as error:
+        if not isinstance(run, Mapping):
+            raise TypeError("run.json must be a JSON object")
+    except (OSError, FormatError, TypeError) as error:
         raise Mismatch(f"cannot read {records.RUN_FILE} ({type(error).__name__})") from None
-    parts = read_parts(folder, expected)
+    found = run.get("schema_version")
+    if found != records.RUN_SCHEMA:
+        got = "missing" if "schema_version" not in run else repr(found)
+        raise Mismatch(
+            f"{records.RUN_FILE}: schema_version is {got}, expected {records.RUN_SCHEMA!r}"
+        )
+    try:
+        expected = planned(run)
+    except (KeyError, TypeError, AttributeError) as error:
+        raise Mismatch(f"cannot read {records.RUN_FILE} ({type(error).__name__})") from None
+    parts = read_parts(folder, expected, run=run)
     try:
         endings = records.read_json(folder / records.ENDINGS_FILE)
     except FileNotFoundError:
@@ -117,7 +160,7 @@ def read_results(folder: Path) -> Results:
 def item_record(results: Results, stage: str, item: str) -> dict:
     """한 항목, 한 단계의 결과. 긴 단계의 것이 BS 파일이 된다."""
     return {
-        "schema_version": ITEM_SCHEMA,
+        "schema_version": ITEM_SCHEMAS.get(item, ITEM_SCHEMA),
         "item": item,
         "stage": stage,
         **records.flags(results.run, results.of(stage, item)),
@@ -130,7 +173,7 @@ def quick_record(results: Results) -> dict:
     parts = results.of(QUICK)
     items = [item for item in ITEMS if results.of(QUICK, item)]
     return {
-        "schema_version": SPIKE_SCHEMA,
+        "schema_version": QUICK_SCHEMA,
         "stage": QUICK,
         **records.flags(results.run, parts),
         "items": {item: item_record(results, QUICK, item) for item in items},

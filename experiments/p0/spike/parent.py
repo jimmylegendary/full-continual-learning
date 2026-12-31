@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -16,13 +17,13 @@ from pathlib import Path
 
 from experiments.p0.spike import machine, records, report, worlds
 from experiments.p0.spike.plan import QUICK, Child, plan_children
+from experiments.p0.spike.records import RUN_SCHEMA
 from experiments.p0.spike.registry import FIXED
 from fcl.contracts.canon import sha256_file
 from fcl.contracts.errors import ContractError
 from fcl.runtime.code_state import code_root, read_code_state
 from fcl.runtime.paths import RESULTS_DIR_ENV, check_under_results
 
-RUN_SCHEMA = "fcl.spike-run/v0"
 TOKENIZER_FILE = "tokenizer.json"
 REHEARSAL_ID = "fcl-tests/random-init-tiny"
 EXIT_OK, EXIT_ERROR, EXIT_REFUSED = 0, 1, 2
@@ -307,9 +308,20 @@ def run_spike(options: Options, environ: Mapping[str, str] = os.environ) -> int:
             label: [child.name for child in children if child.model == label] for label in labels
         },
     }
+    existed = out.exists()
     records.write_json(out / records.RUN_FILE, run)
     print(f"{len(children)} children; making the worlds", flush=True)
-    if not worlds.prepare(tokenizer_dir, out, options.small):
+    try:
+        prepared = worlds.prepare(tokenizer_dir, out, options.small)
+    except worlds.DocMismatch as error:
+        if existed:
+            for name in (records.RUN_FILE, records.WORLDS_FILE):
+                (out / name).unlink(missing_ok=True)
+            shutil.rmtree(out / records.WORLDS_DIR, ignore_errors=True)
+        else:
+            shutil.rmtree(out, ignore_errors=True)
+        raise Refused(str(error)) from None
+    if not prepared:
         reason = records.read_json(out / records.WORLDS_FILE)["reason"]
         print(f"no worlds: {records.reason_text(reason)}", file=sys.stderr)
         return EXIT_ERROR

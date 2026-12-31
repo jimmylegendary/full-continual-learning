@@ -51,6 +51,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from fcl.contracts.errors import FormatError
@@ -80,8 +81,9 @@ OUTCOMES: Mapping[str, str] = {
     "hummed": "hum",
     "cracked": "crack",
 }
+# 글자 4~6자, token 1~2개라 어느 넷도 선택지 길이·token 검사(`names.check_options`)를 지난다
 COLORS = (
-    "ochre", "violet", "teal", "umber", "jade", "coral", "indigo", "russet", "saffron", "slate",
+    "ochre", "violet", "teal", "umber", "jade", "coral", "indigo", "maroon", "cobalt", "slate",
 )
 SITES = ("gate", "market", "fair", "yard")
 
@@ -258,6 +260,9 @@ class QuestionForm:
     value_domain: str
     slots: Mapping[str, str]
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "slots", MappingProxyType(dict(self.slots)))
+
 
 @dataclass(frozen=True)
 class Subtype:
@@ -291,10 +296,15 @@ _WHAT_HAPPENED_ROLE = QuestionForm("F1", "outcome", _EVENT_WITH_ROLE)
 _WHICH_ROLE = QuestionForm("F1", "role", _PLACE_PERSON)
 _WHICH_SUPERIOR = QuestionForm("F2", "person", _ONE_PERSON)
 _WHICH_BADGE = QuestionForm("F2", "color", _ONE_PERSON)
-# 낯선 개체를 묻는 질문은 다른 하위유형의 꼴을 빌린다.
-_ANY_KNOWN_FORM = (
-    _WHAT_HAPPENED, _WHAT_HAPPENED_ROLE, _WHICH_ROLE, _WHICH_SUPERIOR, _WHICH_BADGE,
+_WHAT_HAPPENED_NO_PLACE = QuestionForm(
+    "F1", "outcome", {"person": "person", "verb": "verb", "thing": "thing"}
 )
+# 사람을 부르지 않고 규칙표의 칸 하나를 묻는다
+_WHICH_RULE = QuestionForm(
+    "F1", "outcome", {"place": "place", "role": "role", "verb": "verb", "thing": "thing"}
+)
+# 새 사람(person)을 투입에 나온 사람(superior) 아래에 놓는 전제. 색은 말하지 않는다
+_PREMISE = QuestionForm("F2", "color", {"person": "person", "superior": "person"})
 
 SUBTYPES: Mapping[str, Subtype] = {
     # recall: 근거 문장 하나가 사실을 직접 말한다
@@ -304,68 +314,46 @@ SUBTYPES: Mapping[str, Subtype] = {
     "r-own": Subtype("recall", "assimilate", True, (_WHICH_BADGE,)),
     # combine: 근거를 둘 이상 이어야 풀린다
     "c-bridge-role": Subtype("combine", "assimilate", True, (_WHAT_HAPPENED,)),
-    "c-bridge-place": Subtype(
-        "combine",
-        "assimilate",
-        True,
-        (QuestionForm("F1", "outcome", {"person": "person", "verb": "verb", "thing": "thing"}),),
-    ),
+    "c-bridge-place": Subtype("combine", "assimilate", True, (_WHAT_HAPPENED_NO_PLACE,)),
     "c-chain": Subtype("combine", "assimilate", True, (_WHICH_BADGE,)),
     # revise: 투입이 끝난 시점의 상태를 묻는다
     "v-bind": Subtype("revise", "assimilate", True, (_WHICH_ROLE,)),
-    "v-rule": Subtype(
-        "revise",
-        "assimilate",
-        True,
-        (
-            QuestionForm(
-                "F1",
-                "outcome",
-                {"place": "place", "role": "role", "verb": "verb", "thing": "thing"},
-            ),
-        ),
-    ),
+    "v-rule": Subtype("revise", "assimilate", True, (_WHICH_RULE,)),
     "v-rewire": Subtype("revise", "assimilate", True, (_WHICH_BADGE,)),
     "v-own": Subtype("revise", "assimilate", True, (_WHICH_BADGE,)),
     # transfer: 투입에 없던 개체에 같은 규칙을 적용한다
     "t-new-entities": Subtype("transfer", "assimilate", True, (_WHAT_HAPPENED_ROLE,)),
-    "t-premise": Subtype(
-        "transfer",
-        "accommodate",
-        True,
-        # Suppose {person} answers to {superior}, and {superior} holds the {superior_color} badge.
-        (
-            QuestionForm(
-                "F2",
-                "color",
-                {"person": "person", "superior": "person", "superior_color": "color"},
-            ),
-        ),
-    ),
-    "t-override": Subtype(
-        "transfer",
-        "accommodate",
-        True,
-        # Suppose {person} answers to {superior}, and {person} holds the {own_color} badge in
-        # {person}'s own right.
-        (
-            QuestionForm(
-                "F2", "color", {"person": "person", "superior": "person", "own_color": "color"}
-            ),
-        ),
-    ),
-    # unknown: 정답은 not stated
-    "u1-far": Subtype("unknown", "form", False, _ANY_KNOWN_FORM),
-    "u1-near": Subtype("unknown", "form", False, _ANY_KNOWN_FORM),
+    # 새 사람은 윗사람의 badge를 물려받는다. 두 하위유형은 질문이 같고 투입의 사실로 갈린다:
+    # 그 윗사람이 badge를 물려받았으면 t-premise, 제 badge가 있으면 t-override다
+    "t-premise": Subtype("transfer", "accommodate", True, (_PREMISE,)),
+    "t-override": Subtype("transfer", "accommodate", True, (_PREMISE,)),
+    # unknown: 정답은 not stated. 질문의 꼴은 답할 수 있는 하위유형의 것이다(u4만 제 꼴이다)
+    # u1: 같은 전제인데 그 윗사람의 badge가 정해지지 않는다. 새 이름이 아는 이름과 가까우면 near다
+    "u1-far": Subtype("unknown", "accommodate", False, (_PREMISE,)),
+    "u1-near": Subtype("unknown", "accommodate", False, (_PREMISE,)),
+    # u2: 아는 사람을 그가 들르기만 한 장소에서 묻는다
     "u2": Subtype("unknown", "accommodate", False, (_WHICH_ROLE, _WHAT_HAPPENED)),
-    "u3": Subtype("unknown", "accommodate", False, (_WHAT_HAPPENED_ROLE, _WHAT_HAPPENED)),
+    # u3: 투입이 말하지 않은 자리. 규칙표의 칸(F1)이나 보고선의 한 칸(F2)이다
+    "u3": Subtype(
+        "unknown",
+        "accommodate",
+        False,
+        (
+            _WHAT_HAPPENED,
+            _WHAT_HAPPENED_ROLE,
+            _WHAT_HAPPENED_NO_PLACE,
+            _WHICH_RULE,
+            _WHICH_BADGE,
+            _WHICH_SUPERIOR,
+        ),
+    ),
     "u4": Subtype("unknown", "form", False, (QuestionForm("F3", "person", _ONE_PERSON),)),
 }
 
 # 되묻기 문항의 가장 가까운 개체. entity = 철자가 가까운 개체(장소도 된다. u1-near),
 # context = 물은 개체가 원래 있는 context(u2), cell = 같은 (직책, 동사)가 드러난 다른
-# 장소(u3). u1-near와 u2에는 정의상 반드시 있고 u1-far와 u4에는 없다. u3은 같은 칸이 드러난
-# 다른 장소가 없을 수 있어 어느 쪽에도 넣지 않는다.
+# 장소(F1의 u3). u1-near와 u2에는 정의상 반드시 있고 u1-far와 u4에는 없다. u3은 F1에만 있고
+# F2(끊긴 보고선)에는 없어 어느 쪽에도 넣지 않는다.
 NEAREST_KINDS = ("entity", "context", "cell")
 # nearest 종류 → `nearest.name`이 될 수 있는 그 세계의 이름 종류(data-spec §5.6).
 # 개체는 사람, 장소, 사물이고 동사는 아니다. context와 cell은 장소 이름으로 부른다.
@@ -398,16 +386,15 @@ POSITION_BINS = ("front", "middle", "back")  # band 안에서 근거의 자리
 # --- 채점 (docs/18 §3.5, data-spec §8.1) ----------------------------------------
 
 ANSWERABLE_TYPES = ("recall", "combine", "revise", "transfer")  # 정답이 있는 과제 종류
-# 오답 유형 → 쓰이는 문항 종류(data-spec §8.1의 표에 docs/18 §3.4의 lure-value를 더했다).
-# 선택지에는 이 표 밖의 짝도 나온다(data-examples F1-q3의 lure-role, F1-q6의 lure-context).
-# 그래서 파일 검사는 이 짝을 강제하지 않는다. data-examples의 lure-head는 lure-context다.
+# 오답 유형 → 쓰이는 문항 종류. 생성기의 오답 지도(`replay.lures`)가 내는 짝이다. 파일 검사는 이 짝을
+# 강제하지 않는다. data-examples의 lure-head는 lure-context다.
 WRONG_TYPES: Mapping[str, tuple[str, ...]] = {
     "stale": ("revise",),
-    "lure-context": ANSWERABLE_TYPES,
-    "lure-role": ("combine", "transfer"),
-    "lure-cell": ("combine", "transfer"),
+    "lure-context": TASK_TYPES,
+    "lure-role": TASK_TYPES,
+    "lure-cell": TASK_TYPES,
     "lure-value": ("combine",),
-    "lure-surface": ("combine", "unknown"),
+    "lure-surface": ("combine",),
     "lure-inverse": ("recall",),
     "lure-memory": ("transfer",),
     "lure-nearest": ("unknown",),

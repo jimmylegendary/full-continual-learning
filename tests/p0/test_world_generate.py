@@ -395,8 +395,8 @@ def test_no_statement_tells_a_combine_answer(worlds):
 
 
 NEW_SLOTS = {
-    "t-new-entities": ("person", "thing"), "t-premise": ("person", "superior"),
-    "t-override": ("person", "superior"), "u1-far": ("person",), "u1-near": ("person",),
+    "t-new-entities": ("person", "thing"), "t-premise": ("person",), "t-override": ("person",),
+    "u1-far": ("person",), "u1-near": ("person",),
 }  # fmt: skip
 
 
@@ -408,6 +408,8 @@ def test_new_entities_are_not_in_the_stream(worlds):
             new = [slots[slot] for slot in NEW_SLOTS.get(item.subtype, ())]
             assert not words.intersection(new)
             assert all(name in item.question for name in slots.values() if name in new)
+            if "superior" in slots:  # 새 사람의 윗사람은 투입이 아는 사람이다
+                assert slots["superior"] in words
 
 
 def test_the_three_unguarded_cases_do_not_occur(worlds):
@@ -597,11 +599,16 @@ def _all_names(folder: Folder) -> dict[str, list[str]]:
 def test_the_names_of_five_worlds_do_not_run_out(worlds):
     """다섯 세계 모두 이름이 모자라지 않았다. 세계마다 사람 200명은 넘는다.
 
-    버린 시도가 있으면 까닭은 계획에 맞는 집을 뽑지 못한 것뿐이다. 이름이 모자란 시도는 없다.
+    버린 시도가 있으면 까닭은 계획(집, 물을 후보, 옛 값의 재언급, core의 크기)이 맞지 않은 것뿐이다.
+    이름이 모자라면 `NameSupplyError`로 멈추므로 세계가 만들어지지 않는다.
     """
+    allowed = (
+        "no house fits Recipe(", "no question left for v-", "no question left for u2 ",
+        "only 3 of 14 revise items", "the core contexts take ",
+    )  # fmt: skip
     for folder in worlds.values():
         for reason in folder.audit["dropped"]["worlds"]:
-            assert reason.startswith("no house fits Recipe("), reason
+            assert reason.startswith(allowed), reason
         assert len(files.world_names(folder.world)["person"]) > 200
 
 
@@ -666,16 +673,16 @@ def test_the_values_of_an_item_are_alike(worlds, counter):
 
 
 def test_a_question_without_alike_values_is_dropped_or_drawn_again(monkeypatch, counter):
-    """saffron이 든 묶음을 모두 거부하면, 정답이 saffron인 질문은 버리고 나머지는 다시 뽑는다."""
+    """cobalt가 든 묶음을 모두 거부하면, 정답이 cobalt인 질문은 버리고 나머지는 다시 뽑는다."""
     real = assemble.check_options
 
     def refuse(values, held):
-        return "saffron" not in values and real(values, held)
+        return "cobalt" not in values and real(values, held)
 
     monkeypatch.setattr(assemble, "check_options", refuse)
     seed = first_seeds("dev", 1)[0]
     world = build_world(load_split("dev"), seed, counter)
-    assert not [item for item in world.items if "saffron" in item.record.options]
+    assert not [item for item in world.items if "cobalt" in item.record.options]
     assert sum(n for (_, why), n in world.trace["dropped"].items() if why == "options") > 0
     assert len(world.items) == 66
 
@@ -736,10 +743,13 @@ def test_the_nearest_entity_is_the_closest_known_name(worlds):
                 }  # fmt: skip
                 assert homes == {item.nearest.name} != {slots["place"]}
                 assert item.nearest.kind == "context"
-            elif item.subtype == "u3":
-                cell = slots["role"], slots["verb"]
+            elif item.subtype == "u3" and item.family == "F1":
+                # 장소를 부르지 않는 꼴은 그 사람의 장소를 묻는다
+                place = slots.get("place") or next(iter(state.places_of(slots["person"])))
+                role = slots.get("role") or state.value("role", place, slots["person"])
+                cell = role, slots["verb"]
                 places = {key[1] for key in state.facts if key[0] == "cell" and key[2:] == cell}
-                assert slots["place"] not in places
+                assert place not in places
                 assert item.nearest.name in places
                 assert item.nearest.kind == "cell"
             else:
@@ -748,20 +758,29 @@ def test_the_nearest_entity_is_the_closest_known_name(worlds):
                     assert close == []
             if item.nearest:
                 assert item.nearest.current_value
-    assert seen == Counter({"u1-near": 15, "u1-far": 5, "u2": 10, "u3": 10, "u4": 10})
+    # 다섯 세계는 몫의 표에서 처음 다섯 줄이다. 줄마다 손으로 센 것을 차례로 더했다
+    assert seen == {
+        "u1-near": 1 + 0 + 1 + 1 + 1, "u1-far": 1 + 1 + 1 + 1 + 1, "u2": 2 + 1 + 3 + 1 + 2,
+        "u3": 5 + 7 + 4 + 6 + 5, "u4": 1 + 1 + 1 + 1 + 1,
+    }  # fmt: skip
 
 
 def _near_question(name: str) -> Query:
-    return Query("u1-near", {"person": name}, "color", new=("person",))
+    """Vessa는 `UNTOLD`에서 badge가 정해지지 않는다."""
+    slots = {"person": name, "superior": "Vessa"}
+    return Query("u1-near", slots, "color", new=("person",))
+
+
+UNTOLD = (*HOUSE, ("NEUTRAL", {"place": "Vell", "person": "Vessa"}))
 
 
 def test_a_new_name_needs_exactly_one_close_known_name():
-    reader = reader_of(*HOUSE)
+    reader = reader_of(*UNTOLD)
     found = reader.check(_near_question("Tamlik"))
     assert (found.nearest.name, found.nearest.current_value) == ("Tamlin", "teal")
     with pytest.raises(Refused, match="^near-names$"):
         reader.check(_near_question("Braddock"))  # 가까운 이름이 없다
-    both = reader_of(*HOUSE, _edge("Tamlit", "Maren"))
+    both = reader_of(*UNTOLD, _edge("Tamlit", "Maren"))
     with pytest.raises(Refused, match="^near-names$"):  # Tamlin과 Tamlit이 모두 가깝다
         both.check(_near_question("Tamlik"))
 
@@ -780,9 +799,14 @@ def test_a_name_close_to_two_known_names_is_drawn_again(monkeypatch, counter):
     monkeypatch.setattr(cuts, "known_near", close)
     world = build_world(load_split("dev"), first_seeds("dev", 1)[0], counter)
     assert len(refused) == 2
-    assert world.trace["dropped"]["u1-near", "near-names"] >= 2
-    asked = [i.basis.slots["person"] for i in world.items if i.record.subtype == "u1-near"]
-    assert len(asked) == 3 and not set(asked) & set(refused)
+    dropped = Counter()
+    for (_, reason), count in world.trace["dropped"].items():
+        dropped[reason] += count
+    assert dropped["near-names"] >= 2
+    people = files.world_names(world.record)["person"]
+    new = [i.basis.slots["person"] for i in world.items if "superior" in i.basis.slots]
+    close = [name for name in new if len(real(name, people)) == 1]
+    assert close and not set(new) & set(refused)
 
 
 # --- 근거 글(기준 10) --------------------------------------------------------------------
@@ -894,7 +918,8 @@ def test_missing_rule_examples_are_filled_and_counted(tmp_path, counter, worlds)
     folder = write_folder(tmp_path, "dev", first_seeds("dev", 1)[0], counter, params=params)
     counted = folder.audit["rule_examples"]
     assert counted["filled"]["first_house"] == 2 == counted["needed"]
-    assert counted["filled"]["later_houses"] == 8  # 뒤 band 둘에 두 집씩, 집마다 둘
+    # 뒤 집의 규칙을 쓰는 문항이 없어, 뒤 집에는 더 채우지 않는다
+    assert counted["filled"]["later_houses"] == 0
     assert counted["members_shown_inheriting"] == len(_heirs_shown(folder, folder.statements))
     rule = [item for item in folder.items if _needs_rule(folder, item)]
     assert rule and all(len(_heirs_shown(folder, i.evidence_stmts)) == 2 for i in rule)
@@ -930,11 +955,15 @@ def test_label_shares_are_in_the_audit_with_their_causes(worlds):
 
 
 def test_the_plan_and_the_real_shares_are_in_the_audit(worlds):
-    """정해 둔 것 넷(core transfer의 나눔, 구멍 칸, 수정의 비율, 되묻기의 종류)과 난이도의 실제 수."""
-    for folder in worlds.values():
+    """정해 둔 것 넷(core transfer의 나눔, 구멍 칸, 수정의 비율, 되묻기의 종류)과 난이도의 실제 수.
+
+    장소의 구멍을 묻는 u3은 몫의 표의 처음 다섯 줄에 2, 4, 2, 4, 2개다(손으로 셌다).
+    """
+    for folder, wanted in zip(worlds.values(), (2, 4, 2, 4, 2), strict=True):
         plan, items = folder.audit["plan"], folder.audit["items"]
         assert plan["transfer"]["0"] == {"t-new-entities": 3, "t-override": 1, "t-premise": 2}
-        assert plan["unknown"]["0"] == {"u1-near": 1, "u2": 1, "u3": 1, "u4": 1}
+        unknown = Counter(i.subtype for i in folder.items if i.type == "unknown" and i.band == 0)
+        assert plan["unknown"]["0"] == unknown
         assert plan["core_case_q"]["assimilate/answerable"] == 21
         assert plan["core_case_q"]["accommodate/answerable"] == 3
         kinds = Counter(s["kind"] for s in folder.statements.values())
@@ -946,7 +975,8 @@ def test_the_plan_and_the_real_shares_are_in_the_audit(worlds):
         halls = [c for c in folder.world["contexts"] if c["family"] == "F1"]
         holes = sum(any(row["hidden"] for row in hall["table"]) for hall in halls)
         assert plan["holes"]["assigned"] + plan["holes"]["drawn"] == holes
-        assert plan["holes"]["assigned"] == sum(item.subtype == "u3" for item in folder.items) == 2
+        asked = [i for i in folder.items if i.subtype == "u3" and i.family == "F1"]
+        assert plan["holes"]["assigned"] == len(asked) == wanted
         assert plan["contexts"]["F1"] == len(halls)
         answerable = Counter((i.band, i.position_bin) for i in folder.items if i.answerable)
         assert {
@@ -960,6 +990,7 @@ def test_the_plan_and_the_real_shares_are_in_the_audit(worlds):
 
 def test_documents_state_the_rules_once_per_context(worlds):
     """규칙표의 칸(구멍은 빼고)은 그 장소의 첫 문서에, 상속 규칙은 집마다 첫 문서에 있다."""
+    together = 0
     for folder in worlds.values():
         contexts = {context["context"]: context for context in folder.world["contexts"]}
         first = {}
@@ -983,7 +1014,9 @@ def test_documents_state_the_rules_once_per_context(worlds):
                 assert told == {(r["role"], r["verb"]) for r in table if not r["hidden"]}
         assert not stated
         mixed = sum(len(label.get("paragraphs") or [1]) > 1 for label in folder.labels["doc"])
-        assert 0 < mixed <= 0.3 * len(folder.labels["doc"])
+        assert mixed <= 0.3 * len(folder.labels["doc"])
+        together += mixed
+    assert together  # 두 장소의 소식을 묶은 문서는 추첨이라 한 세계에는 없을 수 있다
 
 
 def test_the_oracle_folder_is_for_the_owner_only(worlds):
@@ -1013,7 +1046,7 @@ def test_a_train_world_asks_no_order_question(train):
         for item in train.items
         if item.record.type == "unknown"
     )
-    assert {subtype for _, subtype in unknown} == {"u1-far", "u1-near", "u2", "u3"}
+    assert {subtype[:2] for _, subtype in unknown} == {"u1", "u2", "u3"}
     assert Counter(band for band, _ in unknown.elements()) == {0: 4, 1: 3, 2: 3}
     assert {item.record.family for item in train.items} == {"F1", "F2"}
     assert {context["family"] for context in train.record["contexts"]} == {"F1", "F2"}

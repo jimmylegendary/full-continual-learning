@@ -104,7 +104,10 @@ def check_validity(world: AuditWorld) -> list[Check]:
 def _bad_minimal(
     world: AuditWorld, item: ItemRecord, found: Mapping[str, Grounds], excerpts: Excerpts
 ) -> Iterator[str]:
-    """적힌 최소 근거 글이 다시 만든 것과 다른 렌더링. 만들지 못한 것도 다른 것이다."""
+    """적힌 최소 근거 글이 다시 만든 것과 다른 렌더링. 만들지 못한 것도 다른 것이다.
+
+    되묻기 문항의 글은 비어 있어야 하지만, 그렇다고 보는 근거가 `NoGround`로 사라졌으면 견준 것이 아니다.
+    """
     try:
         written = files.read_oracle_ctx(world.root / files.oracle_ctx_file(item.item_id))
     except (OSError, ContractError) as error:
@@ -112,7 +115,7 @@ def _bad_minimal(
         return
     for rendering, stream in world.streams.items():
         where = f"{item.item_id} {rendering}"
-        if item.answerable and rendering not in found:
+        if rendering not in found:
             yield f"{where}: the evidence is not known"
             continue
         evidence = found[rendering].evidence if item.answerable else ()

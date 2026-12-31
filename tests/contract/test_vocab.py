@@ -17,7 +17,7 @@ def test_value_vocabularies():
     }  # fmt: skip
     assert len(vocab.OUTCOMES) == 12
     assert set(vocab.COLORS) == {
-        "ochre", "violet", "teal", "umber", "jade", "coral", "indigo", "russet", "saffron",
+        "ochre", "violet", "teal", "umber", "jade", "coral", "indigo", "maroon", "cobalt",
         "slate",
     }  # fmt: skip
     assert len(vocab.COLORS) == 10
@@ -87,8 +87,8 @@ def test_subtypes():
         "t-new-entities": ("F1", "outcome", *known),
         "t-premise": ("F2", "color", "accommodate", True),
         "t-override": ("F2", "color", "accommodate", True),
-        "u1-far": (None, None, "form", False),
-        "u1-near": (None, None, "form", False),
+        "u1-far": (None, None, "accommodate", False),
+        "u1-near": (None, None, "accommodate", False),
         "u2": (None, None, "accommodate", False),
         "u3": (None, None, "accommodate", False),
         "u4": (None, None, "form", False),
@@ -96,7 +96,7 @@ def test_subtypes():
 
 
 def test_subtypes_with_and_without_a_nearest_entity():
-    """data-spec §5.6의 nearest 열. u3의 「같은 (role, verb)의 다른 장소」는 없을 수 있다."""
+    """data-spec §5.6의 nearest 열. u3은 F1(같은 칸이 드러난 다른 장소)에만 있어 둘 다 아니다."""
     assert vocab.SUBTYPES_WITH_NEAREST == ("u1-near", "u2")
     assert vocab.SUBTYPES_WITHOUT_NEAREST == ("u1-far", "u4")
     unknown = {name for name, subtype in vocab.SUBTYPES.items() if not subtype.answerable}
@@ -104,22 +104,54 @@ def test_subtypes_with_and_without_a_nearest_entity():
     assert unknown - both == {"u3"}
 
 
-def test_question_slots():
-    def slots(name):
-        return [set(form.slots) for form in vocab.SUBTYPES[name].forms]
+# 질문 꼴의 별칭 → (family, 값 영역, {slot: 자료형})
+FORMS = {
+    "happened": ("F1", "outcome",
+                 {"place": "place", "person": "person", "verb": "verb", "thing": "thing"}),
+    "happened-role": ("F1", "outcome", {"place": "place", "person": "person", "role": "role",
+                                        "verb": "verb", "thing": "thing"}),
+    "happened-no-place": ("F1", "outcome",
+                          {"person": "person", "verb": "verb", "thing": "thing"}),
+    "rule": ("F1", "outcome",
+             {"place": "place", "role": "role", "verb": "verb", "thing": "thing"}),
+    "role": ("F1", "role", {"place": "place", "person": "person"}),
+    "superior": ("F2", "person", {"person": "person"}),
+    "badge": ("F2", "color", {"person": "person"}),
+    "premise": ("F2", "color", {"person": "person", "superior": "person"}),
+    "queue": ("F3", "person", {"person": "person"}),
+}  # fmt: skip
+# 하위유형 → 가질 수 있는 꼴. 되묻기는 답할 수 있는 하위유형의 꼴을 빌린다(u4만 제 꼴이다)
+ASKS = {
+    "r-inst": ["happened"], "r-bind": ["role"], "r-edge": ["superior"], "r-own": ["badge"],
+    "c-bridge-role": ["happened"], "c-bridge-place": ["happened-no-place"], "c-chain": ["badge"],
+    "v-bind": ["role"], "v-rule": ["rule"], "v-rewire": ["badge"], "v-own": ["badge"],
+    "t-new-entities": ["happened-role"], "t-premise": ["premise"], "t-override": ["premise"],
+    "u1-far": ["premise"], "u1-near": ["premise"], "u2": ["happened", "role"],
+    "u3": ["badge", "happened", "happened-no-place", "happened-role", "rule", "superior"],
+    "u4": ["queue"],
+}  # fmt: skip
 
-    assert slots("r-inst") == slots("c-bridge-role") == [{"place", "person", "verb", "thing"}]
-    assert slots("c-bridge-place") == [{"person", "verb", "thing"}]
-    assert slots("v-rule") == [{"place", "role", "verb", "thing"}]
-    assert slots("t-new-entities") == [{"place", "person", "role", "verb", "thing"}]
-    assert slots("t-premise") == [{"person", "superior", "superior_color"}]
-    assert slots("t-override") == [{"person", "superior", "own_color"}]
+
+def test_the_question_forms_of_each_subtype():
+    def alias(form):
+        found = (form.family, form.value_domain, dict(form.slots))
+        return next(name for name, row in FORMS.items() if row == found)
+
+    found = {
+        name: sorted(alias(form) for form in subtype.forms)
+        for name, subtype in vocab.SUBTYPES.items()
+    }
+    assert found == ASKS
     for subtype in vocab.SUBTYPES.values():
         assert len(subtype.forms) == 1 or not subtype.answerable
-    # 같은 u1-near라도 ex-f1은 결과를, ex-f2는 색을 묻는다
-    near = {(form.family, form.value_domain) for form in vocab.SUBTYPES["u1-near"].forms}
-    assert {("F1", "outcome"), ("F2", "color")} <= near
-    assert [form.family for form in vocab.SUBTYPES["u4"].forms] == ["F3"]
+
+
+def test_an_unknown_item_borrows_the_form_of_an_answerable_one():
+    """질문의 꼴만으로 되묻기를 알아볼 수 있는 하위유형은 줄 서기(u4)뿐이다."""
+    answerable = {name for name, spec in vocab.SUBTYPES.items() if spec.answerable}
+    borrowed = {form for name in answerable for form in ASKS[name]}
+    alone = {name for name in ASKS if name not in answerable and set(ASKS[name]) - borrowed}
+    assert alone == {"u4"}
 
 
 def test_tiers_bands_and_quota():
@@ -147,11 +179,11 @@ def test_wrong_types_and_option_types():
     answerable = {"recall", "combine", "revise", "transfer"}
     assert {name: set(types) for name, types in vocab.WRONG_TYPES.items()} == {
         "stale": {"revise"},
-        "lure-context": answerable,
-        "lure-role": {"combine", "transfer"},
-        "lure-cell": {"combine", "transfer"},
+        "lure-context": answerable | {"unknown"},
+        "lure-role": answerable | {"unknown"},
+        "lure-cell": answerable | {"unknown"},
         "lure-value": {"combine"},
-        "lure-surface": {"combine", "unknown"},
+        "lure-surface": {"combine"},
         "lure-inverse": {"recall"},
         "lure-memory": {"transfer"},
         "lure-nearest": {"unknown"},

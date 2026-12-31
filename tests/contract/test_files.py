@@ -119,10 +119,10 @@ NEAR_ITEM = ItemRecord(
     item_id="q2",
     world_id="w-test",
     type="unknown",
-    subtype="u1-near",
+    subtype="u2",
     family="F1",
     value_domain="outcome",
-    question="At Vellar hall, Torvane the keeper blenked the drell. What happened to the drell?",
+    question="At Ormic hall, Torvane blenked the drell. What happened to the drell?",
     options=("froze", "glowed", "sank", "bloomed", "not stated"),
     gold="not stated",
     option_types=("lure-nearest", "lure-nearest", "neutral", "neutral", "hold"),
@@ -134,12 +134,18 @@ NEAR_ITEM = ItemRecord(
     n_sim=None,
     position_bin=None,
     band=0,
-    case_q="form",
+    case_q="accommodate",
     answerable=False,
-    nearest=Nearest("entity", "Vell", "froze", ("glowed",)),
+    nearest=Nearest("context", "Vell", "froze", ("glowed",)),
     valid_cells=files.CELLS,
     gold_by_cell=dict.fromkeys(files.CELLS, "not stated"),
 )
+STRANGER_ITEM = replace(
+    NEAR_ITEM, subtype="u1-near", family="F2", value_domain="color",
+    question="Suppose Pelon answers to Kesan. What badge does Pelon wear?",
+    options=("violet", "ochre", "teal", "umber", "not stated"),
+    nearest=Nearest("entity", "Pelun", "violet", ("ochre",)),
+)  # fmt: skip
 ITEMS = [RULE_ITEM, NEAR_ITEM]
 QUESTIONS = [Question(item.item_id, item.question, item.options) for item in ITEMS]
 CUTS = {
@@ -395,9 +401,15 @@ def test_items_accept_the_four_value_domains(domain):
         "role": ("courier", "keeper", "warden", "miller"),
         "person": ("Dexil", "Hobrek", "Sunel", "Mirru"),
     }[domain]
+    # 네 값 영역을 모두 묻는 하위유형은 없다
+    subtype, family, nearest = {
+        "outcome": ("u3", "F1", None), "color": ("u1-far", "F2", None),
+        "role": ("u2", "F1", Nearest("context", "Vell", "courier")),
+        "person": ("u3", "F2", None),
+    }[domain]  # fmt: skip
     item = replace(
-        NEAR_ITEM, subtype="u1-far", value_domain=domain, options=(*options, "not stated"),
-        nearest=None,
+        NEAR_ITEM, subtype=subtype, family=family, value_domain=domain,
+        options=(*options, "not stated"), nearest=nearest,
     )  # fmt: skip
     assert ItemRecord.from_record(item.to_record()) == item
 
@@ -405,14 +417,15 @@ def test_items_accept_the_four_value_domains(domain):
 @pytest.mark.parametrize(
     ("subtype", "case_q", "may_be_null", "may_be_set"),
     [
-        ("u1-far", "form", True, False),
-        ("u1-near", "form", False, True),
+        ("u1-far", "accommodate", True, False),
+        ("u1-near", "accommodate", False, True),
         ("u2", "accommodate", False, True),
         ("u3", "accommodate", True, True),
     ],
 )
 def test_the_subtype_decides_whether_there_is_a_nearest(subtype, case_q, may_be_null, may_be_set):
-    record = {**NEAR_ITEM.to_record(), "subtype": subtype, "case_q": case_q}
+    item = STRANGER_ITEM if subtype.startswith("u1") else NEAR_ITEM
+    record = {**item.to_record(), "subtype": subtype, "case_q": case_q}
     for nearest, allowed in ((None, may_be_null), (record["nearest"], may_be_set)):
         changed = {**record, "nearest": nearest}
         if allowed:
@@ -425,7 +438,7 @@ def test_the_subtype_decides_whether_there_is_a_nearest(subtype, case_q, may_be_
 def test_nearest_is_a_full_object():
     record = NEAR_ITEM.to_record()
     assert record["nearest"] == {
-        "kind": "entity", "name": "Vell", "current_value": "froze", "stale_values": ["glowed"]
+        "kind": "context", "name": "Vell", "current_value": "froze", "stale_values": ["glowed"]
     }  # fmt: skip
     assert ItemRecord.from_record(record).nearest.current_value == "froze"
     hole = {"kind": "cell", "name": "Vell", "current_value": None, "stale_values": []}
@@ -434,7 +447,7 @@ def test_nearest_is_a_full_object():
         with pytest.raises(FormatError):
             ItemRecord.from_record({**record, "nearest": {**record["nearest"], **change}})
     with pytest.raises(FormatError):
-        ItemRecord.from_record({**record, "nearest": {"kind": "entity", "name": "Vell"}})
+        ItemRecord.from_record({**record, "nearest": {"kind": "context", "name": "Vell"}})
 
 
 @pytest.mark.parametrize(
@@ -466,7 +479,8 @@ def test_nearest_is_a_full_object():
         (RULE_ITEM, {"raw_text": "x"}),
         (NEAR_ITEM, {"gold": "froze"}),
         (NEAR_ITEM, {"option_types": ["gold", "lure-nearest", "neutral", "neutral", "hold"]}),
-        (NEAR_ITEM, {"subtype": "u1-far"}),
+        (STRANGER_ITEM, {"subtype": "u1-far"}),
+        (STRANGER_ITEM, {"case_q": "form"}),
     ],
 )
 def test_items_refuse_contradictions(item, change):
@@ -955,8 +969,8 @@ def test_the_nearest_name_is_a_name_of_the_world(tmp_path, world_name, item_id, 
 @pytest.mark.parametrize(
     ("world_name", "item_id", "changes"),
     [
-        ("ex-f1", "F1-q6", {"name": "Torvane"}),
-        ("ex-f1", "F1-q6", {"name": "drell"}),
+        ("ex-f2", "F2-q6", {"name": "Sunel"}),
+        ("ex-f2", "F2-q6", {"name": "Sarn"}),
         ("ex-f1", "F1-q5", {"kind": "context", "name": "Ormic"}),
     ],
 )

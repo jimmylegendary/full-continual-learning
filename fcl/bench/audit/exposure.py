@@ -7,13 +7,13 @@
 - 메타 값(조각 id, 세션, 문항 id): 문장·context·schema의 id나 표지 값이 0건
 - 글(본문, 질문, 선택지): 문장·context·schema의 id와, 낱말이 아닌 표지 값(`lure-context`,
   `revise(bind)`, `new_fact` 같은 것)이 0건
-- 질문: 그 문항의 정답이 0건. t-premise와 t-override는 전제에 정답 색이 들므로 예외로 두고 센다
+- 질문: 그 문항의 정답이 0건. 예외인 하위유형은 없다
 
 본문에 정답 값이 나오는 것과 선택지에 정답이 있는 것은 위반이 아니다. `recall`이나 `form` 같은
 흔한 낱말의 표지 값은 글에서 찾지 않는다(본문의 낱말일 수 있다). 메타 값에서는 찾는다.
 
 한계: 메타 값이 id나 표지 값의 조각이거나 괄호만 뺀 것인지는 보지 않는다. 질문에 나온 값이 어느 자리에
-쓰였는지도 보지 않는다(전제에 든 정답 색은 수로만 적는다).
+쓰였는지도 보지 않는다.
 """
 
 from __future__ import annotations
@@ -35,7 +35,6 @@ LEARNER_KEYS = {
     files.CUTS_FILE: {*vocab.RENDERINGS, *vocab.TIERS, "pieces", "item_ids"},
 }
 _TEXT_KEYS = {"text", "question", "options"}
-_PREMISES = ("t-premise", "t-override")  # 전제에 정답 색이 들어 있는 하위유형
 _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9_()-]*")
 _PLAIN = re.compile(r"[a-z]+")
 
@@ -94,12 +93,12 @@ def check_exposure(root: str | os.PathLike) -> Check:
     """V0-36의 0건 점검. 파일을 읽지 못하면 그 예외가 나간다."""
     root = Path(root)
     keys, ids, items = _oracle(root)
+    premises: set[str] = set()  # 전제 문항 가운데 질문이 정답을 말하는 것(선택지 방식마다 되풀이 센다)
     people = {
         value for item in items.values() if item["value_domain"] == "person"
         for value in (*item["options"][:-1], item["gold"])
     } - {vocab.HOLD_ANSWER}  # fmt: skip
     found: list[str] = []
-    premises: set[str] = set()
     there = sorted(f"learner/{entry}" for entry in os.listdir(root / "learner"))
     found += [f"{name}: the file is missing" for name in LEARNER_KEYS if name not in there]
     for name in there:
@@ -124,15 +123,14 @@ def check_exposure(root: str | os.PathLike) -> Check:
                 if item is None:
                     found.append(f"{where}: a question without an item")
                 elif _tells_gold(item, record["question"], people):
-                    if item["subtype"] in _PREMISES:
+                    found.append(f"{where}: the question says the gold")
+                    if item["subtype"] in ("t-premise", "t-override"):
                         premises.add(item["item_id"])
-                    else:
-                        found.append(f"{where}: the question says the gold")
     return zero(
         "V0-36",
         "every learner file is there and has records; "
         "0 oracle keys, label values or statement ids in learner files; "
-        "0 questions that say their gold (premise questions are counted apart)",
+        "0 questions that say their gold",
         found,
         {"premise_questions_with_gold": len(premises)},
     )

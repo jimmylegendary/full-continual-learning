@@ -34,7 +34,7 @@ QUICK = {
     "quick.BS-3.stub.1024.float32",
 }  # fmt: skip
 SMALL = QUICK | {
-    "long.BS-1.all", "long.BS-2.no-evidence", "long.BS-2.unrelated", "long.BS-5.all",
+    "long.BS-1.obs", "long.BS-1.doc", "long.BS-2.no-evidence", "long.BS-2.unrelated", "long.BS-5.all",
     "long.BS-6.all", "long.BS-7.1024", "long.BS-3.lora.1024.float32",
     "long.BS-3.lora.1024.bfloat16", "long.BS-3.stub.1024.float32", "long.BS-3.stub.1024.bfloat16",
 }  # fmt: skip
@@ -62,13 +62,13 @@ def by_item(record: dict, label: str, stage: str) -> dict[str, list[int]]:
     "extra, total, quick, long",
     [
         (
-            (), 58, {"BS-1": [40], "BS-5": [20], "BS-3": [1, 1]},
-            {"BS-1": [250], "BS-2": [200, 200], "BS-5": [200], "BS-6": [50], "BS-7": [50] * 4,
+            (), 60, {"BS-1": [40], "BS-5": [20], "BS-3": [1, 1]},
+            {"BS-1": [250, 200], "BS-2": [200, 200], "BS-5": [200], "BS-6": [50], "BS-7": [50] * 4,
              "BS-3": [1] * 16},
         ),
         (
-            ("--small",), 28, {"BS-1": [8], "BS-5": [4], "BS-3": [1, 1]},
-            {"BS-1": [10], "BS-2": [8, 8], "BS-5": [8], "BS-6": [5], "BS-7": [5], "BS-3": [1] * 4},
+            ("--small",), 30, {"BS-1": [8], "BS-5": [4], "BS-3": [1, 1]},
+            {"BS-1": [10, 8], "BS-2": [8, 8], "BS-5": [8], "BS-6": [5], "BS-7": [5], "BS-3": [1] * 4},
         ),
     ],
 )  # fmt: skip
@@ -138,20 +138,82 @@ def test_the_remote_commands_of_the_runbook_are_accepted_by_the_tool():
     assert len({small.run_id, full.run_id, again.run_id}) == 3
 
 
-def test_the_runbook_says_what_it_must_and_holds_nothing_private():
+def _bs2_counts(text: str) -> tuple[int, int]:
+    clauses = re.findall(r"\d[\d,]*\s*문항\s*×\s*[+-]?\d[\d,]*", text)
+    assert len(clauses) == 1, f"expected one BS-2 count in {text!r}"
+    match = re.fullmatch(r"(\d+)문항 × (\d+)(?: \([^()]*\))?", text)
+    assert match, f"invalid BS-2 count in {text!r}"
+    items, configs = match.groups()
+    assert items.isdecimal() and configs.isdecimal(), f"invalid BS-2 count in {text!r}"
+    return int(items), int(configs)
+
+
+@pytest.mark.parametrize(
+    "text", [
+        "1,200문항 × 2", "200문항 × 2,000", "200문항 × 2 (200문항 × 2)",
+        "1,200문항 × 2. 200문항 × 2", "300문항 × 2와 200문항 × 2",
+        "200문항 × 2 (기존 300문항 × 2개)",
+        "200문항 × 2!", "200문항 × 2와", "200문항 × 2개",
+        "200문항 × 2 (기존 300 문항 × 2개)",
+        "200문항 × 2 (기존 300문항 × +2개)",
+    ],
+)
+def test_bs2_count_rejects_grouped_or_repeated_counts(text):
+    with pytest.raises(AssertionError):
+        _bs2_counts(text)
+
+
+def test_the_runbook_says_what_it_must_and_holds_nothing_private(capsys):
     text = README.read_text(encoding="utf-8")
     for said in (
         "리허설은 근거가 아니다", "줄인 실행도 근거가 아니다", "기반을 고르는 판정을 하지 않는다",
         "BS-4(CPU 시간)는 재지 않는다", "이어 돌기는 없다", "part가 모자란 폴더에서는 `report`가 표를 내지 않는다",
-        "NOT RUN",
+        "실제 가중치의 실행은 NOT RUN",
+        "/home/jimmy/repos/full-continual-learning/research/p0/2026-12-29-base-spike/README.md",
+        "잰 값이 아니다",
     ):  # fmt: skip
         assert said in text
     assert "$" not in text  # 원격 도구는 명령을 shell 없이 부른다. 금액도 없다
     links = "/home/jimmy/repos/full-continual-learning/"
-    assert "/home/" not in text.replace(links, "") and "/mnt/" not in text
+    assert not re.search(r"/(?:home|mnt)/", text.replace(links, ""))
     assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text)
     assert "USD" not in text and "달러" not in text
     assert not re.search(r"\]\((?!/home/jimmy/repos/full-continual-learning/|https?://)", text)
+    # spike 코드와 README에 판정의 말(추천, 통과, 탈락)이 없다
+    spike_dir = README.parent
+    for path in sorted(spike_dir.glob("*.py")) + [README]:
+        body = path.read_text(encoding="utf-8")
+        for word in ("추천", "통과", "탈락"):
+            assert word not in body, f"{path.name}: forbidden word {word}"
+    # README의 자식 수와 1절 건수가 run --plan --device cuda와 일치한다
+    planned = plan_of(capsys)
+    label = planned["models"][0]["label"]
+    long_counts = by_item(planned, label, "long")
+    sec5 = text.split("## 5.")[1].split("## 6.")[0]
+    m_children = re.search(r"자식\s+(\d+)개", sec5)
+    assert m_children and int(m_children.group(1)) == planned["n_children"]
+    sec1 = text.split("## 1.")[1].split("## 2.")[0]
+    rows = {
+        cells[0]: cells[2]
+        for line in sec1.splitlines()
+        if line.startswith("| BS-")
+        for cells in [[c.strip() for c in line.strip("|").split("|")]]
+    }
+
+    def row_number(item: str, pattern: str) -> int:
+        matches = re.findall(pattern, rows[item])
+        assert len(matches) == 1
+        return int(matches[0])
+
+    assert row_number("BS-1", r"\bobs\s+(\d+)(?![\w.])") == long_counts["BS-1"][0]
+    assert row_number("BS-1", r"\bdoc\s+(\d+)(?![\w.])") == long_counts["BS-1"][1]
+    assert _bs2_counts(rows["BS-2"]) == (
+        long_counts["BS-2"][0], len(long_counts["BS-2"]),
+    )
+    assert row_number("BS-5", r"\A(\d+)\Z") == sum(long_counts["BS-5"])
+    assert row_number("BS-6", r"\b과제\s+(\d+)(?![\w.])") == sum(long_counts["BS-6"])
+    assert row_number("BS-7", r"\A(\d+)\Z") == sum(long_counts["BS-7"])
+    assert row_number("BS-3", r"\bstep\s+(\d+)(?![\w.])") == sum(long_counts["BS-3"])
 
 
 # --- 처음부터 끝까지 --------------------------------------------------------------------
@@ -218,10 +280,10 @@ def test_every_planned_child_ended_well_and_has_its_part(ran):
     for label, names in planned.items():
         files = [path.name for path in (ran.out / "parts" / label).iterdir()]
         assert sorted(files) == sorted(f"{name}.json" for name in names)
-        assert set(names) == SMALL and len(names) == 14
+        assert set(names) == SMALL and len(names) == 15
         assert {part(ran, label, name)["outcome"] for name in names} == {"ok"}
         total += len(files)
-    assert total == 28
+    assert total == 30
 
 
 def asked(value: dict, mode: str) -> int:
@@ -234,10 +296,16 @@ def test_every_item_measured_its_cases(ran, label):
     def value(name):
         return part(ran, label, name)["value"]
 
-    for mode in ("gen", "choice-pmi"):
-        assert asked(value("long.BS-1.all"), mode) == 10  # 여덟 문항과 revise의 곁줄 둘
+    for mode in ("gen", "choice-gen", "choice-pmi"):
+        assert asked(value("quick.BS-1.first"), mode) == 8
+        assert asked(value("long.BS-1.obs"), mode) == 10  # 여덟 문항과 revise의 곁줄 둘
+        assert asked(value("long.BS-1.doc"), mode) == 8   # 문서 근거 줄만
         assert asked(value("long.BS-2.no-evidence"), mode) == 8
         assert asked(value("long.BS-2.unrelated"), mode) == 8
+    assert value("quick.BS-1.first")["pairs"] == 8
+    assert value("long.BS-1.obs")["pairs"] == 10
+    assert value("long.BS-1.doc")["pairs"] == 8
+    assert len(value("quick.BS-5.first")["cases"]) == 4
     assert len(value("long.BS-5.all")["cases"]) == 8
     assert len(value("long.BS-6.all")["tasks"]) == 5
     assert len(value("long.BS-7.1024")["cases"]) == 5
@@ -266,7 +334,7 @@ def test_the_quick_and_the_long_step_of_one_configuration_are_two_parts(ran):
         assert len({found["value"]["input_sha256"] for found in stages}) == 1
     quick = read(ran.out / "quick.json")["items"]
     assert set(quick) == {"BS-1", "BS-5", "BS-3"}
-    before = ran.done.stdout.split("long.BS-1.all")[0]
+    before = ran.done.stdout.split("long.BS-1.obs")[0]
     assert "## 빠른 단계 BS-3" in before
 
 

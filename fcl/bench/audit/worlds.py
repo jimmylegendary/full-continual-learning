@@ -3,7 +3,8 @@
 첫 점검은 계약의 폴더 검사다. 그것이 어긋나면 뒤의 점검이 읽을 레코드가 없으므로 표지 비노출(V0-36)만
 JSON 그대로 돌리고 나머지는 까닭과 함께 NOT RUN으로 적는다.
 
-점검과 따로 `known_limits`(limits)를 함께 낸다. 판정에 들지 않는 값이다.
+점검과 따로 `known_limits`(limits)를 함께 낸다. 세기만 한 값이고, 그 가운데 셋을 `shortcuts`가 판정한다.
+세계 하나에서는 질문이 정답을 말하는가(question-color)만 판정하고 나머지 둘은 값만 낸다.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from fcl.bench.audit import exposure, limits, measures, validity
 from fcl.bench.audit.heuristics import check_heuristics
 from fcl.bench.audit.load import AuditWorld, check_seal, is_example, load_world
 from fcl.bench.audit.report import FAIL, Check, not_run, not_run_here, zero
+from fcl.bench.audit.shortcuts import SHORTCUTS, check_shortcuts
 from fcl.bench.data.basis import ITEM_BASIS_FILE, ItemBasis, read_item_basis
 from fcl.contracts import files
 from fcl.contracts.errors import ContractError
@@ -24,7 +26,7 @@ from fcl.contracts.seal import Seal
 
 _AFTER_CONTRACT = (
     *validity.BASIS_CHECKS, "near-names", "L11", "cuts", "L4", "L3", "L3-whole-domain",
-    "new-name-rule", "session-start-as-switch", "label-distribution", "piece-lengths",
+    *SHORTCUTS, "new-name-rule", "session-start-as-switch", "label-distribution", "piece-lengths",
     "evidence-density",
 )  # fmt: skip
 _BASIS_FILE_CHECK = "item-basis-file"
@@ -32,7 +34,10 @@ _BASIS_FILE_CHECK = "item-basis-file"
 
 @dataclass(frozen=True)
 class WorldAudit:
-    """`world`는 계약의 검사를 지나고 재생되는 세계의 것이다. 아니면 None이고 `known_limits`도 그렇다."""
+    """`world`는 계약의 검사를 지나고 재생되는 세계의 것이다. 아니면 None이고 `known_limits`도 그렇다.
+
+    `known_limits`는 재다가 멈췄을 때도 None이다. 그때는 `known-limits`가 FAIL이다.
+    """
 
     manifest: Mapping | None
     checks: tuple[Check, ...]
@@ -96,6 +101,20 @@ def _run(name: str, check: Callable[[], Check | list[Check]]) -> list[Check]:
     return [found] if isinstance(found, Check) else found
 
 
+def _shortcuts(world: AuditWorld) -> tuple[dict | None, list[Check]]:
+    """알려진 한계와 그 판정. 무엇 때문에 재지 못했든 다른 점검의 결과는 남고 FAIL이 까닭을 말한다."""
+    try:
+        known = limits.of_world(world)
+    except Exception as error:
+        reason = f"stopped at {type(error).__name__}: {error}"
+        failed = Check("known-limits", None, "the known limits can be measured", FAIL, reason)
+        return None, [failed, *(not_run(n, "the known limits were not measured")
+                                for n in SHORTCUTS)]  # fmt: skip
+    return known, _run(
+        "shortcuts", lambda: check_shortcuts([known], judged=False, example=world.example)
+    )
+
+
 def audit_world(root: str | os.PathLike, counter, *, seal: Seal | None = None) -> WorldAudit:
     """세계 폴더 하나의 점검 전부. `root`는 이미 푼 경로다. 세계 폴더에는 쓰지 않는다.
 
@@ -135,6 +154,7 @@ def audit_world(root: str | os.PathLike, counter, *, seal: Seal | None = None) -
         ]
     else:
         checks += _run("validity", lambda: validity.check_validity(world))
+    known, shortcuts = _shortcuts(world)
     checks += [
         *_run("near-names", lambda: measures.check_near_names(world, counter)),
         *_run("L11", lambda: measures.check_option_lengths(world, counter)),
@@ -142,10 +162,11 @@ def audit_world(root: str | os.PathLike, counter, *, seal: Seal | None = None) -
         *_run("V0-36", lambda: exposure.check_exposure(root)),
         *_run("L4", lambda: measures.check_world_templates(world)),
         *_run("L3", lambda: check_heuristics([world], judged=False)),
+        *shortcuts,
         *_run("reported", lambda: measures.reported_values(world, counter)),
         *not_run_here(),
     ]
-    return WorldAudit(manifest, tuple(checks), world, limits.of_world(world))
+    return WorldAudit(manifest, tuple(checks), world, known)
 
 
 def failures(checks: Iterable[Check]) -> list[str]:

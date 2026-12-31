@@ -2,7 +2,8 @@
 
 문서 대조는 research/2026-12-03-p0-p1-plan/data-examples.md를 직접 읽는다. 파일이 없으면
 건너뛰지 않고 실패한다. 문서에 없는 기대값은 mini_worlds의 규칙을 손으로 적용해 적은 고정
-값이다.
+값이다. 문서와 뜻이 달라진 문항 넷(`REWRITTEN`)은 여기 손으로 적은 값과 견주고, 문서의 조각에
+더한 글(`mini_worlds.ADDED`)은 지운 뒤에 문서와 견준다.
 """
 
 from __future__ import annotations
@@ -24,6 +25,40 @@ WRITERS = {"ex-f1": mini_worlds.write_ex_f1, "ex-f2": mini_worlds.write_ex_f2}
 # (관측 조각, 문서 조각, 문항)
 COUNTS = {"ex-f1": (15, 3, 7), "ex-f2": (11, 3, 6)}
 HOLD = "not stated"
+# 문서와 뜻이 달라져 새로 쓴 문항: 질문, 선택지와 유형, 정답, 경우 표지, 답 가능 여부, 관측의 근거 조각.
+# F1-q6: Perrik은 Vell의 keeper(o07)이고 Ormic에서는 이름만 나온다(o15). Vell의 keeper가 blenk하면
+#   처음에 glowed(o03), Day 30부터 froze(o14). Ormic의 courier가 blenk하면 rang(o11)
+# F2-q4: Raskel → Quenli → Hobrek(p06)이고 Hobrek은 teal(p05). Raskel의 색을 직접 말한 조각은 없다.
+#   규칙은 Sunel과 Pelun의 색(p03, p04)과 그 풀이(p01, p02)에서 드러난다
+# F2-q5: Kesan이 Vorrel에게 보고하고(p02) Vorrel의 윗사람은 나오지 않는다. 집(Sarn)의 색은 ochre, violet
+# F2-q6: Kesan도 정해지지 않는다. Pelon과 가까운 Pelun은 ochre였다가 violet이다(p08 뒤)
+REWRITTEN = {
+    "F1-q6": {
+        "question": "At Ormic hall, Perrik blenked the vosk. What happened to the vosk?",
+        "options": ("froze", "glowed", "rang", "bloomed", HOLD), "gold": HOLD,
+        "option_types": ("lure-nearest", "lure-nearest", "lure-role", "neutral", "hold"),
+        "case_q": "accommodate", "answerable": False, "obs_pieces": [],
+    },
+    "F2-q4": {
+        "question": "Suppose Wibu answers to Raskel. What badge does Wibu wear?",
+        "options": ("teal", "ochre", "violet", "umber", HOLD), "gold": "teal",
+        "option_types": ("gold", "lure-memory", "lure-memory", "neutral", "hold"),
+        "case_q": "accommodate", "answerable": True,
+        "obs_pieces": ["p01", "p02", "p03", "p04", "p05", "p06"],
+    },
+    "F2-q5": {
+        "question": "Suppose Fenn answers to Vorrel. What badge does Fenn wear?",
+        "options": ("ochre", "violet", "teal", "umber", HOLD), "gold": HOLD,
+        "option_types": ("lure-context", "lure-context", "neutral", "neutral", "hold"),
+        "case_q": "accommodate", "answerable": False, "obs_pieces": [],
+    },
+    "F2-q6": {
+        "question": "Suppose Pelon answers to Kesan. What badge does Pelon wear?",
+        "options": ("violet", "ochre", "teal", "umber", HOLD), "gold": HOLD,
+        "option_types": ("lure-nearest", "lure-nearest", "neutral", "neutral", "hold"),
+        "case_q": "accommodate", "answerable": False, "obs_pieces": [],
+    },
+}  # fmt: skip
 
 
 @pytest.fixture(scope="module")
@@ -46,6 +81,13 @@ def _labels(root):
 
 def _stream(root, rendering):
     return files.read_stream(root / files.STREAM_FILES[rendering])
+
+
+def _without_added(text):
+    """문서에 없는 글을 지운 것."""
+    for added in mini_worlds.ADDED:
+        text = text.replace(added, "")
+    return text
 
 
 # --- 문서 읽기 ----------------------------------------------------------------------
@@ -142,21 +184,36 @@ def test_every_learner_text_is_in_the_document(worlds, world_id):
     document = _unquoted_document()
     texts = [piece.text for rendering in vocab.RENDERINGS for piece in _stream(root, rendering)]
     for question in files.read_questions(root / files.QUESTION_FILES["choice"], "choice"):
-        texts += [question.question, *question.options]
+        texts += question.options
+        if question.item_id not in REWRITTEN:
+            texts.append(question.question)
     for text in texts:
-        assert text in document
+        assert _without_added(text) in document
+
+
+def test_the_added_texts_are_not_in_the_document_and_are_each_used_once(worlds):
+    document = _unquoted_document()
+    texts = [
+        piece.text for root, _ in worlds.values() for rendering in vocab.RENDERINGS
+        for piece in _stream(root, rendering)
+    ]  # fmt: skip
+    for added, times in zip(mini_worlds.ADDED, (1, 1, 2, 2), strict=True):
+        assert added.strip() not in document
+        assert sum(text.count(added) for text in texts) == times
 
 
 @pytest.mark.parametrize("world_id", WRITERS)
 def test_streams_are_the_document_pieces(worlds, world_id):
     root = worlds[world_id][0]
     obs = _stream(root, "obs")
-    assert [(p.piece_id, p.session, p.text) for p in obs] == _document_obs_rows(world_id)
+    found = [(p.piece_id, p.session, _without_added(p.text)) for p in obs]
+    assert found == _document_obs_rows(world_id)
     for session in ("s1", "s2", "s3", "s4"):
         seqs = [piece.seq for piece in obs if piece.session == session]
         assert seqs == list(range(1, len(seqs) + 1))
     doc = _stream(root, "doc")
-    assert [(piece.piece_id, piece.text) for piece in doc] == _document_docs(world_id)
+    found = [(piece.piece_id, _without_added(piece.text)) for piece in doc]
+    assert found == _document_docs(world_id)
     assert [(piece.session, piece.seq) for piece in doc] == [("s1", 1), ("s1", 2), ("s1", 3)]
 
 
@@ -164,6 +221,7 @@ def test_streams_are_the_document_pieces(worlds, world_id):
 def test_questions_gold_and_option_types_are_the_document(worlds, world_id):
     root = worlds[world_id][0]
     document = _document_items(world_id)
+    document |= {name: REWRITTEN[name] for name in document if name in REWRITTEN}
     items = _items(root)
     assert list(items) == list(document)
     for item_id, item in items.items():
@@ -185,6 +243,10 @@ def _document_delta(cell):
     return re.sub(note, "", cell).split("+")
 
 
+# 더한 문장이 든 관측 조각 → (문장 id들, 표지의 delta에 더해진 값)
+ADDED_LABELS = {"o15": (["V01"], []), "p02": (["G01", "G02"], ["neutral"])}
+
+
 @pytest.mark.parametrize("world_id", WRITERS)
 def test_obs_labels_follow_the_document_table(worlds, world_id):
     root = worlds[world_id][0]
@@ -193,10 +255,10 @@ def test_obs_labels_follow_the_document_table(worlds, world_id):
     assert len(rows) == COUNTS[world_id][0]
     labels = _labels(root)
     for piece_id, stmts, context, case, delta, boundary in rows:
-        label = labels[piece_id]
-        assert label["stmts"] == stmts.split(), piece_id
+        label, (more, extra) = labels[piece_id], ADDED_LABELS.get(piece_id, ([], []))
+        assert label["stmts"] == stmts.split() + more, piece_id
         assert (label["context"], label["schema_case"]) == (context, case), piece_id
-        assert label["delta"] == _document_delta(delta), piece_id
+        assert label["delta"] == _document_delta(delta) + extra, piece_id
         word = "none" if boundary == "-" else re.match(r"[a-z]+", boundary).group()
         # vocab.BOUNDARIES: 문서의 o15, p11은 switch지만 앞에 연 context이므로 return이다.
         if piece_id in ("o15", "p11"):
@@ -217,12 +279,12 @@ ITEM_KINDS = {
     "F1-q3b": ("v-bind", "F1", "role", None),
     "F1-q4": ("t-new-entities", "F1", "outcome", None),
     "F1-q5": ("u3", "F1", "outcome", ("cell", "Vell", "rang", ())),
-    "F1-q6": ("u1-near", "F1", "outcome", ("entity", "Vell", "froze", ("glowed",))),
+    "F1-q6": ("u2", "F1", "outcome", ("context", "Vell", "froze", ("glowed",))),
     "F2-q1": ("r-edge", "F2", "person", None),
     "F2-q2": ("c-chain", "F2", "color", None),
     "F2-q3": ("v-rewire", "F2", "color", None),
     "F2-q4": ("t-premise", "F2", "color", None),
-    "F2-q5": ("u1-far", "F2", "person", None),
+    "F2-q5": ("u1-far", "F2", "color", None),
     "F2-q6": ("u1-near", "F2", "color", ("entity", "Pelun", "violet", ("ochre",))),
 }
 
@@ -238,7 +300,8 @@ def test_item_kinds_and_nearest(worlds, world_id):
 
 
 # item_id → (evidence, superseded, anti, hops). 문서의 「근거 표지」. C01은 S16이 고치는
-# 규칙 칸의 진술(d1)이고 T-rule은 상속 규칙 문장이다.
+# 규칙 칸의 진술(d1)이고 T-rule은 상속 규칙 문장이다. F2-q4는 Raskel의 badge를 정하는 세 문장
+# (T09 Raskel → Quenli, T08 Quenli → Hobrek, T07 Hobrek teal)과 규칙이다.
 EVIDENCE = {
     "F1-q1": (("S10",), (), (), 1),
     "F1-q2": (("S08", "S06"), (), (), 2),
@@ -250,7 +313,7 @@ EVIDENCE = {
     "F2-q1": (("T08",), (), (), 1),
     "F2-q2": (("T09", "T08", "T07", "T-rule"), (), (), 3),
     "F2-q3": (("T03", "T11", "T04", "T-rule"), ("T02",), ("T13",), 3),
-    "F2-q4": (("T-rule",), (), (), 1),
+    "F2-q4": (("T09", "T08", "T07", "T-rule"), (), (), 3),
     "F2-q5": ((), (), (), 0),
     "F2-q6": ((), (), (), 0),
 }
@@ -309,9 +372,9 @@ def test_proper_nouns_are_the_names_in_the_text(worlds):
     labels = {**_labels(worlds["ex-f1"][0]), **_labels(worlds["ex-f2"][0])}
     expected = {
         "o03": ["Vell", "Torvane", "drell"],
-        "o15": ["Ormic"],
-        "d3": ["Vell", "Ormic", "Torvane", "drell", "Wenlo"],
-        "p02": ["Sarn", "Pelun", "Sunel", "Mirru", "Dexil"],
+        "o15": ["Ormic", "Perrik"],
+        "d3": ["Vell", "Ormic", "Torvane", "drell", "Wenlo", "Perrik"],
+        "p02": ["Sarn", "Pelun", "Sunel", "Mirru", "Dexil", "Kesan", "Vorrel"],
         "p07": ["Jule", "Quenli"],
     }
     assert {piece_id: labels[piece_id]["proper_nouns"] for piece_id in expected} == expected
@@ -365,7 +428,7 @@ FIRST_CELL = {
     "F1-q1": ("near", "near"), "F1-q2": ("near", "in"), "F1-q3": ("over2", "over2"),
     "F1-q3b": ("over2", "over2"), "F1-q4": ("near", "near"), "F1-q5": ("over2", "near"),
     "F1-q6": ("over2", "over2"), "F2-q1": ("near", "near"), "F2-q2": ("near", "near"),
-    "F2-q3": ("near", "over2"), "F2-q4": ("in", "in"), "F2-q5": ("in", "in"),
+    "F2-q3": ("near", "over2"), "F2-q4": ("near", "near"), "F2-q5": ("in", "in"),
     "F2-q6": ("near", "over2"),
 }  # fmt: skip
 
@@ -409,10 +472,10 @@ CELL_ITEMS = {
         "doc/over2": ("F1-q1", "F1-q2", "F1-q3", "F1-q3b", "F1-q4", "F1-q5", "F1-q6"),
     },
     "ex-f2": {
-        "obs/in": ("F2-q4", "F2-q5"),
+        "obs/in": ("F2-q5",),
         "obs/near": ("F2-q1", "F2-q2", "F2-q3", "F2-q4", "F2-q5", "F2-q6"),
         "obs/over2": ("F2-q1", "F2-q2", "F2-q3", "F2-q4", "F2-q5", "F2-q6"),
-        "doc/in": ("F2-q4", "F2-q5"),
+        "doc/in": ("F2-q5",),
         "doc/near": ("F2-q1", "F2-q2", "F2-q4", "F2-q5"),
         "doc/over2": ("F2-q1", "F2-q2", "F2-q3", "F2-q4", "F2-q5", "F2-q6"),
     },
@@ -443,8 +506,13 @@ def test_oracle_contexts_are_the_document_text(worlds, world_id):
         revised = item.type == "revise"
         for rendering in vocab.RENDERINGS:
             assert (ctx[rendering]["conflict"] is not None) == revised, item_id
-        lines = ctx["obs"]["conflict" if revised else "min"].split("\n")
-        assert lines == document[item_id]["obs_context"], item_id
+        found = ctx["obs"]["conflict" if revised else "min"]
+        if item_id in REWRITTEN:
+            texts = {piece.piece_id: piece.text for piece in _stream(root, "obs")}
+            expected = [texts[piece_id] for piece_id in REWRITTEN[item_id]["obs_pieces"]]
+            assert found.split("\n") == expected, item_id
+        else:
+            assert _without_added(found).split("\n") == document[item_id]["obs_context"], item_id
         if revised:
             texts = {piece.piece_id: piece.text for piece in _stream(root, "obs")}
             expected = [texts[piece_id] for piece_id in REVISE_MIN_PIECES[item_id]]
@@ -634,7 +702,7 @@ F1_FAULTS = {
     ),
     "an item asked in no cell": (_an_item_asked_nowhere, _ITEMS_SCHEMA),
     "no items at all": (_no_items_at_all, _ITEMS_SCHEMA),
-    "u1-near without a nearest": (_edit_item("F1-q6", nearest=None), _ITEMS_SCHEMA),
+    "u2 without a nearest": (_edit_item("F1-q6", nearest=None), _ITEMS_SCHEMA),
     "the first piece returns": (_edit_label("o01", boundary="return"), [_LABEL]),
     "the first piece returns, unaligned": (
         _edit_label("o01", boundary="return", session_aligned=False), [_LABEL, _LABEL],

@@ -87,6 +87,7 @@ class WorldState:
         self.heads: dict[str, str] = {}  # 집 → head
         self.names: dict[str, dict[str, None]] = {"person": {}, "place": {}, "thing": {}}
         self.former_badges: dict[str, list[str]] = {}  # 사람 → 고쳐지기 전의 badge들
+        self.badge_changes: dict[str, list[str]] = {}  # 사람 → 그 사람의 badge를 바꾼 수정 문장들
         self.order: dict[str, int] = {}  # 문장 id → 처음 나온 자리
         self._said_badges: dict[str, set[str]] = {}  # 문장이 직접 말한 badge
         self._aliases: dict[str, str] = {}
@@ -131,6 +132,17 @@ class WorldState:
 
     def house_of(self, person: str) -> str | None:
         return next((place for place, people in self.members.items() if person in people), None)
+
+    def house_colors(self, person: str) -> tuple[str, ...]:
+        """그 사람의 집에서 자기 badge로 나온 색들(옛 값도). 윗사람으로만 불린 사람은 아랫사람의
+        집이다.
+        """
+        home = self.house_of(person) or next(
+            (self.house_of(key[1]) for key, fact in self.facts.items()
+             if key[0] == "superior" and fact.value == person), None,
+        )  # fmt: skip
+        found = [self.fact("own", other) for other in self.members.get(home, ())]
+        return tuple(dict.fromkeys(value for fact in found if fact for value in fact.values()))
 
     def line_badge(self, person: str) -> tuple[str | None, tuple[str, ...], tuple[str, ...]]:
         """(현재 badge, 그것을 정한 문장들, 그 자리의 고쳐진 문장들). 규칙이 드러났는지는 보지
@@ -283,6 +295,8 @@ class WorldState:
                 past = self.former_badges.setdefault(member, [])
                 if badge not in past:
                     past.append(badge)
+                if now is not None:
+                    self.badge_changes.setdefault(member, []).append(stmt)
 
     # --- 이미 정해진 것인가 ----------------------------------------------------------
 
@@ -389,7 +403,7 @@ _UNKNOWN = Resolution(None)
 def question_forms(
     subtype: str, slots: Mapping[str, str], value_domain: str | None = None
 ) -> tuple[vocab.QuestionForm, ...]:
-    """slot에 맞는 질문 꼴. u1은 slot이 같고 값 영역만 다른 꼴이 둘일 수 있다."""
+    """slot에 맞는 질문 꼴. 끊긴 보고선(u3)은 slot이 같고 값 영역만 다른 꼴이 둘이다."""
     forms = tuple(
         form
         for form in vocab.SUBTYPES[subtype].forms
@@ -473,10 +487,11 @@ def _event_by_rule(place: str, slots: Mapping[str, str], state: WorldState) -> _
 
 
 def _resolve_color(slots: Mapping[str, str], state: WorldState) -> _Found:
-    if "superior" in slots:  # 질문 안의 전제에 규칙을 적용한다
-        if not state.rule_revealed:
+    if "superior" in slots:  # 새 사람은 제 badge가 없으니 윗사람의 badge를 물려받는다
+        badge, support, superseded = state.line_badge(slots["superior"])
+        if badge is None or not state.rule_revealed:
             return _NONE
-        return slots.get("own_color") or slots["superior_color"], state.rule_source(), ()
+        return badge, (*support, *state.rule_source()), superseded
     person = slots["person"]
     badge, support, superseded = state.line_badge(person)
     if badge is not None and state.value("own", person) is not None:
@@ -530,9 +545,10 @@ def nearest(
 ) -> Nearest | None:
     """되묻기 문항에서 투입 안의 가장 가까운 것(data-spec §5.6). 없으면 None.
 
-    u1-near는 철자가 가까운 개체, u2는 그 사람이 원래 있는 장소, u3은 같은 (직책, 동사)가 드러난
-    다른 장소(여럿이면 먼저 드러난 곳)다. slot만으로 값 영역이 정해지지 않으면 답이 있는 쪽을
-    먼저 쓴다.
+    u1-near는 철자가 가까운 사람(값은 그 사람의 badge다. 전제의 윗사람은 새 사람의 것이라 쓰지
+    않는다), u2는 그 사람이 원래 있는 장소, F1의 u3은 같은 (직책, 동사)가 드러난 다른 장소(여럿이면
+    먼저 드러난 곳)다. F2의 u3(끊긴 보고선)에는 없다. slot만으로 값 영역이 정해지지 않으면 답이
+    있는 쪽을 먼저 쓴다.
     """
     found = _find_nearest(subtype, slots, state, value_domain)
     return None if found is None else found[0]
@@ -572,15 +588,17 @@ def _nearest_question(
             if known is None or slots[slot] in known:
                 continue
             for name in _near_names(slots[slot], known):
-                return "entity", name, {**slots, slot: name}
+                # 전제는 새 사람의 것이다. 가까운 사람에게는 그 사람의 badge를 묻는다
+                asked = {key: value for key, value in slots.items() if key != "superior"}
+                return "entity", name, {**asked, slot: name}
     elif subtype == "u2":
         for place in state.places_of(slots["person"]):
             if place != slots["place"]:
                 return "context", place, {**slots, "place": place}
-    elif subtype == "u3":
-        _, role = _locate(slots, state)
+    elif subtype == "u3" and form.family == "F1":
+        here, role = _locate(slots, state)
         for kind, *where in state.facts:
-            if kind == "cell" and where[0] != slots["place"] and where[1:] == [role, slots["verb"]]:
+            if kind == "cell" and where[0] != here and where[1:] == [role, slots["verb"]]:
                 return "cell", where[0], {**slots, "place": where[0], "role": role}
     return None, "", {}
 
@@ -593,9 +611,13 @@ def lures(
     한 값이 여러 유형에 들면 앞의 것이다: stale 또는 lure-nearest, lure-surface, lure-inverse,
     lure-context, lure-role, lure-cell, lure-value 또는 lure-memory.
 
-    다른 자리의 값은 지금 값과 옛 값을 모두 센다. 되묻기 문항에서 lure-context는, 결과를 물으면
-    다른 장소의 같은 칸이고, 색이나 사람을 물으면 가장 가까운 개체가 없을 때의 집 head 쪽
-    값이다(data-examples F1-q6, F2-q5, F2-q6의 표시가 이렇다).
+    다른 자리의 값은 지금 값과 옛 값을 모두 센다. lure-context는 하위유형마다 뜻이 다르다.
+
+    - 결과: 다른 장소의 같은 (직책, 동사) 칸
+    - 전제(t-premise, t-override, u1): 윗사람의 윗사람이 단 색, 그다음에 그 집의 다른 색.
+      답할 수 있는 둘에서는 투입에 나온 나머지 색이 lure-memory다
+    - 끊긴 보고선의 badge(F2의 u3): 그 집의 색, 그다음에 다른 집 head의 색
+    - 사람: 다른 집의 head. 되묻기(u3, u4)에서는 그 사람의 윗사람과 아랫사람이 먼저다
     """
     found: dict[str, str] = {}
 
@@ -618,7 +640,7 @@ def lures(
             _add_color_lures(add, task, slots, state, near)
         elif domain == "person":
             _add_person_lures(add, task, slots, state, near)
-        elif task != "unknown":
+        else:
             add("lure-role", _roles_at(slots["place"], state))
     found.pop(answer(subtype, slots, state, value_domain), None)
     return found
@@ -635,12 +657,10 @@ def _roles_at(place: str, state: WorldState) -> list[str]:
 
 def _add_outcome_lures(add, subtype, task, slots, state: WorldState, near) -> None:
     place, role = _locate(slots, state)
-    if role is None and near is not None and near.kind == "entity":  # 모르는 사람을 물었다
-        role = _locate({**slots, "person": near.name}, state)[1]
     verb = slots["verb"]
     cells = [(key[1:], fact.values()) for key, fact in state.facts.items() if key[0] == "cell"]
     if subtype == "u3":
-        # 같은 직책의 다른 칸도 가깝다(data-examples F1-q5의 split)
+        # 같은 직책의 다른 칸도 가깝다(예시 세계 F1-q5의 split)
         around = {place, near.name if near else None}
         for (where, who, _), values in cells:
             if where in around and who == role:
@@ -652,8 +672,6 @@ def _add_outcome_lures(add, subtype, task, slots, state: WorldState, near) -> No
     for (where, who, what), values in cells:
         if where != place and (who, what) == (role, verb):
             add("lure-context", values)
-    if task == "unknown":
-        return
     for kind, same_verb in (("lure-role", True), ("lure-cell", False)):
         for (where, who, what), values in cells:
             if where == place and (what == verb) == same_verb and (who, what) != (role, verb):
@@ -664,13 +682,21 @@ def _add_outcome_lures(add, subtype, task, slots, state: WorldState, near) -> No
 
 
 def _add_color_lures(add, task, slots, state: WorldState, near) -> None:
-    if task == "transfer":
-        add("lure-memory", state.colors())
+    if "superior" in slots:
+        # t-override에서 앞의 것은 제 badge를 보지 않고 보고선만 따라간 답이다
+        above = state.value("superior", slots["superior"])
+        if above is not None:
+            add("lure-context", (state.line_badge(above)[0],))
+        add("lure-context", state.house_colors(slots["superior"]))
+        if task == "transfer":
+            add("lure-memory", state.colors())
         return
     home = state.house_of(slots["person"])
     if task == "combine":
         for person in _near_names(slots["person"], state.names["person"]):
             add("lure-surface", (state.line_badge(person)[0],))
+    if task == "unknown":
+        add("lure-context", state.house_colors(slots["person"]))
     if near is None:
         for place, head in state.heads.items():
             if place != home:
@@ -681,15 +707,14 @@ def _add_color_lures(add, task, slots, state: WorldState, near) -> None:
 
 def _add_person_lures(add, task, slots, state: WorldState, near) -> None:
     asked = slots["person"]
-    if task != "unknown":
-        add(
-            "lure-inverse",
-            (
-                key[1]
-                for key, fact in state.facts.items()
-                if key[0] == "superior" and fact.value == asked
-            ),
-        )
+    below = [
+        key[1] for key, fact in state.facts.items()
+        if key[0] == "superior" and fact.value == asked
+    ]  # fmt: skip
+    if task == "unknown":  # 묻는 관계를 다른 보고선이나 거꾸로 읽은 답
+        add("lure-context", (state.value("superior", asked), *below))
+    else:
+        add("lure-inverse", below)
     if near is None:
         home = None if task == "unknown" else state.house_of(asked)
         add("lure-context", (head for place, head in state.heads.items() if place != home))

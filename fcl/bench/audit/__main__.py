@@ -58,9 +58,10 @@ def _run(parser: StrictParser, args) -> int:
         audit = audit_world(worlds[0], counter, seal=seal)
         checks, about = audit.checks, {**about, **audit.about()}
     else:
-        checks = audit_splits(worlds, counter, seal=seal, seal_file=seal_file)
+        banks = load_banks(seal, seal_file)
+        checks = audit_splits(worlds, counter, seal=seal, seal_file=seal_file, banks=banks)
         about["worlds"] = [Path(world).name for world in worlds]
-        about["known_limits"] = limits.between_splits(load_banks(seal, seal_file))
+        about["known_limits"] = limits.between_splits(banks)
     record = report.document(args.command, checks, **about)
     report.write(out, record)
     for check in checks:

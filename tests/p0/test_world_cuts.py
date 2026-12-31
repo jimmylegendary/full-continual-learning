@@ -94,8 +94,12 @@ def test_cut_tiers_by_hand():
 # --- 할당(기준 3) ------------------------------------------------------------------------
 
 
+# 몫의 표의 처음 다섯 줄에서 core의 (u1, u2, u3, u4). 손으로 셌다
+CORE_ASKS = [(1, 1, 2, 0), (0, 0, 3, 1), (0, 1, 2, 1), (1, 1, 2, 0), (1, 0, 3, 0)]
+
+
 def test_each_cell_asks_the_quota(worlds):  # noqa: F811
-    for folder in worlds.values():
+    for folder, asks in zip(worlds.values(), CORE_ASKS, strict=True):
         for tier, count in ASKED.items():
             asked = folder.cuts["obs"][tier]["item_ids"]
             assert len(asked) == count
@@ -112,7 +116,7 @@ def test_each_cell_asks_the_quota(worlds):  # noqa: F811
         core = Counter(item.subtype for item in folder.items if item.band == 0)
         transfer = {"t-new-entities": 3, "t-premise": 2, "t-override": 1}
         assert {name: core[name] for name in transfer} == transfer
-        assert [core[name] for name in ("u1-near", "u1-far", "u2", "u3", "u4")] == [1, 0, 1, 1, 1]
+        assert (core["u1-near"] + core["u1-far"], core["u2"], core["u3"], core["u4"]) == asks
 
 
 def test_core_case_labels(worlds):  # noqa: F811
@@ -176,13 +180,19 @@ def test_plans_that_break_the_quota_are_refused():
 
 @pytest.mark.parametrize("split", ["train", "dev", "sealed"])
 def test_every_plan_keeps_the_fixed_shares(split):
-    """난수를 바꿔도 할당과 되묻기의 종류가 그대로다."""
+    """세계와 난수가 바뀌어도 할당이 그대로다. 되묻기의 자리는 세계마다 표의 한 줄이다."""
     for seed in range(40):
-        slots = plan_items(split, random.Random(seed))
+        slots = plan_items(split, random.Random(seed), seed=seed)
         check_plan(split, slots)
-        core = Counter(slot.subtype for slot in slots if slot.band == 0 and slot.type == "unknown")
-        last = "u1-far" if split == "train" else "u4"
-        assert core == {"u1-near": 1, "u2": 1, "u3": 1, last: 1}
+        asked = [slot for slot in slots if slot.type == "unknown"]
+        # core에는 자기 badge를 모르는 사람 하나, 전제나 줄 서기 하나, 장소를 묻는 것 둘이다
+        core = Counter(slot.form for slot in asked if slot.band == 0)
+        queue = "superior" if split == "train" else "queue"
+        assert (core["badge"], core["premise"] + core[queue]) == (1, 1)
+        places = [slot for slot in asked if slot.family == "F1"]
+        assert sum(slot.band == 0 for slot in places) == 2
+        assert {slot.subtype for slot in places} <= {"u2", "u3"}
+        assert sum(slot.family == "F3" for slot in asked) == (0 if split == "train" else 1)
         assert sum(slot.anti for slot in slots) >= 4  # 14의 25%
         (twice,) = [slot for slot in slots if slot.twice]
         assert (twice.band, twice.gap) == (2, "far")
@@ -216,10 +226,6 @@ def test_answerable_items_need_their_evidence_and_every_revision(worlds):  # noq
             for rendering, needs in basis.needs.items():
                 order = folder.order[rendering]
                 assert list(needs) == sorted(needs, key=order.index)
-                if item.type == "transfer" and item.value_domain == "color" and rendering == "obs":
-                    evidence = {s for s in item.evidence_stmts if s in order}
-                    assert set(needs) == evidence
-                    continue
                 found = resolve(state=folder.state(rendering), **basis.query)
                 assert set(needs) == {*found.evidence, *_revisions(folder, found.superseded)}
                 # 묻는 자리를 고친 문장은 하나도 빠지지 않는다
@@ -251,7 +257,7 @@ def _direct_revisions(folder: Folder, basis, order) -> set[str]:
 
 def _anchors(folder: Folder, basis, rendering: str) -> set[str]:
     """되묻기 문항이 기댈 자리: 질문이 부르는 아는 이름이 처음 나오는 문장, 가장 가까운 것의 지금
-    값을 정하는 문장.
+    값을 정하는 문장. u2는 그 사람이 그 장소에 들렀다는 문장도 있어야 한다.
     """
     (form,) = question_forms(**basis.query)
     named = {basis.slots[slot] for slot, kind in form.slots.items() if kind in KINDS}
@@ -259,6 +265,15 @@ def _anchors(folder: Folder, basis, rendering: str) -> set[str]:
     for name in named:
         told = [s for s in folder.order[rendering] if name in _values(folder.statements[s])]
         found.update(told[:1])
+    if basis.subtype == "u2":
+        where = basis.slots["person"], basis.slots["place"]
+        visits = [
+            s for s in folder.order[rendering]
+            if (folder.statements[s]["slots"].get("person"),
+                folder.statements[s]["slots"].get("place")) == where
+        ]  # fmt: skip
+        assert folder.statements[visits[0]]["kind"] == "NEUTRAL"
+        found.add(visits[0])
     source = nearest_source(state=folder.state(rendering), **basis.query)
     return {*found, *source.evidence, *_revisions(folder, source.superseded)}
 
@@ -280,7 +295,7 @@ def test_unknown_items_need_their_anchors(worlds):  # noqa: F811
             for rendering, needs in basis.needs.items():
                 assert set(needs) == _anchors(folder, basis, rendering)
             assert set(item.valid_cells) == _cells(folder, basis.needs)
-            assert basis.needs["obs"] or item.band == 0
+            assert basis.needs["obs"] and basis.needs["doc"]
             if item.band:
                 later += 1
                 smaller = list(TARGETS)[: item.band]
@@ -291,20 +306,21 @@ def test_unknown_items_need_their_anchors(worlds):  # noqa: F811
                     for stmt in label["stmts"]
                 }
                 assert missing
-            if item.band and item.subtype == "u1-far":
+            if item.subtype == "u1-far":  # 아는 이름은 새 사람의 윗사람뿐이다
                 (first,) = basis.needs["obs"]
-                assert basis.slots["place"] in _values(folder.statements[first])
+                assert basis.slots["superior"] in _values(folder.statements[first])
     assert later == 5 * 6
 
 
-def test_an_unknown_item_without_anchors_is_asked_everywhere(train):  # noqa: F811
-    """train의 core에는 아는 것을 하나도 부르지 않는 u1-far가 있다. 근거 글도 비어 있다."""
-    free = [item for item in train.items if not any(item.basis.needs.values())]
-    assert [(item.record.subtype, item.record.band) for item in free] == [("u1-far", 0)]
-    (item,) = free
-    assert set(item.basis.slots) == {"person"}
-    assert set(item.record.valid_cells) == set(files.CELLS)
-    assert item.oracle_ctx["obs"] == item.oracle_ctx["doc"] == {"min": "", "conflict": None}
+def test_no_train_ask_back_is_free_of_anchors(train):  # noqa: F811
+    """되묻기는 모두 투입이 부른 이름 하나는 부른다. 아무것도 부르지 않는 질문은 그것만으로 되묻기인
+    줄 알 수 있다. 근거 글은 비어 있다.
+    """
+    asked = [item for item in train.items if item.record.type == "unknown"]
+    assert len(asked) == 10
+    for item in asked:
+        assert item.basis.needs["obs"] and item.basis.needs["doc"]
+        assert item.oracle_ctx["obs"] == item.oracle_ctx["doc"] == {"min": "", "conflict": None}
 
 
 def test_an_item_revised_twice_waits_for_the_second_revision(worlds):  # noqa: F811
@@ -356,7 +372,8 @@ _ROLE_SLOTS = {"place": "Vell", "person": "Orrick"}
          "not-new"),
         (HALL, Query("u3", {"place": "Vell", "person": "Orrick", "role": "keeper", "verb": "narp",
                      "thing": "bramit"}, "outcome"), "no-nearest"),
-        (HOUSE, Query("u1-near", {"person": "Sefton"}, "person", new=("person",)), "not-new"),
+        (HOUSE, Query("u1-near", {"person": "Sefton", "superior": "Maren"}, "color",
+                      new=("person",)), "not-new"),
         (HOUSE[:4], Query("c-chain", {"person": "Orrick"}, "color"), "not-stated"),
     ],
 )  # fmt: skip
@@ -367,8 +384,9 @@ def test_questions_that_cannot_be_asked(statements, query, reason):
 
 def test_an_anchor_that_only_one_rendering_tells_is_refused():
     """기댈 자리가 문서에만 있으면 관측에서는 기댈 것이 없는 채로 모든 칸에서 묻게 된다."""
-    asked = Query("u1-far", {"place": "Dorn", "person": "Nobody"}, "role", new=("person",))
-    both = reader_of(*HALL, ("BIND", {"place": "Dorn", "person": "Maren", "role": "keeper"}))
+    slots = {"person": "Nobody", "superior": "Maren"}
+    asked = Query("u1-far", slots, "color", new=("person",))
+    both = reader_of(*HALL, ("NEUTRAL", {"place": "Dorn", "person": "Maren"}))
     assert both.check(asked).needs == {"obs": ("S5",), "doc": ("S5",)}
     neither = reader_of(*HALL)
     assert neither.check(asked).needs == {"obs": (), "doc": ()}
@@ -513,3 +531,18 @@ def test_writing_a_broken_basis_is_refused(copy):
         ItemBasis.from_record({**first.to_record(), "note": "x"})
     write_item_basis(copy, records)
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("subtype", ["t-premise", "t-override", "u1-far", "u1-near"])
+def test_a_premise_that_tells_a_color_is_refused(subtype):
+    """전제는 두 사람만 말한다. 색을 함께 말하는 줄은 읽지도 쓰지도 않는다."""
+
+    def record(**colors: str) -> dict:
+        slots = {"person": "Jaxen", "superior": "Mirru", **colors}
+        query = {"subtype": subtype, "slots": slots, "value_domain": "color"}
+        return {"item_id": "0" * 12, "query": query, "needs": {"obs": [], "doc": []}}
+
+    assert ItemBasis.from_record(record()).slots == {"person": "Jaxen", "superior": "Mirru"}
+    for colors in ({"superior_color": "violet"}, {"own_color": "teal", "superior_color": "ochre"}):
+        with pytest.raises(FormatError, match="item basis"):
+            ItemBasis.from_record(record(**colors))

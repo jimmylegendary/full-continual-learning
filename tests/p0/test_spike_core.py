@@ -14,6 +14,7 @@ import signal
 import stat
 import subprocess
 import sys
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -27,6 +28,7 @@ from experiments.p0.spike import (
     machine,
     parent,
     plan,
+    reading,
     records,
     registry,
     report,
@@ -36,7 +38,10 @@ from fcl.runtime.code_state import code_root
 from tests.p0 import clean_tree, tiny_model
 from tests.p0.test_cli_journey import marked, with_mark
 
-NAMES = ["quick.BS-1.first", "long.BS-1.all", "long.BS-2.no-evidence", "long.BS-2.unrelated"]
+NAMES = [
+    "quick.BS-1.first", "long.BS-1.obs", "long.BS-1.doc",
+    "long.BS-2.no-evidence", "long.BS-2.unrelated",
+]  # fmt: skip
 MADE = (*(f"{item}.json" for item in registry.ITEMS), "spike.json", "tables.md")
 
 
@@ -158,15 +163,16 @@ def test_a_line_is_printed_for_every_child_and_the_quick_table_before_the_long_s
     lines = rehearsal.done.stdout.splitlines()
     told = [line.split()[1:4] for line in lines if line.startswith("[")]
     told = [row for row in told if row[1] in NAMES]
-    quick, ceiling, nothing, unrelated = NAMES
+    quick, obs, doc, nothing, unrelated = NAMES
     assert told == [
-        ["m0", quick, "ok"], ["m1", quick, "ok"], ["m0", ceiling, "ok"], ["m1", ceiling, "ok"],
+        ["m0", quick, "ok"], ["m1", quick, "ok"],
+        ["m0", obs, "ok"], ["m0", doc, "ok"], ["m1", obs, "ok"], ["m1", doc, "ok"],
         ["m0", nothing, "ok"], ["m0", unrelated, "ok"],
         ["m1", nothing, "ok"], ["m1", unrelated, "ok"],
     ]  # fmt: skip
     table = next(at for at, line in enumerate(lines) if line.startswith("## 빠른 단계 BS-1"))
     at = {line.split()[2]: n for n, line in enumerate(lines) if line.startswith("[")}
-    assert at["quick.BS-1.first"] < table < at["long.BS-1.all"]
+    assert at["quick.BS-1.first"] < table < at["long.BS-1.obs"]
 
 
 def test_a_rehearsal_is_never_evidence(rehearsal):
@@ -194,15 +200,18 @@ def test_the_children_get_the_threads_of_this_machine(rehearsal):
 
 
 def test_the_two_models_answer_the_same_items_of_the_same_worlds(rehearsal):
-    asked = []
-    for label in ("m0", "m1"):
-        calls = read(rehearsal.out / f"parts/{label}/long.BS-1.all.json")["value"]["scored_calls"]
-        asked.append(
-            [(c["seed"], c["line"], [p["item_id"] for p in c["predictions"]]) for c in calls]
-        )
-    assert asked[0] == asked[1]
-    chosen = read(rehearsal.out / "worlds.json")["worlds"][0]["item_ids"]
-    assert set(asked[0][0][2]) == {ids[0] for ids in chosen.values()}
+    for config in ("obs", "doc"):
+        asked = []
+        for label in ("m0", "m1"):
+            calls = read(rehearsal.out / f"parts/{label}/long.BS-1.{config}.json")["value"][
+                "scored_calls"
+            ]
+            asked.append(
+                [(c["seed"], c["line"], [p["item_id"] for p in c["predictions"]]) for c in calls]
+            )
+        assert asked[0] == asked[1]
+        chosen = read(rehearsal.out / "worlds.json")["worlds"][0]["item_ids"]
+        assert set(asked[0][0][2]) == {ids[0] for ids in chosen.values()}
 
 
 def test_the_prompts_in_the_raw_records_hold_the_evidence_only(rehearsal):
@@ -218,8 +227,10 @@ def test_the_prompts_in_the_raw_records_hold_the_evidence_only(rehearsal):
             given = files.read_oracle_ctx(folder / files.oracle_ctx_file(item_id))["obs"]
             text = given["conflict"] if kind == "revise" else given["min"]
             prompt = render_prompt(text, items[item_id].question)
+            choice_prompt = render_prompt(text, items[item_id].question, items[item_id].options)
             expected.add((item_id, sha256(prompt.encode()).hexdigest()))
-    assert len(expected) == 8
+            expected.add((item_id, sha256(choice_prompt.encode()).hexdigest()))
+    assert len(expected) == 16
     lines = (rehearsal.out / "raw/m0/quick.BS-1.first.jsonl").read_text("utf-8").splitlines()
     found = {
         (row["item_or_piece_id"], row["prompt_sha256"])
@@ -233,7 +244,7 @@ def test_the_quick_and_long_answers_are_compared(rehearsal):
     for found in read(rehearsal.out / "BS-1.json")["models"].values():
         assert found["quick_and_long_reason"] is None
         assert {mode: pair["compared"] for mode, pair in found["quick_and_long"].items()} == {
-            "gen": 8, "choice-pmi": 8,
+            "gen": 8, "choice-gen": 8, "choice-pmi": 8,
         }  # fmt: skip
 
 
@@ -244,18 +255,39 @@ def test_the_tables_hold_values_and_no_verdict(rehearsal):
     facts = read(rehearsal.out / "run.json")["machine"]["facts"]
     assert facts["collected_at"][:10] not in text
     assert "이 실험의 집계" in text and "세계 평균" in text
-    first_two = text.split("\n## BS-5")[0]
+    bs1_section = text.split("\n## BS-1")[1].split("\n## BS-2")[0]
+    bs2_section = text.split("\n## BS-2")[1].split("\n## BS-5")[0]
     note = "구간은 문항이 서로 독립이라고 본 값이다. 같은 세계의 문항은 묶여 있다"
-    assert first_two.count(note) == 2
-    rows = [line for line in first_two.splitlines() if line.startswith(("| m0 |", "| m1 |"))]
-    # BS-1: 모델마다 (다섯 줄 + 곁줄 하나) × 방식 둘. BS-2: 모델마다 다섯 줄 × (둘 + 하나 + 둘)
-    assert len(rows) == 2 * 12 + 2 * 25
-    for row in rows:
-        assert (" gen " in row) != (" choice-pmi " in row)
-        assert ("1/5" in row) == (" choice-pmi " in row)
-    assert "| BS-1 | RAN | 2 | 0 | 0 | 0 |" in text
+    assert bs1_section.count(note) == 1
+    assert bs2_section.count(note) == 1
+    assert (bs1_section + bs2_section).count(note) == 2
+    assert "| obs |" in bs1_section and "| doc |" in bs1_section
+    assert "| choice-gen |" in bs1_section and "| choice-gen |" in bs2_section
+    assert "깊이(hops)" in bs1_section
+    bs1_main = bs1_section.split("\n### ")[0]
+    main_rows = [line for line in bs1_main.splitlines() if line.startswith(("| m0 |", "| m1 |"))]
+    # BS-1 본표: 모델마다 obs (5줄 + 곁줄 1) × 3방식 = 18 + doc (5줄) × 3방식 = 15 → 33줄
+    assert len(main_rows) == 2 * 33
+    bs2_rows = [line for line in bs2_section.splitlines() if line.startswith(("| m0 |", "| m1 |"))]
+    # BS-2: 모델마다 5줄 × (근거없음 3 + prior 1 + 무관 3 = 7) → 35줄
+    assert len(bs2_rows) == 2 * 35
+    for row in main_rows + bs2_rows:
+        has_choice = (" choice-gen " in row) or (" choice-pmi " in row)
+        assert (" gen " in row) != has_choice
+        assert ("1/5" in row) == has_choice
+    assert "| BS-1 | RAN | 4 | 0 | 0 | 0 |" in text
     assert "| BS-2 | RAN | 4 | 0 | 0 | 0 |" in text
     assert "| 빠른 단계 | RAN |" in text
+
+
+def test_result_schema_versions_are_bumped_only_where_meaning_changed(rehearsal):
+    assert read(rehearsal.out / "run.json")["schema_version"] == "fcl.spike-run/v1"
+    assert read(rehearsal.out / "quick.json")["schema_version"] == "fcl.spike/v1"
+    assert read(rehearsal.out / "BS-1.json")["schema_version"] == "fcl.spike-item/v1"
+    assert read(rehearsal.out / "BS-2.json")["schema_version"] == "fcl.spike-item/v1"
+    assert read(rehearsal.out / "spike.json")["schema_version"] == "fcl.spike/v0"
+    for item in ("BS-3", "BS-5", "BS-6", "BS-7"):
+        assert read(rehearsal.out / f"{item}.json")["schema_version"] == "fcl.spike-item/v0"
 
 
 def test_the_run_leaves_nothing_behind(rehearsal):
@@ -276,13 +308,570 @@ def test_report_makes_the_same_bytes_and_only_reads(rehearsal, tmp_path):
     assert tree(rehearsal.out) == before
 
 
+@pytest.fixture(scope="module")
+def scored_source(tmp_path_factory):
+    """실제 채점 함수로 만든 작은 part 둘. 모델 subprocess는 띄우지 않는다."""
+    from tests.p0.test_spike_reading import knowing, measure
+
+    root = tmp_path_factory.mktemp("spike-scored-parts")
+    tokenizer = root / "tokenizer"
+    source = root / "source"
+    tiny_model.build_tiny_tokenizer(
+        tiny_model.world_corpus(), tokenizer, tiny_model.WORLD_VOCAB_SIZE
+    )
+    assert worlds.prepare(tokenizer, source, small=True)
+    small = worlds.read_worlds(source)
+    full = [
+        worlds.World(
+            world.folder,
+            {
+                "seed": world.seed,
+                "world_hash": world.world_hash,
+                "item_ids": worlds.choose_items(list(world.items.values()), 5, world.seed),
+            },
+        )
+        for world in small
+    ]
+    names = [
+        "long.BS-1.obs", "long.BS-1.doc", "long.BS-2.no-evidence", "long.BS-2.unrelated",
+    ]  # fmt: skip
+    run = make_run({"m0": names})
+    records.write_json(source / records.RUN_FILE, run)
+    hashes = {str(world.seed): world.world_hash for world in full}
+    for name in names:
+        value = measure(full, name, knowing(full))[0]
+        records.write_json(
+            records.part_path(source, "m0", name),
+            records.make_part(
+                run, "m0", name, outcome="ok", elapsed_s=1.0, weights_origin="random-init",
+                dtype="float32", world_hashes=hashes, value=value,
+            ),
+        )
+    return source
+
+
+def test_report_accepts_valid_scored_values(scored_source, tmp_path):
+    out = tmp_path / "report-output"
+    assert call("report", "--from", scored_source, "--out", out) == 0
+    assert (out / "BS-1.json").is_file() and (out / "BS-2.json").is_file()
+    text = (out / "tables.md").read_text(encoding="utf-8")
+    bs1_section = text.split("\n## BS-1")[1].split("\n## BS-2")[0]
+    bs2_section = text.split("\n## BS-2")[1].split("\n## BS-5")[0]
+    note = "구간은 문항이 서로 독립이라고 본 값이다. 같은 세계의 문항은 묶여 있다"
+    assert bs1_section.count(note) == 1
+    assert bs2_section.count(note) == 1
+    assert (bs1_section + bs2_section).count(note) == 2
+
+
+def _finish_rejects(source, out, capsys):
+    assert parent.finish(source, out) == 1
+    error = capsys.readouterr().err
+    assert "no tables:" in error
+    assert not out.exists()
+    return error
+
+
+def _write_part(path, part):
+    path.unlink()
+    records.write_json(path, part)
+
+
+def _copied_scored_part(scored_source, tmp_path, name):
+    source = tmp_path / "source"
+    shutil.copytree(scored_source, source)
+    path = source / f"parts/m0/{name}.json"
+    return source, path, read(path)
+
+
+def _empty_saved_call(call_row):
+    call_row.update(
+        asked=0, note=reading.NOTHING_ASKED, result=None, hops={}, predictions=[],
+    )  # fmt: skip
+
+
+def _empty_scored_result(call_row, world_hash, item):
+    state = reading.scoring.RunState(
+        run_id=(
+            f"{call_row['seed']}-{call_row['rendering']}-{call_row['line']}-{call_row['mode']}"
+        ),
+        mode=call_row["mode"], rendering=call_row["rendering"], status="NOT RUN", grade=0,
+        world_hash=world_hash,
+    )  # fmt: skip
+    return reading.scoring.aggregate(
+        state, [], required={item["tier"]: [item["item_id"]]},
+    )
+
+
+def _change_first_result_id(call_row):
+    items = call_row["result"]["items"]
+    old = items[0]["item_id"]
+    new = "different-item-id"
+    assert new not in {item["item_id"] for item in items}
+    items[0]["item_id"] = new
+    call_row["hops"][new] = call_row["hops"].pop(old)
+    prediction = next(row for row in call_row["predictions"] if row["item_id"] == old)
+    prediction["item_id"] = new
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        ("missing-hop", "missing IDs="),
+        ("extra-hop", "extra IDs="),
+        ("bs2-extra-hop", "extra IDs="),
+        ("bool-depth", "invalid depth"),
+        ("zero-depth", "invalid depth"),
+        ("non-integer-depth", "invalid depth"),
+        ("correct-count", "tiers/"),
+        ("scored-count", "tiers/"),
+        ("type-asked-count", "tiers/"),
+        ("asked-count", "asked mismatch"),
+    ],
+)
+def test_report_rejects_inconsistent_scored_calls(scored_source, tmp_path, capsys, change, expected):
+    source = tmp_path / "source"
+    shutil.copytree(scored_source, source)
+    name = "long.BS-2.no-evidence" if change == "bs2-extra-hop" else "long.BS-1.obs"
+    part_path = source / f"parts/m0/{name}.json"
+    part = read(part_path)
+    call_row = next(
+        call
+        for call in part["value"]["scored_calls"]
+        if call["result"] is not None and call["result"]["items"]
+    )
+    first = call_row["result"]["items"][0]
+    item_id = first["item_id"]
+    if change == "missing-hop":
+        del call_row["hops"][item_id]
+    elif change == "extra-hop":
+        call_row["hops"]["extra-item-id"] = 1
+    elif change == "bs2-extra-hop":
+        call_row["hops"]["extra-item-id"] = 1
+    elif change == "bool-depth":
+        call_row["hops"][item_id] = True
+    elif change == "zero-depth":
+        call_row["hops"][item_id] = 0
+    elif change == "non-integer-depth":
+        call_row["hops"][item_id] = 1.5
+    elif change in ("correct-count", "scored-count"):
+        count = "correct" if change == "correct-count" else "scored"
+        call_row["result"]["tiers"][first["tier"]]["by_type"][first["type"]][count] += 1
+    elif change == "type-asked-count":
+        call_row["result"]["tiers"][first["tier"]]["by_type"][first["type"]]["n"] += 1
+    elif change == "asked-count":
+        call_row["asked"] += 1
+
+    part_path.write_text(json.dumps(part, ensure_ascii=False) + "\n", encoding="utf-8")
+    out = tmp_path / "report-output"
+    assert call("report", "--from", source, "--out", out) == 1
+    error = capsys.readouterr().err
+    assert expected in error
+    if change == "missing-hop":
+        assert item_id in error
+    assert f"parts/m0/{name}.json" in error
+    line = "no-evidence" if name.startswith("long.BS-2") else "evidence"
+    assert "seed=" in error and f"line='{line}'" in error and "mode='gen'" in error
+    assert "no tables:" in error
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("outcome", ["ok", "oom"])
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [("duplicate", "duplicate scored call"), ("outer-mode", "result.mode"),
+     ("line-typo", "unexpected line/mode"), ("line-mode", "unexpected line/mode"),
+     ("outer-rendering", "result.rendering"), ("outer-seed", "result.run_id"),
+     ("wrong-inner-line", "result.run_id")],
+)
+def test_report_rejects_invalid_call_identity(
+    scored_source, tmp_path, capsys, outcome, change, expected
+):
+    source = tmp_path / "source"
+    shutil.copytree(scored_source, source)
+    name = "long.BS-2.no-evidence" if change == "line-mode" else "long.BS-1.obs"
+    path = source / f"parts/m0/{name}.json"
+    part = read(path)
+    calls = part["value"]["scored_calls"]
+    first, second = worlds.world_seeds(True)
+    call_row = next(c for c in calls if c["seed"] == second and c["mode"] == "gen")
+    if outcome == "oom":
+        part.update(outcome="oom", reason={"kind": "exception", "name": "X", "text": "full"})
+        calls[:] = [call_row]
+    if change == "duplicate":
+        calls.append(call_row)
+    elif change == "outer-mode":
+        call_row["mode"] = "choice-gen"
+    elif change == "line-typo":
+        call_row["line"] = "evidene"
+    elif change == "line-mode":
+        call_row["line"] = "prior-only"
+        call_row["result"]["run_id"] = f"{second}-obs-prior-only-gen"
+    elif change == "outer-rendering":
+        call_row["rendering"] = "doc"
+    elif change == "outer-seed":
+        call_row["seed"] = first
+    elif change == "wrong-inner-line":
+        call_row["result"]["run_id"] = f"{second}-obs-evidence-min-gen"
+    path.write_text(json.dumps(part, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    out = tmp_path / "report-output"
+    assert call("report", "--from", source, "--out", out) == 1
+    error = capsys.readouterr().err
+    assert "no tables:" in error and f"parts/m0/{name}.json" in error and expected in error
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("change", ["empty", "missing-call", "missing-world"])
+def test_report_rejects_incomplete_ok_parts(scored_source, tmp_path, capsys, change):
+    source = tmp_path / "source"
+    shutil.copytree(scored_source, source)
+    name = "long.BS-1.obs"
+    path = source / f"parts/m0/{name}.json"
+    part = read(path)
+    calls = part["value"]["scored_calls"]
+    if change == "empty":
+        calls.clear()
+    elif change == "missing-call":
+        calls.pop()
+    else:
+        seed = calls[-1]["seed"]
+        calls[:] = [c for c in calls if c["seed"] != seed]
+        del part["world_hashes"][str(seed)]
+    path.write_text(json.dumps(part, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    out = tmp_path / "report-output"
+    assert call("report", "--from", source, "--out", out) == 1
+    error = capsys.readouterr().err
+    assert f"parts/m0/{name}.json" in error and "missing scored calls" in error
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("which", ["all", "one-mode"])
+def test_report_rejects_empty_successful_bs1_calls(scored_source, tmp_path, capsys, which):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    calls = part["value"]["scored_calls"]
+    for call_row in calls if which == "all" else calls[:1]:
+        _empty_saved_call(call_row)
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+def test_report_rejects_an_empty_bs1_line_with_matching_pairs(scored_source, tmp_path, capsys):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    calls = part["value"]["scored_calls"]
+    for call_row in calls:
+        if call_row["line"] == "evidence-min":
+            _empty_saved_call(call_row)
+    part["value"]["pairs"] = sum(
+        call_row["asked"]
+        for call_row in calls
+        if call_row["line"] == "evidence" and call_row["mode"] == "gen"
+    )
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("pairs", True), ("pairs", 0), ("pairs", -1), ("pairs", 1.5),
+        ("revise_without_old_text", True), ("revise_without_old_text", -1),
+        ("revise_without_old_text", 1.5),
+        ("revise_same_text", True), ("revise_same_text", -1), ("revise_same_text", 1.5),
+    ],  # fmt: skip
+)
+def test_report_rejects_invalid_successful_bs1_totals(scored_source, tmp_path, capsys, field, bad):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    part["value"][field] = bad
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+def test_report_rejects_missing_bs1_pairs(scored_source, tmp_path, capsys):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    del part["value"]["pairs"]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+def test_report_rejects_bs1_pairs_that_do_not_match_asked_calls(scored_source, tmp_path, capsys):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    part["value"]["pairs"] += 1
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+@pytest.mark.parametrize("outcome", ["ok", "oom"])
+def test_report_rejects_bs1_modes_with_different_same_sized_item_sets(
+    scored_source, tmp_path, capsys, outcome
+):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[0]
+    call_row = next(
+        c for c in part["value"]["scored_calls"]
+        if c["seed"] == seed and c["line"] == "evidence" and c["mode"] == "choice-gen"
+    )
+    _change_first_result_id(call_row)
+    if outcome == "oom":
+        part["outcome"] = "oom"
+        part["reason"] = {"kind": "exception", "name": "X", "text": "full"}
+        part["value"]["scored_calls"] = [
+            c for c in part["value"]["scored_calls"]
+            if c["seed"] == seed and c["line"] == "evidence"
+        ]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+@pytest.mark.parametrize("outcome", ["ok", "oom"])
+def test_report_rejects_non_mapping_world_hashes_for_scored_values(
+    scored_source, tmp_path, capsys, outcome
+):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    if outcome == "oom":
+        part["outcome"] = "oom"
+        part["reason"] = {"kind": "exception", "name": "X", "text": "full"}
+        part["value"]["scored_calls"] = part["value"]["scored_calls"][:3]
+    part["world_hashes"] = []
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+@pytest.mark.parametrize("outcome", ["ok", "oom"])
+@pytest.mark.parametrize("change", ["copy-world", "result-hash"])
+def test_report_rejects_scored_results_with_the_wrong_world_hash(
+    scored_source, tmp_path, capsys, outcome, change
+):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    calls = part["value"]["scored_calls"]
+    first, second = worlds.world_seeds(True)
+    source_call = next(c for c in calls if c["seed"] == first and c["mode"] == "gen")
+    target_call = next(c for c in calls if c["seed"] == second and c["mode"] == "gen")
+    if change == "copy-world":
+        for field in ("asked", "hops", "predictions", "result"):
+            target_call[field] = deepcopy(source_call[field])
+        target_call["result"]["run_id"] = f"{second}-obs-evidence-gen"
+    else:
+        target_call["result"]["world_hash"] = "0" * 64
+    if outcome == "oom":
+        part["outcome"] = "oom"
+        part["reason"] = {"kind": "exception", "name": "X", "text": "full"}
+        part["value"]["scored_calls"] = [target_call]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+@pytest.mark.parametrize("outcome", ["ok", "oom"])
+def test_report_rejects_missing_hash_for_a_scored_seed(scored_source, tmp_path, capsys, outcome):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    second = worlds.world_seeds(True)[1]
+    del part["world_hashes"][str(second)]
+    if outcome == "oom":
+        part["outcome"] = "oom"
+        part["reason"] = {"kind": "exception", "name": "X", "text": "full"}
+        part["value"]["scored_calls"] = [
+            c for c in part["value"]["scored_calls"] if c["seed"] == second and c["mode"] == "gen"
+        ]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+@pytest.mark.parametrize("outcome", ["ok", "oom"])
+def test_report_rejects_empty_world_hash_for_a_scored_seed(scored_source, tmp_path, capsys, outcome):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[1]
+    part["world_hashes"][str(seed)] = ""
+    if outcome == "oom":
+        part["outcome"] = "oom"
+        part["reason"] = {"kind": "exception", "name": "X", "text": "full"}
+        part["value"]["scored_calls"] = [
+            c for c in part["value"]["scored_calls"] if c["seed"] == seed and c["mode"] == "gen"
+        ]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+def test_report_rejects_missing_hash_for_an_empty_unrelated_seed(scored_source, tmp_path, capsys):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[0]
+    for call_row in part["value"]["scored_calls"]:
+        if call_row["seed"] == seed:
+            _empty_saved_call(call_row)
+    del part["world_hashes"][str(seed)]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+def test_report_rejects_empty_successful_no_evidence_calls(scored_source, tmp_path, capsys):
+    name = "long.BS-2.no-evidence"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    for call_row in part["value"]["scored_calls"]:
+        _empty_saved_call(call_row)
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+@pytest.mark.parametrize(
+    ("outcome", "line", "mode"),
+    [("ok", "no-evidence", "choice-gen"), ("oom", "no-evidence", "choice-gen"),
+     ("ok", "prior-only", "choice-pmi")],
+)
+def test_report_rejects_bs2_modes_with_different_same_sized_item_sets(
+    scored_source, tmp_path, capsys, outcome, line, mode
+):
+    name = "long.BS-2.no-evidence"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[0]
+    calls = part["value"]["scored_calls"]
+    target = next(c for c in calls if c["seed"] == seed and c["line"] == line and c["mode"] == mode)
+    _change_first_result_id(target)
+    if outcome == "oom":
+        part["outcome"] = "oom"
+        part["reason"] = {"kind": "exception", "name": "X", "text": "full"}
+        part["value"]["scored_calls"] = [c for c in calls if c["seed"] == seed]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+@pytest.mark.parametrize("outcome", ["ok", "oom"])
+def test_report_rejects_mixed_empty_unrelated_modes(scored_source, tmp_path, capsys, outcome):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    calls = part["value"]["scored_calls"]
+    seed = next(
+        seed for seed in worlds.world_seeds(True)
+        if any(c["seed"] == seed and c["result"] is not None for c in calls)
+    )
+    target = next(c for c in calls if c["seed"] == seed and c["mode"] == "gen")
+    _empty_saved_call(target)
+    if outcome == "oom":
+        part["outcome"] = "oom"
+        part["reason"] = {"kind": "exception", "name": "X", "text": "full"}
+        part["value"]["scored_calls"] = [c for c in calls if c["seed"] == seed]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+def test_report_rejects_an_invalid_empty_unrelated_note(scored_source, tmp_path, capsys):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[0]
+    for call_row in part["value"]["scored_calls"]:
+        if call_row["seed"] == seed:
+            _empty_saved_call(call_row)
+    target = next(c for c in part["value"]["scored_calls"] if c["seed"] == seed)
+    target["note"] = None
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+def test_report_rejects_zero_item_result_in_an_empty_unrelated_call(scored_source, tmp_path, capsys):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    calls = part["value"]["scored_calls"]
+    seed = next(
+        seed for seed in worlds.world_seeds(True)
+        if any(c["seed"] == seed and c["result"] is not None for c in calls)
+    )
+    target = next(c for c in calls if c["seed"] == seed and c["mode"] == "gen")
+    item = target["result"]["items"][0]
+    world_hash = part["world_hashes"][str(seed)]
+    for call_row in calls:
+        if call_row["seed"] == seed:
+            _empty_saved_call(call_row)
+    target["result"] = _empty_scored_result(target, world_hash, item)
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+
+
+def test_report_accepts_empty_calls_and_error_parts(scored_source, tmp_path):
+    source, part_path, part = _copied_scored_part(
+        scored_source, tmp_path, "long.BS-2.unrelated"
+    )
+    seed = worlds.world_seeds(True)[0]
+    for call_row in part["value"]["scored_calls"]:
+        if call_row["seed"] == seed:
+            _empty_saved_call(call_row)
+    for pick in part["value"]["picks"]:
+        if pick["seed"] == seed:
+            pick.update(piece_ids=None, note=reading.NOT_PICKED)
+    _write_part(part_path, part)
+    failed_path = source / "parts/m0/long.BS-2.no-evidence.json"
+    failed = read(failed_path)
+    failed["outcome"] = "error"
+    failed["reason"] = {"kind": "exception", "name": "RuntimeError", "text": "unavailable"}
+    failed["value"] = None
+    failed_path.write_text(json.dumps(failed, ensure_ascii=False) + "\n", encoding="utf-8")
+    out = tmp_path / "report-output"
+    assert parent.finish(source, out) == 1
+    assert (out / "tables.md").is_file()
+
+
+@pytest.mark.parametrize("completed", [0, 3])
+def test_report_accepts_partial_scoring_value_from_oom(scored_source, tmp_path, completed):
+    source = tmp_path / "source"
+    shutil.copytree(scored_source, source)
+    part_path = source / "parts/m0/long.BS-1.obs.json"
+    part = read(part_path)
+    part["outcome"] = "oom"
+    part["value"]["scored_calls"] = part["value"]["scored_calls"][:completed]
+    part["reason"] = {"kind": "exception", "name": "OutOfMemoryError", "text": "full"}
+    part_path.write_text(json.dumps(part, ensure_ascii=False) + "\n", encoding="utf-8")
+    out = tmp_path / "report-output"
+    assert call("report", "--from", source, "--out", out) == 0
+    assert (out / "BS-1.json").is_file()
+
+
 def _remove(folder):
-    (folder / "parts/m1/long.BS-1.all.json").unlink()
-    return "m1/long.BS-1.all"
+    (folder / "parts/m1/long.BS-1.obs.json").unlink()
+    return "m1/long.BS-1.obs"
 
 
 def _add(folder):
-    source = folder / "parts/m0/long.BS-1.all.json"
+    source = folder / "parts/m0/long.BS-1.obs.json"
     shutil.copyfile(source, folder / "parts/m0/long.BS-9.all.json")
     return "m0/long.BS-9.all"
 
@@ -304,10 +893,32 @@ def test_a_folder_that_does_not_match_its_plan_makes_no_table(
     assert not (tmp_path / "new").exists()
 
 
+@pytest.mark.parametrize(
+    "change, expected_words",
+    [
+        (lambda r: r.__setitem__("schema_version", "fcl.spike-run/v0"), ("fcl.spike-run/v0", "fcl.spike-run/v1")),
+        (lambda r: r.pop("schema_version", None), ("missing", "fcl.spike-run/v1")),
+    ],
+)
+def test_report_refuses_old_or_missing_run_schema(
+    rehearsal, tmp_path, capsys, change, expected_words
+):
+    copy = tmp_path / "copy"
+    shutil.copytree(rehearsal.out, copy)
+    run = read(copy / "run.json")
+    change(run)
+    (copy / "run.json").write_text(json.dumps(run), encoding="utf-8")
+    assert call("report", "--from", copy, "--out", tmp_path / "new") == 1
+    err = capsys.readouterr().err
+    for word in expected_words:
+        assert word in err
+    assert not (tmp_path / "new").exists()
+
+
 def test_a_temporary_file_is_not_a_part(rehearsal, tmp_path):
     copy = tmp_path / "copy"
     shutil.copytree(rehearsal.out, copy)
-    (copy / "parts/m0/.long.BS-1.all.json.7.tmp").write_text("{")
+    (copy / "parts/m0/.long.BS-1.obs.json.7.tmp").write_text("{")
     assert call("report", "--from", copy, "--out", tmp_path / "new") == 0
 
 
@@ -553,7 +1164,9 @@ def test_a_value_that_cannot_be_written_is_an_error():
 def make_run(children, **changes):
     arguments = {"device": "cpu", "rehearsal": True, "small": True, **changes}
     return {
+        "schema_version": parent.RUN_SCHEMA,
         "arguments": arguments,
+        "fixed": {"world seeds": list(worlds.world_seeds(arguments["small"]))},
         "code": {"commit": "c" * 40, "dirty": False},
         "machine": {"facts": {"gpus": []}, "threads": 2},
         "models": [
@@ -568,7 +1181,7 @@ def make_run(children, **changes):
     "error, outcome", [(torch.cuda.OutOfMemoryError("full"), "oom"), (KeyError("x"), "error")]
 )
 def test_a_child_that_fails_writes_its_own_part(tmp_path, monkeypatch, error, outcome):
-    run = make_run({"m0": ["long.BS-1.all"]})
+    run = make_run({"m0": ["long.BS-1.obs"]})
     records.write_json(tmp_path / "run.json", run)
 
     def measure(context):
@@ -577,9 +1190,9 @@ def test_a_child_that_fails_writes_its_own_part(tmp_path, monkeypatch, error, ou
 
     item = replace(registry.ITEMS["BS-1"], measure=measure)
     monkeypatch.setitem(registry.ITEMS, "BS-1", item)
-    assert child.measure_child(tmp_path, "m0", "long.BS-1.all", None) == 0
-    part = read(tmp_path / "parts/m0/long.BS-1.all.json")
-    records.check_part(part, "m0", "long.BS-1.all")
+    assert child.measure_child(tmp_path, "m0", "long.BS-1.obs", None) == 0
+    part = read(tmp_path / "parts/m0/long.BS-1.obs.json")
+    records.check_part(part, "m0", "long.BS-1.obs")
     assert (part["outcome"], part["weights_origin"]) == (outcome, None)  # 모델을 열기 전이다
     assert part["value"] == ({"done": 1} if outcome == "oom" else None)
     assert part["reason"]["name"] == type(error).__name__
@@ -630,27 +1243,46 @@ def test_a_child_stays_in_the_process_group_of_the_parent(tmp_path):
     assert (tmp_path / "log").read_text().split() == [str(os.getpgid(0)), str(os.getsid(0))]
 
 
-VALUES = {
-    "BS-1": {
-        "pairs": 0, "revise_without_old_text": 0, "revise_same_text": 0, "scored_calls": [],
-    },
-    "BS-2": {"scored_calls": [], "picks": []},
-}  # fmt: skip
+def unasked_value(run, name):
+    """모델을 부르지 않는 무관한 줄의 합법적인 빈 호출 기록."""
+    _, item, config = records.split_name(name)
+    assert (item, config) == ("BS-2", "unrelated")
+    rendering, lines, value = "obs", ("unrelated",), {"picks": []}
+    value["scored_calls"] = [
+        {
+            "seed": seed, "rendering": rendering, "line": line, "mode": mode, "asked": 0,
+            "note": reading.NOTHING_ASKED, "result": None, "hops": {}, "predictions": [],
+        }
+        for seed in run["fixed"]["world seeds"]
+        for line in lines
+        for mode in ("gen", "choice-gen", "choice-pmi")
+    ]  # fmt: skip
+    return value
 
 
-def writes(out, run, label, name, outcome="ok", then="") -> list[str]:
+def writes(out, run, label, name, outcome="ok", then="", *, value=None, world_hashes=None) -> list[str]:
     """part를 하나 쓰고 `then`을 하는 명령."""
+    if outcome == "ok" and value is None:
+        value = unasked_value(run, name)
+    if world_hashes is None:
+        world_hashes = {
+            str(seed): sha256(f"fixture-world-{seed}".encode()).hexdigest()
+            for seed in run["fixed"]["world seeds"]
+        }
     part = records.make_part(
         run, label, name, outcome=outcome, elapsed_s=1.0, weights_origin="pinned-revision",
-        value=VALUES[name.split(".")[1]] if outcome == "ok" else None,
+        value=value if outcome == "ok" else None, world_hashes=world_hashes,
         reason=None if outcome == "ok" else {"kind": "exception", "name": "X", "text": "full"},
     )  # fmt: skip
     path = records.part_path(out, label, name)
+    payload = out.parent / f".{label}-{name.replace('.', '-')}.payload.json"
+    payload.write_text(json.dumps(part), encoding="utf-8")
     script = (
-        "import os, sys; from pathlib import Path; p = Path(sys.argv[1]); "
-        "p.parent.mkdir(parents=True, exist_ok=True); p.write_text(sys.argv[2]); " + then
+        "import os, sys; from pathlib import Path; p = Path(sys.argv[1]); payload = Path(sys.argv[2]); "
+        "p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(payload.read_bytes()); payload.unlink(); "
+        + then
     )
-    return [sys.executable, "-c", script, str(path), json.dumps(part)]
+    return [sys.executable, "-c", script, str(path), str(payload)]
 
 
 def run_all(out, run, commands, timeout_s=60):
@@ -670,11 +1302,11 @@ def run_all(out, run, commands, timeout_s=60):
 
 
 def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path, capsys):
-    out, names = tmp_path / "out", ["quick.BS-1.first", *NAMES[1:]]
+    out, names = tmp_path / "out", ["quick.BS-1.first", "long.BS-1.obs", "long.BS-2.no-evidence", "long.BS-2.unrelated"]
     run = make_run({"m0": names}, rehearsal=False, small=False)
     commands = {
         "quick.BS-1.first": ["sleep", "300"],
-        "long.BS-1.all": ["sh", "-c", "kill -9 $$"],
+        "long.BS-1.obs": ["sh", "-c", "kill -9 $$"],
         "long.BS-2.no-evidence": ["sh", "-c", "exit 3"],
         "long.BS-2.unrelated": writes(
             out, run, "m0", "long.BS-2.unrelated", then="sys.stdout.flush(); os._exit(5)"
@@ -686,11 +1318,11 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path,
     told = {name: (p["outcome"], p["weights_origin"], p["value"]) for name, p in parts.items()}
     assert told == {
         "quick.BS-1.first": ("timeout", None, None),
-        "long.BS-1.all": ("error", None, None),
+        "long.BS-1.obs": ("error", None, None),
         "long.BS-2.no-evidence": ("error", None, None),
-        "long.BS-2.unrelated": ("ok", "pinned-revision", VALUES["BS-2"]),
+        "long.BS-2.unrelated": ("ok", "pinned-revision", unasked_value(run, names[3])),
     }
-    assert parts["long.BS-1.all"]["reason"] == {"kind": "signal", "signal": 9}
+    assert parts["long.BS-1.obs"]["reason"] == {"kind": "signal", "signal": 9}
     assert parts["long.BS-2.no-evidence"]["reason"] == {"kind": "exit", "exit_code": 3}
 
     spike = read(out / "spike.json")
@@ -711,7 +1343,7 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path,
 
 
 def test_out_of_memory_is_a_result(tmp_path):
-    out, names = tmp_path / "out", ["long.BS-1.all", "long.BS-2.unrelated"]
+    out, names = tmp_path / "out", ["long.BS-1.obs", "long.BS-2.unrelated"]
     run = make_run({"m0": names})
     commands = {
         names[0]: writes(out, run, "m0", names[0], outcome="oom"),
@@ -723,7 +1355,7 @@ def test_out_of_memory_is_a_result(tmp_path):
 
 
 def test_a_command_that_cannot_start_is_an_error_of_that_child(tmp_path):
-    out, name = tmp_path / "out", "long.BS-1.all"
+    out, name = tmp_path / "out", "long.BS-1.obs"
     run = make_run({"m0": [name]})
     assert run_all(out, run, {name: ["/nonexistent/python"]}) == 1
     part = read(out / f"parts/m0/{name}.json")
@@ -732,7 +1364,7 @@ def test_a_command_that_cannot_start_is_an_error_of_that_child(tmp_path):
 
 
 def test_a_broken_part_stops_the_tables(tmp_path, capsys):
-    out, name = tmp_path / "out", "long.BS-1.all"
+    out, name = tmp_path / "out", "long.BS-1.obs"
     run = make_run({"m0": [name]})
     path = records.part_path(out, "m0", name)
     words = ["sh", "-c", f"mkdir -p '{path.parent}' && printf '{{' > '{path}'"]
@@ -752,12 +1384,18 @@ def test_a_file_is_not_written_over(tmp_path):
 
 
 @pytest.fixture
-def quick_children(monkeypatch):
-    """세계를 만들지 않고, 자식은 part만 쓰는 짧은 명령으로 바꾼다."""
+def quick_children(scored_source, monkeypatch):
+    """자식은 실제 채점값을 넣은 part만 쓰는 짧은 명령으로 바꾼다."""
 
     def command(out, options, labels):
         def words(planned):
             run = read(out / "run.json")
+            if planned.name.startswith(("quick.BS-1.", "long.BS-1.")):
+                saved = read(scored_source / f"parts/m0/{planned.name}.json")
+                return writes(
+                    out, run, planned.model, planned.name, value=saved["value"],
+                    world_hashes=saved["world_hashes"],
+                )
             return writes(out, run, planned.model, planned.name)
 
         return words
@@ -775,7 +1413,7 @@ def test_an_item_that_was_not_chosen_is_not_run(
     assert call(*_rehearse(folders["a"], folders["b"], extra=("--only", "BS-1"))) == 0
     assert list(place.iterdir()) == []
     assert read(results / "run.json")["children"] == {
-        "m0": ["long.BS-1.all"], "m1": ["long.BS-1.all"],
+        "m0": ["long.BS-1.obs", "long.BS-1.doc"], "m1": ["long.BS-1.obs", "long.BS-1.doc"],
     }  # fmt: skip
     assert not (results / "BS-2.json").exists() and not (results / "quick.json").exists()
     spike = read(results / "spike.json")
@@ -786,7 +1424,7 @@ def test_an_item_that_was_not_chosen_is_not_run(
     assert "| BS-2 | NOT RUN | 0 | 0 | 0 | 0 |" in text
     assert "\nNOT RUN\n" in text.split("## BS-2")[1]
     ceiling = read(results / "BS-1.json")["models"]["m0"]
-    assert ceiling["quick_and_long"] == {"gen": None, "choice-pmi": None}
+    assert ceiling["quick_and_long"] == {"gen": None, "choice-gen": None, "choice-pmi": None}
     assert "돌지 않음" in ceiling["quick_and_long_reason"]
 
 
@@ -813,20 +1451,22 @@ def _planned(capsys, *extra):
 
 
 @pytest.mark.parametrize(
-    "extra, quick, pairs, items", [((), 40, 250, 200), (("--small",), 8, 10, 8)]
+    "extra, quick, obs_pairs, doc_pairs, items",
+    [((), 40, 250, 200, 200), (("--small",), 8, 10, 8, 8)],
 )
-def test_the_plan_reads_and_makes_nothing(capsys, place, extra, quick, pairs, items):
+def test_the_plan_reads_and_makes_nothing(capsys, place, extra, quick, obs_pairs, doc_pairs, items):
     record, counts = _planned(capsys, *extra)
     labels = [model["label"] for model in record["models"]]
     assert labels == ["SmolLM2-135M-Instruct", "SmolLM2-360M-Instruct"]
     assert all(len(model["revision"]) == 40 for model in record["models"])
     for label in labels:
         assert counts[label, "quick.BS-1.first"] == {"pairs": quick}
-        assert counts[label, "long.BS-1.all"] == {"pairs": pairs}
+        assert counts[label, "long.BS-1.obs"] == {"pairs": obs_pairs}
+        assert counts[label, "long.BS-1.doc"] == {"pairs": doc_pairs}
         assert counts[label, "long.BS-2.no-evidence"] == {"items": items}
         assert counts[label, "long.BS-2.unrelated"] == {"items": items}
         mine = [name for model, name in counts if model == label]
-        assert len([name for name in mine if name.startswith("long.BS-1.")]) == 1
+        assert len([name for name in mine if name.startswith("long.BS-1.")]) == 2
         assert len([name for name in mine if name.startswith("long.BS-2.")]) == 2
     assert list(place.iterdir()) == []
 
@@ -848,7 +1488,8 @@ def test_a_name_that_cannot_be_a_file_name_is_refused(monkeypatch):
 def test_the_long_stage_goes_item_by_item(capsys):
     record, _ = _planned(capsys, "--only", "BS-1,BS-2")
     assert [c["name"] for c in record["children"]] == [
-        "long.BS-1.all", "long.BS-1.all", "long.BS-2.no-evidence", "long.BS-2.unrelated",
+        "long.BS-1.obs", "long.BS-1.doc", "long.BS-1.obs", "long.BS-1.doc",
+        "long.BS-2.no-evidence", "long.BS-2.unrelated",
         "long.BS-2.no-evidence", "long.BS-2.unrelated",
     ]  # fmt: skip
     assert report.NOT_RUN == "NOT RUN"

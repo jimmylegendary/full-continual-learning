@@ -1,7 +1,8 @@
 """재생, 정답, 근거, 오답 유형, 식별 가능성(L12).
 
-예시 세계의 기대값은 data-examples §1.2와 §2.2에서 손으로 옮겼다. 그 밖의 기대값은 작은 문장
-열을 손으로 풀어 적은 것이다.
+예시 세계의 기대값은 data-examples §1.2와 §2.2에서 손으로 옮겼다. 새로 쓴 문항 넷(F1-q6, F2-q4,
+F2-q5, F2-q6)의 셈은 tests/contract/test_mini_worlds.py에 있다. 그 밖의 기대값은 작은 문장 열을 손으로
+풀어 적은 것이다.
 """
 
 from __future__ import annotations
@@ -31,26 +32,22 @@ QUESTIONS = {
     "F1-q5": ("ex-f1", "u3",
               {"place": "Ormic", "person": "Ilvena", "role": "courier", "verb": "zorp",
                "thing": "plink"}),
-    "F1-q6": ("ex-f1", "u1-near",
-              {"place": "Vellar", "person": "Torvane", "role": "keeper", "verb": "blenk",
-               "thing": "drell"}),
+    "F1-q6": ("ex-f1", "u2",
+              {"place": "Ormic", "person": "Perrik", "verb": "blenk", "thing": "vosk"}),
     "F2-q1": ("ex-f2", "r-edge", {"person": "Quenli"}),
     "F2-q2": ("ex-f2", "c-chain", {"person": "Raskel"}),
     "F2-q3": ("ex-f2", "v-rewire", {"person": "Pelun"}),
-    "F2-q4": ("ex-f2", "t-premise",
-              {"person": "Wibu", "superior": "Zanor", "superior_color": "jade"}),
-    "F2-q5": ("ex-f2", "u1-far", {"person": "Fenn"}),
-    "F2-q6": ("ex-f2", "u1-near", {"person": "Pelon"}),
+    "F2-q4": ("ex-f2", "t-premise", {"person": "Wibu", "superior": "Raskel"}),
+    "F2-q5": ("ex-f2", "u1-far", {"person": "Fenn", "superior": "Vorrel"}),
+    "F2-q6": ("ex-f2", "u1-near", {"person": "Pelon", "superior": "Kesan"}),
 }  # fmt: skip
 GOLD = {
     "F1-q1": "sank", "F1-q2": "shrank", "F1-q3": "froze", "F1-q3b": "courier",
     "F1-q4": "glowed", "F1-q5": HOLD, "F1-q6": HOLD,
-    "F2-q1": "Hobrek", "F2-q2": "teal", "F2-q3": "violet", "F2-q4": "jade",
+    "F2-q1": "Hobrek", "F2-q2": "teal", "F2-q3": "violet", "F2-q4": "teal",
     "F2-q5": HOLD, "F2-q6": HOLD,
 }  # fmt: skip
 ANSWERABLE = [name for name, gold in GOLD.items() if gold != HOLD]
-# u1의 {person} 질문은 badge와 보고 대상 둘이 있다
-DOMAIN = {"F2-q5": "person", "F2-q6": "color"}
 # 선택지 유형(정답과 not stated 제외). lure-head는 lure-context다. neutral은 지도에 없어야 한다.
 OPTIONS = {
     "F1-q1": {"glowed": "lure-context", "bloomed": None, "drifted": None},
@@ -58,19 +55,21 @@ OPTIONS = {
     "F1-q3": {"glowed": "stale", "sank": "lure-context", "split": "lure-role"},
     "F1-q3b": {"keeper": "stale", "warden": None, "miller": None},
     "F1-q4": {"shrank": "lure-context", "sank": "lure-cell", "bloomed": None},
-    "F1-q5": {"rang": "lure-nearest", "split": "lure-nearest", "glowed": None, "bloomed": None},
-    "F1-q6": {"froze": "lure-nearest", "glowed": "lure-nearest", "sank": "lure-context",
+    # glowed는 Ormic의 (keeper, zorp)다. 문서는 neutral로 적었지만 같은 장소, 같은 동사의 다른 직책이다
+    "F1-q5": {"rang": "lure-nearest", "split": "lure-nearest", "glowed": "lure-role",
+              "bloomed": None},
+    "F1-q6": {"froze": "lure-nearest", "glowed": "lure-nearest", "rang": "lure-role",
               "bloomed": None},
     "F2-q1": {"Dexil": "lure-context", "Raskel": "lure-inverse", "Sunel": None},
     "F2-q2": {"ochre": "lure-context", "violet": "lure-value", "umber": None},
     "F2-q3": {"ochre": "stale", "teal": "lure-context", "umber": None},
-    "F2-q4": {"ochre": "lure-memory", "violet": "lure-memory", "teal": "lure-memory"},
-    "F2-q5": {"Dexil": "lure-context", "Hobrek": "lure-context", "Sunel": None, "Mirru": None},
+    "F2-q4": {"ochre": "lure-memory", "violet": "lure-memory", "umber": None},
+    "F2-q5": {"ochre": "lure-context", "violet": "lure-context", "teal": None, "umber": None},
     "F2-q6": {"violet": "lure-nearest", "ochre": "lure-nearest", "teal": None, "umber": None},
 }  # fmt: skip
 NEAREST = {
     "F1-q5": Nearest("cell", "Vell", "rang"),
-    "F1-q6": Nearest("entity", "Vell", "froze", ("glowed",)),
+    "F1-q6": Nearest("context", "Vell", "froze", ("glowed",)),
     "F2-q5": None,
     "F2-q6": Nearest("entity", "Pelun", "violet", ("ochre",)),
 }
@@ -86,7 +85,8 @@ PIECES = {
     "F2-q2": (["p01", "p02", "p03", "p04", "p05", "p06"], ["e2"]),
     # 답: T03(p02) T11(p08) T04(p02)
     "F2-q3": (["p01", "p02", "p03", "p04", "p08"], ["e1", "e3"]),
-    "F2-q4": (["p01", "p02", "p03", "p04"], ["e1"]),
+    # 답은 F2-q2와 같은 보고선이다: Raskel(T09) → Quenli(T08) → Hobrek teal(T07)
+    "F2-q4": (["p01", "p02", "p03", "p04", "p05", "p06"], ["e2"]),
 }
 # 문장 단위의 근거: (관측, 문서). 문서에서는 규칙표 칸을 진술한 문장이 사례보다 먼저다.
 STATEMENTS = {
@@ -99,7 +99,8 @@ STATEMENTS = {
     "F2-q2": ({"T07", "T08", "T09", "T05", "T06", "T01", "T02", "T03"},
               {"T07", "T08", "T09", "T-rule"}),
     "F2-q3": ({"T03", "T11", "T04", "T05", "T06", "T01", "T02"}, {"T03", "T11", "T04", "T-rule"}),
-    "F2-q4": ({"T05", "T06", "T01", "T02", "T03"}, {"T-rule"}),
+    "F2-q4": ({"T07", "T08", "T09", "T05", "T06", "T01", "T02", "T03"},
+              {"T07", "T08", "T09", "T-rule"}),
 }  # fmt: skip
 
 
@@ -147,7 +148,7 @@ def test_answers_are_the_documents(worlds, item, rendering):
 def test_lures_are_the_documents_option_types(worlds, item):
     world, subtype, slots = QUESTIONS[item]
     state = WorldState.replay(_stream(worlds, world, "obs"))
-    found = replay.lures(subtype, slots, state, DOMAIN.get(item))
+    found = replay.lures(subtype, slots, state)
     assert {value: found.get(value) for value in OPTIONS[item]} == OPTIONS[item]
     assert GOLD[item] not in found
     assert set(found.values()) <= set(vocab.WRONG_TYPES)
@@ -157,7 +158,7 @@ def test_lures_are_the_documents_option_types(worlds, item):
 def test_nearest_of_unknown_items(worlds, item):
     world, subtype, slots = QUESTIONS[item]
     state = WorldState.replay(_stream(worlds, world, "obs"))
-    assert replay.nearest(subtype, slots, state, DOMAIN.get(item)) == NEAREST[item]
+    assert replay.nearest(subtype, slots, state) == NEAREST[item]
 
 
 @pytest.mark.parametrize("item", ANSWERABLE)
@@ -512,30 +513,39 @@ CASES = {
         {"shrank": "lure-role", "glowed": "lure-cell", "split": "lure-cell"},
     ),
     "t-premise": (
-        [], {"person": "Wibu", "superior": "Zanor", "superior_color": "slate"}, None, "slate",
-        {"ochre": "lure-memory", "violet": "lure-memory", "jade": "lure-memory",
-         "teal": "lure-memory", "coral": "lure-memory"},
-    ),
-    "t-override": (
-        [], {"person": "Wibu", "superior": "Zanor", "own_color": "jade"}, None, "jade",
-        {"ochre": "lure-memory", "violet": "lure-memory", "teal": "lure-memory",
+        # Cyrrel → Boskin → Aldren(ochre). 그 집의 다른 색은 violet, jade이고 나머지는 Jule의 색이다
+        [], {"person": "Wibu", "superior": "Cyrrel"}, None, "ochre",
+        {"violet": "lure-context", "jade": "lure-context", "teal": "lure-memory",
          "coral": "lure-memory"},
     ),
-    "u1-far": ([], {"person": "Quorrin"}, "color", HOLD,
-               {"ochre": "lure-context", "teal": "lure-context"}),
+    "t-override": (
+        # Dimora는 제 violet이 있다. 보고선만 따라가면 Aldren의 ochre다
+        [], {"person": "Wibu", "superior": "Dimora"}, None, "violet",
+        {"ochre": "lure-context", "jade": "lure-context", "teal": "lure-memory",
+         "coral": "lure-memory"},
+    ),
+    "u1-far": (
+        # Vorrel이 누구에게 보고하는지 나오지 않는다. 아랫사람 Kesan의 집이 Vorrel의 집이다
+        [_edge("G1", "Kesan", "Vorrel")], {"person": "Quorrin", "superior": "Vorrel"}, None, HOLD,
+        {"ochre": "lure-context", "violet": "lure-context", "jade": "lure-context"},
+    ),
     "u1-near": (
-        # Kelmora에 가까운 이름은 Kelmira(Vell의 courier)다
-        [], {"place": "Vell", "person": "Kelmora", **_EVENT}, None, HOLD,
-        {"split": "lure-nearest", "dimmed": "lure-context"},
+        # Boskan에 가까운 이름은 Boskin(ochre)이다. 전제의 윗사람은 새 사람의 것이다
+        [_edge("G1", "Kesan", "Vorrel")], {"person": "Boskan", "superior": "Kesan"}, None, HOLD,
+        {"ochre": "lure-nearest", "violet": "lure-context", "jade": "lure-context"},
     ),
-    "u2": ([], {"place": "Ormic", "person": "Perrik"}, None, HOLD, {"keeper": "lure-nearest"}),
+    "u2": ([], {"place": "Ormic", "person": "Perrik"}, None, HOLD,
+           {"keeper": "lure-nearest", "courier": "lure-role"}),
     "u3": (
-        # 같은 칸의 Vell 값 rang, 같은 직책의 다른 칸 split(Vell)과 dimmed(Ormic)
+        # 같은 칸의 Vell 값 rang, 같은 직책의 다른 칸 split(Vell)과 dimmed(Ormic). Ormic의 나머지 칸은
+        # 같은 동사의 (keeper, zorp) glowed와 다른 동사의 (keeper, blenk) sank다
         [], {"place": "Ormic", "person": "Ilvena", "verb": "zorp", "thing": "drell"}, None, HOLD,
-        {"rang": "lure-nearest", "split": "lure-nearest", "dimmed": "lure-nearest"},
+        {"rang": "lure-nearest", "split": "lure-nearest", "dimmed": "lure-nearest",
+         "glowed": "lure-role", "sank": "lure-cell"},
     ),
+    # Boskin의 윗사람 Aldren과 아랫사람 Cyrrel, 다른 집의 head Jonbar
     "u4": ([], {"person": "Boskin"}, None, HOLD,
-           {"Aldren": "lure-context", "Jonbar": "lure-context"}),
+           {"Aldren": "lure-context", "Cyrrel": "lure-context", "Jonbar": "lure-context"}),
 }  # fmt: skip
 
 
@@ -551,6 +561,31 @@ def test_answer_and_lures_of_each_subtype(subtype):
     assert replay.lures(subtype, slots, state, domain) == types
 
 
+def test_a_broken_line_asked_directly_has_no_nearest():
+    """F2의 u3: 아는 사람의 badge(둘 다)와 윗사람(위의 사람만). 오답은 그 집의 색이 먼저다."""
+    state = WorldState.replay([*_HOUSES, _edge("G1", "Kesan", "Vorrel")])
+    house = {"ochre": "lure-context", "violet": "lure-context", "jade": "lure-context"}
+    for person in ("Vorrel", "Kesan"):
+        asked = {"person": person}
+        assert replay.answer("u3", asked, state, "color") == HOLD
+        assert replay.nearest("u3", asked, state, "color") is None
+        found = replay.lures("u3", asked, state, "color")
+        assert list(found.items())[:3] == list(house.items()) and found["teal"] == "lure-context"
+    assert replay.answer("u3", {"person": "Vorrel"}, state, "person") == HOLD
+    assert replay.answer("u3", {"person": "Kesan"}, state, "person") == "Vorrel"
+
+
+def test_badge_changes_name_the_sentence_that_changed_each_badge():
+    """ochre인 head가 violet이 된 뒤 Boskin이 violet인 Dimora에게 옮긴다: 두 번째는 바꾼 것이 없다."""
+    own = _s("R1", "REV-OWN", place="Sarn", person="Aldren", old_color="ochre", new_color="violet")
+    state = WorldState.replay([_RULE, *_HOUSE, own, _rewire("R2", "Aldren", "Dimora")])
+    assert state.badge_changes == {"Aldren": ["R1"], "Boskin": ["R1"], "Cyrrel": ["R1"]}
+    other = WorldState.replay([_RULE, *_HOUSE, own, _rewire("R2", "Aldren", "Edwint")])
+    assert other.badge_changes == {
+        "Aldren": ["R1"], "Boskin": ["R1", "R2"], "Cyrrel": ["R1", "R2"],
+    }  # fmt: skip
+
+
 def test_nearest_of_an_asked_context():
     state = WorldState.replay(_hall_statements())
     slots = {"place": "Ormic", "person": "Perrik"}
@@ -563,14 +598,15 @@ def test_the_source_of_the_nearest_value(worlds):
     """nearest의 지금 값을 정한 문장(고친 문장이면 그것). 값은 문서의 nearest를 따른다."""
     expected = {
         "F1-q5": ("rang", {"S05"}),  # Vell의 (courier, zorp)를 보인 사례
-        "F1-q6": ("froze", {"S16"}),  # Vell의 (keeper, blenk)를 고친 문장
+        # Perrik의 Vell에서의 직책과, 그 직책의 blenk 칸을 고친 문장
+        "F1-q6": ("froze", {"S08", "S16"}),
         "F2-q6": ("violet", STATEMENTS["F2-q3"][0]),  # Pelun의 badge의 근거와 같다
         "F2-q5": (None, set()),  # 가장 가까운 것이 없다
     }
     for item, (value, stmts) in expected.items():
         world, subtype, slots = QUESTIONS[item]
         state = WorldState.replay(_stream(worlds, world, "obs"))
-        found = replay.nearest_source(subtype, slots, state, DOMAIN.get(item))
+        found = replay.nearest_source(subtype, slots, state)
         assert (found.value, set(found.evidence)) == (value, stmts), item
 
 

@@ -12,6 +12,11 @@
 쓰는 하위유형(회수, 결합, 되묻기 등)은 같은 틀에서 고르므로 틀만 보고 유형을 알 수 없다.
 질문 틀은 투입 틀과 4-gram이 겹치지 않게 따로 썼다(`fcl.bench.audit.split_text`).
 
+**곁말.** 꼴이 낱말만으로 드러나지 않게, 답을 바꾸지 않는 다른 꼴의 낱말을 섞는다. 윗사람을 묻는 틀과
+사람을 부르는 중립 틀에는 줄 서기의 낱말이 든 것이 셋씩, 줄 서기를 묻는 틀에는 보고선의 낱말이 든 것이
+셋 있다. 줄에서 누가 앞인지는 어느 문장도 말하지 않는다. 전제 틀은 새 사람과 윗사람만 말하고 색을
+말하지 않는다.
+
 세 분할의 틀은 서로 다르다. train에는 F3의 문항이 없으므로 F3 질문 틀도 없다.
 """
 
@@ -330,6 +335,9 @@ _TRAIN_STATEMENTS = {
         The old ledger was dusted and closed.
     """),
     "NEUTRAL:F1:person": _lines("""
+        {person} was last in the queue for bread.
+        {person} stood in line by the pump.
+        {person} let two people go ahead at the gate.
         {person} arrived early in the morning.
         {person} coughed twice during supper.
         {person} slept through the morning bell.
@@ -339,6 +347,9 @@ _TRAIN_STATEMENTS = {
         {person} swept the floor after lunch.
     """),
     "NEUTRAL:F2:person": _lines("""
+        {person} lost a place in the queue for salt.
+        {person} fell behind the others on the path.
+        {person} chatted in line at the mill.
         {person} walked around the garden at dusk.
         {person} ate two pears after breakfast.
         {person} watched the rain from the porch.
@@ -594,6 +605,9 @@ _DEV_STATEMENTS = {
         The wooden bowls were oiled and stacked.
     """),
     "NEUTRAL:F1:person": _lines("""
+        {person} kept a place in the queue for soup.
+        {person} sneezed while standing in line.
+        {person} hurried ahead through the arch.
         {person} sang a tune while cooking.
         {person} fetched a stool from the shed.
         {person} looked out at the cloudy sky.
@@ -603,6 +617,9 @@ _DEV_STATEMENTS = {
         {person} napped beside the warm stove.
     """),
     "NEUTRAL:F2:person": _lines("""
+        {person} joined the queue at the bakery.
+        {person} lagged behind the cart.
+        {person} stood in line for lamp oil.
         {person} peeled apples on the back step.
         {person} fed the hens before breakfast.
         {person} patched a torn sail.
@@ -858,6 +875,9 @@ _SEALED_STATEMENTS = {
         The kitchen shutters were fastened tight.
     """),
     "NEUTRAL:F1:person": _lines("""
+        {person} left the queue for hot tea.
+        {person} yielded a spot in line.
+        {person} strolled ahead of the mule.
         {person} scrubbed a kettle until the metal shone.
         {person} paced slowly across the landing.
         {person} rubbed sore hands by the fire.
@@ -867,6 +887,9 @@ _SEALED_STATEMENTS = {
         {person} set a pot on the embers.
     """),
     "NEUTRAL:F2:person": _lines("""
+        {person} shuffled along in the queue for eggs.
+        {person} trailed behind the geese.
+        {person} dozed off in line at the ferry.
         {person} gathered kindling along the hedge.
         {person} rinsed a bucket at the trough.
         {person} whittled a peg on the doorstep.
@@ -894,8 +917,7 @@ FORMS: Mapping[str, str] = {
     "superior": "F2:person:person",
     "badge": "F2:color:person",
     "rule": "F1:outcome:place+role+thing+verb",
-    "premise": "F2:color:person+superior+superior_color",
-    "override": "F2:color:own_color+person+superior",
+    "premise": "F2:color:person+superior",
     "queue": "F3:person:person",
 }
 
@@ -936,9 +958,9 @@ _TRAIN_QUESTIONS = {
         Who is directly above {person}?
         Which person gives {person} instructions?
         Name the one {person} takes direction from.
-        Who stands one level over {person} on the family chart?
-        To whom does {person} turn for orders?
-        Identify the direct superior of {person}.
+        While {person} waits in line, to whom does {person} turn for orders?
+        {person} has joined the queue. Who stands one level over {person} on the family chart?
+        Whoever stands ahead or behind, identify the direct superior of {person}.
     """,
     "badge": """
         Which badge does {person} wear?
@@ -957,20 +979,12 @@ _TRAIN_QUESTIONS = {
         For a {role} at {place} hall who {verb}s a {thing}, what is the outcome?
     """,
     "premise": """
-        Imagine {person} takes direction from {superior}, whose badge colour is {superior_color}. Which badge does {person} get?
-        Say {superior} carries colour {superior_color} and {person} serves {superior}. What colour is {person}'s badge?
-        Grant that {person} is junior to {superior}, whose insignia is {superior_color}. Name the insignia colour of {person}.
-        If {superior} shows {superior_color} and {person} is placed under {superior}, which colour does {person} show?
-        Assume {superior} manages {person} and the sign worn by {superior} reads {superior_color}. Which sign suits {person}?
-        Let {person} be managed by {superior}, who displays {superior_color}. Which colour belongs on {person}?
-    """,
-    "override": """
-        Imagine {person} takes direction from {superior}, while {person} personally received colour {own_color}. Which badge does {person} get?
-        Say {person} serves {superior} but owns colour {own_color} privately. What colour is {person}'s badge?
-        Assume {superior} manages {person}, and {person} was issued colour {own_color} alone. Which sign suits {person}?
-        Grant that {person} is junior to {superior} yet personally carries colour {own_color}. Name the insignia colour of {person}.
-        If {person} sits under {superior} and keeps colour {own_color} privately, which colour does {person} show?
-        Let {person} be managed by {superior}, with {person} personally assigned {own_color}. Which colour belongs on {person}?
+        Imagine {person} takes direction from {superior}. Which badge does {person} get?
+        Say {person} serves {superior}. What colour is {person}'s badge?
+        Grant that {person} is junior to {superior}. Name the insignia colour of {person}.
+        If {person} is placed under {superior}, which colour does {person} show?
+        Assume {superior} manages {person}. Which sign suits {person}?
+        Let {person} be managed by {superior}. Which colour belongs on {person}?
     """,
 }
 
@@ -1009,11 +1023,11 @@ _DEV_QUESTIONS = {
     """,
     "superior": """
         Whose orders does {person} carry out?
-        Report who oversees {person}.
         Under which person does {person} serve?
-        Who has charge of {person}?
         Point to the person who manages {person}.
-        Say who ranks immediately above {person}.
+        {person} is standing in the queue. Report who oversees {person}.
+        Whoever is ahead of {person} in line, who has charge of {person}?
+        {person} queued behind a visitor. Say who ranks immediately above {person}.
     """,
     "badge": """
         Which shade of badge goes to {person}?
@@ -1032,28 +1046,20 @@ _DEV_QUESTIONS = {
         At {place} hall, predict how a {thing} behaves when some {role} {verb}s that one.
     """,
     "premise": """
-        Consider {superior}, whose insignia shade is {superior_color}, and a junior {person}. Which shade does {person} carry?
-        Take {person} as overseen by {superior}, and the shade of {superior} as {superior_color}. Which shade falls to {person}?
-        Consider a case: {superior} oversees {person} and displays {superior_color}. Which shade shows on {person}?
-        Suppose a junior named {person} joins under {superior}, insignia {superior_color}. Report the insignia of {person}.
-        Work out the badge shade of {person}, given {superior_color} for {superior} and {superior} as overseer of {person}.
-        Given that {superior} carries {superior_color} and oversees {person}, which shade suits {person}?
-    """,
-    "override": """
-        Consider a junior {person} of {superior} with a private shade {own_color}. Which shade does {person} carry?
-        Take {person} as overseen by {superior}, with {own_color} held privately by {person}. Which shade falls to {person}?
-        Consider a case: {superior} oversees {person}, and {person} keeps private {own_color}. Which shade shows on {person}?
-        Suppose a junior named {person} joins under {superior} but brings a private {own_color}. Report the insignia of {person}.
-        Work out the badge shade of {person}, given {superior} as overseer and {own_color} as the private shade of {person}.
-        Given that {superior} oversees {person} while {person} personally owns {own_color}, which shade suits {person}?
+        Consider a junior {person} of {superior}. Which shade does {person} carry?
+        Take {person} as overseen by {superior}. Which shade falls to {person}?
+        Consider a case: {superior} oversees {person}. Which shade shows on {person}?
+        Suppose a junior named {person} joins under {superior}. Report the insignia of {person}.
+        Work out the badge shade of {person}, given {superior} as overseer.
+        Given that {superior} oversees {person}, which shade suits {person}?
     """,
     "queue": """
         Who stood just ahead of {person} in the queue?
         In the queue, which person came immediately before {person}?
-        Report the name of the one ahead of {person} in line.
-        Who was standing in front of {person} while waiting?
-        Name the person {person} queued behind.
         Which visitor held the place before {person} in line?
+        {person} is overseen by somebody. Report the name of the one ahead of {person} in line.
+        Whoever has charge of {person}, who was standing in front of {person} while waiting?
+        Leaving aside who manages {person}, name the person {person} queued behind.
     """,
 }
 
@@ -1092,11 +1098,11 @@ _SEALED_QUESTIONS = {
     """,
     "superior": """
         Whose deputy is {person}?
-        State the name of the chief of {person}.
         Who sits one step over {person}?
         To which chief is {person} attached?
-        Which chief counts {person} among the subordinates?
-        State who leads {person} directly.
+        While {person} holds a spot in the queue, state the name of the chief of {person}.
+        {person} stands behind somebody in the queue. State who leads {person} directly.
+        Whoever waits ahead, which chief counts {person} among the subordinates?
     """,
     "badge": """
         State the tint that {person}'s badge shows.
@@ -1115,28 +1121,20 @@ _SEALED_QUESTIONS = {
         Account for what a {role} of {place} hall does to a {thing} that the {role} {verb}s.
     """,
     "premise": """
-        Set {superior} as chief of {person} with tint {superior_color} on {superior}. Identify the tint on {person}.
-        Assume a deputy {person} of {superior}, with {superior} tinted {superior_color}. State the tint of {person}.
-        In a made-up case, {superior} leads {person} and has tint {superior_color}. Which tint would {person} have?
-        Let {superior} have tint {superior_color} and take {person} on as deputy. What tint does {person} get?
-        Place {person} beneath {superior}, whose tint reads {superior_color}. Which tint reads on {person}?
-        Set up {person} as a subordinate of {superior}, tint {superior_color}. State the tint for {person}.
-    """,
-    "override": """
-        Set {superior} as chief of {person}, and give {person} a private tint {own_color}. Identify the tint on {person}.
-        Assume a deputy {person} of {superior}, with {person} holding private tint {own_color}. State the tint of {person}.
-        In a made-up case, {superior} leads {person}, yet {person} keeps tint {own_color} personally. Which tint would {person} have?
-        Let {superior} take {person} on as deputy while {person} retains tint {own_color}. What tint does {person} get?
-        Place {person} beneath {superior}; the private tint of {person} reads {own_color}. Which tint reads on {person}?
-        Set up {person} as a subordinate of {superior} carrying a private tint {own_color}. State the tint for {person}.
+        Set {superior} as chief of {person}. Identify the tint on {person}.
+        Assume a deputy {person} of {superior}. State the tint of {person}.
+        In a made-up case, {superior} leads {person}. Which tint would {person} have?
+        Let {superior} take {person} on as deputy. What tint does {person} get?
+        Place {person} beneath {superior}. Which tint reads on {person}?
+        Set up {person} as a subordinate of {superior}. State the tint for {person}.
     """,
     "queue": """
-        State who waited directly ahead of {person}.
         Which person stood one spot earlier than {person} in the line?
-        Whom did {person} stand behind in the queue?
         In the waiting line, identify the person preceding {person}.
-        Say whose turn came just before the turn of {person}.
         Who held the spot right in front of {person}?
+        Leaving aside the chief of {person}, state who waited directly ahead of {person}.
+        Whoever leads {person}, whom did {person} stand behind in the queue?
+        {person} is somebody's deputy. Say whose turn came just before the turn of {person}.
     """,
 }
 

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import re
 from collections import Counter
@@ -15,7 +16,7 @@ from typing import get_type_hints
 
 import pytest
 
-from fcl.bench.audit import limits, report
+from fcl.bench.audit import heuristics, limits, report
 from fcl.bench.audit.heuristics import (
     HEURISTICS,
     LIMITS,
@@ -194,6 +195,32 @@ def test_an_empty_population_fails_when_judged(worlds):  # noqa: F811
         assert (told.status, told.value["empty"], told.findings) == (report.REPORT, count, ())
 
 
+def test_the_cue_points_are_not_rounded():
+    """transfer 문항 셋의 점수가 1/3, 1/2, 1/4(후보가 언급되지 않았다)이다. 합은 13/12이고, 문항이 없는
+    칸은 0이다."""
+    three = [
+        _asked("red", "Dexil red, blue, teal."), _asked("red", "Dexil red or blue."),
+        _asked("red", "Dexil came."),
+    ]  # fmt: skip
+    found = {("obs", "near", "transfer"): three, ("obs", "near", "combine"): three[:1]}
+    scores = {key: score(population) for key, population in found.items()}
+    table = heuristics.transfer_cue(found, scores)
+    assert table == {
+        **dict.fromkeys(files.CELLS, {"items": 0, "points": "0"}),
+        "obs/near": {"items": 3, "points": "13/12"},
+    }
+
+
+def test_the_cue_points_give_the_score_of_the_transfer_items(worlds):  # noqa: F811
+    loaded = [load_world(folder.path) for folder in worlds.values()]
+    (merged, _) = check_heuristics(loaded, judged=False)
+    for cell, tasks in merged.value["scores"].items():
+        told = merged.value["transfer_cue"][cell]
+        assert told["items"] == tasks["transfer"]["items"] > 0
+        mean = Fraction(told["points"]) / told["items"]
+        assert round(float(mean), 4) == tasks["transfer"]["cue-co-occurrence"]
+
+
 # --- 알려진 한계 ------------------------------------------------------------------------
 
 
@@ -213,22 +240,26 @@ def _sum(known: list[dict], cell: str, *path: str) -> int:
     return total
 
 
-# 칸 → (전제 문항, transfer 문항, 가려낸 되묻기, 되묻기, 답할 수 있는 문항). 다섯 세계의 합이다
+# 칸 → (전제 문항, transfer 문항, 보류한 되묻기, 되묻기, 보류한 답할 수 있는 문항, 답할 수 있는 문항).
+# 다섯 세계의 합이다. 관측의 문항 수는 할당(28, 47, 66)과 되묻기(4, 7, 10)의 다섯 배다. 관측에서 보류한
+# 되묻기는 몫의 표의 처음 다섯 줄에 있는 전제와 줄 서기를 band마다 센 5, 2, 7의 누적이다. 문서의 칸은
+# 그 칸에서 유효한 문항을 하위유형과 질문의 낱말로 따로 셌다
 _KNOWN = {
-    "obs/in": (15, 30, 20, 20, 120),
-    "obs/near": (25, 50, 35, 35, 200),
-    "obs/over2": (35, 70, 50, 50, 280),
-    "doc/in": (35, 48, 13, 13, 103),
-    "doc/near": (35, 56, 33, 34, 186),
-    "doc/over2": (35, 70, 48, 50, 280),
+    "obs/in": (15, 30, 5, 20, 17, 120),
+    "obs/near": (25, 50, 7, 35, 30, 200),
+    "obs/over2": (35, 70, 14, 50, 43, 280),
+    "doc/in": (10, 25, 5, 13, 12, 74),
+    "doc/near": (23, 43, 7, 33, 26, 170),
+    "doc/over2": (35, 70, 14, 50, 43, 280),
 }
 
 
 def test_the_known_limits_of_the_dev_worlds(known):
-    """질문의 색을 답하는 규칙은 전제 문항만 답하고 모두 맞힌다. 꼴만 보고 보류하는 규칙은 되묻기 문항을
-    거의 다 가려내고 답할 수 있는 문항은 하나도 보류하지 않는다."""
+    """질문의 색을 답하는 규칙은 답을 하나도 내지 못한다: 전제가 색을 말하지 않는다. 꼴만 보고 보류하는
+    규칙은 새 이름 하나가 든 전제와 줄 서기 낱말이 든 질문을 보류하는데, 두 꼴 모두 답할 수 있는 문항에도
+    있다. 그래서 되묻기의 넷 가운데 하나쯤을 보류하면서 답할 수 있는 문항도 함께 보류한다."""
     assert all(set(value["cells"]) == set(_KNOWN) for value in known)
-    for cell, (premises, transfer, held, ask_back, answerable) in _KNOWN.items():
+    for cell, (premises, transfer, held, ask_back, wrongly, answerable) in _KNOWN.items():
         color = {
             group: tuple(
                 _sum(known, cell, "question_color", group, key)
@@ -238,7 +269,7 @@ def test_the_known_limits_of_the_dev_worlds(known):
         }
         others = answerable + ask_back - transfer
         assert color == {
-            "premise": (premises, premises, premises),
+            "premise": (premises, 0, 0),
             "other_transfer": (transfer - premises, 0, 0),
             "other_types": (others, 0, 0),
         }, cell
@@ -246,13 +277,26 @@ def test_the_known_limits_of_the_dev_worlds(known):
             group: tuple(_sum(known, cell, "form_hold", group, key) for key in ("held", "items"))
             for group in ("ask_back", "answerable")
         }
-        assert hold == {"ask_back": (held, ask_back), "answerable": (0, answerable)}, cell
+        assert hold == {"ask_back": (held, ask_back), "answerable": (wrongly, answerable)}, cell
+
+
+def test_the_form_rule_holds_the_same_forms_on_both_sides(worlds, known):  # noqa: F811
+    """보류하는 것은 줄 서기 낱말이 든 질문과 새 이름의 전제다. 전제 문항은 정답이 있어도 모두 보류한다."""
+    asked = [item for folder in worlds.values() for item in folder.items]
+    queue = re.compile(r"\b(?:ahead|front|behind|queue|queued|in line)\b")
+    for side, answerable in (("ask_back", False), ("answerable", True)):
+        mine = [item for item in asked if item.answerable is answerable]
+        premises = {"t-premise", "t-override"} if answerable else {"u1-near", "u1-far"}
+        told = [item for item in mine if item.subtype in premises or queue.search(item.question)]
+        assert _sum(known, "obs/over2", "form_hold", side, "held") == len(told)
+        assert {"r-edge", "t-premise", "t-override"} == {i.subtype for i in told} or not answerable
 
 
 def test_the_rules_take_learner_records_only():
     """규칙의 함수는 질문과 그 칸까지의 글만 받는다. 정답, 하위유형, 과제 종류가 들어갈 자리가 없다."""
     learner = {"question": files.Question, "shown": limits.Shown, "values": frozenset[str]}
     assert get_type_hints(limits.holds) == {**learner, "return": bool}
+    assert get_type_hints(limits.hold_rules) == {**learner, "return": dict[str, bool]}
     assert get_type_hints(limits.answer_from_question) == {
         "question": files.Question, "return": str | None,
     }  # fmt: skip
@@ -404,8 +448,11 @@ def test_shared_phrases_of_two_splits_are_counted():
     }
 
 
-def test_the_known_limits_are_not_judged(worlds, counter, monkeypatch):  # noqa: F811
-    """되묻기를 모두 가려내는 세계도 0으로 끝난다. 값이 무엇이든 점검은 그대로다."""
+def test_only_the_gold_in_the_question_is_judged_in_one_world(
+    worlds, counter, monkeypatch  # noqa: F811
+):
+    """세계 하나에서는 꼴만 보는 규칙이 되묻기를 모두 보류해도 0으로 끝난다: 값만 낸다. 판정하는 수는
+    `gold_in_question` 하나이고, 문턱이 없는 값은 무엇이든 점검이 그대로다."""
 
     def told(audit) -> dict:
         return report.document("world", audit.checks, **audit.about())
@@ -413,13 +460,28 @@ def test_the_known_limits_are_not_judged(worlds, counter, monkeypatch):  # noqa:
     folder = next(iter(worlds.values()))
     now = told(audit_world(folder.path, counter))
     hold = now["known_limits"]["cells"]["obs/over2"]["form_hold"]["ask_back"]
-    assert hold["held"] == hold["items"] == 10
+    assert (0 < hold["held"] < hold["items"]) and hold["items"] == 10
     assert (now["exit_code"], now["failed"]) == (report.EXIT_OK, [])
-    worst = {"cells": {}, "failed": ["everything"], "exit_code": 1}
+    worst = copy.deepcopy(now["known_limits"]) | {"failed": ["everything"], "exit_code": 1}
+    for cell in worst["cells"].values():
+        for key in ("question_color", "form_hold", "person_options", "cue_by_family"):
+            cell[key] = "anything"
     monkeypatch.setattr(limits, "of_world", lambda world: worst)
     then = told(audit_world(folder.path, counter))
     assert then.pop("known_limits") == worst and now.pop("known_limits")
     assert then == now
+
+    for cell in worst["cells"].values():
+        for row in cell["form_hold_rules"].values():
+            row["ask_back"]["held"], row["answerable"]["held"] = row["ask_back"]["items"], 0
+    held = told(audit_world(folder.path, counter))
+    checks = {check["name"]: check for check in held["checks"]}
+    assert (held["exit_code"], held["failed"]) == (report.EXIT_OK, [])
+    assert checks["form-hold"]["status"] == "REPORT"
+    assert checks["form-hold"]["value"]["cells"]["obs/over2"]["any"]["difference"] == 1
+    worst["cells"]["obs/over2"]["gold_in_question"]["found"] = 1
+    said = told(audit_world(folder.path, counter))
+    assert (said["exit_code"], said["failed"]) == (report.EXIT_FAIL, ["question-color"])
     (surface,) = [check for check in now["checks"] if check["name"] == "L3"]
     assert "does not mean that nothing is solvable without the information" in surface["criterion"]
     assert "known_limits" in surface["criterion"]

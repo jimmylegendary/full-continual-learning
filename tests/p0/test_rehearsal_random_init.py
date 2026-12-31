@@ -1750,10 +1750,11 @@ def test_the_retracted_piece_follows_the_rule(rehearsed):
     assert not any(own & world.stmts[piece.piece_id] for piece in others)
 
 
-@pytest.mark.parametrize("position", [0, 1, 10, 41])
+@pytest.mark.parametrize("position", [0, 1, 10, -1])
 def test_the_world_without_a_piece_is_a_whole_world(rehearsed, tmp_path, position):
-    """그 조각의 글만 없고, 남은 조각은 차례와 글이 그대로이며 폴더의 검사를 지난다."""
+    """그 조각의 글만 없고, 남은 조각은 차례와 글이 그대로이며 폴더의 검사를 지난다. -1은 마지막 조각이다."""
     world = gate_world.World(rehearsed[0] / "world")
+    position %= len(world.pieces)
     gone = world.pieces[position].piece_id
     gate_world.write_without(world, gone, tmp_path / "w")
     assert files.validate_world_dir(tmp_path / "w") == []

@@ -40,7 +40,17 @@ P_EXPLICIT = 35 / 60
 
 @dataclass(frozen=True)
 class F1Params:
-    """data-spec §3.2의 기본값. 수는 값 하나나 [아래, 위] 범위로 준다."""
+    """data-spec §3.2의 기본값. 개수는 정수 하나나 (최소, 최대)로 준다.
+
+    | 칸 | 범위(양 끝 포함) |
+    |---|---|
+    | `n_role`, `n_verb` | 2~3 |
+    | `n_person` | 4~6 |
+    | `n_thing` | 3~5 |
+    | `p_hole`, `p_iso`, `p_bindrev` | 0~0.3 |
+    | `p_cellrev` | 0~1 |
+    | `p_restate`, `p_anti` | 0~0.5 |
+    """
 
     n_role: Count = 2
     n_verb: Count = 2

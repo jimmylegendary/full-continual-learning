@@ -31,7 +31,14 @@ _WORDS = re.compile(r"[A-Za-z]+")
 
 
 def check_near_names(world: AuditWorld, counter) -> Check:
-    """검사 5: 철자가 가까운 두 사람은 서로 다른 context에 있고 쌍의 조건을 지킨다."""
+    """검사 5: 철자가 가까운 두 사람은 서로 다른 context에 있고 쌍의 조건을 지킨다.
+
+    가까운 쌍이 하나도 없으면 견준 것이 없다. 생성기는 세계마다 가까운 이름을 넣으므로 생성한 세계에서는
+    어긋남이고, 손으로 만든 예시 세계는 원래 없을 수 있어 돌지 않은 것이다.
+    """
+    criterion = (
+        "0 near name pairs in one context or outside the pair rule (check 5); at least one pair"
+    )
     homes: dict[str, set[str]] = {}
     for statement in world.world["statements"]:
         kinds = vocab.STATEMENT_KINDS[statement["kind"]].slots
@@ -49,10 +56,12 @@ def check_near_names(world: AuditWorld, counter) -> Check:
             found.append(f"{first} and {second} are both in {sorted(map(str, shared))}")
         elif not check_near_pair(first, second, counter):
             found.append(f"{first} and {second} do not keep the rule of a near pair")
-    return zero(
-        "near-names", "0 near name pairs in one context or outside the pair rule (check 5)",
-        found, {"pairs": pairs},
-    )  # fmt: skip
+    if not pairs:
+        reason = "the world has no pair of near names"
+        if world.example:
+            return not_run("near-names", reason, criterion)
+        found.append(reason)
+    return zero("near-names", criterion, found, {"pairs": pairs})
 
 
 def check_option_lengths(world: AuditWorld, counter) -> Check:

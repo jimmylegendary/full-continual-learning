@@ -21,8 +21,12 @@
 과제 종류 다섯) 모두에 문항이 있어야 한다: 빈 모집단에서는 아무것도 재지 못했다. 기준은 값 선택지 넷을
 후보로 한 점수에만 건다. 값 영역 전체를 후보로 한 점수는 함께 내기만 한다.
 
-통과는 규칙 일곱이 기준 안이라는 뜻이지 정보 없이 풀리는 길이 없다는 뜻이 아니다. 알려진 다른 길은
-`limits`가 값으로 낸다.
+기준이 걸린 규칙은 셋이다(`LIMITS`): last-mention, cue-co-occurrence, freq-D. 나머지 넷은 점수만 낸다.
+통과는 그 셋이 정해진 과제 종류에서 기준 안이라는 뜻이지, 정보 없이 풀리는 다른 길을 살폈다는 뜻이
+아니다. 알려진 다른 길은 `limits`가 세고 `shortcuts`가 그 가운데 셋을 판정한다.
+
+`transfer_cue`는 transfer의 함께 나온 값을 칸마다 {문항 수, 점수의 합}으로 적은 것이다. 합은 반올림하지
+않고 기약분수의 글로 적어(예: "37/6") 다른 셈과 글자까지 견줄 수 있게 한다.
 """
 
 from __future__ import annotations
@@ -185,6 +189,20 @@ def _table(scores: Mapping[Population, Mapping[str, Fraction]], sizes=None) -> d
     return table
 
 
+def transfer_cue(
+    found: Mapping[Population, Sequence[Asked]],
+    scores: Mapping[Population, Mapping[str, Fraction]],
+) -> dict:
+    """칸마다 transfer 문항의 수와 함께 나온 값의 점수의 합(기약분수의 글)."""
+    table = {}
+    for cell in files.CELLS:
+        key = (*cell.split("/"), "transfer")
+        count = len(found.get(key, ()))
+        points = scores[key]["cue-co-occurrence"] * count if count else Fraction(0)
+        table[cell] = {"items": count, "points": str(points)}
+    return table
+
+
 def check_heuristics(worlds: Sequence[AuditWorld], *, judged: bool) -> list[Check]:
     """L3. `judged`가 거짓이면(세계 하나, 예시, train) 점수와 빈 모집단의 수만 낸다."""
     found = populations(worlds)
@@ -202,7 +220,7 @@ def check_heuristics(worlds: Sequence[AuditWorld], *, judged: bool) -> list[Chec
         Check(
             "L3",
             {"over": len(over), "empty": len(empty), "worlds": len(worlds),
-             "scores": _table(scores, sizes)},
+             "scores": _table(scores, sizes), "transfer_cue": transfer_cue(found, scores)},
             CRITERION, status, findings=findings,
         ),
         Check(

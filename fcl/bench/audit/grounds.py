@@ -5,13 +5,14 @@
 
 - 답 가능한 문항: 답을 정하는 자리마다, 고쳐진 적이 없으면 그 값을 처음 말한 문장, 고쳐졌으면 그
   값을 바꾼 수정 문장 전부. 상속 규칙을 써야 하면 규칙의 근거를 더한다.
+- 전제 문항(t-premise, t-override): 새 사람은 윗사람의 badge를 물려받는다. 윗사람의 badge를 정하는
+  자리마다의 문장과 상속 규칙의 근거다.
 - 되묻기 문항: 질문이 부르는 아는 사람, 장소, 사물이 처음 나오는 문장과, 가장 가까운 것이 있으면
-  그것의 지금 값을 정하는 문장들.
+  그것의 지금 값을 정하는 문장들. u2는 그 사람이 그 장소에 들른 문장을 더한다. 문장들이 묻는 것을
+  말하지 않는지도 본다: 전제는 윗사람의 badge, u2는 그 장소의 직책, u3은 규칙표의 칸이나 보고선이다.
+  하나라도 말하면 답이 정해지는 질문이므로 되묻기의 바탕이 없다.
 - 상속 규칙의 근거: 규칙을 진술하는 렌더링이면 그 문장. 아니면 자기 badge가 없는 서로 다른 구성원의
   파생 값 두 건과, 그때 그 사람의 badge를 정하는 문장들.
-- band 1과 2의 t-premise, t-override: 규칙은 band 0에서 이미 드러나므로 band는 고른 집의 자리다.
-  질의에는 그 집의 이름이 없다(질문의 꼴에 든 slot만 있다). 그래서 문항의 근거 문장이 든 context에서
-  집을 읽고, 그 집의 파생 값 두 건을 여기서 다시 찾는다.
 """
 
 from __future__ import annotations
@@ -89,6 +90,8 @@ class History:
         self.kinds: dict[str, list[str]] = {"person": [], "place": [], "thing": []}
         self.stated_rule: str | None = None
         self.shown: dict[str, tuple[str, ...]] = {}  # 구성원 → 파생 값과 그때의 풀이
+        self.worn: dict[str, str] = {}  # 사람 → 그 사람의 badge를 직접 말한 파생 값의 문장
+        self.met: dict[tuple[str, str], str] = {}  # (장소, 사람) → 그 장소에서 처음 부른 문장
         for statement in statements:
             self._add(statement)
 
@@ -98,6 +101,10 @@ class History:
             if spec.type in self.kinds and s[slot] is not None and s[slot] not in self.named:
                 self.named[s[slot]] = stmt
                 self.kinds[spec.type].append(s[slot])
+        if s.get("place") is not None and s.get("person") is not None:
+            self.met.setdefault((s["place"], s["person"]), stmt)
+        if kind == "DERIVED":
+            self.worn.setdefault(s["person"], stmt)
         for key, value in _told(kind, s):
             self.places.setdefault(key, Place(value, stmt))
         if kind in _REVISED:
@@ -179,12 +186,11 @@ def answer_ground(
 ) -> Ground:
     """답 가능한 질문의 근거. 답이 정해지지 않으면 `NoGround`다."""
     if form.value_domain == "color":
-        if "superior" in slots:
-            return _ground(slots.get("own_color") or slots["superior_color"], (), history.rule())
-        line = history.line(slots["person"])
+        asked = slots.get("superior", slots["person"])
+        line = history.line(asked)
         if not line:
-            raise NoGround(f"nothing says the badge of {slots['person']}")
-        inherited = history.value("own", slots["person"]) is None
+            raise NoGround(f"nothing says the badge of {asked}")
+        inherited = "superior" in slots or history.value("own", asked) is None
         return _ground(line[-1].value, line, history.rule() if inherited else ())
     if form.value_domain == "person":
         places = _known(history, ("superior", slots["person"]))
@@ -203,6 +209,31 @@ def answer_ground(
     if places[-1].value is None:
         raise NoGround("the answer is empty")
     return _ground(places[-1].value, places)
+
+
+def _hole(slots: Mapping[str, str], history: History) -> tuple[str, str | None]:
+    """결과를 묻는 되묻기의 (장소, 직책). 질문에 없는 것은 그 사람의 소속에서 읽는다."""
+    place = slots.get("place") or history.home(slots["person"])
+    return place, slots.get("role") or history.value("role", place, slots["person"])
+
+
+def check_unsaid(basis: ItemBasis, history: History) -> None:
+    """되묻기 문항이 묻는 것을 문장들이 말하지 않는지 본다. 말하면 `NoGround`다."""
+    slots, (form, *_) = basis.slots, question_forms(**basis.query)
+    if basis.subtype == "u2" or form.family == "F1":
+        place, role = _hole(slots, history)
+        if basis.subtype == "u2" and role is not None:
+            raise NoGround(f"{slots['person']} has a role in {place}")
+        if basis.subtype != "u2" and role is None:
+            raise NoGround(f"nothing says the role of {slots['person']} in {place}")
+        if role is not None and ("cell", place, role, slots["verb"]) in history.places:
+            raise NoGround(f"the outcome of {role} and {slots['verb']} in {place} is told")
+    elif form.family == "F2" and form.value_domain == "color":
+        asked = slots.get("superior", slots["person"])
+        if history.line(asked) or asked in history.worn:
+            raise NoGround(f"the badge of {asked} is told")
+    elif form.family == "F2" and ("superior", slots["person"]) in history.places:
+        raise NoGround(f"the superior of {slots['person']} is told")
 
 
 def nearest_names(name: str, known: Iterable[str]) -> tuple[int | None, list[str]]:
@@ -224,7 +255,7 @@ class Near:
 
 
 def nearest_ground(basis: ItemBasis, history: History) -> Near | None:
-    """되묻기 문항의 가장 가까운 것을 문장에서 찾는다. 없으면 None."""
+    """되묻기 문항의 가장 가까운 것을 문장에서 찾는다. u1-far, u4, F2의 u3에는 없다(None)."""
     slots, (form, *_) = basis.slots, question_forms(**basis.query)
     if basis.subtype == "u1-near":
         new = [
@@ -239,7 +270,8 @@ def nearest_ground(basis: ItemBasis, history: History) -> Near | None:
             raise NoGround(f"no known name is near {slots[slot]}")
         if len(names) > 1:
             raise NoGround(f"{len(names)} known names are equally near {slots[slot]}")
-        asked = {**slots, slot: names[0]}
+        # 전제의 윗사람은 새 사람의 것이다. 가까운 사람은 그 사람의 badge가 값이다
+        asked = {key: value for key, value in slots.items() if key != "superior"} | {slot: names[0]}
         return Near("entity", names[0], answer_ground(form, basis.subtype, asked, history))
     if basis.subtype == "u2":
         home = history.home(slots["person"])
@@ -247,13 +279,12 @@ def nearest_ground(basis: ItemBasis, history: History) -> Near | None:
             raise NoGround(f"{slots['person']} is of the place that is asked")
         asked = {**slots, "place": home}
         return Near("context", home, answer_ground(form, basis.subtype, asked, history))
-    if basis.subtype == "u3":
-        role = slots.get("role")
-        if role is None:
-            role = history.value("role", slots["place"], slots["person"])
+    if basis.subtype == "u3" and form.family == "F1":
+        here, role = _hole(slots, history)
         for key, place in history.places.items():
-            if key[0] == "cell" and key[1] != slots["place"] and key[2:] == (role, slots["verb"]):
+            if key[0] == "cell" and key[1] != here and key[2:] == (role, slots["verb"]):
                 return Near("cell", key[1], _ground(place.value, [place]))
+        raise NoGround(f"no other place tells the outcome of {role} and {slots['verb']}")
     return None
 
 
@@ -275,33 +306,11 @@ class Finder:
         self.histories = {
             key: History(stream.statements.values()) for key, stream in world.streams.items()
         }
-        self._local: dict[str, History] = {}
-
-    def _history(self, rendering: str, item: ItemRecord) -> History:
-        """문항의 근거를 찾을 문장들. band 1과 2의 전제 문항은 관측에서 고른 집의 것만 본다."""
-        history = self.histories[rendering]
-        if item.subtype not in ("t-premise", "t-override") or item.band == 0:
-            return history
-        if history.stated_rule is not None:
-            return history
-        stream = self.world.streams[rendering]
-        homes = {
-            stream.statements[stmt]["context"]
-            for stmt in item.evidence_stmts if stmt in stream.statements
-        } - {None}  # fmt: skip
-        if len(homes) != 1:
-            raise NoGround(f"the evidence is of {len(homes)} houses, not one")
-        (home,) = homes
-        if home not in self._local:
-            self._local[home] = History(
-                s for s in stream.statements.values() if s["context"] == home
-            )
-        return self._local[home]
 
     def find(self, rendering: str, item: ItemRecord, basis: ItemBasis) -> Grounds:
         """바탕. 정할 수 없으면 `NoGround`다."""
         stream: Stream = self.world.streams[rendering]
-        history = self._history(rendering, item)
+        history = self.histories[rendering]
         if vocab.SUBTYPES[basis.subtype].answerable:
             (form,) = question_forms(**basis.query)
             ground = answer_ground(form, basis.subtype, basis.slots, history)
@@ -313,6 +322,12 @@ class Finder:
             history.named[name] for slot, name in basis.slots.items()
             if kinds[slot] in history.kinds and name in history.named
         }  # fmt: skip
+        check_unsaid(basis, history)
         near = nearest_ground(basis, history)
         needs = anchors | (near.ground.needs if near else set())
+        if basis.subtype == "u2":
+            place, person = basis.slots["place"], basis.slots["person"]
+            if (place, person) not in history.met:
+                raise NoGround(f"{place} never names {person}")
+            needs |= {history.met[place, person]}
         return Grounds(vocab.HOLD_ANSWER, stream.ordered(needs), (), near)

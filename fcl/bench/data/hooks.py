@@ -4,14 +4,18 @@
 `materials.train_worlds(..., hook=...)`, `writer.generate(..., hook=...)`에 Python 객체로 넘긴다.
 명령줄에는 이 옵션이 없다.
 
-| 자리 | 불리는 때 | 하는 일 |
-|---|---|---|
-| `renderer(piece)` | 조각을 글로 만들기 전 | `render.register_renderer`로 올린 이름을 돌려주면 그 렌더러를 쓴다 |
-| `cue_hard(piece)` | 조각의 표지를 만들 때 | 참이면 그 조각의 표지에 `cue_hard`를 켠다 |
-| `visit_world(world)` | 세계가 다 만들어진 뒤 | 읽기만 한다 |
-| `visit_piece(world, piece)` | 그 다음, 조각마다 | 읽기만 한다 |
-| `visit_item(world, item)` | 그 다음, 문항마다 | 읽기만 한다 |
-| `extra_files(world)` | 파일을 쓸 때 | {상대 경로: bytes}. `oracle/` 아래나 최상위에만 쓴다 |
+| 자리 | 불리는 때 | 받는 사본 | 하는 일 |
+|---|---|---|---|
+| `renderer(piece)` | 조각을 글로 만들기 전 | 조각 초안 | `render.register_renderer`로 올린 이름을 돌려주면 그 렌더러를 쓴다 |
+| `cue_hard(piece)` | 조각의 표지를 만들 때 | 조각 초안 | 참이면 그 조각의 표지에 `cue_hard`를 켠다 |
+| `visit_world(world)` | 세계가 다 만들어진 뒤 | 방문용 세계 | 세계를 읽는다 |
+| `visit_piece(world, piece)` | 그 다음, 조각마다 | 같은 세계와 그 안의 조각 | 조각을 읽는다 |
+| `visit_item(world, item)` | 그 다음, 문항마다 | 같은 세계와 그 안의 문항 | 문항을 읽는다 |
+| `extra_files(world)` | 파일을 쓸 때 | 쓰기 직전의 별도 세계 | {상대 경로: bytes}. `oracle/` 아래나 최상위에만 쓴다 |
+
+받은 객체를 깊이 고쳐도 변화는 사본 안에 머문다. 세 방문 메서드는 세계 사본 하나를 공유하며,
+조각과 문항은 그 사본 안의 객체다. 세계 사본의 `hook`은 기본 `WorldHook`이다. 훅을 생략하면
+사본을 만드는 비용 없이 세계를 만들고 쓴다.
 
 `renderer`는 같은 조각에 여러 번 불리므로 같은 답을 내야 한다. 렌더러를 바꾼 조각의 token 수도
 칸과 시간선에 그대로 반영된다. 아무것도 바꾸지 않은 훅을 준 세계는 훅을 주지 않은 세계와 hash가

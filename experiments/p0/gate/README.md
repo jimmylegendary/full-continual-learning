@@ -46,11 +46,11 @@ echo "exit $?"
 
 ### 2. 실제 tokenizer의 전수 검사
 
-나와야 하는 값과 다음으로 가는 조건은 [README.md](/home/jimmy/repos/full-continual-learning/experiments/p0/preflight/README.md)(preflight)에 있다. 봉인 없이 돌리면 종료 코드가 4이므로 원격의 run은 OK로 닫히지 않고 `fetch`는 3으로 끝난다. `copy_ok`가 true이면 받은 것은 온전하다. `summary.json`의 `splits.not_run`이 `sealed-materials` 하나뿐일 때만 다음으로 간다.
+나와야 하는 값과 다음으로 가는 조건은 [README.md](/home/jimmy/repos/full-continual-learning/experiments/p0/preflight/README.md)(preflight)에 있다. 봉인 없이 돌리면 종료 코드가 4이므로 원격의 run은 OK로 닫히지 않고 `fetch`는 3으로 끝난다. `copy_ok`가 true이면 받은 것은 온전하다. `summary.json`의 `splits.not_run`이 `sealed-materials` 하나뿐이고 `merged.dev`에 NOT RUN이 없을 때만 다음으로 간다. dev 스물과 train 다섯을 만든다: 알려진 지름길의 문턱은 dev 세계를 스물 이상 합쳐야 판정한다.
 
 ```bash
 .venv/bin/python -m fcl.runtime.remote run --run-id p0-preflight --expect preflight/summary.json -- \
-  bash -c 'exec python experiments/p0/preflight/run_preflight.py --tokenizer "$HF_HOME/hub/models--HuggingFaceTB--SmolLM2-135M-Instruct/snapshots/12fd25f77366fa6b3b4b768ec3050bf629380bac" --seeds 5 --out "$FCL_RESULTS_DIR/preflight"'
+  bash -c 'exec python experiments/p0/preflight/run_preflight.py --tokenizer "$HF_HOME/hub/models--HuggingFaceTB--SmolLM2-135M-Instruct/snapshots/12fd25f77366fa6b3b4b768ec3050bf629380bac" --dev 20 --train 5 --out "$FCL_RESULTS_DIR/preflight"'
 .venv/bin/python -m fcl.runtime.remote fetch --run-id p0-preflight --results-dir <받을 폴더>
 ```
 

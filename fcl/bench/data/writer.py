@@ -28,7 +28,7 @@ from fcl.bench.data.tokens import TokenCounter
 from fcl.contracts import files, vocab
 from fcl.contracts.files import Question
 
-GENERATOR_VERSION = "fcl-world-1.1"
+GENERATOR_VERSION = "fcl-world-1.2"
 # schema 단위 표지의 목표 범위(docs/18 §3.9, 조각 기준)
 LABEL_TARGETS: Mapping[str, tuple[float, float]] = {
     "form": (0.10, 0.20),
@@ -39,7 +39,7 @@ LABEL_TARGETS: Mapping[str, tuple[float, float]] = {
 
 
 class WorldFolderError(RuntimeError):
-    """폴더가 이미 있거나, 쓴 세계가 계약의 검사를 통과하지 못했다."""
+    """세계의 출력 조건이나 파일 계약이 맞지 않는다."""
 
 
 def check_new_folder(out: str | os.PathLike) -> Path:
@@ -77,7 +77,15 @@ def write_world(
 ) -> str:
     """만든 세계를 새 폴더 `out`에 쓴다. 훅이 더하는 파일은 세계를 만든 훅(`world.hook`)의 것이다."""
     out = check_new_folder(out)
-    extra = {check_extra_path(name): data for name, data in world.hook.extra_files(world).items()}
+    tokenizer = counter.record()
+    if tokenizer != world.tokenizer:
+        raise WorldFolderError(f"world tokenizer {world.tokenizer!r} differs from writer tokenizer {tokenizer!r}")
+    extra = {}
+    if type(world.hook) is not WorldHook:
+        extra = {
+            check_extra_path(name): data
+            for name, data in world.hook.extra_files(world._for_hook()).items()
+        }
 
     out.mkdir(parents=True)
     (out / "learner").mkdir()
@@ -117,7 +125,7 @@ def write_world(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
     files.write_token_counts(
-        out, tokenizer_id=counter.id, tokenizer_sha256=counter.sha256,
+        out, tokenizer_id=tokenizer["id"], tokenizer_sha256=tokenizer["sha256"],
         pieces={
             piece.piece.piece_id: counter.count(piece.text)
             for pieces in world.pieces.values()
@@ -129,7 +137,7 @@ def write_world(
         seal = {"manifest_sha256": world.materials.seal_sha256, "index": seal_index}
     digest = files.write_world_manifest(
         out, world_id=world.world_id, generator_version=GENERATOR_VERSION, seed=world.seed,
-        split=world.split, parameters=parameters(world), tokenizer=counter.record(), seal=seal,
+        split=world.split, parameters=parameters(world), tokenizer=tokenizer, seal=seal,
     )  # fmt: skip
     if violations := files.validate_world_dir(out):
         raise WorldFolderError(f"the written world breaks its contract: {violations[:5]}")
@@ -330,7 +338,7 @@ def _audit_rule(world: World) -> dict:
     return {
         "members_shown_inheriting": len(inheriting),
         "needed": replay.RULE_EXAMPLES,
-        # 확률로 뽑은 파생 값이 모자라 채운 수: 규칙을 드러내는 첫 집과, 뒤 band의 근거가 될 집들
+        # 확률로 뽑은 파생 값이 모자라 채운 수. 규칙을 드러내는 첫 집만 채우므로 뒤의 집은 0이다
         "filled": {
             "first_house": world.trace["plans"][0].filled,
             "later_houses": sum(plan.filled for plan in world.trace["plans"][1:]),
@@ -339,9 +347,6 @@ def _audit_rule(world: World) -> dict:
         "revealed_in_piece": None if first is None else axis.first[axis.order[first]],
         "items_using_the_first_evidence": sum(
             set(state.rule_source()) <= set(item.checked.evidence["obs"]) for item in world.items
-        ),
-        "items_using_a_later_house": sum(
-            item.checked.query.example is not None for item in world.items
         ),
     }
 

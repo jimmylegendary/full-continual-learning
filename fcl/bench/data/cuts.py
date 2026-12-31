@@ -5,8 +5,9 @@
 투입에 넣지 않는다.
 
 **유효한 칸.** 필요한 문장(`needs`)이 모두 든 칸이다. 답 가능한 문항은 그 렌더링의 근거 문장
-전부와 revise의 수정 문장 전부, 되묻기 문항은 기댈 자리의 문장이다(`basis.py`). 근거는
-렌더링마다 다르다: 규칙을 진술하는 문서에서는 규칙의 문장이, 관측에서는 사례와 파생 값이 근거다.
+전부와 revise의 수정 문장 전부, 되묻기 문항은 기댈 자리의 문장이다(`basis.py`). u2는 그 사람이 그
+장소에 들른 문장도 있어야 한다. 근거는 렌더링마다 다르다: 규칙을 진술하는 문서에서는 규칙의 문장이,
+관측에서는 사례와 파생 값이 근거다.
 
 `Reader.check`는 질문 하나를 두 렌더링에서 모두 다시 재생해 풀고, 물을 수 없으면 이유를 적은
 `Refused`를 낸다. 이유는 다음과 같다.
@@ -21,7 +22,8 @@
 - rule-late: 상속 규칙이 드러나기 전의 문장이 근거에 있다
 - not-new, near-names: 새 개체의 이름이 투입에 있거나, 가까운 아는 이름의 수가 맞지 않는다
 - no-anchor: 되묻기 문항의 기댈 자리가 한 렌더링에는 있고 다른 렌더링에는 없다
-- no-nearest: 가장 가까운 것이 없거나 그 값이 정해지지 않는다
+- never-together: u2가 부르는 사람을 그 장소의 조각이 부른 적이 없다
+- no-nearest: 가장 가까운 것이 있어야 하는데(u1-near, u2, F1의 u3) 없거나 그 값이 정해지지 않는다
 - late-word: 되묻기 질문의 동사가 기댈 자리보다 뒤에 처음 나온다
 """
 
@@ -135,12 +137,15 @@ class Axis:
         last = max((self.first[stmt] for stmt in needs), default=-1)
         return tuple(tier for tier, cut in self.cuts.items() if last < cut.pieces)
 
+    def together(self, person: str, place: str) -> str | None:
+        """그 장소의 조각에서 그 사람을 처음 부른 문장."""
+        return next(
+            (stmt for stmt, s in self.statements.items()
+             if s["slots"].get("place") == place and s["slots"].get("person") == person), None,
+        )  # fmt: skip
+
     def is_revision(self, stmt: str) -> bool:
         return self.statements[stmt]["kind"] in _REVISIONS
-
-    def local(self, context: str) -> WorldState:
-        """한 context의 문장만 재생한 상태."""
-        return WorldState.replay(s for s in self.statements.values() if s["context"] == context)
 
 
 # --- 질문 하나 -------------------------------------------------------------------------
@@ -150,8 +155,8 @@ class Axis:
 class Query:
     """물을 수 있는 질문 하나. `new`는 투입에 없어야 하는 이름의 slot이다.
 
-    `example`은 전제를 준 상속 문항(t-premise, t-override)이 규칙의 근거로 쓰는 집이다. 없으면
-    세계에서 규칙을 처음 드러낸 문장이 근거다.
+    `near`면 새 사람의 이름이 아는 이름 하나와 가까워야 한다. u1-near는 늘 그렇고, 답할 수 있는
+    전제 문항은 절반이 그렇다.
     """
 
     subtype: str
@@ -159,7 +164,7 @@ class Query:
     value_domain: str
     context: str | None = None  # 묻는 것이 있는 context(고루 고르는 데 쓴다)
     new: tuple[str, ...] = ()
-    example: str | None = None
+    near: bool = False
 
     @property
     def type(self) -> str:
@@ -232,7 +237,7 @@ class Reader:
             raise Refused("conflict") from None
 
     def _check_new(self, query: Query) -> None:
-        wanted = 1 if query.subtype == "u1-near" else 0
+        wanted = 1 if query.near or query.subtype == "u1-near" else 0
         for slot in query.new:
             name = query.slots[slot]
             for axis in self.axes.values():
@@ -271,7 +276,7 @@ class Reader:
             superseded={key: resolution.superseded for key, resolution in found.items()},
             own=own, band=list(vocab.TIERS).index(tier),
             anti=self._recalls(query, needs["obs"], tier),
-            hops=len(own) or 1,  # 전제만으로 묻는 문항은 규칙을 한 번 적용한다
+            hops=len(own),
             gap=self._gap(query, own, needs["obs"], tier),
             n_sim=self._similar(query, own) if query.type == "recall" else None,
             position=self._position(needs["obs"], tier),
@@ -280,11 +285,9 @@ class Reader:
     def _own_evidence(self, query: Query, evidence: Sequence[str]) -> tuple[str, ...]:
         """관측의 근거 가운데 상속 규칙을 드러내기만 하는 문장을 뺀 것.
 
-        규칙을 쓰는 문항이면 나머지 근거가 모두 규칙이 드러난 뒤에 오는지도 본다. 묻는 사람의
-        보고선과 규칙의 근거에 함께 드는 문장(첫 집의 머리)은 규칙의 근거로 본다.
+        규칙을 쓰는 문항이면 나머지 근거가 모두 규칙이 드러난 뒤에 오는지도 본다. 묻는 사람(전제
+        문항은 그 윗사람)의 보고선과 규칙의 근거에 함께 드는 문장(첫 집의 머리)은 규칙의 근거로 본다.
         """
-        if query.type == "transfer" and query.value_domain == "color":
-            return ()
         state = self.obs.final
         rule = state.rule_source()
         if query.value_domain != "color" or not set(rule) <= set(evidence):
@@ -292,16 +295,14 @@ class Reader:
         after = [state.order[stmt] for stmt in evidence if stmt not in rule]
         if after and min(after) < max(state.order[stmt] for stmt in rule):
             raise Refused("rule-late")
-        return state.in_order(state.line_badge(query.slots["person"])[1])
+        asked = query.slots.get("superior", query.slots["person"])
+        return state.in_order(state.line_badge(asked)[1])
 
     def _solve(self, query: Query, axis: Axis) -> Resolution:
         state = axis.final
         if reason := refusal(query.subtype, query.slots, state):
             raise Refused(reason)
-        source = state
-        if query.example is not None and axis.rendering == "obs":
-            source = axis.local(query.example)
-        found = query.on(resolve, source)
+        found = query.on(resolve, state)
         if found.value is None:
             raise Refused("not-stated")
         if query.type == "revise":
@@ -324,7 +325,8 @@ class Reader:
         for key, axis in self.axes.items():
             near = query.on(nearest, axis.final)
             if near is None or near.current_value is None:
-                if query.subtype not in vocab.SUBTYPES_WITHOUT_NEAREST:
+                broken = query.subtype == "u3" and query.form.family == "F2"
+                if query.subtype not in vocab.SUBTYPES_WITHOUT_NEAREST and not broken:
                     raise Refused("no-nearest")
             source = query.on(nearest_source, axis.final)
             anchors = [
@@ -332,6 +334,11 @@ class Reader:
                 for slot, kind in query.form.slots.items()
                 if kind in ("person", "place", "thing") and query.slots[slot] in axis.mention
             ]
+            if query.subtype == "u2":
+                met = axis.together(query.slots["person"], query.slots["place"])
+                if met is None:
+                    raise Refused("never-together")
+                anchors.append(met)
             revisions = [stmt for stmt in source.superseded if axis.is_revision(stmt)]
             needs[key] = axis.final.in_order({*anchors, *source.evidence, *revisions})
             verb = axis.mention.get(query.slots.get("verb"))

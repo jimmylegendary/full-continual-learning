@@ -29,7 +29,8 @@ from fcl.bench.audit.measures import (
     new_name_rule,
     session_starts,
 )
-from fcl.bench.audit.oracle_min import _owners
+from fcl.bench.audit.oracle_min import Excerpts, _owners
+from fcl.bench.audit.validity import _bad_minimal
 from fcl.bench.audit.worlds import audit_world
 from fcl.bench.data.banks import bank
 from fcl.bench.data.basis import ITEM_BASIS_FILE, read_item_basis
@@ -160,9 +161,15 @@ def test_the_world_command_writes_every_check_and_leaves_the_world(
     assert {n for n, c in checks.items() if c["status"] == "PASS"} == {
         "contract", "replay", "item-basis-file", "item-basis", "needs", "valid-cells",
         "gold-by-cell", "gold-from-needs", "nearest", "band", "unanchored-ask-back", "L12",
-        "oracle-min", "near-names", "L11", "cuts", "V0-36", "L4",
+        "oracle-min", "near-names", "L11", "cuts", "V0-36", "L4", "question-color",
     }  # fmt: skip
-    assert record["known_limits"] == json.loads(json.dumps(limits.of_world(load_world(world))))
+    assert {
+        checks[name]["status"]
+        for name in ("form-hold", "form-share", "piece-hold-cues", "color-option-balance")
+    } == {"REPORT"}
+    basis = {line.item_id: line for line in read_item_basis(world)}
+    known = limits.of_world(load_world(world, basis))
+    assert record["known_limits"] == json.loads(json.dumps(known))
     assert (record["exit_code"], record["failed"]) == (0, [])
     assert record["world"]["example"] is False
 
@@ -326,7 +333,10 @@ def test_a_nearest_name_that_is_not_the_nearest(copy, counter, worlds):  # noqa:
     people = load_world(copy).names["person"]
     basis = {b.item_id: b for b in read_item_basis(copy)}
     asked = basis[item.item_id].slots["person"]
-    other = next(name for name in people if edit_distance(asked, name) == 3)
+    other = min(
+        (name for name in people if edit_distance(asked, name) >= 3),
+        key=lambda name: edit_distance(asked, name),
+    )
     plant(copy, files.ITEMS_FILE, item.item_id,
           lambda record: record["nearest"].update(name=other))  # fmt: skip
     checks = found(copy, counter)
@@ -369,19 +379,28 @@ def test_an_ask_back_item_without_an_anchor_outside_band_0(copy, counter):  # no
     assert "needs" not in failed(checks)
 
 
-def test_a_premise_question_needs_the_two_derived_badges_of_its_house(
+def test_a_premise_question_needs_the_rule_and_the_line_of_its_superior(
     worlds, counter  # noqa: F811
 ):
-    """band 1과 2의 t-premise, t-override는 세계마다 넷이고, 있어야 하는 문장에 한 집의 파생 값이 둘이다."""
+    """band 1과 2의 t-premise, t-override는 세계마다 넷이다. 있어야 하는 문장은 규칙을 드러내는 첫 집의
+    파생 값 둘(문서에서는 규칙의 문장)과, 전제가 부르는 윗사람의 badge를 정하는 문장이다."""
     for folder in worlds.values():
         mine = [i for i in folder.items if i.subtype in ("t-premise", "t-override") and i.band]
         assert len(mine) == 4
         for item in mine:
             needs = folder.basis[item.item_id].needs
             kinds = [folder.statements[s]["kind"] for s in needs["obs"]]
-            homes = {folder.statements[s]["context"] for s in needs["obs"]}
-            assert (kinds.count("DERIVED"), len(homes)) == (2, 1)
-            assert [folder.statements[s]["kind"] for s in needs["doc"]] == ["RULE-INHERIT"]
+            shown = [folder.statements[s] for s in needs["obs"]][: kinds.index("DERIVED") + 1]
+            assert kinds.count("DERIVED") == 2 and len({s["context"] for s in shown}) == 1
+            above = folder.basis[item.item_id].slots["superior"]
+            for rendering, stmts in needs.items():
+                told = [folder.statements[s] for s in stmts]
+                assert any(
+                    s["slots"].get("person") == above and s["kind"] in ("EDGE", "OWN", "HEAD")
+                    for s in told
+                )
+                rules = sum(s["kind"] == "RULE-INHERIT" for s in told)
+                assert rules == (rendering == "doc")
 
 
 def test_a_premise_question_with_the_evidence_of_another_house(copy, counter):  # noqa: F811
@@ -396,15 +415,14 @@ def test_a_premise_question_with_the_evidence_of_another_house(copy, counter):  
 
 
 def test_the_count_of_items_settled_before_their_first_valid_cell(worlds, counter):  # noqa: F811
-    """규칙이 band 0에서 드러나므로 band 1과 2의 전제 문항은 앞 칸에서 이미 정해진다. band 0에는 앞
-    칸이 없다. 판정하지 않는 값이다."""
+    """band 0에는 앞 칸이 없으므로 앞 칸에서 이미 정해지는 문항도 없다. 뒤 band의 전제 문항도 윗사람의
+    문장이 있어야 정해지므로 앞 칸에서 정해지지 않는다. 판정하지 않는 값이다."""
     for folder in worlds.values():
         check = found(folder.path, counter)["settled-before-first-valid-cell"]
         assert check.status == report.REPORT
         for rendering in vocab.RENDERINGS:
             assert {counts["0"] for counts in check.value[rendering].values()} == {0}
-        assert check.value["obs"]["transfer"] == {"0": 0, "1": 2, "2": 2}
-        for task in ("recall", "combine", "revise"):
+        for task in ("recall", "combine", "revise", "transfer"):
             assert check.value["obs"][task] == {"0": 0, "1": 0, "2": 0}
 
 
@@ -471,6 +489,20 @@ def test_two_near_names_in_one_context(worlds, counter):  # noqa: F811
     checked = check_near_names(dataclasses.replace(world, world=record), counter)
     assert checked.status == report.FAIL
     assert name in checked.findings[0] and near in checked.findings[0]
+
+
+def test_a_world_without_near_names_is_not_a_pass(worlds, tmp_path, counter):  # noqa: F811
+    """이름이 가까운 쌍이 하나도 없으면 견준 것이 없다. 예시 세계는 원래 없을 수 있다."""
+    world = load_world(next(iter(worlds.values())).path)
+    (first, *_) = [s for s in world.world["statements"] if s["kind"] == "BIND"]
+    alone = {**world.world, "statements": [first]}
+    checked = check_near_names(dataclasses.replace(world, world=alone), counter)
+    assert checked.status == report.FAIL and checked.value["pairs"] == 0
+    assert checked.findings == ("the world has no pair of near names",)
+    example = {**world.manifest, "generator_version": "hand-made"}
+    checked = check_near_names(dataclasses.replace(world, world=alone, manifest=example), counter)
+    assert checked.status == report.NOT_RUN and not checked.required
+    assert "no pair" in checked.reason
 
 
 def test_near_names_outside_the_pair_rule(worlds, counter, monkeypatch):  # noqa: F811
@@ -624,6 +656,25 @@ def test_a_document_line_without_an_owner_is_not_a_pass(copy, counter):  # noqa:
     )
 
 
+def test_an_ask_back_item_without_a_ground_has_no_minimal_context(copy, counter):  # noqa: F811
+    """전제의 윗사람을 badge가 정해진 사람으로 바꿔 적었다. 답이 정해지는 질문이라 되묻기의 근거가 없고,
+    비어 있어야 한다고 볼 까닭도 없다."""
+    basis = {b.item_id: b for b in read_item_basis(copy)}
+    item = the_item(copy, lambda i: i.subtype in ("u1-far", "u1-near"))
+    other = the_item(copy, lambda i: i.subtype == "t-override")
+    above = basis[other.item_id].slots["superior"]
+    plant(copy, ITEM_BASIS_FILE, item.item_id,
+          lambda line: line["query"]["slots"].update(superior=above))  # fmt: skip
+    checks = found(copy, counter)
+    assert "needs" in failed(checks)
+    assert "oracle-min" in failed(checks)
+    assert checks["oracle-min"].findings == tuple(
+        f"{item.item_id} {rendering}: the evidence is not known" for rendering in vocab.RENDERINGS
+    )
+    world = load_world(copy, basis)
+    assert len(list(_bad_minimal(world, item, {}, Excerpts(world)))) == len(vocab.RENDERINGS)
+
+
 def test_the_owner_of_a_line_by_hand():
     """b는 둘째 줄에만 맞으므로 첫 줄은 a다. c와 d는 두 줄 가운데 어느 쪽인지 정할 수 없다."""
     texts = {"a": {"x", "y"}, "b": {"y"}, "c": {"z", "w"}, "d": {"z", "w"}}
@@ -724,7 +775,7 @@ def test_an_oracle_value_in_a_learner_file(copy, counter, change, finding):  # n
 )  # fmt: skip
 def test_a_missing_or_empty_learner_file_is_a_finding(copy, counter, name, change):  # noqa: F811
     healthy = found(copy, counter)["V0-36"]
-    assert healthy.value == {"violations": 0, "premise_questions_with_gold": 7}
+    assert healthy.value == {"violations": 0, "premise_questions_with_gold": 0}
     if change == "missing":
         (copy / name).unlink()
     else:
@@ -753,13 +804,84 @@ def test_a_question_that_says_its_gold(copy, counter):  # noqa: F811
     assert checks["V0-36"].value["violations"] == len(files.QUESTION_FILES)
 
 
-def test_premise_questions_are_counted_apart(worlds):  # noqa: F811
-    """전제에 정답 색이 드는 것은 t-premise와 t-override뿐이다. 세계마다 일곱이다(core 셋, 뒤의 band 넷)."""
+def test_a_premise_question_that_says_its_gold_is_a_shortcut(
+    copy, tmp_path, tokenizer, capsys  # noqa: F811
+):
+    """세 파일의 질문을 같게 고쳐 계약과 hash를 지나는 세계다. over2 칸 둘을 포함해, 그 문항이 유효한
+    칸마다 하나씩 걸린다."""
+    item = the_item(copy, lambda i: i.subtype == "t-override")
+    for name in (*files.QUESTION_FILES.values(), files.ITEMS_FILE):
+        records = _lines(copy / name)
+        for record in records:
+            if record["item_id"] == item.item_id:
+                record["question"] = f"{item.question} The badge is {item.gold}."
+        _write_lines(copy / name, records)
+    rehash(copy)
+    assert files.validate_world_dir(copy) == []
+    out = tmp_path / "a.json"
+    args = ["world", "--world", str(copy), "--tokenizer", tokenizer, "--out", str(out)]
+    assert command.main(args) == report.EXIT_FAIL
+    assert "FAIL question-color" in capsys.readouterr().err
+    record = json.loads(out.read_text("utf-8"))
+    checks = {check["name"]: check for check in record["checks"]}
+    assert "question-color" in record["failed"]
+    assert checks["question-color"]["value"]["over"] == len(item.valid_cells) >= 2
+    assert {told.split(":")[0] for told in checks["question-color"]["findings"]} == set(
+        item.valid_cells
+    )
+    assert {
+        checks[name]["status"]
+        for name in ("form-hold", "form-share", "piece-hold-cues", "color-option-balance")
+    } == {"REPORT"}
+
+
+@pytest.mark.parametrize("error", [ZeroDivisionError("nothing"), KeyError("lost"), TypeError("x")])
+def test_an_audit_outlives_the_known_limits(
+    copy, tmp_path, tokenizer, monkeypatch, error  # noqa: F811
+):
+    """알려진 한계를 재다가 예외가 나도 다른 점검의 결과가 파일에 남고, FAIL 하나가 까닭을 말한다."""
+
+    def stop(world):
+        raise error
+
+    monkeypatch.setattr(limits, "of_world", stop)
+    out = tmp_path / "a.json"
+    args = ["world", "--world", str(copy), "--tokenizer", tokenizer, "--out", str(out)]
+    assert command.main(args) == report.EXIT_FAIL
+    record = json.loads(out.read_text("utf-8"))
+    assert record["known_limits"] is None
+    assert record["failed"] == ["known-limits"]
+    checks = {check["name"]: check for check in record["checks"]}
+    assert type(error).__name__ in checks["known-limits"]["reason"]
+    for name in (
+        "question-color", "form-hold", "form-share", "piece-hold-cues", "color-option-balance",
+    ):
+        assert checks[name]["status"] == "NOT RUN"
+    assert checks["L12"]["status"] == checks["L4"]["status"] == "PASS"
+    assert checks["L3"]["status"] == "REPORT"
+
+
+def test_a_premise_question_that_says_its_gold_is_a_violation(copy, worlds):  # noqa: F811
+    """전제 문항은 세계마다 일곱(core 셋, 뒤의 band 넷)이고 어느 것도 정답 색을 말하지 않는다. 말하게
+    고치면 다른 문항과 똑같이 어긋남이다."""
     for folder in worlds.values():
         checked = check_exposure(folder.path)
         premises = [i for i in folder.items if i.subtype in ("t-premise", "t-override")]
-        assert checked.value == {"violations": 0, "premise_questions_with_gold": len(premises)}
+        assert checked.value == {"violations": 0, "premise_questions_with_gold": 0}
         assert len(premises) == 7
+    item = the_item(copy, lambda i: i.subtype == "t-premise")
+    for name in (*files.QUESTION_FILES.values(), files.ITEMS_FILE):
+        records = _lines(copy / name)
+        for record in records:
+            if record["item_id"] == item.item_id:
+                record["question"] += f" The badge above is {item.gold}."
+        _write_lines(copy / name, records)
+    rehash(copy)
+    checked = check_exposure(copy)
+    assert checked.status == report.FAIL
+    assert checked.value == {
+        "violations": len(files.QUESTION_FILES), "premise_questions_with_gold": 1,
+    }  # fmt: skip
 
 
 # --- 분할 사이(기준 5) -------------------------------------------------------------------
@@ -784,7 +906,8 @@ def test_two_splits_share_nothing(pair, tmp_path, tokenizer, capsys):  # noqa: F
     record = json.loads((tmp_path / "a.json").read_text("utf-8"))
     status = {check["name"]: check["status"] for check in record["checks"]}
     assert status == {
-        "contract": "PASS", "seeds": "PASS", "F3-in-train": "PASS", "L4": "PASS", "L5": "PASS",
+        "contract": "PASS", "generator-version": "PASS", "seeds": "PASS", "F3-in-train": "PASS",
+        "L4": "PASS", "L5": "PASS",
         "L5-first-token": "REPORT", "L10": "PASS", "L10-context-overlap": "REPORT",
         "sealed-materials": "NOT RUN",
     }  # fmt: skip
@@ -824,8 +947,9 @@ def test_the_splits_command_tells_a_world_it_cannot_read(
     assert record["failed"] == ["read:dev-again"]
     assert {check["name"]: check["status"] for check in record["checks"]} == {
         "read:dev-again": "FAIL",
-        **dict.fromkeys(("seeds", "F3-in-train", "L4", "L5", "L10", "sealed-materials"), "NOT RUN"),
-    }
+        **dict.fromkeys(("generator-version", "seeds", "F3-in-train", "L4", "L5", "L10",
+                         "sealed-materials"), "NOT RUN"),
+    }  # fmt: skip
 
 
 def _sealed_materials(record: dict) -> dict:
@@ -884,9 +1008,104 @@ def test_a_name_of_two_sealed_worlds_is_not_missing(
 
 
 def test_one_split_is_not_a_comparison(pair, counter):  # noqa: F811
+    """train 세계가 없으면 train에 F3이 없다는 것도 본 것이 아니다."""
     checks = _named(splits.audit_splits([pair[0]], counter))
     assert (checks["L5"].status, checks["L10"].status) == (report.NOT_RUN,) * 2
     assert report.exit_code(list(checks.values())) == report.EXIT_INCOMPLETE
+    assert checks["F3-in-train"].status == report.NOT_RUN and checks["F3-in-train"].required
+    checks = _named(splits.audit_splits([pair[1]], counter))
+    assert checks["F3-in-train"].status == report.PASS
+
+
+def test_no_world_is_not_a_pass(counter):  # noqa: F811
+    checks = _named(splits.audit_splits([], counter))
+    assert checks["seeds"].status == report.FAIL
+    assert checks["seeds"].findings == ("no world was given",)
+    assert checks["F3-in-train"].status == report.NOT_RUN
+    assert "train" in checks["F3-in-train"].reason
+    versions = splits.check_versions([])
+    assert (versions.status, versions.findings) == (report.FAIL, ("no world was given",))
+
+
+def test_sealed_names_that_were_not_compared_are_not_reported(
+    pair, tmp_path, counter  # noqa: F811
+):
+    """봉인은 있지만 train 세계가 없어 이름을 견주지 못했다. 0개를 견주었다고 적지 않는다."""
+    path, digest = _seal(tmp_path)
+    checks = _named(
+        splits.audit_splits([pair[0]], counter, seal=verify_seal(path, digest), seal_file=path)
+    )
+    checked = checks["sealed-materials"]
+    assert (checked.status, checked.value) == (report.NOT_RUN, None)
+    assert checked.required and "no name" in checked.reason
+
+
+def test_the_templates_are_read_once(pair, tmp_path, tokenizer, monkeypatch):  # noqa: F811
+    """판정한 뒤에 봉인을 한 번 더 읽다가 실패하면 결과 파일이 없어진다."""
+    calls, load = [], splits.load_banks
+
+    def once(*args):
+        calls.append(args)
+        return load(*args)
+
+    monkeypatch.setattr(splits, "load_banks", once)
+    monkeypatch.setattr(command, "load_banks", once)
+    args = ["splits", "--worlds", *map(str, pair), "--tokenizer", tokenizer]
+    out = tmp_path / "a.json"
+    assert command.main([*args, "--out", str(out)]) == report.EXIT_INCOMPLETE
+    assert len(calls) == 1
+    record = json.loads(out.read_text("utf-8"))
+    assert record["known_limits"]["splits"] == ["train", "dev"]
+
+
+# --- 생성기의 판 -------------------------------------------------------------------------
+
+
+def _of_version(root: Path, version: str, out: Path) -> Path:
+    shutil.copytree(root, out)
+    rehash(out, generator_version=version)
+    assert files.validate_world_dir(out) == []
+    return out
+
+
+@pytest.mark.parametrize("both", [False, True])
+def test_worlds_of_another_version_are_not_put_together(
+    pair, tmp_path, counter, both  # noqa: F811
+):
+    """둘이 갈려도, 둘 다 같은 옛 판이어도 어긋남이다. 세계마다의 판이 적힌다."""
+    dev = _of_version(pair[0], "fcl-world-1.1", tmp_path / "dev")
+    train = _of_version(pair[1], "fcl-world-1.1", tmp_path / "train") if both else pair[1]
+    now = files.read_world_manifest(pair[1])["generator_version"]
+    assert now != "fcl-world-1.1"
+    check = _named(splits.audit_splits([dev, train], counter))["generator-version"]
+    assert check.status == report.FAIL
+    names = [files.read_world_manifest(root)["world_id"] for root in (dev, train)]
+    assert check.findings == (
+        f"{names[0]}: fcl-world-1.1", f"{names[1]}: {'fcl-world-1.1' if both else now}",
+    )  # fmt: skip
+
+
+def test_examples_are_put_together_only_among_themselves(pair, tmp_path, counter):  # noqa: F811
+    examples = [tmp_path / "f1", tmp_path / "f2"]
+    for root, write in zip(examples, (write_ex_f1, write_ex_f2), strict=True):
+        write(root)
+    assert _named(splits.audit_splits(examples, counter))["generator-version"].status == "PASS"
+    check = _named(splits.audit_splits([*examples, pair[1]], counter))["generator-version"]
+    assert check.status == report.FAIL and len(check.findings) == 3
+
+
+def test_every_world_is_told_when_the_versions_differ():
+    """어긋난 세계가 스물 뒤에 있어도 적힌다."""
+    from fcl.bench.data.writer import GENERATOR_VERSION
+
+    manifests = [
+        {"world_id": f"w{n}", "generator_version": GENERATOR_VERSION if n < 24 else "other"}
+        for n in range(25)
+    ]
+    assert splits.check_versions(manifests[:24]).status == report.PASS
+    check = splits.check_versions(manifests)
+    assert check.status == report.FAIL and "w24: other" in check.findings
+    assert check.value["versions"] == {GENERATOR_VERSION: 24, "other": 1}
 
 
 def test_a_dev_world_passed_off_as_a_train_world(pair, tmp_path, counter):  # noqa: F811
@@ -1014,22 +1233,29 @@ def test_a_readable_label_is_a_warning(worlds):  # noqa: F811
 # --- 예시 세계(기준 8) ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("write", [write_ex_f1, write_ex_f2])
-def test_a_hand_made_example(tmp_path, counter, write):  # noqa: F811
+@pytest.mark.parametrize(("write", "shares"), [(write_ex_f1, True), (write_ex_f2, False)])
+def test_a_hand_made_example(tmp_path, counter, write, shares):  # noqa: F811
+    """`shares`: 질문과 본문에 함께 있는 네 낱말이 있는가. 있어도 예시는 판정하지 않는다."""
     root = tmp_path / "example"
     write(root)
     audit = audit_world(root, counter)
     checks = {check.name: check for check in audit.checks}
     assert audit.about()["world"]["example"] is True
-    assert checks["L4"].status == report.REPORT and checks["L4"].value > 0
+    assert checks["L4"].status == report.REPORT and (checks["L4"].value > 0) is shares
     for name in ("item-basis-file", "needs", "valid-cells", "gold-by-cell", "gold-from-needs",
                  "nearest", "unanchored-ask-back", "L12", "oracle-min"):  # fmt: skip
         assert checks[name].status == report.NOT_RUN
         assert ITEM_BASIS_FILE in checks[name].reason
-    for name in ("contract", "V0-36", "near-names"):
+    for name in ("contract", "V0-36"):
         assert checks[name].status == report.PASS
-    for name in ("L3", "new-name-rule", "label-distribution"):
+    # 두 예시에는 철자가 가까운 두 사람이 없다. 견준 쌍이 없으므로 통과가 아니고, 종료 코드에도 들지 않는다
+    assert checks["near-names"].status == report.NOT_RUN and not checks["near-names"].required
+    for name in (
+        "L3", "new-name-rule", "label-distribution", "question-color", "form-hold", "form-share",
+        "piece-hold-cues", "color-option-balance",
+    ):  # fmt: skip
         assert checks[name].status == report.REPORT
+    assert {cell["form_share"] is None for cell in audit.known_limits["cells"].values()} == {True}
 
 
 def test_a_generated_world_without_the_basis_file(copy, counter):  # noqa: F811

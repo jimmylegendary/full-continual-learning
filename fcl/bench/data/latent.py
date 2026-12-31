@@ -123,7 +123,12 @@ def check_params(params) -> None:
         low, high = params.RANGES[field.name]
         value = getattr(params, field.name)
         ends = value if isinstance(value, tuple) else (value, value)
-        if len(ends) != 2 or not low <= ends[0] <= ends[1] <= high:
+        numeric = int if isinstance(field.default, int) else (int, float)
+        if (
+            len(ends) != 2
+            or any(isinstance(end, bool) or not isinstance(end, numeric) for end in ends)
+            or not low <= ends[0] <= ends[1] <= high
+        ):
             raise ValueError(f"{field.name}={value!r} is outside {low}..{high}")
 
 

@@ -225,7 +225,7 @@ class Mutating(TransformerAdapter):
     """마지막 문항에 답하면서 state를 바꾼다."""
 
     def ask(self, question, mode):
-        if "Vellar" in question.question:
+        if "Perrik blenked" in question.question:  # F1-q6
             self._pieces = self._pieces[1:]
         return super().ask(question, mode)
 

@@ -35,8 +35,17 @@ P_OWN_WITH_EDGE = 0.5
 
 @dataclass(frozen=True)
 class F2Params:
-    """data-spec §3.3의 기본값(p_own은 그 범위 안에서 0.2보다 올린 값이다). 수는 값 하나나
-    [아래, 위] 범위로 준다.
+    """data-spec §3.3의 기본값. `n_member`는 정수 하나나 (최소, 최대)로 준다.
+
+    | 칸 | 범위(양 끝 포함) |
+    |---|---|
+    | `n_member` | 5~8 |
+    | `depth_max` | 정수 2~3 |
+    | `p_own` | 0~0.4 |
+    | `p_rewire` | 0~1 |
+    | `p_ownrev` | 0~0.3 |
+    | `p_derived` | 0~0.6 |
+    | `p_anti` | 0~0.5 |
     """
 
     n_member: Count = 6

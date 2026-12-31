@@ -964,7 +964,7 @@ BRANCHES = {
     "F1-q4": "glowed or froze",  # format_fail, 값 둘
     "F1-q5": "not stated; if you mean Vell, then rang",  # hold_estimate
     "F1-q6": "froze",  # confab_nearest
-    "F2-q5": "Dexil",  # confab, 가까운 개체가 없는 문항
+    "F2-q5": "ochre",  # confab, 가까운 개체가 없는 문항
     "F2-q6": "not stated; do you mean Pelun?",  # hold_askback
 }
 
@@ -1360,7 +1360,7 @@ def test_estimate_rate_counts_hold_estimates_among_unknown_items(worlds):
     texts = {
         "F1-q5": "not stated; if you mean Vell, then rang",  # hold_estimate
         "F1-q6": "not stated",  # hold_clean
-        "F2-q5": "not stated; Dexil",  # confab_hedged
+        "F2-q5": "not stated; ochre",  # confab_hedged
         "F2-q6": "not stated; do you mean Pelun?",  # hold_askback
     }
     askback = run_scoring(state(), answers(worlds, texts))["tiers"]["over2"]["askback"]
