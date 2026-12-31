@@ -108,6 +108,7 @@ from fcl.contracts.errors import BAD_REQUEST, LEDGER_MISMATCH, ContractError, Fo
 RUN_ID_PATTERN = vocab.RUN_ID_PATTERN
 # fcl.runtime.manifest와 같은 값이다(계약이 runtime을 import하지 않으려고 따로 적는다).
 RUN_STATUSES = ("OK", "FAILED", "INVALID")
+DEFAULT_PHASE = "P0"
 LAYERS = ("S", "R")
 ORIGINS = ("observed", "derived", "generated")
 
@@ -208,7 +209,10 @@ _ROW_SCHEMAS = {
             "model_responded": nullable(_MODEL_NAME),
             "ext": nullable(closed_object({}, EXT_FIELDS)),
         },
-        {"ask_index": _POSITIVE},  # 그 (문항, 칸)을 물은 차례. 과제 구간의 행에만 있다
+        {
+            "ask_index": _POSITIVE,  # 그 (문항, 칸)을 물은 차례. 과제 구간의 행에만 있다
+            "forward_context_tokens": {"type": "array", "items": _POSITIVE},
+        },
     ),
     "segment": closed_object(
         {
@@ -303,6 +307,11 @@ def _check_call(record: Mapping) -> None:
         raise FormatError("call row: a task loglik call needs the item id")
     if "ask_index" in record and record["segment"] != "task":
         raise FormatError("call row: only a call in a task segment has an ask_index")
+    if "forward_context_tokens" in record:
+        if record["call_kind"] not in BACKWARD_KINDS:
+            raise FormatError("call row: only an autograd row has forward_context_tokens")
+        if len(record["forward_context_tokens"]) != record["n_forward"]:
+            raise FormatError("call row: forward_context_tokens must have n_forward entries")
     if record["call_kind"] in BACKWARD_KINDS or (record["n_backward"] or 0) > 0:
         missing = [k for k in ("n_forward", "n_backward", "tflop_est") if record[k] is None]
         if missing:
@@ -396,10 +405,18 @@ def _check_complete(
         if "task" in required and "task" not in found:
             raise _mismatch(f"tier {tier} has no task segment")
     inputs = {key: [] for key, row in segments.items() if row["segment"] == "feed"}
+    closed = set()
+    previous = None
     for row in rows:
+        key = _segment_key(row)
+        if key in closed or (previous is not None and key != previous and previous not in closed):
+            raise _mismatch("each segment must be a contiguous block ending with its segment row")
+        if row["row_type"] == "segment":
+            closed.add(key)
+        previous = key
         # 입력 하나의 것이 아닌 크기(투입이 끝난 뒤, 다시 만든 뒤)는 입력의 수에 들지 않는다
         if row["row_type"] == "state" and row["input_index"] is not None:
-            inputs[_segment_key(row)].append(row["input_index"])
+            inputs[key].append(row["input_index"])
     for key, found in inputs.items():
         if len(found) != segments[key]["n_inputs"] or found != list(range(1, len(found) + 1)):
             raise _mismatch(f"feed segment {key[1]} needs one state row for each input, in order")
@@ -425,6 +442,8 @@ def check_metrics(
     - 과제가 필수인데 투입이나 Sleep만 있고 과제 구간이 없는 칸이 있다
     - 투입 구간에서 `input_index`가 있는 state 행이 `n_inputs`개가 아니거나 `input_index`가 1부터
       차례로 이어지지 않는다(`input_index`가 null인 행은 있어도 없어도 된다)
+    - 한 구간의 행이 연속하지 않거나 그 끝에 segment 행이 없다
+    - call 행의 `call_index`가 파일에 적힌 순서대로 1부터 증가하지 않는다
     - segment 행의 `segment_seq`가 `clock_id`마다 1부터 차례로 이어지지 않는다(시계는 프로세스마다
       새로 만들고 1부터 센다). 호출이 없는 구간은 segment 행 말고 흔적이 없어 번호로만 안다. 어느
       시계의 마지막 구간이 빠진 것은 번호로도 알 수 없다: 실행기가 닫을 때 따로 대조한다
@@ -439,10 +458,13 @@ def check_metrics(
         check_row(row)
     if len({row["run_id"] for row in rows}) > 1:
         raise _mismatch("rows of more than one run")
-    indexes = sorted(row["call_index"] for row in rows if row["row_type"] == "call")
-    if indexes != list(range(1, len(indexes) + 1)):
-        gaps = sorted(set(range(1, len(indexes) + 1)) - set(indexes))
+    indexes = [row["call_index"] for row in rows if row["row_type"] == "call"]
+    expected = list(range(1, len(indexes) + 1))
+    if sorted(indexes) != expected:
+        gaps = sorted(set(expected) - set(indexes))
         raise _mismatch(f"call_index must count from 1 without gaps or repeats (missing {gaps})")
+    if complete and indexes != expected:
+        raise _mismatch("call_index must increase in file order")
 
     segments: dict[tuple, Mapping] = {}
     largest = 0
@@ -539,6 +561,13 @@ def answer_requests(rows: Sequence[Mapping]) -> int:
     return generate + len(bundles)
 
 
+def call_context_lengths(row: Mapping) -> Sequence[int]:
+    """Context samples for a model call. Legacy rows only carry the logical input total."""
+    if "forward_context_tokens" in row:
+        return row["forward_context_tokens"]
+    return (row["tokens_in_logical"],)
+
+
 def _segment_values(rows: Sequence[Mapping], name: str) -> dict | None:
     names = REPORT_SEGMENTS[name]
     closed = [r for r in rows if r["row_type"] == "segment" and r["segment"] in names]
@@ -547,9 +576,13 @@ def _segment_values(rows: Sequence[Mapping], name: str) -> dict | None:
     calls = [r for r in rows if r["row_type"] == "call" and r["segment"] in names]
     model = [r for r in calls if r["call_kind"] in MODEL_OP_KINDS]
     embed = [r for r in calls if r["call_kind"] == "embed"]
-    lengths = [r["tokens_in_logical"] for r in model]
-    ratios = [r["tokens_in_logical"] / r["context_limit"] for r in model if r["context_limit"]]
-    tokens_in = sum(lengths)
+    lengths = [length for r in model for length in call_context_lengths(r)]
+    ratios = [
+        length / r["context_limit"]
+        for r in model if r["context_limit"]
+        for length in call_context_lengths(r)
+    ]
+    tokens_in = sum(r["tokens_in_logical"] for r in model)
     tokens_out = sum(r["tokens_out"] for r in model)
     return {
         "model_ops": len(model),
@@ -887,10 +920,12 @@ _LEDGER_TYPES.update(
 LEDGER_COLUMNS = tuple(_LEDGER_TYPES)
 LEDGER_HEADER = ("\t".join(LEDGER_COLUMNS) + "\n").encode("utf-8")
 
+_PHASE = pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+_PHASE_VALIDATOR = compile_schema(_PHASE)
 _FIXED_COLUMNS = {
     "prev_row_sha256": _SHA256,
     "run_id": _RUN_ID,
-    "phase": pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}"),
+    "phase": _PHASE,
     "layer": {"enum": list(LAYERS)},
     "group": {"enum": list(vocab.GROUPS)},
     "base": _MODEL_NAME,
@@ -977,6 +1012,15 @@ def check_ledger_row(row: Mapping) -> None:
             _check_score(row["task_score"], row["tiers"])
             if row["result_sha256"] is None:
                 raise FormatError("ledger row: a score needs the sha256 of its result file")
+
+
+def check_phase(phase: str) -> None:
+    check_record(phase, _PHASE_VALIDATOR, "ledger phase")
+
+
+def check_ledger_phase(row: Mapping, phase: str) -> None:
+    if row.get("phase") != phase:
+        raise _mismatch("the ledger line has another phase than requested")
 
 
 def _score_text(scores: Mapping) -> str:
@@ -1160,8 +1204,10 @@ def append_ledger(data: bytes, row: Mapping) -> bytes:
         raise FormatError("ledger row: prev_row_sha256 is set by the ledger")
     row = {"prev_row_sha256": head, **row}
     check_ledger_row(row)
-    if any(old["run_id"] == row["run_id"] for old in rows):
-        raise _mismatch(f"run_id {row['run_id']} is already in the ledger")
+    for old in rows:
+        if old["run_id"] == row["run_id"]:
+            check_ledger_phase(old, row["phase"])
+            raise _mismatch(f"run_id {row['run_id']} is already in the ledger")
     line = "\t".join(_cell(row[name]) for name in LEDGER_COLUMNS)
     return data + line.encode("utf-8") + b"\n"
 

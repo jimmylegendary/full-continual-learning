@@ -143,6 +143,24 @@ def test_a_run_closed_after_a_sleep_did_not_end_its_feed(tmp_path, group, count)
     assert doubles.invalid(tmp_path) == ["the feed was not ended"]
 
 
+@pytest.mark.parametrize("end_feed", [False, True], ids=["sleep-only", "ended-and-asked"])
+def test_sleep_in_a_zero_piece_world_needs_end_feed(tmp_path, group, end_feed):
+    config = world_config(0, on_shutdown="close")
+    with running(config=config, adapter=group) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.ok("sleep")
+        if end_feed:
+            client.ok("end_feed")
+            client.ask("i1")
+        client.ok("shutdown")
+    rows = metrics(tmp_path)
+    assert [row["n_inputs"] for row in rows if row["row_type"] == "segment" and row["segment"] == "sleep"] == [0]
+    if end_feed:
+        doubles.ended_ok(tmp_path)
+    else:
+        assert "the feed was not ended" in doubles.invalid(tmp_path)
+
+
 # --- 과제 뒤의 Sleep ------------------------------------------------------------------------
 
 

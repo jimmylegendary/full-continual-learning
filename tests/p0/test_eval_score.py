@@ -1234,6 +1234,32 @@ def test_a_scored_run_gets_one_line(tmp_path, f1, good_base, capsys):
     assert f"끝 hash: {head}" in shown and '"run_id": "r1"' in shown
 
 
+@pytest.mark.parametrize("status", ["OK", "INVALID", "FAILED"])
+def test_ledger_append_checks_phase_before_writing(tmp_path, f1, capsys, status):
+    book = tmp_path / "ledger.tsv"
+    expected = "Trial_2"
+    if status == "FAILED":
+        run, world, extra = killed(tmp_path, f1), None, ("--failed", "interrupted")
+    else:
+        code = {**GIT, "dirty": True, "diff_sha256": "e" * 64} if status == "INVALID" else GIT
+        run, world, extra = play(tmp_path, f1, code=code), f1, ()
+        scored(run, f1, code=3 if status == "INVALID" else 0)
+    before = doubles.tree(tmp_path)
+    for invalid in ("", "bad phase", "phase/other", "phase\n", "x" * 33):
+        append(run, world, book, code=2, extra=(*extra, "--phase", invalid))
+        assert not book.exists() and doubles.tree(tmp_path) == before
+    append(run, world, book, extra=(*extra, "--phase", expected))
+    (row,) = rows_of(book)
+    assert (row["phase"], row["status"]) == (expected, status)
+    before = doubles.tree(tmp_path)
+    capsys.readouterr()
+    append(run, world, book, code=3, extra=(*extra, "--phase", expected))
+    assert "already in the ledger" in capsys.readouterr().err
+    append(run, world, book, code=3, extra=(*extra, "--phase", "Other"))
+    assert "LEDGER_MISMATCH" in (wrong := capsys.readouterr().err) and "another phase" in wrong
+    assert doubles.tree(tmp_path) == before
+
+
 def test_a_ledger_is_not_kept_in_the_run_folder(tmp_path, f1, good, capsys):
     """그 run의 폴더에 장부가 생기면 다음 채점이 목록 밖의 파일로 본다."""
     run, dead = copy_run(good, tmp_path), killed(tmp_path / "dead", f1, run_id="dead")

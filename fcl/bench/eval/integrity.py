@@ -595,6 +595,7 @@ def _check_generations(
         text = output.get("text")
         if (
             output.get("call_kind") != "generate" or not isinstance(text, str)
+            or "item_or_piece_id" not in output
             or output.get("item_or_piece_id") != row["item_or_piece_id"]
             or trim_generated_text(text, entry["trim"]) != entry["text"]
             or sha256_hex(entry["text"].encode()) != entry["text_sha256"]
@@ -762,7 +763,7 @@ def _first_task_calls(
     reasks: Sequence[Mapping],
 ) -> Iterable[tuple[tuple[str, str], Mapping]]:
     """물은 차례가 적혀 있거나 한 번만 물은 옛 기록의 첫 호출."""
-    indexed = any(type(row.get("ask_index")) is int for _, row in task_calls)
+    indexed = any("ask_index" in row and not row["probe"] for _, row in task_calls)
     asked_count = Counter(
         (event.get("item_id"), event.get("tier")) for event in events if event.get("event") == "asked"
     )
@@ -923,6 +924,7 @@ def _pair_raw_calls(
         by_index[index] = line
         if (
             line.get("call_kind") != row["call_kind"]
+            or "item_or_piece_id" not in line
             or line.get("item_or_piece_id") != row["item_or_piece_id"]
         ):
             unpaired.add(index)
@@ -946,6 +948,7 @@ def compare_questions(
         first_calls.setdefault(key, []).append((row, by_index.get(row["call_index"], {})))
     unpaired_items = {key for key, row in task_calls if row["call_index"] in unpaired}
     unindexed_items: set[tuple[str, str]] = set()
+    indexed = False
     max_ask: dict[tuple[str, str], int] = {}
 
     def see_index(key: tuple[str, str], row: Mapping) -> None:
@@ -956,7 +959,9 @@ def compare_questions(
         if row["probe"]:
             continue
         see_index(key, row)
-        if row.get("ask_index") is None:
+        if "ask_index" in row:
+            indexed = True
+        else:
             unindexed_items.add(key)
     failed: set[tuple[str, str]] = set()
     asked: dict[tuple[str, str], Mapping] = {}
@@ -1051,7 +1056,15 @@ def compare_questions(
             return {"kind": "asked", "item_id": item_id, "tier": tier}
         if key in misplaced:
             return {"kind": "unavailable", "item_id": item_id, "tier": tier}
-    if bad_lines or wrong_count or unpaired:
+    mixed_indexes = indexed and bool(unindexed_items)
+    if mixed_indexes and not (bad_lines or wrong_count or unpaired):
+        for (item_id, tier), row in task_calls:
+            if (
+                "ask_index" not in row and not row["probe"]
+                and isinstance(item_id, str) and _ITEM_ID.fullmatch(item_id) and tier in vocab.TIERS
+            ):
+                return {"kind": "answer", "item_id": item_id, "tier": tier}
+    if bad_lines or wrong_count or unpaired or mixed_indexes:
         if predictions:
             first = predictions[0]
             return {"kind": "answer", "item_id": first.item_id, "tier": first.tier}

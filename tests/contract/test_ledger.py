@@ -142,7 +142,7 @@ def sample_run():
     add(kind="embed", item="q4", tokens_in_logical=7, tokens_out=0)
     add(kind="tool", tokens_in_logical=0, tokens_out=0)
     add(kind="tool", tokens_in_logical=0, tokens_out=0)
-    return rows + calls
+    return sorted(rows + calls, key=lambda row: (row["segment_seq"], row["row_type"] == "segment"))
 
 
 def two_tier_run():
@@ -179,7 +179,7 @@ def two_tier_run():
     add("task", 6, "loglik", 900, 1, "q1")
     add("task", 6, "generate", 1000, 10, "q3")
     add("task", 6, "tool", 0, 0)
-    return rows
+    return sorted(rows, key=lambda row: (row["segment_seq"], row["row_type"] == "segment"))
 
 
 def ledger_row(run_id="r1", status="OK", metrics=None, **over):
@@ -394,6 +394,25 @@ def test_only_a_task_call_has_an_ask_index(name):
         ledger.check_row(call(1, segment=name, seq=2, item="q1", ask_index=1))
 
 
+def test_forward_context_lengths_are_optional_and_only_for_autograd():
+    for kind in ("train", "sleep"):
+        legacy = call(1, kind=kind, n_forward=3)
+        ledger.check_row(legacy)
+        ledger.check_row({**legacy, "forward_context_tokens": [2, 1, 3]})
+    assert "forward_context_tokens" not in ledger.ROW_COLUMNS["call"]
+    ledger.check_row(call(1, kind="train", n_forward=0, forward_context_tokens=[]))
+    malformed = [None, 96, [96, 96], [96, 96, 96, 96], [0, 1, 2], [-1, 1, 2],
+                 [True, 1, 2], [1.0, 1, 2], ["1", 1, 2]]  # fmt: skip
+    for lengths in malformed:
+        with raises_code(BAD_REQUEST):
+            ledger.check_row({**legacy, "forward_context_tokens": lengths})
+    for kind in set(vocab.CALL_KINDS) - {"train", "sleep"}:
+        with raises_code(BAD_REQUEST):
+            ledger.check_row(call(1, kind=kind, item="q1", n_forward=1, forward_context_tokens=[96]))
+    with raises_code(BAD_REQUEST):
+        ledger.check_row({**segment(), "forward_context_tokens": [96]})
+
+
 @pytest.mark.parametrize("row", [segment(), state(None, 1, segment_name="task"),
                                  store(4, segment_name="task"), write(4, segment_name="task")])
 def test_the_other_rows_have_no_ask_index(row):
@@ -448,10 +467,10 @@ def test_no_declared_column_reads_as_an_account_value():
 def test_a_feed_segment_without_calls_still_has_its_wall():
     """`base`, `ctx-full`은 투입 때 모델을 부르지 않는다."""
     rows = [
-        segment("feed", 1, wall_ms=12.5, n_inputs=3),
         *(state(index, 0, seq=1) for index in (1, 2, 3)),
-        segment("task", 2, wall_ms=40),
+        segment("feed", 1, wall_ms=12.5, n_inputs=3),
         call(1, seq=2, item="q1"),
+        segment("task", 2, wall_ms=40),
     ]
     values = ledger.five_values(rows)
     assert values["feed"]["wall_ms"] == 12.5
@@ -464,7 +483,7 @@ def test_a_feed_segment_without_calls_still_has_its_wall():
 
 @pytest.mark.parametrize("missing", ["feed", "task"])
 def test_a_segment_without_its_segment_row_is_a_mismatch(missing):
-    rows = [segment("feed", 1, n_inputs=0), segment("task", 2), call(1, seq=2, item="q1")]
+    rows = [segment("feed", 1, n_inputs=0), call(1, seq=2, item="q1"), segment("task", 2)]
     ledger.five_values(rows)
     rows = [r for r in rows if not (r["row_type"] == "segment" and r["segment"] == missing)]
     with raises_code(LEDGER_MISMATCH):
@@ -496,12 +515,15 @@ def test_a_huge_count_is_only_a_mismatch():
     with raises_code(LEDGER_MISMATCH):
         ledger.check_metrics([segment(), call(1), call(10**15)])
     with raises_code(LEDGER_MISMATCH):
-        ledger.five_values([segment("feed", 1, n_inputs=10**15), state(1, 1, seq=1), segment()])
+        ledger.five_values([state(1, 1, seq=1), segment("feed", 1, n_inputs=10**15), segment("task", 2)])
 
 
 def test_context_length_statistics():
-    rows = [segment("feed", 1, n_inputs=0), segment("task", 2)]
-    rows += [call(n, seq=2, item=f"q{n}", tokens_in_logical=n * 100) for n in range(1, 21)]
+    rows = [
+        segment("feed", 1, n_inputs=0),
+        *(call(n, seq=2, item=f"q{n}", tokens_in_logical=n * 100) for n in range(1, 21)),
+        segment("task", 2),
+    ]
     task = ledger.five_values(rows)["task"]
     assert task["context_max"] == 2000
     assert task["context_p50"] == 1000  # 20개 가운데 10번째
@@ -511,6 +533,30 @@ def test_context_length_statistics():
     assert task["tokens_total"] == 21200
     assert ledger.percentile([], 50) is None
     assert ledger.percentile([7], 95) == 7
+
+
+@pytest.mark.parametrize(("lengths", "batches", "expected"), [
+    pytest.param([96, 96, 96], 1, (96, 96, 96, 288), id="three-forwards"),
+    pytest.param(list(range(5, 101, 5)), 2, (100, 50, 95, 2100), id="twenty-mixed-forwards"),
+])  # fmt: skip
+def test_autograd_context_uses_each_forward(lengths, batches, expected):
+    max_length, _, _, tokens = expected
+    trained = call(
+        1, "feed", 1, kind="train", n_forward=len(lengths), context_limit=200,
+        tokens_in_logical=batches * sum(lengths), tokens_out=0, forward_context_tokens=lengths,
+    )  # fmt: skip
+    tail = [segment("feed", 1, n_inputs=0), segment("task", 2)]
+    rows = [trained, *tail]
+    feed = ledger.five_values(rows)["feed"]
+    assert (feed["context_max"], feed["context_p50"], feed["context_p95"], feed["tokens_in"]) == expected
+    assert feed["context_limit_ratio_max"] == max_length / 200
+    assert feed["tokens_total"] == tokens
+    ledger_line = ledger_row(metrics=rows)
+    assert (ledger_line["feed_context_max"], ledger_line["feed_tokens_in"]) == (max_length, tokens)
+    # Legacy blocks carry only the aggregate input.
+    legacy = {name: value for name, value in trained.items() if name != "forward_context_tokens"}
+    old = ledger.five_values([legacy, *tail])["feed"]
+    assert (old["context_max"], old["context_p50"], old["context_p95"], old["tokens_in"]) == (tokens,) * 4
 
 
 # --- 칸의 순서와 완전성 ----------------------------------------------------------------
@@ -535,8 +581,10 @@ def _in_tier():
 
 def _fed(n_inputs, *indexes):
     """입력 `n_inputs`개를 센 투입 구간과, 순번이 `indexes`인 state 행. None은 끝의 크기다."""
-    rows = [segment("feed", 1, n_inputs=n_inputs), segment("task", 2)]
-    return [*rows, *(state(index, 1, seq=1) for index in indexes)]
+    return [
+        *(state(index, 1, seq=1) for index in indexes),
+        segment("feed", 1, n_inputs=n_inputs), segment("task", 2),
+    ]
 
 
 INCOMPLETE = {
@@ -583,16 +631,34 @@ def test_an_incomplete_ledger_is_refused_when_completeness_is_asked_for(rows):
 
 def test_complete_ledgers():
     reopened = [
-        segment("feed", 1, n_inputs=2),
         state(1, 5, seq=1),
         state(2, 5, seq=1),
+        segment("feed", 1, n_inputs=2),
         segment("task", 2),
-        segment("feed", 3, n_inputs=1),  # 같은 칸을 다시 열었다. 순번은 구간마다 1부터다
         state(1, 6, seq=3),
+        segment("feed", 3, n_inputs=1),  # 같은 칸을 다시 열었다. 순번은 구간마다 1부터다
         segment("task", 1, "clock-b"),
     ]
     for rows in (sample_run(), two_tier_run(), _fed(2, 1, 2), _fed(0), reopened):
         assert ledger.check_metrics(rows, complete=True) == rows
+
+
+@pytest.mark.parametrize("order", [
+    pytest.param([0, 1, 2, 4, 3, 5, 6], id="call-index-swap"),
+    pytest.param([0, 3, 1, 2, 4, 5, 6], id="interleaved-segments"),
+    pytest.param([0, 1, 2, 3, 5, 4, 6], id="call-after-segment-end"),
+])  # fmt: skip
+def test_complete_metrics_require_chronological_rows(order):
+    rows = [
+        state(1, 10, seq=1), state(2, 20, seq=1), segment("feed", 1, n_inputs=2),
+        call(1, seq=2, item="q1"), call(2, seq=2, item="q2"), segment("task", 2, n_inputs=2),
+        segment("prep", 1, "clock-b", n_inputs=0),
+    ]
+    assert ledger.check_metrics(rows, complete=True) == rows
+    scrambled = [rows[index] for index in order]
+    assert ledger.check_metrics(scrambled, complete=False) == scrambled
+    with raises_code(LEDGER_MISMATCH):
+        ledger.check_metrics(scrambled, complete=True)
 
 
 def test_the_size_after_the_feed_may_be_there_or_not():
@@ -620,7 +686,7 @@ def test_a_ledger_is_not_both_finished_and_open():
 
 
 def test_a_run_that_only_feeds_is_complete_when_only_the_feed_is_required():
-    rows = [segment("feed", 1, n_inputs=1), state(1, 5, seq=1)]
+    rows = [state(1, 5, seq=1), segment("feed", 1, n_inputs=1)]
     assert ledger.five_values(rows, required_segments=("feed",))["task"] is None
     with raises_code(LEDGER_MISMATCH):
         ledger.check_metrics([], complete=True, required_segments=())
@@ -757,13 +823,13 @@ def test_fixed_table():
 def test_the_same_item_asked_after_a_restart_is_another_request():
     rows = [
         segment("feed", 1, "clock-a", n_inputs=0),
+        call(1, seq=2, clock="clock-a", kind="loglik", item="q1"),
+        call(2, seq=2, clock="clock-a", kind="loglik", item="q1"),
         segment("task", 2, "clock-a"),
         segment("feed", 1, "clock-b", n_inputs=0),
+        call(3, seq=2, clock="clock-b", kind="loglik", item="q1"),
+        call(4, seq=2, clock="clock-b", kind="loglik", item="q1"),
         segment("task", 2, "clock-b"),
-    ]
-    rows += [
-        call(n + 1, seq=2, clock=clock, kind="loglik", item="q1")
-        for n, clock in enumerate(("clock-a", "clock-a", "clock-b", "clock-b"))
     ]
     values = ledger.five_values(rows)
     assert (values["model_ops"], values["answer_requests"]) == (4, 2)
@@ -775,9 +841,6 @@ BATCHES = ([("one", 1), ("two", 1)], [("one", 2)], [("two", 2), ("three", 1)])
 
 def _asked_in_batches(clocks, numbered=True):
     """choice-pmi로 물은 run. 묶음마다 자기 시계의 과제 구간(시계마다 하나)에 적힌다."""
-    rows = []
-    for clock in dict.fromkeys(clocks):
-        rows += [segment("feed", 1, clock, n_inputs=0), segment("task", 2, clock)]
     calls = []
     for clock, batch in zip(clocks, BATCHES, strict=True):
         for item, number in batch:
@@ -785,7 +848,15 @@ def _asked_in_batches(clocks, numbered=True):
             for _ in range(5):  # 후보마다 한 행
                 calls.append(call(len(calls) + 1, seq=2, clock=clock, kind="loglik", item=item,
                                   **place))  # fmt: skip
-    return [*rows, *calls]
+    return [
+        row
+        for clock in dict.fromkeys(clocks)
+        for row in (
+            segment("feed", 1, clock, n_inputs=0),
+            *(call for call in calls if call["clock_id"] == clock),
+            segment("task", 2, clock),
+        )
+    ]
 
 
 ONE_PROCESS = ("clock-a", "clock-a", "clock-a")
@@ -821,21 +892,23 @@ def test_rows_without_an_ask_index_are_counted_as_before(clocks, count):
 
 def test_one_request_whose_rows_are_in_two_segments_is_one_request():
     rows = [
-        segment("feed", 1, n_inputs=0), segment("task", 2),
-        segment("feed", 1, "clock-b", n_inputs=0), segment("task", 2, "clock-b"),
+        segment("feed", 1, n_inputs=0),
         call(1, seq=2, kind="loglik", item="q1", ask_index=1),
+        segment("task", 2), segment("feed", 1, "clock-b", n_inputs=0),
         call(2, seq=2, clock="clock-b", kind="loglik", item="q1", ask_index=1),
+        segment("task", 2, "clock-b"),
     ]  # fmt: skip
     assert requests(rows) == {1}
 
 
 def test_an_item_asked_once_in_each_of_two_tiers_is_two_requests():
     rows = [
-        segment("feed", 1, n_inputs=0, tier="in"), segment("task", 2, tier="in"),
-        segment("feed", 3, n_inputs=0), segment("task", 4),
+        segment("feed", 1, n_inputs=0, tier="in"),
         call(1, seq=2, kind="loglik", item="q1", ask_index=1),
         call(2, seq=2, kind="loglik", item="q1", ask_index=1),
+        segment("task", 2, tier="in"), segment("feed", 3, n_inputs=0),
         call(3, seq=4, kind="loglik", item="q1", ask_index=1),
+        segment("task", 4),
     ]  # fmt: skip
     values = ledger.five_values(rows)
     assert (values["answer_requests"], values["task"]["answer_requests"]) == (2, 2)
@@ -847,7 +920,7 @@ def test_an_item_asked_once_in_each_of_two_tiers_is_two_requests():
 def test_retries_generations_and_unnumbered_rows_beside_an_ask_index():
     numbered = {"kind": "loglik", "item": "q1", "ask_index": 1}
     rows = [
-        segment("feed", 1, n_inputs=0), segment("task", 2),
+        segment("feed", 1, n_inputs=0),
         call(1, seq=2, **numbered), call(2, seq=2, **numbered),
         call(3, seq=2, **numbered, retry_index=1),  # 재질문은 다른 건이다
         call(4, seq=2, kind="loglik", item="q1"),  # 차례를 적지 않은 행은 그 행끼리 묶인다
@@ -855,6 +928,7 @@ def test_retries_generations_and_unnumbered_rows_beside_an_ask_index():
         call(6, seq=2, **{**numbered, "kind": "generate"}),
         call(7, seq=2, **{**numbered, "ask_index": 9}, probe=True),
         call(8, seq=2, item="q1", kind="tool", ask_index=8),
+        segment("task", 2),
     ]  # fmt: skip
     assert requests(rows) == {5}
 

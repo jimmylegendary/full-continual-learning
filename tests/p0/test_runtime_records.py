@@ -726,6 +726,9 @@ def test_a_run_cut_by_the_budget_says_so_first(tmp_path):
         pieces = {"pieces": [piece(1), piece(2)]}
         assert client.refused("experience_add", pieces) == BUDGET_EXCEEDED
         client.ok("shutdown")
+    source = tmp_path / "state/r1/source_ledger.jsonl"
+    assert [row["piece_id"] for row in lines(source)] == ["p1"]
+    assert [row["item_or_piece_id"] for row in calls(metrics(tmp_path))] == ["p1", "p2"]
     end = done(tmp_path)
     assert end["status"] == "INVALID"
     # 군의 호출이 예산에 끊긴 run은 그 호출이 예산 바로 뒤에 있다
@@ -763,19 +766,23 @@ def test_a_change_cut_by_the_budget_is_not_suspended(
     # 과제 뒤의 end_feed는 빈 다음 칸이고, 과제 앞의 것은 그 칸의 조각을 다 넣은 뒤다
     counts = (2, 2 if op == "end_feed" else 3) if asked else (2 if op == "end_feed" else 3,)
     config = world_config(*counts, on_shutdown=on_shutdown)
+    source = tmp_path / "state/r1/source_ledger.jsonl"
     with running(config=config, adapter=adapter, open_backend=opener) as client:
         client.ok("session_start", start_payload(tmp_path, budget={"calls": 2}))
         client.feed(1, 2)
         if asked:
             client.ok("end_feed")
             client.ask("i1")
+        before = source.read_bytes()
         monkeypatch.setattr(adapter, "where", method)
         monkeypatch.setattr(adapter, "reach", think)
         assert client.refused(op, {**payload, "reopen": True}) == BUDGET_EXCEEDED
+        assert source.read_bytes() == before and len(lines(source)) == 2
         assert client.refused("save") == BUDGET_EXCEEDED
         client.ok("status")
         client.ok("shutdown")
     assert opener.backends[0].forwards == 3  # 넘긴 연산에서 끊겼다
+    assert len(lines(tmp_path / "runs/r1/outputs/calls.jsonl")) == 3
     assert not (tmp_path / "state/r1/snapshots").exists()
     assert events(tmp_path, "save") == events(tmp_path, "state-mutated") == []
     assert reasons_of(tmp_path)[:3] == [

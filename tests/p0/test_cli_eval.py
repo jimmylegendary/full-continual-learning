@@ -423,14 +423,34 @@ def test_a_closed_run_is_scored_and_gets_its_line_without_running(first, again, 
     (again / "ledger.tsv").unlink()
     for name in missing:
         (run / name).unlink()
-    data = batch(bench, f1, again, *BASE)
+    args = (*BASE, "--phase", "Trial_2")
+    data = batch(bench, f1, again, *args)
     assert data["runs"][0]["did"] == "scored" and is_whole(data["runs"][0])
     assert doubles.lines(run / "carried.jsonl") == CARRIED
     assert doubles.tree(run) == doubles.tree(first.folder("base"))  # 다시 돌지 않았다
-    assert [row["run_id"] for row in ledger_rows(again)] == [run.name]
+    assert [(row["run_id"], row["phase"]) for row in ledger_rows(again)] == [(run.name, "Trial_2")]
     head = data["ledger_head"]
-    data = batch(bench, f1, again, *BASE)
+    data = batch(bench, f1, again, *args)
     assert (data["runs"][0]["did"], data["ledger_head"]) == ("skipped", head)
+
+
+@pytest.mark.parametrize("score_file", ["intact", "stale", "missing"])
+def test_an_ok_line_with_another_phase_is_refused_before_scoring(
+    first, again, closed, bench, f1, monkeypatch, score_file,
+):
+    run = again / first.folder("base").name
+    path = run / "score_meta.json"
+    if score_file == "stale":
+        path.write_bytes(b"{}")
+    elif score_file == "missing":
+        path.unlink()
+    before, calls = doubles.tree(again), watch_scorer(monkeypatch)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE, "--phase", "Trial_2"), code=3)
+    (row,) = data["runs"]
+    assert (row["run_id"], row["did"], row["ledger"]) == (run.name, "refused", "OK")
+    assert row["reason"].startswith("LEDGER_MISMATCH") and "another phase" in row["reason"]
+    assert calls == [] and data["out_dir"] is None
+    assert doubles.tree(again) == before
 
 
 def test_no_carried_file_is_made_when_nothing_is_carried(first, again, bench, f1):
@@ -738,7 +758,8 @@ def runtimes(bench: Bench) -> list[int]:
 def test_a_run_whose_runtime_was_killed_is_replaced(bench, first, f1, tmp_path, with_the_command):
     """(ㄷ) 봉인한 뒤에 runtime만 죽었거나, 명령도 함께 죽었다."""
     runs, name = tmp_path / "runs", first.folder("base").name
-    asked = asking(f1, bench.model, "--arms", "base,ctx-full", *DOC, "--runs-dir", runs, "--json")
+    phase = ("--phase", "Trial_2")
+    asked = asking(f1, bench.model, "--arms", "base,ctx-full", *DOC, "--runs-dir", runs, "--json", *phase)
     child = subprocess.Popen(
         [str(clean_tree.VENV_BIN / "fcl"), *map(str, asked)], cwd=bench.code, text=True,
         env=with_mark(clean_tree.environ(bench.code), bench.mark), stdout=subprocess.PIPE,
@@ -771,12 +792,19 @@ def test_a_run_whose_runtime_was_killed_is_replaced(bench, first, f1, tmp_path, 
     kept = doubles.tree(runs / name)
 
     for did in ("ran", "skipped"):
-        data = batch(bench, f1, runs, *BASE)
+        data = batch(bench, f1, runs, *BASE, *phase)
         (row,) = data["runs"]
         assert (row["run_id"], row["did"]) == (f"{name}-2", did) and is_whole(row)
         assert data["replaced"] == [{"run_id": name, "ledger": "FAILED"}]
         lined = Counter((r["run_id"], r["status"]) for r in ledger_rows(runs) if r["arm"] == "base")
         assert lined == {(name, "FAILED"): 1, (f"{name}-2", "OK"): 1}
+        assert {r["phase"] for r in ledger_rows(runs)} == {"Trial_2"}
+    before = doubles.tree(runs)
+    data = batch(bench, f1, runs, *BASE, "--phase", "Other", code=3)
+    (row,) = data["runs"]
+    assert (row["run_id"], row["did"], row["ledger"]) == (name, "refused", "FAILED")
+    assert row["reason"].startswith("LEDGER_MISMATCH") and "another phase" in row["reason"]
+    assert doubles.tree(runs) == before
     assert doubles.tree(runs / name) == kept  # 폴더는 그대로 둔다
 
 
@@ -1055,7 +1083,8 @@ def test_a_run_over_its_budget_is_closed_and_scored_invalid(bench, f1, tmp_path)
     budget = tmp_path / "budget.json"
     budget.write_text('{"calls": 2}')
     runs = tmp_path / "runs"
-    data = batch(bench, f1, runs, *BASE, "--budget-file", budget, code=3)
+    args = (*BASE, "--budget-file", budget)
+    data = batch(bench, f1, runs, *args, "--phase", "Trial_2", code=3)
     (row,) = data["runs"]
     assert (row["did"], row["ledger"]) == ("ran", "INVALID") and row["reason"]
     run = runs / row["run_id"]
@@ -1064,11 +1093,19 @@ def test_a_run_over_its_budget_is_closed_and_scored_invalid(bench, f1, tmp_path)
     # (ㄱ) DONE이 INVALID이고 결과와 장부 줄이 있는 run: 건너뛰어도 목록에 남고 종료 코드는 0이 아니다
     assert all((run / name).exists() for name in SCORING) and len(ledger_rows(runs)) == 1
     before = doubles.tree(run)
-    again = batch(bench, f1, runs, *BASE, "--budget-file", budget, code=3)
+    again = batch(bench, f1, runs, *args, "--phase", "Trial_2", code=3)
     (skipped,) = again["runs"]
     assert (skipped["run_id"], skipped["did"], skipped["ledger"]) == (run.name, "skipped", "INVALID")
     assert again["ledger_head"] == data["ledger_head"] and doubles.tree(run) == before
-    assert [(r["run_id"], r["status"]) for r in ledger_rows(runs)] == [(run.name, "INVALID")]
+    assert [(r["run_id"], r["status"], r["phase"]) for r in ledger_rows(runs)] == [
+        (run.name, "INVALID", "Trial_2")
+    ]
+    before = doubles.tree(runs)
+    refused = batch(bench, f1, runs, *args, "--phase", "Other", code=3)
+    (wrong,) = refused["runs"]
+    assert (wrong["run_id"], wrong["did"], wrong["ledger"]) == (run.name, "refused", "INVALID")
+    assert wrong["reason"].startswith("LEDGER_MISMATCH") and "another phase" in wrong["reason"]
+    assert doubles.tree(runs) == before
 
 
 def test_the_run_id_is_made_from_the_request(closed, f1, twice, monkeypatch):
@@ -1198,6 +1235,7 @@ def test_the_layer_and_the_bases_of_a_later_phase_are_refused(closed, f1):
 
 
 @pytest.mark.parametrize(("extra", "says"), [
+    (("--phase", "bad phase"), "ledger phase"),
     (("--arms", "base,base"), "--arms"),
     (("--arms", "other"), ""),
     (("--group", "other"), ""),

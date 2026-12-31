@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from fcl.bench.eval import integrity, main, report, score, wording
+from fcl.cli.commands import _open_costs
 from fcl.contracts import canon, files, ledger, scoring
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from tests.contract import test_ledger as rows_by_hand
@@ -135,6 +136,49 @@ def test_the_p95_is_not_the_largest(tmp_path, f1):
     assert (task["context_p50"], task["context_p95"], task["context_max"]) == (120, 230, 240)
     shown = next(row for row in table(text, "구간별 비용(run 전체)") if row[2] == "과제")
     assert shown[6:9] == ["240", "120", "230"]
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["per-forward", "legacy"])
+def test_report_context_uses_autograd_forward_lengths(tmp_path, f1, legacy):
+    run = play(tmp_path, f1, tiers=["in"])
+    path = run / "metrics.jsonl"
+    rows = doubles.lines(path)
+    feed_end = next(
+        i for i, row in enumerate(rows) if row["row_type"] == "segment" and row["segment"] == "feed"
+    )
+    closing = rows[feed_end]
+    train = rows_by_hand.call(
+        1, "feed", closing["segment_seq"], closing["clock_id"], kind="train",
+        tokens_in_logical=288, tokens_in_uncached=288, tokens_out=0, context_limit=192,
+        n_forward=3, n_backward=0,
+    )  # fmt: skip
+    if not legacy:
+        train["forward_context_tokens"] = [96, 96, 96]
+    for row in rows:
+        if row["row_type"] == "call":
+            row["call_index"] += 1
+    rows.insert(feed_end, train)
+    edit_lines(path, lambda _: rows)
+    edit_lines(run / "outputs/calls.jsonl", lambda lines: [
+        {"call_kind": "train", "call_index": 1, "item_or_piece_id": None, "tokens_in": 288},
+        *({**line, "call_index": line["call_index"] + 1} for line in lines),
+    ])  # fmt: skip
+    save(run / "totals.json", canon.json_bytes(ledger.report_totals(rows)))
+    relist(run)
+    scored(run, f1)
+    runs, text = reported(tmp_path, run)
+    costs = runs["r1"]["costs"]
+    feed = costs["segments"]["feed"]
+    expected = 288 if legacy else 96
+    assert [feed[name] for name in ("context_max", "context_p50", "context_p95")] == [expected] * 3
+    assert (feed["context_limit_ratio_max"], feed["tokens_in"]) == (expected / 192, 288)
+    shown = next(row for row in table(text, "구간별 비용(run 전체)") if row[2] == "투입")
+    assert shown[6:10] == [str(expected)] * 3 + [str(expected / 192)]
+    assert shown[11:14] == ["288", "0", "288"]
+    assert costs.get("legacy_autograd_context", False) is legacy
+    assert ("블록의 입력 token 합계를 썼다" in text) is legacy
+    opened = _open_costs([train], "feed")
+    assert (opened["context_max"], opened["tokens_in"]) == (expected, 288)
 
 
 def hand_made(*sleep):
@@ -533,6 +577,10 @@ def test_a_ledger_line_is_of_these_files(tmp_path, f1, good):
     before = doubles.tree(tmp_path)
     opened = integrity.open_run(run)
     assert score.check_ledger_line(opened, line) is None
+    assert score.check_ledger_line(opened, {**line, "phase": "P1"}, phase="P1") is None
+    with pytest.raises(ContractError, match="another phase") as wrong_phase:
+        score.check_ledger_line(opened, line, phase="P1")
+    assert wrong_phase.value.code == LEDGER_MISMATCH
     files = {"manifest_sha256": "manifest.json", "metrics_sha256": "metrics.jsonl",
              "result_sha256": "result.json"}  # fmt: skip
     for name, file in files.items():

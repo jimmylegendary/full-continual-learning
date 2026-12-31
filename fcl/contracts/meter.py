@@ -29,7 +29,7 @@ context 한도, 몇 번째 입력인지를 계량기에 알리지 않는다. run
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
@@ -86,6 +86,7 @@ def call_row(
     n_backward: int,
     tflop_est: float | None,
     retry_index: int,
+    forward_context_tokens: Sequence[int] | None = None,
 ) -> dict:
     """모델 연산 한 건. cache에 쓴 token 수는 계량기가 받지 않으므로 모름(null)이다."""
     return {
@@ -111,6 +112,9 @@ def call_row(
         "model_responded": context.model_responded,
         "ext": dict(context.ext) if context.ext else None,
         **_ask_index(context),
+        **({} if forward_context_tokens is None else {
+            "forward_context_tokens": list(forward_context_tokens),
+        }),
     }
 
 
@@ -268,6 +272,7 @@ class MeterRecorder:
         n_backward: int = 0,
         tflop_est: float | None = None,
         retry_index: int = 0,
+        forward_context_tokens: Sequence[int] | None = None,
     ) -> None:
         """모델 연산이나 임베딩 한 건. 도구 호출은 `tool_call`로만 적는다(아니면 BAD_REQUEST).
 
@@ -289,6 +294,7 @@ class MeterRecorder:
                 n_backward=n_backward,
                 tflop_est=tflop_est,
                 retry_index=retry_index,
+                forward_context_tokens=forward_context_tokens,
             )
         )
 

@@ -200,7 +200,7 @@ class _Autograd(AbstractContextManager):
         self.start = 0
         self.grad_before = False  # 들어갈 때의 gradient 설정
         self.handles: list = []
-        self.n_forward = 0
+        self.forward_context_tokens: list[int] = []
         self.tokens = 0  # 논리 입력: KV cache가 덮은 몫까지
         self.cached_tokens = 0  # 그 가운데 cache가 덮은 몫
         self.grad_n_forward = 0  # 켠 채 들어간 것
@@ -417,6 +417,7 @@ class TorchBackend:
         tokens_cache_read: int = 0,
         tflop_est: float | None = None,
         retry_index: int = 0,
+        forward_context_tokens: Sequence[int] | None = None,
     ) -> None:
         """계량기에 행 하나를 적고, `raw_sink`에 원시 출력을 준다(적기가 실패해도 준다).
 
@@ -425,6 +426,10 @@ class TorchBackend:
         if tflop_est is None:
             tflop_est = estimate_tflop(self._shape, tokens_in, tokens_out)
         record = {"call_kind": call_kind, **raw}
+        context = (
+            {"forward_context_tokens": forward_context_tokens}
+            if forward_context_tokens is not None else {}
+        )
         try:
             self._meter.call(
                 call_kind,
@@ -436,6 +441,7 @@ class TorchBackend:
                 n_backward=n_backward,
                 tflop_est=tflop_est,
                 retry_index=retry_index,
+                **context,
             )
         except BaseException:
             if self._raw_sink is not None:
@@ -716,10 +722,13 @@ class TorchBackend:
         batch, length = given.shape[:2]
         past = arguments.get("past_key_values")
         cached = 0 if past is None else int(past.get_seq_length())  # tensor로 주는 cache가 있다
-        self._check_length(cached + length, 0)
+        context = cached + length
+        if context <= 0:
+            raise _refuse("a forward needs a positive context length")
+        self._check_length(context, 0)
         self._ask()
-        tokens = batch * (cached + length)
-        block.n_forward += 1
+        tokens = batch * context
+        block.forward_context_tokens.append(context)
         block.tokens += tokens
         block.cached_tokens += batch * cached
         if torch.is_grad_enabled():
@@ -791,13 +800,14 @@ class TorchBackend:
         self._model.zero_grad(set_to_none=True)
         wall_ms = (time.perf_counter_ns() - block.start) / 1_000_000
         backward = len(block.backward_tasks)
+        n_forward = len(block.forward_context_tokens)
         if backward and not block.grad_n_forward:
             # 군의 hook이 gradient를 끈 forward 안에서 다시 켰다. 어느 것인지 몰라 전부로 본다.
-            block.grad_n_forward, block.grad_tokens = block.n_forward, block.tokens
+            block.grad_n_forward, block.grad_tokens = n_forward, block.tokens
         flops = estimate_autograd_tflop(
             self._shape,
             tokens_in=block.tokens,
-            n_forward=block.n_forward,
+            n_forward=n_forward,
             grad_tokens_in=block.grad_tokens,
             grad_n_forward=block.grad_n_forward,
             n_backward=backward,
@@ -805,7 +815,7 @@ class TorchBackend:
         raw = {
             "input_sha256": None,  # 넣은 것은 블록 안의 일이라 글이 없다
             "tokens_in": block.tokens,
-            "n_forward": block.n_forward,
+            "n_forward": n_forward,
             "n_backward": backward,
             "grad_tokens_in": block.grad_tokens,
             "grad_n_forward": block.grad_n_forward,
@@ -816,10 +826,11 @@ class TorchBackend:
             tokens_in=block.tokens,
             tokens_out=0,
             wall_ms=wall_ms,
-            n_forward=block.n_forward,
+            n_forward=n_forward,
             n_backward=backward,
             tokens_cache_read=block.cached_tokens,
             tflop_est=flops,
+            forward_context_tokens=block.forward_context_tokens,
         )
 
     def watch_blocks(self) -> Callable[[], bool]:

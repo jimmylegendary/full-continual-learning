@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from fcl.contracts.errors import (
     BUDGET_EXCEEDED,
     FEED_CLOSED,
     INTERNAL,
+    LEDGER_MISMATCH,
     REVISION_MISMATCH,
     STATE_MUTATED,
     UNSUPPORTED_OP,
@@ -28,9 +30,10 @@ from fcl.contracts.ledger import build_ledger_row, check_metrics, five_values, t
 from fcl.contracts.protocol import Request, encode_line
 from fcl.contracts.vocab import HOLD_ANSWER
 from fcl.runtime.config import RunConfig, Tier, read_config
-from fcl.runtime.recorder import RunLock
+from fcl.runtime.recorder import DERIVED_NAME, RunLock, RunRecorder
 from fcl.runtime.server import _Runtime
 from fcl.runtime.session import Session
+from fcl.runtime.source_ledger import SourceLedger
 from tests.p0 import runtime_doubles as doubles
 from tests.p0.runtime_doubles import (
     ClockDouble,
@@ -346,6 +349,173 @@ def test_generated_text_is_not_a_source(tmp_path):
     assert [entry["origin"] for entry in entries] == ["observed", "observed"]
 
 
+class GuardedSourceDouble(doubles.AdapterDouble):
+    refuse = False
+    _broken = False
+
+    def open_session(self, spec, backend, meter):
+        super().open_session(spec, backend, meter)
+        self.marker = Path(spec.state_dir) / "source-marker"
+        self.marker.write_bytes(b"intact")
+
+    def _check_marker(self):
+        self._broken = self.marker.read_bytes() != b"intact"
+        if self.refuse or self._broken:
+            raise ContractError(LEDGER_MISMATCH, "the source marker differs")
+
+    def feed_piece(self, piece):
+        self._check_marker()
+        return super().feed_piece(piece)
+
+    def retract_source(self, root_id, remaining):
+        self._check_marker()
+        return super().retract_source(root_id, remaining)
+
+    def replace_source(self, root_id, replacement, remaining):
+        self._check_marker()
+        return super().replace_source(root_id, replacement, remaining)
+
+    def state_digest(self):
+        if self._broken:
+            raise ContractError(LEDGER_MISMATCH, "the source marker differs")
+        return super().state_digest()
+
+
+@pytest.mark.parametrize("op", ["experience_add", "source_retract", "source_replace"])
+@pytest.mark.parametrize("broken", [False, True], ids=["readable-digest", "damaged-marker"])
+def test_source_rejection_before_mutation_keeps_bytes_and_buffer(tmp_path, op, broken):
+    runtime = _Runtime(
+        config=world_config(3, on_shutdown="suspend"), groups=doubles.table(GuardedSourceDouble),
+        open_backend=OpenBackendDouble(), code_state=doubles.CODE,
+        monotonic_ns=ClockDouble(), utc_now=lambda: doubles.UTC,
+    )  # fmt: skip
+
+    def send(command, payload=None):
+        return runtime.answer(encode_line(Request("q", command, payload or {})))
+
+    assert send("session_start", start_payload(tmp_path)).ok
+    session = runtime.session
+    try:
+        assert send("experience_add", {"pieces": [piece(1), piece(2)]}).ok
+        # Make the next digest check occur before the adapter sees the damaged marker.
+        assert send("save", {"snapshot": "before"}).ok
+        source, adapter = session.ledger, session.adapter
+        old = source.pieces[0].root_id
+        before = (source.path.read_bytes(), source.lines, source.received, source.pieces)
+        buffer = list(adapter.pieces)
+        digest = adapter.state_digest()
+        if broken:
+            adapter.marker.write_bytes(b"damaged")
+        else:
+            adapter.refuse = True
+        payload = {"pieces": [piece(3)]} if op == "experience_add" else {"root_id": old}
+        if op == "source_replace":
+            payload["text"] = "A replacement."
+        assert send(op, payload).error.code == LEDGER_MISMATCH
+        assert (source.path.read_bytes(), source.lines, source.received, source.pieces) == before
+        assert adapter.pieces == buffer and adapter._broken is broken
+        status = send("status")
+        if broken:
+            assert status.error.code == LEDGER_MISMATCH
+        else:
+            assert status.data["session"]["pieces"] == 2
+            assert status.data["session"]["state_digest"] == digest
+        assert send("end_feed").error.code == LEDGER_MISMATCH
+        assert send("shutdown").ok
+    finally:
+        if runtime.session is not None:
+            runtime.session.release()
+    assert done(tmp_path)["status"] == "INVALID"
+    assert events(tmp_path, "rebuild") == events(tmp_path, "suspend") == []
+
+
+class MakingReplacementDouble(doubles.AdapterDouble):
+    bad_made = False
+
+    def replace_source(self, root_id, replacement, remaining):
+        change = super().replace_source(root_id, replacement, remaining)
+        text = self.backend.generate("Review the new piece.", max_new_tokens=4).text
+        made = GeneratedText(
+            text, (root_id, replacement.root_id), generation_index=2 if self.bad_made else 1,
+        )
+        return replace(change, made=(made,))
+
+
+@pytest.mark.parametrize("case", ["publish", "bad-made", "source-io"])
+def test_source_publication_follows_made_validation(tmp_path, monkeypatch, case):
+    source = tmp_path / "state/r1/source_ledger.jsonl"
+    run = tmp_path / "runs/r1"
+    old, new = root_id("p1", "Piece 1."), root_id("p1", "New words.")
+    monkeypatch.setattr(MakingReplacementDouble, "bad_made", case == "bad-made")
+    publish, append = SourceLedger.publish, RunRecorder.append_optional
+    written = []
+
+    def publishing(ledger, update):
+        if update.line["action"] == "replace":
+            written.append("source")
+            if case == "source-io":
+                raise OSError("the disk refused the source row")
+        publish(ledger, update)
+
+    def appending(recorder, name, row):
+        if name == DERIVED_NAME:
+            written.append("made")
+            assert [entry["root_id"] for entry in lines(source)] == [old, new]
+            assert row["root_ids"] == [old, new]
+        append(recorder, name, row)
+
+    monkeypatch.setattr(SourceLedger, "publish", publishing)
+    monkeypatch.setattr(RunRecorder, "append_optional", appending)
+    with running(config=world_config(1), adapter=MakingReplacementDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        client.feed(1)
+        before = source.read_bytes()
+        given = {"root_id": old, "text": "New words."}
+        if case == "publish":
+            assert client.ok("source_replace", given)["root_id"] == new
+            client.ok("end_feed")
+            client.ask("i1")
+        else:
+            assert client.refused("source_replace", given) == INTERNAL
+            assert source.read_bytes() == before and not (run / DERIVED_NAME).exists()
+        client.ok("shutdown")
+    status = done(tmp_path)["status"]
+    if case == "publish":
+        assert written == ["source", "made"] and status == "OK"
+        assert len(events(tmp_path, "rebuild")) == 1
+    else:
+        assert written == (["source"] if case == "source-io" else []) and status == "INVALID"
+        assert events(tmp_path, "rebuild") == []
+        assert len(calls(metrics(tmp_path))) == 1
+        assert len(lines(run / "outputs/calls.jsonl")) == 1
+
+
+@pytest.mark.parametrize("op", ["experience_add", "source_replace"])
+def test_source_changes_already_made_survive_a_size_budget(tmp_path, op):
+    config = world_config(3, on_shutdown="suspend")
+    with running(config=config) as client:
+        client.ok("session_start", start_payload(tmp_path, budget={"state_bytes": 10}))
+        if op == "experience_add":
+            payload = {"pieces": [piece(n) for n in (1, 2, 3)]}
+            actions, roots = ["add", "add"], [root_id("p1", "Piece 1."), root_id("p2", "Piece 2.")]
+            sizes = [0, 8, 16]
+        else:
+            old = client.feed(1)["pieces"][0]["root_id"]
+            payload = {"root_id": old, "text": "A longer piece."}
+            actions, roots = ["add", "replace"], [old, root_id("p1", "A longer piece.")]
+            sizes = [0, 8, 15]
+        assert client.refused(op, payload) == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    found = events(tmp_path)
+    names = [event["event"] for event in found]
+    assert names[-1] == "suspend"
+    if op == "source_replace":
+        assert names.index("rebuild") < names.index("budget-exceeded")
+    assert [(row["action"], row["root_id"]) for row in
+            lines(tmp_path / "state/r1/source_ledger.jsonl")] == list(zip(actions, roots))
+    assert [row["state_bytes"] for row in metrics(tmp_path) if row["row_type"] == "state"] == sizes
+
+
 # --- state digest -----------------------------------------------------------------------------
 
 
@@ -612,6 +782,54 @@ class UnansweringAdapterDouble(doubles.MutatingAdapterDouble):
 
 def failed_questions(root):
     return [(e["tier"], e["item_id"], e["error_code"]) for e in events(root, "ask-failed")]
+
+
+class DetailedFaultDouble(doubles.AdapterDouble):
+    failure: Exception | None = None
+
+    def feed_piece(self, piece):
+        if self.failure is not None:
+            raise self.failure
+        return super().feed_piece(piece)
+
+    def ask(self, question, mode):
+        if self.failure is not None:
+            raise self.failure
+        return super().ask(question, mode)
+
+
+@pytest.mark.parametrize("op", ["ask", "experience_add"])
+def test_group_contract_error_has_a_public_event_reason(tmp_path, monkeypatch, op):
+    payload = {**question("i1"), "mode": "gen"} if op == "ask" else {"pieces": [piece(1)]}
+    hidden = tmp_path / "private work" / "state.bin"
+    message = f'step 3:\tnon-finite loss in "{hidden}"\n' + "diagnostic " * 30
+    message += f'\nTraceback (most recent call last):\n  File "{hidden}", line 7'
+    config = world_config(0 if op == "ask" else 1)
+    with running(config=config, adapter=DetailedFaultDouble) as client:
+        client.ok("session_start", start_payload(tmp_path))
+        if op == "ask":
+            client.ok("end_feed")
+        monkeypatch.setattr(DetailedFaultDouble, "failure", ContractError(BAD_REQUEST, message))
+        assert client.refused(op, payload) == BAD_REQUEST
+        if op == "ask":
+            monkeypatch.setattr(DetailedFaultDouble, "failure", OSError(str(hidden)))
+            assert client.refused("ask", {**payload, "item_id": "i2"}) == INTERNAL
+            monkeypatch.setattr(DetailedFaultDouble, "failure", None)
+            client.ask("i3")
+        else:
+            assert client.refused("end_feed") == BAD_REQUEST
+        client.ok("shutdown")
+    failed = events(tmp_path, "ask-failed" if op == "ask" else "group-failed")
+    detail = failed[0]
+    assert detail["error_code"] == BAD_REQUEST
+    assert "step 3: non-finite loss in [path]" in detail.get("reason", "")
+    assert len(detail["reason"]) <= 240 and detail["reason"].splitlines() == [detail["reason"]]
+    assert str(tmp_path) not in detail["reason"] and "Traceback" not in detail["reason"]
+    if op == "ask":
+        assert len(failed) == 2 and "reason" not in failed[1]
+        assert done(tmp_path)["status"] == "OK"
+    else:
+        assert len(failed) == 1 and done(tmp_path)["status"] == "INVALID"
 
 
 @pytest.mark.parametrize(

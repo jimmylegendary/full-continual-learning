@@ -976,7 +976,10 @@ def _open_costs(rows: Sequence[Mapping], name: str) -> dict:
         "model_ops": len(calls),
         "tokens_in": sum(row["tokens_in_logical"] for row in calls),
         "tokens_out": sum(row["tokens_out"] for row in calls),
-        "context_max": max((row["tokens_in_logical"] for row in calls), default=None),
+        "context_max": max(
+            (length for row in calls for length in ledger.call_context_lengths(row)),
+            default=None,
+        ),
     }
 
 

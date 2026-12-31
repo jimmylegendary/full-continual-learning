@@ -472,19 +472,19 @@ def test_each_input_is_counted_and_named():
         with writer.feeding(root_id, piece_id):
             writer.call("embed", tokens_in_logical=1, tokens_out=0, wall_ms=1)
             writer.state(StateSize(state_bytes=1))
-    closed = [timer.close()]
+    rows.append(timer.close())
     timer.open("feed", "in")
     with writer.feeding(*inputs[2]):
         writer.state(StateSize(state_bytes=2))
-    closed.append(timer.close())
+    rows.append(timer.close())
     states = [row for row in rows if row["row_type"] == "state"]
     assert [(r["input_index"], r["root_id"], r["piece_id"]) for r in states] == [
         (1, ROOT, "p1"), (2, "e" * 64, None), (1, "f" * 64, "p2"),
     ]  # fmt: skip
     calls = [row["item_or_piece_id"] for row in rows if row["row_type"] == "call"]
     assert calls == ["p1", None]
-    assert [row["n_inputs"] for row in closed] == [2, 1]
-    ledger.check_metrics([*rows, *closed], complete=True, required_segments=("feed",))
+    assert [row["n_inputs"] for row in rows if row["row_type"] == "segment"] == [2, 1]
+    ledger.check_metrics(rows, complete=True, required_segments=("feed",))
 
 
 def test_an_input_without_its_state_row_leaves_an_incomplete_ledger():

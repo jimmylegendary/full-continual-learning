@@ -14,10 +14,12 @@ import signal
 import stat
 import subprocess
 import sys
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 import torch
@@ -99,6 +101,32 @@ class Ran:
     affinity: int
 
 
+def marked_spike_env(code: Path) -> tuple[str, dict]:
+    mark = uuid4().hex
+    return mark, with_mark(clean_tree.environ(code), mark)
+
+
+def test_spike_process_marks_are_unique_for_equal_directory_names(tmp_path):
+    marks, children = [], []
+    with ExitStack() as stack:
+        for variant in ("one", "two"):
+            code = tmp_path / variant / "same" / "code"
+            code.mkdir(parents=True)
+            mark, environ = marked_spike_env(code)
+            child = stack.enter_context(subprocess.Popen(
+                [sys.executable, "-B", "-c", "import sys; sys.stdin.buffer.read()"],
+                cwd=code, env=environ, stdin=subprocess.PIPE,
+            ))
+            stack.callback(child.stdin.close)
+            marks.append(mark)
+            children.append(child.pid)
+        first, second = (set(marked(mark)) for mark in marks)
+        assert first.isdisjoint(second)
+        assert (first, second) == ({children[0]}, {children[1]})
+        assert all(UUID(mark).version == 4 for mark in marks)
+    assert all(marked(mark) == [] for mark in marks)
+
+
 @pytest.fixture(scope="session")
 def tiny_models(tmp_path_factory):
     """tokenizer가 같고 가중치가 다른 무작위 초기화 소형 모델 둘."""
@@ -116,10 +144,10 @@ def tiny_models(tmp_path_factory):
 def rehearsal(tiny_models, tmp_path_factory) -> Ran:
     """`run --rehearsal --small`을 깨끗한 사본에서 실제로 부른다. CPU 둘로 묶어 띄운다."""
     folder = tmp_path_factory.mktemp("spike-run")
-    code, out, mark = clean_tree.make(folder / "code"), folder / "out", folder.name + "-mark"
+    code, out = clean_tree.make(folder / "code"), folder / "out"
     cpus = sorted(os.sched_getaffinity(0))[:2]
     before = tree(code)
-    environ = with_mark(clean_tree.environ(code), mark)
+    mark, environ = marked_spike_env(code)
     environ.pop("FCL_RESULTS_DIR", None)
     words = ["run", "--rehearsal", "--small", "--device", "cpu", "--out", out]
     for model in tiny_models:

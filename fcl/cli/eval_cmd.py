@@ -105,6 +105,7 @@ _ORPHAN_LIMIT = 30.0
 def add_arguments(own: argparse.ArgumentParser) -> None:
     own.add_argument("--suite", required=True, choices=("tr1b",), help="묶음의 이름")
     own.add_argument("--layer", required=True, choices=("S", "R"), help="지금은 S. R은 P0-3부터")
+    own.add_argument("--phase", default=ledger.DEFAULT_PHASE, help="원장 분류. 기본값 P0")
     own.add_argument("--worlds", required=True, choices=("dev", "sealed"),
                      help="세계의 분할. --world-dir의 것과 같아야 한다")  # fmt: skip
     own.add_argument("--world-dir", required=True, type=Path, help="세계 폴더")
@@ -181,6 +182,7 @@ class Plan:
     world: worlds.World
     seal: tuple  # fcl-eval에 넘길 봉인 인자
     mode: str
+    phase: str
     runs: Path
     out: Path
     jobs: tuple[Job, ...]
@@ -261,6 +263,7 @@ def _refuse_new_runs(path: Path, runs: Path, jobs: Sequence[Job]) -> None:
 
 
 def _plan(options: argparse.Namespace, context: Context) -> Plan:
+    ledger.check_phase(options.phase)
     registry.group_adapter_path(options.group)
     commands._check_base(options.base)
     if options.layer != "S":
@@ -333,7 +336,7 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
         out = places.report_dir(runs / name, context.environ)
     else:
         _refuse_new_runs(options.out_dir, runs, jobs)
-    return Plan(world, seal, options.mode, runs, out, tuple(jobs), environ)
+    return Plan(world, seal, options.mode, options.phase, runs, out, tuple(jobs), environ)
 
 
 # --- run ----------------------------------------------------------------------------------------
@@ -372,19 +375,25 @@ class _Batch:
         except FileNotFoundError:
             present = []
 
-        def numbers(names) -> set[int]:
-            found = (re.fullmatch(re.escape(job.name) + r"(?:-([1-9][0-9]*))?", name) for name in names)
-            return {int(match[1] or 1) for match in found if match}
+        pattern = re.compile(re.escape(job.name) + r"(?:-([1-9][0-9]*))?")
 
         def attempt(number: int) -> Attempt:
             return Attempt(job, self.plan.runs, number)
 
-        sealed = [
-            number for number in sorted(numbers(present))
-            if records.may_exist(attempt(number).folder / records.MANIFEST_NAME)
-        ]  # fmt: skip
-        used = {*sealed, *numbers(self._lines())}
-        return [attempt(number) for number in sealed], attempt(max(used, default=0) + 1)
+        numbers = {
+            int(match[1] or 1) for name in present if (match := pattern.fullmatch(name))
+        }
+        sealed = {
+            number for number in numbers if records.may_exist(attempt(number).folder / records.MANIFEST_NAME)
+        }
+        used = set(sealed)
+        for run_id, line in self._lines().items():
+            if match := pattern.fullmatch(run_id):
+                number = int(match[1] or 1)
+                if number not in sealed:
+                    ledger.check_ledger_phase(line, self.plan.phase)
+                used.add(number)
+        return [attempt(number) for number in sorted(sealed)], attempt(max(used, default=0) + 1)
 
     # 적기
 
@@ -412,9 +421,9 @@ class _Batch:
 
     def one(self, job: Job) -> None:
         """요청 하나를 끝까지. 여기서 난 실패는 그 run에 적고 다음 요청으로 간다."""
-        made, fresh = self._attempts(job)
-        attempt = fresh
+        attempt = Attempt(job, self.plan.runs)
         try:
+            made, fresh = self._attempts(job)
             for attempt in made:
                 if records.may_exist(attempt.folder / records.DONE_NAME):
                     return self._settle(attempt)
@@ -430,6 +439,9 @@ class _Batch:
 
         `own`은 방금 이 명령이 돌린 run인가다.
         """
+        line = self._line(attempt.run_id)
+        if line is not None:
+            ledger.check_ledger_phase(line, self.plan.phase)
         run = Run(attempt.folder)
         if _is_going_on(attempt):
             self._not_started(attempt, LIVE_RUN, BAD_REQUEST)
@@ -438,7 +450,6 @@ class _Batch:
         if events and events[-1].get("event") == "suspend":
             self._not_started(attempt, SUSPENDED_RUN, BAD_REQUEST)
             return False
-        line = self._line(attempt.run_id)
         if line is not None and line["status"] != "FAILED":
             self._not_started(attempt, UNMARKED_RUN, LEDGER_MISMATCH)
             return False
@@ -452,8 +463,10 @@ class _Batch:
             self._check(attempt, run.manifest())
         if line is None:
             self._evaluate("ledger", "append", "--run-dir", attempt.folder, "--ledger", self.plan.ledger,
-                           "--failed", reason)  # fmt: skip
+                           "--phase", self.plan.phase, "--failed", reason)  # fmt: skip
             line = self._line(attempt.run_id)
+            if line is not None:
+                ledger.check_ledger_phase(line, self.plan.phase)
         if own:
             self._note(attempt, "ran", line=line, reason=reason)
         else:
@@ -560,8 +573,10 @@ class _Batch:
         들지 않는다.
         """
         folder, line = attempt.folder, self._line(attempt.run_id)
-        if line is not None and line["status"] == "FAILED":
-            raise ContractError(LEDGER_MISMATCH, "the ledger line is FAILED but the run has DONE")
+        if line is not None:
+            ledger.check_ledger_phase(line, self.plan.phase)
+            if line["status"] == "FAILED":
+                raise ContractError(LEDGER_MISMATCH, "the ledger line is FAILED but the run has DONE")
         manifest = Run(folder).manifest()
         self._check(attempt, manifest)
         result = folder / scoring.RESULT_FILE
@@ -584,12 +599,13 @@ class _Batch:
             self._evaluate("score", *own, "--mode", self.plan.mode)
             if line is None:
                 try:
-                    self._evaluate("ledger", "append", *own, "--ledger", self.plan.ledger)
+                    self._evaluate("ledger", "append", *own,
+                                   "--ledger", self.plan.ledger, "--phase", self.plan.phase)  # fmt: skip
                 except ContractError as error:
                     refusal = _told(error)
                 line = self._line(attempt.run_id)
         if line is not None:
-            check_ledger_line(run, line)
+            check_ledger_line(run, line, phase=self.plan.phase)
         record, meta = scoring.read_result(result), read_meta(folder / SCORE_META_FILE)
         if line is not None and refusal is None:
             self.reported.append(folder)

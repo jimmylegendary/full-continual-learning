@@ -251,9 +251,10 @@ from fcl.runtime.recorder import (
     build_run_manifest,
     check_same_run,
     contaminated,
+    public_error_reason,
     read_suspension,
 )
-from fcl.runtime.source_ledger import SOURCE_LEDGER_NAME, SourceLedger
+from fcl.runtime.source_ledger import SOURCE_LEDGER_NAME, SourceLedger, SourceUpdate
 from fcl.runtime.state_store import Bundle, StateStore, UnfinishedSave
 
 
@@ -400,6 +401,7 @@ class Session:
         # 부르지 않았다
         self._current = False
         self._bundle: Bundle | None = None  # 마지막에 저장했거나 복원한 저장본
+        self._bundle_model_records_pos = 0
         # 그 뒤로 Sleep이나 store의 이동을 군에 시켰다: digest가 같아도 그 저장본은 지금의 것이 아닐 수 있다
         self._rearranged = False
         self._saved: dict[str, str] = {}  # 저장본의 이름마다 이 run이 마지막에 저장한 것의 sha256
@@ -486,6 +488,8 @@ class Session:
         self.recorder = RunRecorder(
             run_dir, lock=self._run_lock, utc_now=utc_now, resumed=resumed
         )
+        if resumed is not None:
+            self._bundle_model_records_pos = self.recorder.model_records_pos()
         self.meter = BudgetMeter(
             self.clock,
             Budget.from_mapping(spec.budget),
@@ -708,7 +712,11 @@ class Session:
             return None
         now = {"state_digest": self._check_state("before the suspension"), **self._cursor()}
         bundle = None if self._rearranged else self._bundle
-        if bundle is None or any(bundle.record[name] != value for name, value in now.items()):
+        if (
+            bundle is None
+            or any(bundle.record[name] != value for name, value in now.items())
+            or self.recorder.model_records_pos() > self._bundle_model_records_pos
+        ):
             bundle = self._write_bundle(None)
         try:
             kept = self.store.read(bundle.name).sha256 == bundle.sha256
@@ -893,7 +901,19 @@ class Session:
 
     def _without_model(self, method: str, call: Callable[[], object]) -> object:
         with self._record_after(method):
-            return self._heard(call)
+            try:
+                return self._heard(call)
+            except ContractError as error:
+                self._group_failed(method, error)
+                raise
+
+    def _group_failed(self, method: str, error: ContractError) -> None:
+        if error.code == BUDGET_EXCEEDED or self.meter.exceeded:
+            return
+        where = method if method == self._op else f"{self._op} ({method})"
+        reason = f"{where}: {public_error_reason(error.message)}"[:240]
+        with suppress(OSError):
+            self._event("group-failed", error_code=error.code, reason=reason)
 
     @contextmanager
     def _group_call(self, method: str) -> Iterator[None]:
@@ -927,11 +947,15 @@ class Session:
             if failure is not None:
                 if feeds and _code(failure) == BUDGET_EXCEEDED:
                     self._spoil(f"the group call {method} in {self._op} was cut by the budget")
+                elif method != "ask" and isinstance(failure, ContractError):
+                    self._group_failed(method, failure)
                 raise failure
 
     @contextmanager
-    def _state_call(self, method: str) -> Iterator[Callable[[StateChange], None]]:
-        """state 변경 호출 하나의 생성 행을 그 호출의 원시 출력과 묶는다."""
+    def _state_call(
+        self, method: str, source: SourceUpdate | None = None,
+    ) -> Iterator[Callable[[StateChange], None]]:
+        """Validate generated texts before publishing the source update and its outputs."""
         before = len(self.meter.rows)
         changes: list[StateChange] = []
         with self.recorder.capture_generations() as raw, self._group_call(method):
@@ -940,12 +964,20 @@ class Session:
         made = change.made
         if type(made) is not tuple:
             raise ContractError(INTERNAL, "made texts must be a tuple")
-        if made:
-            self._record_made(made, self.meter.rows[before:], raw)
+        new_piece = source.piece if source is not None else None
+        new_root = new_piece.root_id if new_piece is not None else None
+        pending = self._check_made(made, self.meter.rows[before:], raw, new_root) if made else []
+        if source is not None:
+            self.ledger.publish(source)
+        for row, roots in pending:
+            self.recorder.append_optional(DERIVED_NAME, row)
+            self._made_count = row["index"]
+            self._made_indices[row["text_sha256"], roots] = row["index"]
 
-    def _record_made(
-        self, made: Sequence[GeneratedText], rows: Sequence[Mapping], raw: Mapping[int, Mapping]
-    ) -> None:
+    def _check_made(
+        self, made: Sequence[GeneratedText], rows: Sequence[Mapping], raw: Mapping[int, Mapping],
+        new_root: str | None,
+    ) -> list[tuple[dict, tuple[str, ...]]]:
         calls = [
             row["call_index"] for row in rows
             if row["row_type"] == "call" and row["call_kind"] == "generate" and not row["probe"]
@@ -973,7 +1005,10 @@ class Session:
                 raise ContractError(INTERNAL, error.message) from None
             if part.text != trimmed:
                 raise ContractError(INTERNAL, "a made text differs from the generation")
-            if any(not isinstance(root, str) or not self.ledger.is_known(root) for root in roots):
+            if any(
+                not isinstance(root, str) or (root != new_root and not self.ledger.is_known(root))
+                for root in roots
+            ):
                 raise ContractError(INTERNAL, "a made text refers to a piece not yet received")
             row = {
                 "kind": "made", "index": self._made_count + len(pending) + 1,
@@ -982,10 +1017,7 @@ class Session:
                 "text_sha256": sha256_hex(trimmed.encode()),
             }
             pending.append((row, roots))
-        for row, roots in pending:
-            self.recorder.append_optional(DERIVED_NAME, row)
-            self._made_count = row["index"]
-            self._made_indices[row["text_sha256"], roots] = row["index"]
+        return pending
 
     def _record_context(self, answer: Answer, item_id: str, ask_index: int) -> None:
         context = answer.context
@@ -1117,9 +1149,11 @@ class Session:
             self._changing, self._feed_ended = True, False
             self._open_feed(place)
         for root, record in new.items():
-            piece = self.ledger.add(record)
+            source = self.ledger.prepare_add(record)
+            piece = source.piece
+            assert piece is not None
             with self.meter.feeding(piece.root_id, piece.piece_id):
-                with self._state_call("feed_piece") as record:
+                with self._state_call("feed_piece", source) as record:
                     change = self.adapter.feed_piece(piece)
                     record(change)
                 self._size, traces[root] = change.size, change.trace
@@ -1179,23 +1213,23 @@ class Session:
 
     def _source_retract(self, payload: Mapping) -> dict:
         old = payload["root_id"]
-        self.ledger.check_live(old)
+        source = self.ledger.prepare_retract(old)
         self._changing, self._feed_ended = True, False
         self._open_feed(self._place)
-        self.ledger.retract(old)
-        with self._state_call("retract_source") as record:
-            change = self.adapter.retract_source(old, self.ledger.pieces)
+        with self._state_call("retract_source", source) as record:
+            change = self.adapter.retract_source(old, source.remaining)
             record(change)
         return self._rebuilt("source_retract", change, old)
 
     def _source_replace(self, payload: Mapping) -> dict:
         old, text = payload["root_id"], payload["text"]
-        self.ledger.replacement(old, text)  # 바꿀 수 없는 요청은 여기서 거부한다
+        source = self.ledger.prepare_replace(old, text)
+        piece = source.piece
+        assert piece is not None
         self._changing, self._feed_ended = True, False
         self._open_feed(self._place)
-        piece = self.ledger.replace(old, text)
-        with self._state_call("replace_source") as record:
-            change = self.adapter.replace_source(old, piece, self.ledger.pieces)
+        with self._state_call("replace_source", source) as record:
+            change = self.adapter.replace_source(old, piece, source.remaining)
             record(change)
         return {"root_id": piece.root_id, **self._rebuilt("source_replace", change, old)}
 
@@ -1344,8 +1378,12 @@ class Session:
             **self._cursor(),
         }
 
+        model_records_pos = 0
+
         def write(folder: Path) -> None:
+            nonlocal model_records_pos
             self._unchanged("save", lambda: self.adapter.save(folder))
+            model_records_pos = self.recorder.model_records_pos()
 
         try:
             self._bundle = bundle = self.store.commit(name, write, record)
@@ -1357,6 +1395,7 @@ class Session:
             "save", snapshot=bundle.name, bundle_sha256=bundle.sha256,
             state_digest=digest, state_bytes=self._size.state_bytes,
         )  # fmt: skip
+        self._bundle_model_records_pos = model_records_pos
         return bundle
 
     def _save(self, payload: Mapping) -> dict:
@@ -1399,6 +1438,9 @@ class Session:
         if digest != saved["state_digest"]:
             raise ContractError(INTERNAL, "the restored state is not the saved one")
         self.ledger.rewind(saved["source_ledger_lines"])
+        if waiting is None and (self._bundle is None or self._bundle.sha256 != bundle.sha256):
+            # An older snapshot has no recorded position in the bundle format.
+            self._bundle_model_records_pos = 0
         self._bundle, self._size = bundle, change.size
         self._place = [tier.name for tier in self.config.tiers].index(saved["tier"])
         self._waiting, self._feed_ended, self._rearranged = None, saved["feed_ended"], False
@@ -1523,7 +1565,11 @@ class Session:
                 failure = error
         if failure is not None:
             if not self.meter.exceeded:  # 상한을 넘긴 질문은 제 이벤트가 있다
-                self._event("ask-failed", item_id=item_id, error_code=_code(failure))
+                details = (
+                    {"reason": public_error_reason(failure.message)}
+                    if isinstance(failure, ContractError) else {}
+                )
+                self._event("ask-failed", item_id=item_id, error_code=_code(failure), **details)
             raise failure
         if record["response_kind"] == "unavailable" and counted is not None:
             self._record_unavailable(item_id, ask_index, record.get("trace"), counted)

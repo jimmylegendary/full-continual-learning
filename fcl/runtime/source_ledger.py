@@ -47,6 +47,21 @@ class _Applied:
     received: int = 0
 
 
+@dataclass(frozen=True)
+class SourceUpdate:
+    """A validated ledger row and the pieces the adapter will see."""
+
+    line: Mapping
+    data: bytes
+    piece: SourcePiece | None = None
+    rebuilt: _Applied | None = None
+
+    @property
+    def remaining(self) -> tuple[SourcePiece, ...]:
+        assert self.rebuilt is not None
+        return tuple(self.rebuilt.live.values())
+
+
 class SourceLedger:
     """기록 하나. 파일이 있으면 이어 쓴다. 한 폴더에 쓰는 세션은 하나다(`state_store`의 잠금)."""
 
@@ -106,19 +121,26 @@ class SourceLedger:
 
     def add(self, record: Mapping) -> SourcePiece:
         """새 조각의 줄을 덧붙인다. 이미 유효한 root면 거부한다: 먼저 `in`으로 본다."""
+        update = self.prepare_add(record)
+        self.publish(update)
+        return self._now.live[update.line["root_id"]]
+
+    def prepare_add(self, record: Mapping) -> SourceUpdate:
         root = root_id(record.get("piece_id"), record["text"])
         if root in self:
             raise ContractError(BAD_REQUEST, "the piece is already in the source ledger")
-        self._append("add", root_id=root, origin="observed", **record)
-        return self._now.live[root]
+        return self._prepare("add", root_id=root, origin="observed", **record)
 
     def check_live(self, root: str) -> None:
         if root not in self:
             raise FormatError("no piece in the source ledger has that root id")
 
     def retract(self, root: str) -> None:
+        self.publish(self.prepare_retract(root))
+
+    def prepare_retract(self, root: str) -> SourceUpdate:
         self.check_live(root)
-        self._append("retract", root_id=root)
+        return self._prepare("retract", root_id=root)
 
     def replacement(self, root: str, text: str) -> dict:
         """`root`의 조각에서 글만 바꾼 레코드. 바꿀 수 없으면 거부한다."""
@@ -133,16 +155,20 @@ class SourceLedger:
 
     def replace(self, root: str, text: str) -> SourcePiece:
         """`root`의 조각을 글이 `text`인 조각으로 바꾼다. 자리는 그대로다."""
+        update = self.prepare_replace(root, text)
+        self.publish(update)
+        return self._now.live[update.line["root_id"]]
+
+    def prepare_replace(self, root: str, text: str) -> SourceUpdate:
         record = self.replacement(root, text)
         new = root_id(record.get("piece_id"), text)
-        self._append("replace", replaces=root, root_id=new, origin="observed", **record)
-        return self._now.live[new]
+        return self._prepare("replace", replaces=root, root_id=new, origin="observed", **record)
 
     def rewind(self, lines: int) -> None:
         """유효한 조각을 앞의 `lines`줄까지의 것으로 되돌린다. 줄은 지우지 않고 하나 덧붙인다."""
         self._check_lines(lines)
         if lines != self.lines:
-            self._append("restore", lines=lines)
+            self.publish(self._prepare("restore", lines=lines))
 
     def sync(self) -> None:
         """여기까지의 줄을 디스크에 내린다. 저장본이 줄 수로 이 파일을 가리키기 때문이다."""
@@ -151,12 +177,25 @@ class SourceLedger:
 
     # ----------------------------------------------------------------------------------
 
-    def _append(self, action: str, **values) -> None:
+    def _prepare(self, action: str, **values) -> SourceUpdate:
         line = {"index": self.lines + 1, "at": self._utc_now(), "action": action, **values}
+        piece = self._piece_at(line) if action in ("add", "replace") else None
+        rebuilt = None
+        if action in ("retract", "replace"):
+            rebuilt = _Applied(self._now.live.copy(), self._now.known.copy(), self._now.received)
+            self._apply(rebuilt, line, piece)
+        return SourceUpdate(line, _line(line), piece, rebuilt)
+
+    def publish(self, update: SourceUpdate) -> None:
+        if update.line["index"] != self.lines + 1:
+            raise ContractError(LEDGER_MISMATCH, "the source update is no longer at the ledger tip")
         with open(self.path, "ab") as stream:
-            stream.write(_line(line))
-        self._records.append(line)
-        self._apply(self._now, line)
+            stream.write(update.data)
+        self._records.append(update.line)
+        if update.rebuilt is None:
+            self._apply(self._now, update.line, update.piece)
+        else:
+            self._now = update.rebuilt
 
     def _applied(self, lines: int) -> _Applied:
         applied = _Applied()
@@ -164,7 +203,14 @@ class SourceLedger:
             self._apply(applied, line)
         return applied
 
-    def _apply(self, to: _Applied, line: Mapping) -> None:
+    @staticmethod
+    def _piece_at(line: Mapping) -> SourcePiece:
+        return SourcePiece.from_payload(
+            {name: line[name] for name in _CONTENT if name in line},
+            received_at=line["at"], ledger_index=line["index"],
+        )  # fmt: skip
+
+    def _apply(self, to: _Applied, line: Mapping, piece: SourcePiece | None = None) -> None:
         """줄 하나의 뜻. 이어 쓸 때도, 다시 읽을 때도, 재생할 때도 이 규칙이다."""
         action = line["action"]
         if action == "retract":
@@ -173,10 +219,8 @@ class SourceLedger:
             earlier = self._applied(line["lines"])
             to.live, to.known, to.received = earlier.live, earlier.known, earlier.received
         else:
-            piece = SourcePiece.from_payload(
-                {name: line[name] for name in _CONTENT if name in line},
-                received_at=line["at"], ledger_index=line["index"],
-            )  # fmt: skip
+            if piece is None:
+                piece = self._piece_at(line)
             if action == "add":
                 to.live[piece.root_id] = piece
                 to.received += piece.root_id not in to.known

@@ -149,6 +149,12 @@ def _costs(rows: Sequence[Mapping], tiers: Iterable[str]) -> tuple[dict, dict]:
         "retries": sum(r["row_type"] == "call" and r["retry_index"] > 0 for r in rows),
         **ledger.state_and_flops(rows),
     }
+    if any(
+        row["row_type"] == "call" and row["call_kind"] in ledger.BACKWARD_KINDS
+        and "forward_context_tokens" not in row
+        for row in rows
+    ):
+        total["legacy_autograd_context"] = True
     by_tier = {
         tier: {
             "feed": cells[tier]["increment"]["feed"],
@@ -357,6 +363,10 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
     ]  # fmt: skip
     notes += [f"- {run['run_id']}: INVALID. {reason}"
               for run in runs for reason in run["invalid_reasons"]]  # fmt: skip
+    notes += [
+        f"- {run['run_id']}: forward별 길이가 없는 autograd 행의 context에는 블록의 입력 token 합계를 썼다."
+        for run in runs if (run["costs"] or {}).get("legacy_autograd_context")
+    ]
     if notes:
         lines += ["## 덧붙임", "", *notes, ""]
     if len({run["rendering"] for run in runs}) > 1:

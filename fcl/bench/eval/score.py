@@ -42,7 +42,7 @@ from fcl.bench.arms.carry import (
 )
 from fcl.bench.eval import integrity, places
 from fcl.bench.eval.integrity import SCORE_META_FILE, Records, Run, World, told
-from fcl.contracts import files, matching, scoring, vocab
+from fcl.contracts import files, ledger, matching, scoring, vocab
 from fcl.contracts.canon import (
     check_record,
     closed_object,
@@ -251,8 +251,9 @@ def check_ledger_inputs(run: Run, line: Mapping) -> None:
     _check_ledger_hash(run, line.get("metrics_sha256"), METRICS_NAME)
 
 
-def check_ledger_line(run: Run, line: Mapping) -> None:
-    """장부의 한 줄에 적힌 세 hash가 지금 run 폴더의 파일의 것인가. 다르면 LEDGER_MISMATCH다."""
+def check_ledger_line(run: Run, line: Mapping, *, phase: str = ledger.DEFAULT_PHASE) -> None:
+    """The ledger row must have the requested phase and match the three file hashes."""
+    ledger.check_ledger_phase(line, phase)
     check_ledger_inputs(run, line)
     _check_ledger_hash(run, line.get("result_sha256"), scoring.RESULT_FILE)
 

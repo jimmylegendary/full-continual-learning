@@ -29,7 +29,6 @@ from fcl.runtime import manifest as records
 from fcl.runtime.paths import check_under_results, runs_dir
 from fcl.runtime.recorder import append_run_line
 
-PHASE = "P0"
 LEDGER_FILE = "ledger.tsv"  # run 폴더들이 있는 폴더 아래
 
 
@@ -39,6 +38,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     append.add_argument("--run-dir", required=True, type=Path)
     append.add_argument("--oracle-dir", type=Path, help="채점할 때와 같은 폴더")
     append.add_argument("--ledger", type=Path, help="없으면 run 폴더 옆의 ledger.tsv")
+    append.add_argument("--phase", default=ledger.DEFAULT_PHASE, help="원장 분류. 기본값 P0")
     append.add_argument("--failed", metavar="이유", help="DONE 없이 죽은 run의 FAILED 줄")
     score.add_seal_arguments(append)
     verify = commands.add_parser("verify", help="hash 사슬을 확인한다")
@@ -70,12 +70,21 @@ def _print_head(data: bytes) -> None:
 
 
 def _append(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
+    ledger.check_phase(options.phase)
     run_dir = options.run_dir
     records.read_manifest(run_dir)  # 읽히지 않으면 줄을 만들 수 없다(종료 코드 2)
     path = options.ledger or places.resolved(run_dir).parent / LEDGER_FILE
     path = check_under_results(path, environ)
     if path.is_relative_to(places.resolved(run_dir)):
         raise FormatError("--ledger is outside the run folder")
+    try:
+        existing = path.read_bytes()
+    except FileNotFoundError:
+        existing = b""
+    if existing:
+        for row in ledger.verify_ledger(existing):
+            if row["run_id"] == run_dir.name:
+                ledger.check_ledger_phase(row, options.phase)
     given: dict = {}
     if options.failed is not None:
         if not options.failed.strip():
@@ -89,7 +98,7 @@ def _append(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
         given["carried"] = _score_again(options)
         given["result_file"] = run_dir / scoring.RESULT_FILE
         integrity.read_end_mark(run_dir).require_record()  # 줄을 쓰기 앞에 DONE을 다시 확인한다
-    row = append_run_line(path, run_dir, phase=PHASE, **given)
+    row = append_run_line(path, run_dir, phase=options.phase, **given)
     why = "" if options.failed is None else f" ({options.failed})"
     print(f"{row['run_id']}: {row['status']} 줄을 붙였다{why}")
     _print_head(path.read_bytes())

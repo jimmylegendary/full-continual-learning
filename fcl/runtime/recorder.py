@@ -98,6 +98,7 @@ import fcntl
 import hashlib
 import operator
 import os
+import re
 import stat
 import sys
 from collections import Counter
@@ -127,6 +128,11 @@ CALLS_NAME = "outputs/calls.jsonl"
 REASKS_NAME = "outputs/reasks.jsonl"
 MODEL_RECORDS_NAME = "model_records.jsonl"
 DERIVED_NAME = "outputs/derived.jsonl"
+_TRACEBACK = re.compile(r"""(?im)\btraceback\b|^[ \t]*File\s+["']""")
+_PATH_TEXT = re.compile(
+    r"""(?P<quote>["'])(?:/|~/|[A-Za-z]:[\\/]|\\\\)[^\r\n]*?(?P=quote)"""
+    r"""|(?<!\w)(?:/|~/|[A-Za-z]:[\\/]|\\\\)[^\s"'<>|,;\])}]*"""
+)
 # 중단 이벤트의 field → 그것이 hash인 파일
 _SUSPENDED_FILES = {
     "metrics_sha256": METRICS_NAME,
@@ -464,6 +470,22 @@ def _check_record_keys(record: Mapping) -> None:
             pending.extend(value)
 
 
+def public_error_reason(message: str) -> str:
+    """Keep one short diagnostic line that the event log can publish."""
+    fallback = "the group reported a failure"
+    if not isinstance(message, str):
+        return fallback
+    text = _TRACEBACK.split(message, maxsplit=1)[0]
+    text = _PATH_TEXT.sub("[path]", text)
+    reason = " ".join(text.split())[:240]
+    try:
+        reason.encode("utf-8")
+        records._check_values({"reason": reason})
+    except (UnicodeError, records.ManifestError):
+        return fallback
+    return reason or fallback
+
+
 class RunRecorder:
     """run 폴더 하나에 쓰는 유일한 쪽. `seal` 앞에는 아무것도 쓰지 않는다.
 
@@ -627,6 +649,15 @@ class RunRecorder:
         _check_record_keys(obj)
         line = self._line(name, obj)
         self._do(lambda: self._write_line(name, line))
+
+    def model_records_pos(self) -> int:
+        try:
+            info = (self.run_dir / MODEL_RECORDS_NAME).lstat()
+        except FileNotFoundError:
+            return 0
+        if not stat.S_ISREG(info.st_mode):
+            raise ContractError(LEDGER_MISMATCH, "model records are not a regular file")
+        return info.st_size
 
     def row(self, row: Mapping) -> None:
         """기록기가 검사한 장부의 행 하나."""
@@ -958,6 +989,7 @@ def append_run_line(
     잠금을 쥔다. 채점하지 않으므로 점수 칸은 비고, 장부가 없거나 깨졌으면 계산 열도 빈다. 신원의 대조는
     `DONE`의 것만 빼고 같다.
     """
+    ledger.check_phase(phase)
     given = {"phase": phase, "layer": layer, "result_file": result_file, "carried": carried}
     place = _run_folder(run_dir)
     if not failed:
