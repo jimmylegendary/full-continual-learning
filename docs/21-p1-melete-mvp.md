@@ -546,7 +546,7 @@ trace:          경우, f, G, z, 후보 순위와 margin, 올린 항목, 대기 
 
 이 절의 결론: Sleep은 store 항목(Melete)이나 빠른 상태(HOPE)를 teacher로 두고, 그것을 올리지 않은 student에 느린 수준의 low-rank expert 하나를 더해 증류한다. 자료는 원장에 남은 조각의 replay와 teacher의 출력이다. store는 지우지 않는다(MD-1203-14).
 
-- **시점 (LD-8).** TR-1B에서는 분량 칸 경계의 snapshot마다 복사한 state에서 한 번 돈다. 투입이 끝났다는 표시 전에 돌므로 비용은 그 칸의 투입 구간에 들어간다. UJ1에서는 ⑩의 `fcl sleep`이다. P1은 세션마다 Sleep 한 번이다.
+- **시점 (LD-8).** TR-1B에서 칸별로 복사본을 재우려면 군이 Sleep 전후 state를 관리하거나 칸마다 run을 연다. runtime의 Sleep은 현재 세션 state에서 돈다. 투입이 끝났다는 표시 전에 돌므로 비용은 그 칸의 투입 구간에 들어간다. UJ1에서는 ⑩의 `fcl sleep`이다. P1은 세션마다 Sleep 한 번이다.
 - **teacher와 student.** Melete: 지난 Sleep 뒤에 쓴 항목을 하나씩 올린 모델이 teacher다. HOPE: 빠른 상태를 올린 모델이 teacher다. student는 slot을 비운 모델에 새 expert(기반 FFN down-proj의 rank r_s 가지, B = 0에서 시작, LD-9)를 더한 것이다. 새 expert만 학습한다.
 - **자료.** (1) 그 항목에 쓴 조각의 replay(계보의 source root ID로 찾는다). (2) 그 조각의 앞부분을 주고 teacher가 이어 쓴 출력(비율 [자리표시]). (3) 원능력 보존용 일반 글. 한 배치에 여러 항목과 일반 글을 섞는다(교차 replay, mechanisms.md 7.5). 한 항목만 이어서 넣지 않는다.
 - **목적.** `L_sleep = Σ_항목 KL(teacher_항목 ‖ student) + β_s × KL(기반 ‖ student; 일반 글)`. 논문의 GKD 꼴에서 on-policy 비율 λ는 0에서 시작하고 dev에서 정한다. Learning to Imitate의 보상은 쓰지 않는다.
@@ -1123,7 +1123,7 @@ P0의 시험 재료는 [data-spec.md](/home/jimmy/repos/full-continual-learning/
 ### 7.5 manifest 필드
 
 - **run manifest(실행이 어떻게 만들어졌는가).** run id, 상위 run id(재개·재실행), 시작과 종료 시각(UTC), 의도(가설 id, 봉인 id), 코드 commit과 diff hash, lock 파일 hash, 장치(CPU, GPU, driver, CUDA, compute capability, 스레드 수와 고정 코어), 라이브러리 버전, 환경 변수, 모델 id·revision·파일 hash·dtype, tokenizer·template hash, seed 다섯, 생성기 버전·세계 hash·분할 id, decode 설정, harness 설정(batch 구성, 질문 batch, 조각 단위, served W), 군·arm·checkpoint id, 예산(token, step, FLOPs), 입력과 출력 파일의 hash 목록, 종료 상태(OK, INVALID, FAILED와 이유), 실행 장비의 상태(load average, PSI, MemAvailable, GPU 클럭과 온도의 요약)(base-env-compute.md E5-5).
-- **P1이 더하는 필드.** OL-1 checkpoint의 id와 hash, 재현 수준 태그, 판정 임계의 버전, store 설정(K_res, 보관 이동 규칙), Sleep 설정(sleep_ep, 증류 자료 비율, r_s), 쓰기 증강의 단계(D-83), 예산 두 축의 값.
+- **P1이 더하는 필드.** OL-1 checkpoint의 id와 sha256은 기존 run manifest의 선택 `execution.checkpoint`에 들어간다. 더할 필드는 재현 수준 태그, 판정 임계의 버전, store 설정(K_res, 보관 이동 규칙), Sleep 설정(sleep_ep, 증류 자료 비율, r_s), 쓰기 증강의 단계(D-83), 예산 두 축의 값.
 - **bundle manifest(저장된 상태가 무엇이고 어떻게 다시 읽는가).** store 항목과 Sleep expert는 [07-state-and-storage.md](/home/jimmy/repos/full-continual-learning/docs/07-state-and-storage.md) §5의 bundle이다. 채우는 필드: artifact_id, parent_versions, source_root_ids, base_model_revision, tokenizer_revision, layer_bindings(층별 down-proj), parameter_shapes(r × FFN 폭, hidden × r), norm/adapter_contract(B = 0 시작, rank), fast_weights(항목의 A·B), slow_weights_or_deltas(Sleep expert), optimizer_moments(쓰기 optimizer에 상태가 있으면), update_counters, consolidation_state(공고화 표시), applicability(key와 활성 지지 집합), confidence_calibration(μ와 σ), validation_scope(읽기 충분성만 검증했음), serialization_format, content_hashes, replay_recipe, retention_policy(지우지 않음, 세 층), deletion_dependencies(source root에서 항목으로), migration_status.
 - **관계.** run manifest의 출력 목록이 bundle의 artifact_id와 content hash를 가리킨다. 두 manifest를 한 파일로 합치지 않는다. 겹치는 필드는 같은 이름과 같은 값을 쓴다(base-env-compute.md E10-2).
 

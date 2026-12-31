@@ -265,14 +265,19 @@ flowchart TB
 | 명령 | 하는 일 | UJ0 단계 | 비고 |
 |---|---|---|---|
 | `fcl models check --base <형식>` | 층 S: 모델 revision, 가중치 hash, backend 능력, served context 한도 W, 도구 호출 형식 지원을 점검한다. 층 R: 제품 버전, 인증 방식, 모델·effort, 도구 목록, 격리 상태, 빈 호출 기준 고정 token을 점검한다 | ① | 2026-11-18판의 `--model`은 `--base local:`으로 읽는다. 층 S는 `--model-dir`로 모델 파일의 폴더를 준다 |
-| `fcl session start` | `--group`, `--base`, `--model-dir`, `--arm`, `--state`로 세션을 연다. `--world-dir`(세계 폴더)와 거기 꼭 함께 주는 `--rendering`, `--volume`(돌 칸. 생략하면 셋 모두), `--runs-dir`(run 폴더를 둘 곳), `--budget-file`(상한), `--mode`(읽기 방식) | ① | P0에서 `--group`은 `transformer`만 받는다 |
-| `fcl session resume` · `stop` · `status` | 중단한 run을 잇고, 세션을 끝내고, 세션과 run의 상태를 보인다 | ① ⑥ | `start`와 `resume`의 `--on-stop`이 `stop`에서 중단할지(`suspend`) 닫을지(`close`)를, `--idle-timeout`이 마지막 명령 뒤 몇 초에 같은 일을 할지를 정한다. revision 불일치면 복원을 거부한다 |
+| `fcl session start` | `--group`, `--base`, `--model-dir`, `--arm`, `--state`로 세션을 연다. `--world-dir`(세계 폴더)와 거기 꼭 함께 주는 `--rendering`, `--volume`(돌 칸. 생략하면 셋 모두), `--runs-dir`(run 폴더를 둘 곳), `--budget-file`(상한), `--mode`(읽기 방식), `--checkpoint`(군이 여는 학습된 파일) | ① | P0에서 `--group`은 `transformer`만 받는다 |
+| `fcl session resume` · `stop` · `status` | 중단한 run을 잇고, 세션을 끝내고, 세션과 run의 상태를 보인다 | ① ⑥ | `start`와 `resume`의 `--on-stop`이 `stop`에서 중단할지(`suspend`) 닫을지(`close`)를, `--idle-timeout`이 마지막 명령 뒤 몇 초에 같은 일을 할지를 정한다. 학습된 파일로 시작한 run은 `resume`에도 `--checkpoint`로 같은 내용의 파일을 준다. 기반 revision이나 checkpoint의 hash가 다르면 복원을 거부한다 |
 | `fcl experience add` | 정보 조각 하나를 시간순으로 넣는다. `--file`, `--kind`. 세계의 조각 열은 `--session-file`과 `--cell`(넣을 칸)로 그 칸까지 차례로 넣는다 | ② | 조각 서식은 §3 |
-| `fcl experience close` | 지금 칸의 투입을 닫는다. 그 뒤에 과제가 열린다 | ② ⑥ ⑦ | 과제 뒤에 복원·철회·교체를 했으면 다음 과제 앞에 다시 부른다 |
-| `fcl task` · `fcl ask` | 과제 묶음을 주거나 질문 하나를 한다. 투입이 끝났다고 표시한 뒤에만 연다. 층 R은 `--session-mode seq` 또는 `single`을 고른다 | ③ | `--trace`로 호출과 도구 trace를 본다 |
+| `fcl experience close` | 지금 칸의 투입을 닫는다. 그 뒤에 과제가 열린다 | ② ⑥ ⑦ | 과제 뒤에 복원·철회·교체·Sleep·store 이동을 했으면 다음 과제 앞에 다시 부른다 |
+| `fcl sleep` | `--state`의 세션에서 같은 칸의 Sleep을 한 번 요청한다 | ② ⑦ | 능력을 표시한 군에서 받는다. 전용 Sleep 구간 뒤에 `fcl experience close`로 투입을 닫는다 |
+| `fcl store ls` | `--state`의 세션에서 store 항목 목록을 읽는다 | ② ⑦ | store 능력을 표시한 군에서 받는다. 투입을 열거나 장부에 기록하지 않는다 |
+| `fcl store show` | `--state`의 세션에서 `id`가 가리키는 store 항목을 읽는다 | ② ⑦ | `id`는 `fcl store ls`에서 확인한다. 투입을 열거나 장부에 기록하지 않는다 |
+| `fcl store offload` | `--state`의 세션에서 `id`가 가리키는 store 항목을 내린다 | ② ⑦ | store 능력을 표시한 군에 보내고 다음 과제 전에 투입을 닫는다 |
+| `fcl store load` | `--state`의 세션에서 `id`가 가리키는 store 항목을 올린다 | ② ⑦ | store 능력을 표시한 군에 보내고 다음 과제 전에 투입을 닫는다 |
+| `fcl task` · `fcl ask` | 과제 묶음을 주거나 질문 하나를 한다. 정규 과제는 투입이 끝났다고 표시한 뒤부터 연다. `fcl ask --probe`는 능력을 표시한 군의 복사본에 물으며 투입이 열려 있을 때도 받는다. 층 R은 `--session-mode seq` 또는 `single`을 고른다 | ③ | `--trace`로 호출과 도구 trace를 본다 |
 | `fcl ledger show` | 장부의 비용(모델 연산 수, 답 요청 수, 입력과 출력 token, 가장 긴 context, 한도 대비 비율, 시간)을 칸과 구간별로 보인다. `--segment`로 구간 하나(`feed`, `task`, `sleep`, `prep`)만 본다 | ④ | 과제 달성 정도는 여기에 없고 보고서에 있다. 닫지 않은 run에서 아직 열린 구간의 줄(`(open)`)은 답 요청 수, 한도 대비 비율, 시간이 비어 있다. 장부와 `totals.json`의 대조는 채점기가 하고, 어긋나면 INVALID다 |
 | `fcl report` | 결과 상태와 등급이 찍힌 보고서를 낸다. `--oracle-dir`(세계의 정답 폴더. 별도 프로세스인 `fcl-eval`에만 넘긴다). 층 R은 「참고선」 표지가 찍힌다 | ④ | 금지 문구 검사기와 층 혼합 금지 검사기 포함. 판정하지 않으므로 상태는 NOT RUN, 등급은 0이고 근거 자격과 리허설 표시가 함께 나온다. 주장 단위의 판정은 P0-2의 보고 단계에서 정한다 |
-| `fcl eval` | ② ~ ⑤를 배치로 돈다. (arm, 렌더링)마다 run 하나를 돌아 채점하고 장부에 줄을 붙인 뒤 다음 run을 시작하고, 끝에 보고서 하나를 쓴다. 꼭 주는 인자는 `--suite tr1b`, `--layer S`, `--worlds dev` 또는 `sealed`, `--world-dir`(세계 폴더 하나), `--base`, `--model-dir`, `--arms`다. 고르는 인자는 `--rendering`, `--volume`, `--task-types`, `--mode`, `--runs-dir`, `--out-dir`(보고서를 쓸 폴더), `--budget-file`, `--harness-seed`다 | ② ~ ⑤ | sealed 세계에는 `--seal-file`(봉인 파일)과 `--expected-seal`(그 기대 hash)을 함께 주고, dev 세계에 주면 거부한다. `--rendering`을 생략하면 둘 다, `--volume`을 생략하면 세 칸 모두다. `--task-types`는 지금 다섯을 모두 적은 것만 받는다. `--layer R`은 지금 거부하고 P0-3부터 받는다. 층 R은 한도 보호가 통과한 batch만 시작한다 |
+| `fcl eval` | ② ~ ⑤를 배치로 돈다. (arm, 렌더링)마다 run 하나를 돌아 채점하고 장부에 줄을 붙인 뒤 다음 run을 시작하고, 끝에 보고서 하나를 쓴다. 꼭 주는 인자는 `--suite tr1b`, `--layer S`, `--worlds dev` 또는 `sealed`, `--world-dir`(세계 폴더 하나), `--base`, `--model-dir`, `--arms`다. 세션 응답에 Sleep 능력이 있으면 새 조각을 넣은 칸마다 `experience_add`와 `end_feed` 사이에 Sleep을 한 번 보낸다. 새 조각이 없는 칸에는 `end_feed`만 보낸다. 고르는 인자는 `--rendering`, `--volume`, `--task-types`, `--mode`, `--runs-dir`, `--out-dir`(보고서를 쓸 폴더), `--budget-file`, `--harness-seed`, `--checkpoint`(군이 여는 학습된 파일)다 | ② ~ ⑤ | sealed 세계에는 `--seal-file`(봉인 파일)과 `--expected-seal`(그 기대 hash)을 함께 주고, dev 세계에 주면 거부한다. `--rendering`을 생략하면 둘 다, `--volume`을 생략하면 세 칸 모두다. `--task-types`는 지금 다섯을 모두 적은 것만 받는다. `--layer R`은 지금 거부하고 P0-3부터 받는다. 층 R은 한도 보호가 통과한 batch만 시작한다 |
 | `fcl script` | `--file`의 명령을 한 프로세스에서 차례로 돈다 | ① ~ ⑦ | 원격 실행에 쓴다 |
 | `fcl-eval ledger verify` | run 장부(`ledger.tsv`)의 hash 사슬을 확인한다. `--expected-head`로 밖에 적어 둔 끝 hash와 견준다 | ④ | 끝 줄의 변경과 잘림은 이 인자를 주어야 잡힌다 |
 | `python -m fcl.bench.data seeds` | 분할의 작은 seed부터 `--count`개를 보인다(`--split train` 또는 `dev`) | 세계의 준비 | sealed의 seed는 봉인에서 나오므로 보이지 않는다 |
@@ -1567,17 +1572,19 @@ P0의 작업은 P0-T22 ~ T51이고 필수 작업 시간 합이 약 464시간(선
 | 계약 | 내용 | P0에서의 구현 | P1의 군이 더하는 것 |
 |---|---|---|---|
 | 군과 기반의 선택 | `fcl session start --group <군> --base <형식> --arm <arm>`. session manifest에 군, 기반 revision, arm, 설정 hash를 남긴다 | `--group transformer`만 받는다. `--base`는 `local:` 또는 `product:`(§2) | 군의 재현 수준(공식 구현이 없을 때 논문에서 어디까지 옮겼는가), 얹은 기제의 목록과 설정. P1의 `--base`는 `local:`이다 |
-| 정보 투입 | `fcl experience add`로 조각을 시간순으로 넣는다. 조각 서식은 root ID(내용 hash), 순서, 시각, 종류, 본문 | 모든 arm이 같은 서식. 세션(조각 열) 단위의 feed도 같은 프로토콜 | 투입 동안의 online 학습(빠른 level 갱신, schema store 쓰기, context switch 판정). 세션 끝에 Sleep을 둘 수 있다. 투입이 끝났다는 표시 전에 Sleep을 돌리면 그 비용은 투입 구간에 들어간다 |
-| 과제 | 투입이 끝난 뒤 `fcl task`로 같은 Q 묶음을 준다. 답은 필드 형식과 응답 범주(답, 보류, 되묻기, 불가)로 돌려준다 | **되묻기 문항**(u1 ~ u4)과 응답 범주(`hold_clean`, `hold_askback`, `hold_estimate`, `confab`)를 채점한다(§3.5). `np0`의 보류가 가장 가까운 무학습 대응이다 | 되묻기 응답(모름 표시, 가장 비슷한 schema에 근거한 추정, 확인 질문, CORE-5). 되묻기의 채점 규칙은 D-65. 되묻기 뒤에 사용자의 답을 받아 새 schema를 만드는 순서는 가정(D-57 추천안)이며 TR-1B의 기본 절차에는 넣지 않는다 |
-| **문항을 묻는 방식과 정답 표지** | 같은 투입 뒤 state에서 문항을 따로 묻는다(층 S의 방식, §4.5). 정답 표지(§3.9)는 evaluator에만 있다 | 층 S는 문항마다 독립. 표지는 채점에 쓰지 않고 진단에만 쓴다 | **P1이 context 단위 표지(§3.9)로 context switch의 판정(case 혼동행렬, 경계 검출)을 채점한다.** schema 단위 표지는 탐색과 뒤 phase의 평가에 쓴다. state를 복사해 문항을 묻는 `fork_probe`를 P1에서만 쓴다 |
-| 장부 | §5의 다섯 값과 추가 장부를 같은 필드로 남긴다. 「LLM 호출」은 모델에 보낸 요청 1건이다 | Transformer 군의 호출 | 학습 쪽 칸(2026-11-22 기록 §3): optimizer step, forward·backward와 FLOPs 추정, 요청 하나 안의 loop 수와 depth(CORE-6), Sleep의 호출·시간·장치 사용 시간, schema store의 층별 크기(상주·내린 것·보관)와 내리기·올리기의 횟수와 지연, 되묻기 수 |
-| e2e 시간 | 투입 구간과 과제 구간을 따로 잰다. 가정(D-53 추천안) | runtime의 단조 시계 | 투입 구간 안의 학습 시간과 Sleep 시간을 하위 항목으로 따로 보인다 |
+| 정보 투입 | `fcl experience add`로 조각을 시간순으로 넣는다. 조각 서식은 root ID(내용 hash), 순서, 시각, 종류, 본문 | 모든 arm이 같은 서식. 세션(조각 열) 단위의 feed도 같은 프로토콜이다. 능력을 표시한 군에는 같은 칸의 Sleep과 store 조회·이동을 요청할 수 있다 | 투입 동안의 online 학습(빠른 level 갱신, schema store 쓰기, context switch 판정). 세션 끝에 Sleep을 둘 수 있다. 투입이 끝났다는 표시 전에 Sleep을 돌리면 그 비용은 투입 구간에 들어간다 |
+| 과제 | 투입이 끝난 뒤 `fcl task`로 같은 Q 묶음을 준다. 답은 필드 형식과 응답 범주(답, 보류, 되묻기, 불가)로 돌려준다. 군이 능력을 표시하면 `fcl ask --probe`로 투입 중이나 뒤에 복사본에 물을 수 있다. 복사본 질문은 정규 답과 채점에 들지 않는다 | **되묻기 문항**(u1 ~ u4)과 응답 범주(`hold_clean`, `hold_askback`, `hold_estimate`, `confab`)를 채점한다(§3.5). `np0`의 보류가 가장 가까운 무학습 대응이다 | 되묻기 응답(모름 표시, 가장 비슷한 schema에 근거한 추정, 확인 질문, CORE-5). 되묻기의 채점 규칙은 D-65. 되묻기 뒤에 사용자의 답을 받아 새 schema를 만드는 순서는 가정(D-57 추천안)이며 TR-1B의 기본 절차에는 넣지 않는다 |
+| **문항을 묻는 방식과 정답 표지** | 같은 투입 뒤 state에서 문항을 따로 묻는다(층 S의 방식, §4.5). 정답 표지(§3.9)는 evaluator에만 있다 | 층 S는 문항마다 독립. 표지는 채점에 쓰지 않고 진단에만 쓴다 | **P1이 context 단위 표지(§3.9)로 context switch의 판정(case 혼동행렬, 경계 검출)을 채점한다.** schema 단위 표지는 탐색과 뒤 phase의 평가에 쓴다. 군이 `fork_probe`를 표시하면 복사본 질문의 구현을 그 군에 맡길 수 있다 |
+| 장부 | §5의 다섯 값과 추가 장부를 같은 필드로 남긴다. 「LLM 호출」은 모델에 보낸 요청 1건이다 | Transformer 군의 호출과 군이 보고한 학습 step, Sleep, store 크기·이동 및 모델 call의 선택 확장 칸을 기록할 자리가 있다 | 학습 쪽 칸(2026-11-22 기록 §3): optimizer step, forward·backward와 FLOPs 추정, 요청 하나 안의 loop 수와 depth(CORE-6), Sleep의 호출·시간·장치 사용 시간, schema store의 층별 크기(상주·내린 것·보관)와 내리기·올리기의 횟수와 지연, 되묻기 수 |
+| e2e 시간 | 투입 구간과 과제 구간을 따로 잰다. 가정(D-53 추천안) | runtime의 단조 시계. 과제 구간에서 복사본에 묻는 시간은 과제 시간에 포함되고, 보고서는 복사본 요청·문항·경과 시간을 별도로 보인다 | 투입 구간 안의 학습 시간과 Sleep 시간을 하위 항목으로 따로 보인다 |
 | 상태 저장·복원 | `fcl save`, runtime 종료, 재시작, `fcl restore` 뒤 같은 Q에 같은 답(장치별 허용오차). revision 불일치면 거부 | arm state의 bundle manifest(층 S) | 가중치 변화량, 빠른 state, optimizer moment, schema store의 세 층을 manifest에 넣는다 |
 | 정보의 수정·삭제 | `fcl source retract`·`replace` 뒤 재평가 | 남은 조각을 다시 넣어 재구성(층 S) | 가중치에 통합된 뒤의 삭제는 재투입 재구성이 비싸거나 불완전할 수 있다. 무엇을 보장하는지 범위를 보고서에 적는다(P1의 상한은 docs/09) |
 | 결정성과 원장 | 같은 입력, 같은 seed, 같은 장치에서 같은 답과 같은 장부. 증거 원장에 run ID, hash, 환경, 실제 비용 | V0-18, V0-20 | 학습 seed와 데이터 순서 |
 | evaluator 분리 | 정답과 근거 목록과 정답 표지는 evaluator에만 있다 | V0-19, V0-36 | 학습 자료에도 sealed 정답이 들어가지 않았다는 audit |
 
-위 장부의 값 가운데 되묻기 수는 장부에 열이 없고 loop 수, depth, 적재 지연은 call 행의 `ext`에 자리만 있어, 넷 모두 아직 기록하지 않는다.
+되묻기 수의 별도 장부 열은 없다. 군은 모델 call의 `ext`에 loop 수(`loop_count`), depth, 경우(`case`), 적재 지연(`load_ms`)을 넣을 수 있다.
+
+런타임의 Sleep은 해당 칸의 세션 상태에서 돈다. 칸 경계마다 따로 잰다면 칸마다 run을 열거나, 군이 Sleep 전후의 state를 함께 관리해 다음 조각을 Sleep 전 state에서 이을 수 있다. 과제 뒤 같은 칸의 Sleep이나 store 이동으로 투입을 다시 열었다면 `end_feed` 뒤 그 칸에서 다시 물어야 채점이 받는다.
 
 ### 10.2 비교의 규칙 (MD-1202-I)
 
@@ -1883,14 +1890,16 @@ experiments/<phase>/runs/<run_id>/
   events.jsonl       append-only 이벤트(시작, 세션 요약, 재개, 오염 표시, 종료)
   metrics.jsonl      호출별 token과 시간
   totals.json        실행기가 run을 닫을 때 쓰는 장부 합계(낸 행을 파일과 따로 센 값)이고 채점기가 metrics.jsonl과 다시 대조한다
+  model_records.jsonl  군이 건넨 레코드. 남길 줄이 없으면 파일도 없다
   raw/               제품의 원시 출력(stdout, stderr, 종료 코드, 호출별 기록 사본). 큰 것은 별도 디스크
   outputs/           층 S의 기록 셋
     calls.jsonl        연산마다의 원시 출력(생성이면 출력 token id, 문자열, 상위 5개 log-prob)과 모델에 넣은 글의 hash 둘: template을 적용한 글의 input_sha256, 적용하기 전의 글의 prompt_sha256. 학습과 Sleep 호출의 줄은 input_sha256이 null이다
     predictions.jsonl  (문항, 칸)마다 처음 받은 답
     reasks.jsonl       다시 물은 답. 채점에 쓰지 않는다
+    derived.jsonl      군이 만든 글과 질문에 사용한 context 목록. 남길 줄이 없으면 파일도 없다
   carried.jsonl      앞 칸의 예측을 옮긴 기록(옮긴 문항이 있을 때만)
   result.json        채점기의 출력(원시 출력과 함께 장부와 정답 파일을 읽어 만든다)
-  score_meta.json    result.json에 자리가 없는 사실(근거 자격과 그것을 막은 조건, 리허설 표시, 채점한 때의 manifest와 DONE의 sha256, 돌지 않은 칸)
+  score_meta.json    result.json에 자리가 없는 사실(근거 자격과 그것을 막은 조건, 리허설 표시, 채점한 때의 manifest와 DONE의 sha256, 돌지 않은 칸, 질문과 답의 근거 대조)
   DONE               종료 상태와 출력 hash 목록. 뒤에 생기는 carried.jsonl, result.json, score_meta.json은 목록에 없다
 experiments/<phase>/runs/eval-<hash>.report/   fcl eval의 보고서(report.json과 report.md). 세션 하나의 fcl report는 <run_id>.report/에 쓴다
 experiments/<phase>/runs/ledger.tsv   run마다 한 줄. 앞 줄의 sha256을 넣어 변조를 감지한다
@@ -1900,7 +1909,9 @@ experiments/<phase>/seals/<id>.json   판정 기준의 봉인(가설, 임계값,
 
 규칙은 다섯이다. 결과표의 모든 숫자는 run ID를 가리킨다. ledger는 줄 추가만 한다. INVALID와 FAILED도 지우지 않고 ledger에 남긴다. 사람이 만든 요약 문서는 results의 hash를 인용한다. 채점은 원시 출력과 함께 장부와 정답 파일을 읽는 독립 단계라서 같은 기록에서 다시 채점할 수 있다. 한 run은 읽기 방식 하나로 돌고 그 방식이 run manifest에 봉인된다(`--mode`). 장부 끝 줄의 변경과 잘림은 밖에 적어 둔 끝 hash로 잡는다(`fcl-eval ledger verify --expected-head`).
 
-**기록의 판.** `score_meta.json`은 `fcl.score-meta/v1`, `report.json`은 `fcl.eval-report/v1`, 종료 gate의 `gate_result.json`은 `fcl.gate-result/v1`이다. 앞 판의 `score_meta.json`은 읽을 때 거부되므로 그 run은 보고서에 들지 못한다. 다시 채점하면(`fcl-eval score`) 새 판으로 쓰인다. `fcl eval`은 장부에 줄이 있는데 채점 파일이 앞 판인 run을 `refused`로 적고 스스로 다시 채점하지 않는다. 보고서와 gate 결과의 판은 견주지 않는다: 다시 만들면 새 판으로 쓰인다.
+`question_match`는 봉인된 읽기 방식에서 기록의 질문과 답의 근거를 대조한다. Transformer 군에서는 세계의 문항으로 첫 입력을 다시 만들어 원시 기록의 hash와 견주고, 답과 불가 응답의 근거도 확인한다. 입력을 재구성할 수 없는 군에서는 `asked`의 요청 hash, 답과 재질문의 원시 출력 또는 되묻기 틀, 첫 질문의 불가를 뒷받침하는 token 계수를 대조한다. 만든 글을 적는 방식에서는 생성 당시 원시 출력과 그때까지 들어온 조각을 확인하고, 문항별 목록의 순서로 입력을 다시 만든다. 생성 지시와 정답이 입력에 섞였는지는 별도의 감사 범위다. 어긋난 대조는 그 run의 근거 자격을 막는다.
+
+**기록의 판.** `score_meta.json`은 `fcl.score-meta/v2`, `report.json`은 `fcl.eval-report/v2`, 종료 gate의 `gate_result.json`은 `fcl.gate-result/v1`이다. 보고서와 장부 추가는 앞 판의 채점 파일을 거부한다. 원시 기록이 남은 run은 `fcl-eval score`로 다시 채점할 수 있다. `fcl eval`은 기존 장부 줄의 manifest와 metrics hash가 맞으면 앞 판이나 형식 오류가 있는 채점 파일을 다시 채점하고, 새 `result.json`의 hash도 장부와 견준다. 장부 줄은 그대로 보존하며, 이미 확인된 다른 DONE이나 carried의 기록은 거부한다.
 
 ### 13.5 반복 잡음의 측정
 
