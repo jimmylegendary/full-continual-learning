@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from string import Formatter
 
 import pytest
 
@@ -11,7 +12,7 @@ from fcl.bench.audit.report import FAIL, NOT_RUN, PASS
 from fcl.bench.audit.splits import SEALED, _load
 from fcl.bench.data.banks import bank
 from fcl.bench.data.render import render_question
-from fcl.contracts import canon, files
+from fcl.contracts import canon, files, vocab
 from fcl.contracts.errors import ContractError
 from fcl.model.data_ext import episode_audit as audit
 from fcl.model.data_ext import ol1_episodes as ol1
@@ -36,17 +37,47 @@ def _result(root, inputs, counter):
     return {check.name: check for check in audit.audit_episode_splits(root, *inputs, counter).checks}
 
 
-def _edit_stream(source, out, edit):
+def _edit_stream(source, out, edit, counter=None, record_index=0):
     shutil.copytree(source, out)
     episode_path = out / ol1.EPISODES_FILE
     records = [canon.parse_json(line) for line in episode_path.read_bytes().splitlines()]
-    edit(records[0])
+    edit(records[record_index])
     episode_path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in records))
     manifest_path = out / ol1.MANIFEST_FILE
     manifest = canon.parse_json(manifest_path.read_bytes())
     manifest["files"][ol1.EPISODES_FILE] = canon.sha256_file(episode_path)
+    if counter is not None:
+        piece_tokens = sum(
+            counter.count(piece["text"] + "\n") for row in records for piece in row["pieces"]
+        )
+        question_tokens = sum(
+            counter.count(f'{question["text"]}\nAnswer: {question["gold"]}\n')
+            for row in records for question in row["questions"]
+        )
+        total = piece_tokens + question_tokens
+        manifest["tokens"] = {
+            "pieces": piece_tokens, "questions": question_tokens, "total": total,
+        }
+        manifest["estimated_worlds_for_50m"] = (
+            (ol1.TOKEN_BUDGET * manifest["count"] + total - 1) // total if total else None
+        )
     manifest_path.write_bytes(canon.json_bytes(manifest) + b"\n")
     return out
+
+
+def _template_slots(template, text):
+    parts, seen = [], set()
+    for literal, field, _, _ in Formatter().parse(template):
+        parts.append(re.escape(literal))
+        if field is None:
+            continue
+        if field in seen:
+            parts.append(f"(?P={field})")
+        else:
+            parts.append(f"(?P<{field}>[A-Za-z0-9'-]+)")
+            seen.add(field)
+    match = re.fullmatch("".join(parts), text)
+    return match.groupdict() if match else None
 
 
 def _question(row, text):
@@ -140,6 +171,140 @@ def test_rehashed_question_with_dev_statement_gram_is_detected(sample, inputs, c
     for band in ("dev-A", "dev-B"):
         assert checks[f"{band}/train-Q/dev-D"].status == FAIL
         assert phrase in checks[f"{band}/train-Q/dev-D"].findings
+
+
+def test_rehashed_dev_question_with_whitespace_keeps_its_slots_and_gold(
+    sample, inputs, counter, tmp_path,
+):
+    train = bank("train")
+    dev = bank("dev")
+    rows = [
+        canon.parse_json(line)
+        for line in (sample / ol1.EPISODES_FILE).read_bytes().splitlines()
+    ]
+    record_index, original = next(
+        (index, question)
+        for index, row in enumerate(rows)
+        for question in row["questions"]
+        if question["subtype"] == "t-new-entities"
+    )
+    slots = None
+    for template in train.question_templates():
+        slots = _template_slots(template, original["text"])
+        if slots is not None:
+            break
+    assert slots is not None, "the emitted question must retain its original slots"
+    form = next(
+        form for form in vocab.SUBTYPES[original["subtype"]].forms
+        if set(form.slots) == set(slots)
+    )
+    question = render_question(original["subtype"], form.value_domain, slots, dev, 0).text
+    spaced_question = question.replace(" ", "  ", 1)
+    assert spaced_question != question
+    assert all(value in spaced_question for value in slots.values())
+    golds = {}
+
+    def replace(episode):
+        target = next(q for q in episode["questions"] if q["question_id"] == original["question_id"])
+        existing_gold = target["gold"]
+        target["text"] = spaced_question
+        target["question_id"] = make_question_id(episode["world_id"], spaced_question)
+        golds["before"] = existing_gold
+        golds["after"] = target["gold"]
+
+    path = _edit_stream(sample, tmp_path / "tampered", replace, counter, record_index)
+    checks = _result(path, inputs, counter)
+    assert checks["L4"].status == PASS
+    assert golds["after"] == golds["before"]
+    for band in ("dev-A", "dev-B"):
+        check = checks[f"{band}/question-hashes"]
+        assert check.status == FAIL, "actual episode uses a whitespace-variant dev question"
+
+
+@pytest.mark.parametrize(
+    "prefix", ["Day  1: ", "[Day  1] Lomar hall. "],
+    ids=["dated-prefix", "episode-header"],
+)
+def test_rehashed_dev_statement_whitespace_keeps_base_outcome_slot(
+    sample, inputs, counter, tmp_path, prefix,
+):
+    dev = bank("dev")
+    template = next(text for text in dev.statement_templates() if "{outcome_base}" in text)
+    base_outcome = vocab.OUTCOMES["froze"]
+    assert base_outcome == "freeze"
+    values = {
+        "place": "Lomar", "person": "Tamera", "thing": "silver ring",
+        "role": "keeper", "verb": "turn", "outcome": "froze",
+        "outcome_base": base_outcome, "old_outcome": "froze",
+        "old_outcome_base": base_outcome, "new_outcome": "froze",
+        "new_outcome_base": base_outcome,
+    }
+    statement = template.format(**values)
+    spaced_statement = statement.replace(" ", "  ", 1)
+    assert "freeze" in spaced_statement
+
+    def replace(row):
+        row["pieces"][0]["text"] = prefix + spaced_statement
+
+    path = _edit_stream(sample, tmp_path / "tampered", replace, counter)
+    checks = _result(path, inputs, counter)
+    assert checks["L4"].status == PASS
+    for band in ("dev-A", "dev-B"):
+        check = checks[f"{band}/statement-hashes"]
+        assert check.status == FAIL, "actual episode uses a whitespace-variant dev statement"
+
+
+def test_rehashed_episode_only_name_in_dev_statement_gram_fails_q_d_audit(
+    sample, inputs, counter, tmp_path,
+):
+    train_bank, dev_bank = bank("train"), bank("dev")
+    episode_only_name = "Qzxvren"
+    public_templates = (
+        *train_bank.question_templates(), *train_bank.statement_templates(),
+        *dev_bank.question_templates(), *dev_bank.statement_templates(),
+    )
+    public_words = {
+        token
+        for template in public_templates
+        for token in split_text.normalize(template)
+        if token != split_text.SLOT
+    }
+    public_words.update(
+        word.lower()
+        for forms in vocab.VALUE_FORMS.values()
+        for word in (*forms.keys(), *forms.values())
+    )
+    public_words.update(word.lower() for pair in vocab.OUTCOMES.items() for word in pair)
+    public_words.update(word.lower() for word in vocab.SITES)
+    all_world_words = audit._world_words((*inputs[0], *inputs[1], *inputs[2]))
+    public_words.update(all_world_words.names | all_world_words.verbs | all_world_words.inflections)
+    assert episode_only_name.lower() not in public_words
+
+    gram = ("fair", "thought", split_text.SLOT, "still")
+    assert any(
+        gram in split_text.ngrams(split_text.normalize(template))
+        for template in dev_bank.statement_templates()
+    )
+    question_tokens = ("fair", "thought", episode_only_name.lower(), "still")
+    assert not any(
+        len(tokens := split_text.normalize(template)) == len(question_tokens)
+        and all(template_token == split_text.SLOT or template_token == question_token
+                for template_token, question_token in zip(tokens, question_tokens, strict=True))
+        for template in public_templates
+    ), "the substituted 4-gram must not be a complete public bank template"
+    question_text = "fair thought " + episode_only_name + " still?"
+
+    def replace(row):
+        _question(row, question_text)
+
+    path = _edit_stream(sample, tmp_path / "tampered", replace, counter)
+    checks = _result(path, inputs, counter)
+    assert checks["L4"].status == PASS
+    expected_gram = " ".join(gram)
+    for band in ("dev-A", "dev-B"):
+        check = checks[f"{band}/train-Q/dev-D"]
+        assert check.status == FAIL, "an episode-only name obscures a dev statement 4-gram"
+        assert expected_gram in check.findings
 
 
 @pytest.mark.parametrize("defect", ["hash", "unknown-file", "symlink", "tokenizer", "manifest-path"])

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -21,12 +21,17 @@ QUESTION_PAIRS = "oracle/question_pairs.jsonl"
 NEIGHBOURS = "oracle/neighbours.jsonl"
 NAME_SPANS = "oracle/name_spans.jsonl"
 BASE_FILES = frozenset({QUESTIONS, QUESTION_PAIRS, NEIGHBOURS, NAME_SPANS})
-CUE_FILES = frozenset({"oracle/cue_hard_items.jsonl", "oracle/cue_hard_routes.jsonl"})
+CUE_ITEMS = "oracle/cue_hard_items.jsonl"
+CUE_ROUTES = "oracle/cue_hard_routes.jsonl"
+CUE_FILES = frozenset({CUE_ITEMS, CUE_ROUTES})
 _CUE_MARKER = "oracle/cue_hard.json"
 _MANIFEST = "manifest.json"
 _DEV = ("dev-A", "dev-B")
 _PARTS = ("dev-repeat", "dev-repeat+thin-path")
-_SCRIPT_PATH = re.compile(r"(learner|oracle)/scripts/((?:s-|script-)?[0-9a-f]+)\.jsonl")
+SCRIPT_ID_PATTERN = r"s-[0-9a-f]{16}"
+FORMATION_M = 3
+_SCRIPT_ID = re.compile(SCRIPT_ID_PATTERN)
+_SCRIPT_PATH = re.compile(rf"(learner|oracle)/scripts/({SCRIPT_ID_PATTERN})\.jsonl")
 
 
 @dataclass(frozen=True)
@@ -56,6 +61,12 @@ _COUNT = {"type": "integer", "minimum": 0}
 _ID = canon.pattern(vocab.ITEM_ID_PATTERN)
 _SHA256 = canon.pattern(vocab.SHA256_PATTERN)
 _QUESTION_ID = canon.pattern(r"q-[0-9a-f]{16}")
+
+
+def _array(items: dict) -> dict:
+    return {"type": "array", "items": items, "uniqueItems": True}
+
+
 _BASE_REF = canon.closed_object({
     "world_id": _ID,
     "seed": _COUNT,
@@ -104,6 +115,51 @@ _ROW_SCHEMAS = {
             "kind": {"enum": ["place", "person", "alias"]}, "start": _COUNT, "end": _COUNT,
         })},
     })),
+    CUE_ROUTES: canon.compile_schema(canon.closed_object({
+        "piece_id": _ID,
+        "boundary": {"enum": list(vocab.BOUNDARIES)},
+        "route_hit": {"type": "boolean"},
+        "route_roles_out_hit": {"type": "boolean"},
+        "recent_hit": {"type": "boolean"},
+        "extracted_count": _COUNT,
+    })),
+}
+_CUE_ITEM_SCHEMAS = {
+    "base": canon.compile_schema(canon.closed_object({"kind": {"const": "base"}, "item_id": _ID})),
+    "v-rule": canon.compile_schema(canon.closed_object({
+        "kind": {"const": "v-rule"}, "question_id": _QUESTION_ID,
+        "gold": {"enum": list(vocab.OUTCOMES)}, "subtype": {"const": "v-rule"},
+        "revision_stmt": _ID, "piece_id": _ID, "eval_after_piece_id": _ID,
+        "final_valid": {"type": "boolean"},
+    })),
+}
+_SCRIPT_AFTER = {"type": "integer", "minimum": 1}
+_ORACLE_SCHEMAS = {
+    kind: canon.compile_schema(canon.closed_object({"kind": {"const": kind}, **fields}))
+    for kind, fields in {
+        "header": {
+            "script": {"enum": ["return", "mixed", "ask"]}, "script_id": canon.pattern(_SCRIPT_ID.pattern),
+            "known": _array(_ID), "fresh": _array(_ID), "m": {"const": FORMATION_M},
+            "both_below_m": {"type": "boolean"}, "followup_candidate_count": _SCRIPT_AFTER,
+            "excluded_followup_ids": _array(_QUESTION_ID),
+        },
+        "step": {
+            "after": _SCRIPT_AFTER, "piece_id": _ID, "context": _ID, "opens_buffer": {"type": "boolean"},
+            "context_case": {"enum": list(vocab.CASES)}, "schema_case": {"enum": list(vocab.CASES)},
+            "boundary": {"enum": list(vocab.BOUNDARIES)},
+        },
+        "reply": {
+            "after": _SCRIPT_AFTER, "context": _ID, "answer": _TEXT, "told_stmt": canon.nullable(_ID),
+            "observed_count": _COUNT, "reached_m": {"type": "boolean"},
+        },
+        "question": {
+            "after": _SCRIPT_AFTER, "question_id": _QUESTION_ID, "context": _ID, "gold": _TEXT,
+            "subtype": {"enum": ["r-bind", "r-edge", "r-inst", "c-chain"]},
+            "value_domain": {"enum": ["role", "person", "outcome", "color"]},
+            "slots": canon.closed_object({}, {key: _TEXT for key in ("place", "person", "verb", "thing")}),
+            "stage": {"enum": ["before_reply", "after_reply", "followup"]},
+        },
+    }.items()
 }
 _SCRIPT_STEP = canon.compile_schema(canon.closed_object({
     "seq": {"type": "integer", "minimum": 1},
@@ -113,8 +169,26 @@ _SCRIPT_STEP = canon.compile_schema(canon.closed_object({
 }))
 
 
+def _check_oracle(oracle: Sequence[dict]) -> None:
+    """Validate one closed oracle script, including its header-first ordering."""
+    if not oracle or not isinstance(oracle[0], dict) or oracle[0].get("kind") != "header":
+        raise FormatError("a script must begin with an oracle header")
+    for index, row in enumerate(oracle):
+        if not isinstance(row, dict):
+            raise FormatError("an oracle script row must be an object")
+        kind = row.get("kind")
+        if not isinstance(kind, str) or kind not in _ORACLE_SCHEMAS or (index and kind == "header"):
+            raise FormatError("an oracle script row has an invalid kind")
+        canon.check_record(row, _ORACLE_SCHEMAS[kind], f"oracle script {kind}")
+
+
 def _plain_path(value: str | os.PathLike) -> Path:
-    path = Path(value)
+    raw_path = os.fspath(value)
+    if isinstance(raw_path, str) and raw_path.startswith("//"):
+        raise FormatError("a path has a double-slash root")
+    path = Path(raw_path)
+    if path.root == "//":
+        raise FormatError("a path has a double-slash root")
     if ".." in path.parts:
         raise FormatError("a path contains a parent traversal")
     path = path.absolute()
@@ -127,13 +201,20 @@ def _plain_path(value: str | os.PathLike) -> Path:
 def check_cli_paths(*, out, inputs=(), tokenizer=None) -> Path:
     """Check the original path components and return the absolute output path."""
     target = _plain_path(out)
+    real_target = Path(os.path.realpath(target))
     sources = [_plain_path(path) for path in inputs]
     if tokenizer is not None:
         source = _plain_path(tokenizer)
         _plain_path(source / TOKENIZER_FILE)
         sources.append(source)
     for source in sources:
-        if target.is_relative_to(source) or source.is_relative_to(target):
+        real_source = Path(os.path.realpath(source))
+        if (
+            target.is_relative_to(source)
+            or source.is_relative_to(target)
+            or real_target.is_relative_to(real_source)
+            or real_source.is_relative_to(real_target)
+        ):
             raise FormatError("the output path overlaps an input path")
     for component in target.parents:
         if component.exists() and not component.is_dir():
@@ -221,37 +302,46 @@ def _manifest_from(record, allowed_files: Iterable[str]) -> ExtensionManifest:
     return ExtensionManifest(**{**record, "base": base, "cue_world": cue})
 
 
-def _references(value) -> Iterable[str]:
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "question_id":
-                if not isinstance(item, str):
-                    raise FormatError("an oracle question reference must be a string")
-                yield item
-            else:
-                yield from _references(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _references(item)
+def _checked_row(name: str, row, seq: int, schema) -> dict:
+    if name == CUE_ITEMS:
+        if not isinstance(row, dict):
+            raise FormatError(f"{name} must contain JSON objects")
+        kind = row.get("kind")
+        if not isinstance(kind, str):
+            raise FormatError("a cue item has an invalid kind")
+        item_schema = _CUE_ITEM_SCHEMAS.get(kind)
+        if item_schema is None:
+            raise FormatError("a cue item has an invalid kind")
+        canon.check_record(row, item_schema, name)
+    elif schema is not None:
+        canon.check_record(row, schema, name)
+    elif not isinstance(row, dict):
+        raise FormatError(f"{name} must contain JSON objects")
+    if schema is _SCRIPT_STEP and row["seq"] != seq:
+        raise FormatError(f"{name} must number its steps consecutively")
+    return row
 
 
 def _read_rows(name: str, data: bytes) -> Iterable[dict]:
+    oracle_script = name.startswith("oracle/scripts/")
     if not data:
+        if oracle_script:
+            raise FormatError("an oracle script cannot be empty")
         return
     if not data.endswith(b"\n"):
         raise FormatError(f"{name} has an unterminated JSON line")
     schema = _ROW_SCHEMAS.get(name)
     if name.startswith("learner/scripts/"):
         schema = _SCRIPT_STEP
-    for seq, line in enumerate(data[:-1].split(b"\n"), 1):
-        row = canon.parse_json(line)
-        if schema is not None:
-            canon.check_record(row, schema, name)
-        elif not isinstance(row, dict):
-            raise FormatError(f"{name} must contain JSON objects")
-        if schema is _SCRIPT_STEP and row["seq"] != seq:
-            raise FormatError(f"{name} must number its steps consecutively")
-        yield row
+    lines = data[:-1].split(b"\n")
+    if oracle_script:
+        rows = [_checked_row(name, canon.parse_json(line), seq, None)
+                for seq, line in enumerate(lines, 1)]
+        _check_oracle(rows)
+        yield from rows
+        return
+    for seq, line in enumerate(lines, 1):
+        yield _checked_row(name, canon.parse_json(line), seq, schema)
 
 
 def _check_rows(world_id: str, contents: Mapping[str, bytes]) -> None:
@@ -266,30 +356,61 @@ def _check_rows(world_id: str, contents: Mapping[str, bytes]) -> None:
         questions[question_id] = text
         previous = question_id
 
-    referenced = set()
-    pair_answers = []
+    answer_checks = []
+    learner_scripts = {
+        PurePosixPath(name).stem: list(_read_rows(name, data))
+        for name, data in contents.items() if name.startswith("learner/scripts/")
+    }
     for name, data in contents.items():
-        if name == QUESTIONS:
+        if name == QUESTIONS or name.startswith("learner/scripts/"):
             continue
-        for row in _read_rows(name, data):
-            if name.startswith("oracle/"):
-                referenced.update(_references(row))
-            if name == QUESTION_PAIRS:
-                ids = [layer["question_id"] for layer in row["layers"].values()]
+        if name.startswith("oracle/scripts/"):
+            rows = list(_read_rows(name, data))
+            script_id = PurePosixPath(name).stem
+            if rows[0]["script_id"] != script_id:
+                raise FormatError("an oracle script header ID differs from its path stem")
+            learner_rows = learner_scripts[script_id]
+            step_pairs = [(row["after"], row["piece_id"]) for row in rows if row["kind"] == "step"]
+            learner_pairs = [(row["seq"], row["piece_id"]) for row in learner_rows]
+            if step_pairs != learner_pairs:
+                raise FormatError("oracle steps differ from the paired learner stream")
+            answer_checks.extend(
+                (row["gold"], row["question_id"]) for row in rows if row["kind"] == "question"
+            )
+        elif name == QUESTION_PAIRS:
+            for row in _read_rows(name, data):
+                layers = row["layers"]
+                ids = [layers[key]["question_id"] for key in ("same", "other", "structure")]
                 if len(set(ids)) != 3:
                     raise FormatError("a question pair must have three distinct questions")
-                pair_answers.append((row["gold"], ids))
-            elif name == NAME_SPANS:
+                answer_checks.extend((row["gold"], question_id) for question_id in ids)
+        elif name == CUE_ITEMS:
+            for row in _read_rows(name, data):
+                if row["kind"] == "v-rule":
+                    answer_checks.append((row["gold"], row["question_id"]))
+        elif name == NAME_SPANS:
+            for row in _read_rows(name, data):
                 starts = [span["start"] for span in row["spans"]]
                 if starts != sorted(starts) or any(span["start"] >= span["end"] for span in row["spans"]):
                     raise FormatError("name spans must be ordered and nonempty")
-            elif name == NEIGHBOURS and row["different_cells"] > row["shared_cells"]:
-                raise FormatError("different cells cannot outnumber shared cells")
-    if set(questions) != referenced:
+        elif name == NEIGHBOURS:
+            for row in _read_rows(name, data):
+                if row["different_cells"] > row["shared_cells"]:
+                    raise FormatError("different cells cannot outnumber shared cells")
+        else:
+            for _ in _read_rows(name, data):
+                pass
+    if set(questions) != {question_id for _, question_id in answer_checks}:
         raise ContractError(LEDGER_MISMATCH, "learner question IDs and oracle references differ")
-    for gold, ids in pair_answers:
-        values = "|".join(map(re.escape, (gold, vocab.OUTCOMES[gold])))
-        if any(re.search(rf"\b(?:{values})\b", questions[key], re.IGNORECASE) for key in ids):
+    for gold, question_id in answer_checks:
+        if gold == vocab.HOLD_ANSWER:
+            continue
+        forms = {gold}
+        outcome = vocab.OUTCOMES.get(gold)
+        if outcome is not None:
+            forms.add(outcome)
+        values = "|".join(re.escape(value) for value in forms)
+        if re.search(rf"\b(?:{values})\b", questions[question_id], re.IGNORECASE):
             raise FormatError("a learner question contains its answer")
 
 

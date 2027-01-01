@@ -7,7 +7,6 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from string import Formatter
 
 from fcl.bench.audit import split_text
 from fcl.bench.audit.report import FAIL, NOT_RUN, Check, zero
@@ -67,7 +66,14 @@ _WORD = re.compile(r"[a-z]+", re.IGNORECASE | re.ASCII)
 _SENTENCE_END = re.compile(r"(?<=[.?!])\s+|\n")
 _DATED = re.compile(r"^Day [0-9]+: ")
 _EPISODE_HEADER = re.compile(r"^\[Day [0-9]+\] [A-Za-z]+ (?:hall|house)\.")
-_VALUE_WORDS = {value for forms in vocab.VALUE_FORMS.values() for value in forms} | set(vocab.SITES)
+_VALUE_WORDS = {
+    token
+    for word in (
+        *(word for forms in vocab.VALUE_FORMS.values() for pair in forms.items() for word in pair),
+        *vocab.OUTCOMES.keys(), *vocab.OUTCOMES.values(), *vocab.SITES,
+    )
+    for token in split_text.normalize(word)
+}
 
 
 @dataclass(frozen=True)
@@ -208,34 +214,62 @@ def _dev_texts(roots: Sequence[Path]) -> _Texts:
     return found
 
 
-def _matchers(templates: Iterable[str]) -> tuple[tuple[str, re.Pattern], ...]:
-    # Match complete surfaces, including freshly generated names absent from any world file.
+def _matchers(templates: Iterable[str]) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Return normalized public templates whose slots each consume exactly one token."""
     return tuple(
-        (template, re.compile("".join(
-            re.escape(literal) + (r"[\w'-]+" if slot is not None else "")
-            for literal, slot, _, _ in Formatter().parse(template)
-        ), re.IGNORECASE | re.ASCII))
-        for template in dict.fromkeys(templates)
+        (template, split_text.normalize(template)) for template in dict.fromkeys(templates)
     )
 
 
 def _surface_templates(
-    texts: Iterable[str], matchers: Sequence[tuple[str, re.Pattern]], known_slots: set[str],
+    texts: Iterable[str], matchers: Sequence[tuple[str, tuple[str, ...]]], known_slots: set[str],
+    public_fixed_words: set[str], *, mask_unmatched_unknowns: bool = False,
 ) -> set[str]:
-    sentences = {
-        _DATED.sub("", sentence.strip())
-        for text in texts for sentence in _SENTENCE_END.split(text)
-        if sentence.strip() and not _EPISODE_HEADER.fullmatch(sentence.strip())
-    }
     shapes = set()
-    for sentence in sorted(sentences):
-        matched = {template for template, pattern in matchers if pattern.fullmatch(sentence)}
-        if matched:
-            shapes.update(matched)
-        else:
-            shapes.add(_WORD.sub(
-                lambda word: "{slot}" if word[0].lower() in known_slots else word[0], sentence,
+
+    def matching_templates(tokens: tuple[str, ...]) -> set[str]:
+        return {
+            template
+            for template, expected in matchers
+            if len(expected) == len(tokens)
+            and all(wanted == split_text.SLOT or wanted == actual
+                    for wanted, actual in zip(expected, tokens, strict=True))
+        }
+
+    def add_unmatched(sentence: str) -> None:
+        tokens = split_text.normalize(sentence)
+        shapes.add(" ".join(
+            "{slot}" if token in known_slots else token for token in tokens
+        ))
+        if mask_unmatched_unknowns:
+            # A known value can also be a literal bank word, so preserve public literals too.
+            shapes.add(" ".join(
+                "{slot}" if token not in public_fixed_words else token for token in tokens
             ))
+            shapes.add(" ".join(
+                "{slot}" if token in known_slots or token not in public_fixed_words else token
+                for token in tokens
+            ))
+
+    for text in texts:
+        normalized = re.sub(r"\s+", " ", text).strip()
+        normalized = _DATED.sub("", normalized)
+        normalized = _EPISODE_HEADER.sub("", normalized).strip()
+        if not normalized:
+            continue
+        whole_match = matching_templates(split_text.normalize(normalized))
+        if whole_match:
+            shapes.update(whole_match)
+            continue
+        for sentence in _SENTENCE_END.split(normalized):
+            sentence = _DATED.sub("", sentence.strip())
+            if not sentence or _EPISODE_HEADER.fullmatch(sentence):
+                continue
+            matched = matching_templates(split_text.normalize(sentence))
+            if matched:
+                shapes.update(matched)
+            else:
+                add_unmatched(sentence)
     return shapes
 
 
@@ -260,7 +294,8 @@ def _bank_checks(train: _Texts, dev: _Texts) -> list[Check]:
 
 def _compare_band(
     band: str, train: _Texts, dev: _Texts, train_bank: _Texts, dev_bank: _Texts,
-    train_words: _Words, dev_words: _Words, matchers: Sequence[tuple[str, re.Pattern]],
+    train_words: _Words, dev_words: _Words, matchers: Sequence[tuple[str, tuple[str, ...]]],
+    public_fixed_words: set[str],
 ) -> list[Check]:
     terms = train.words()
     name_leaks = terms & dev_words.names
@@ -269,10 +304,14 @@ def _compare_band(
         _VALUE_WORDS | train_words.names | train_words.verbs | train_words.inflections
         | dev_words.names | dev_words.verbs | dev_words.inflections
     )
-    tq = _surface_templates(train.questions, matchers, slots)
-    td = _surface_templates(train.statements, matchers, slots)
-    dq = _surface_templates(dev.questions, matchers, slots) | dev_bank.questions
-    dd = _surface_templates(dev.statements, matchers, slots) | dev_bank.statements
+    tq = _surface_templates(
+        train.questions, matchers, slots, public_fixed_words, mask_unmatched_unknowns=True,
+    )
+    td = _surface_templates(
+        train.statements, matchers, slots, public_fixed_words, mask_unmatched_unknowns=True,
+    )
+    dq = _surface_templates(dev.questions, matchers, slots, public_fixed_words) | dev_bank.questions
+    dd = _surface_templates(dev.statements, matchers, slots, public_fixed_words) | dev_bank.statements
     dev_hashes = _hashes(dq | dd)
     overlaps = {
         "names": name_leaks,
@@ -316,13 +355,18 @@ def audit_episode_splits(
         for value in banks.values()
     )
     checks += _bank_checks(train_bank, dev_bank)
-    matchers = _matchers(sorted(
+    templates = sorted(
         train_bank.questions | train_bank.statements | dev_bank.questions | dev_bank.statements
-    ))
+    )
+    matchers = _matchers(templates)
+    public_fixed_words = {
+        token for template in templates for token in split_text.normalize(template)
+        if token != split_text.SLOT
+    }
     train_words = _world_words(train_worlds)
     for band, roots in by_band.items():
         checks += _compare_band(
             band, episodes, _dev_texts(roots), train_bank, dev_bank,
-            train_words, _world_words(roots), matchers,
+            train_words, _world_words(roots), matchers, public_fixed_words,
         )
     return SplitAudit(tuple(checks))

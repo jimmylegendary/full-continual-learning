@@ -26,8 +26,11 @@ from fcl.model.data_ext.ext_base import load_verified_base
 from fcl.model.data_ext.extension import (
     BASE_FILES,
     CUE_FILES,
+    FORMATION_M,
     QUESTIONS,
+    SCRIPT_ID_PATTERN,
     ExtensionManifest,
+    _check_oracle,
     _plain_path,
     _read_rows,
     build_question_registry,
@@ -43,7 +46,7 @@ if TYPE_CHECKING:
     from fcl.bench.data.assemble import BuiltPiece, World
 
 RULE = "formation-script-1"
-M = 3
+M = FORMATION_M
 _RETURN_WINDOW = 20
 _REPLY_TEMPLATES = (
     "No, none of those. I mean {place} {kind}.",
@@ -57,47 +60,7 @@ _FORBIDDEN = frozenset({
 })
 _TELLABLE = frozenset({"BIND", "HEAD", "EDGE", "INST", "OWN"})
 _WORD = re.compile(r"[A-Za-z]+")
-_SCRIPT_ID = re.compile(r"s-[a-f0-9]{16}")
-
-_ID = canon.pattern(vocab.ITEM_ID_PATTERN)
-_QID = canon.pattern(r"q-[0-9a-f]{16}")
-_TEXT = {"type": "string", "minLength": 1}
-_AFTER = {"type": "integer", "minimum": 1}
-_COUNT = {"type": "integer", "minimum": 0}
-_BOOL = {"type": "boolean"}
-
-
-def _array(items: dict) -> dict:
-    return {"type": "array", "items": items, "uniqueItems": True}
-
-
-_ORACLE_SCHEMAS = {
-    kind: canon.compile_schema(canon.closed_object({"kind": {"const": kind}, **fields}))
-    for kind, fields in {
-        "header": {
-            "script": {"enum": ["return", "mixed", "ask"]}, "script_id": canon.pattern(_SCRIPT_ID.pattern),
-            "known": _array(_ID), "fresh": _array(_ID), "m": {"const": M},
-            "both_below_m": _BOOL, "followup_candidate_count": _AFTER,
-            "excluded_followup_ids": _array(_QID),
-        },
-        "step": {
-            "after": _AFTER, "piece_id": _ID, "context": _ID, "opens_buffer": _BOOL,
-            "context_case": {"enum": list(vocab.CASES)}, "schema_case": {"enum": list(vocab.CASES)},
-            "boundary": {"enum": list(vocab.BOUNDARIES)},
-        },
-        "reply": {
-            "after": _AFTER, "context": _ID, "answer": _TEXT, "told_stmt": canon.nullable(_ID),
-            "observed_count": _COUNT, "reached_m": _BOOL,
-        },
-        "question": {
-            "after": _AFTER, "question_id": _QID, "context": _ID, "gold": _TEXT,
-            "subtype": {"enum": ["r-bind", "r-edge", "r-inst", "c-chain"]},
-            "value_domain": {"enum": ["role", "person", "outcome", "color"]},
-            "slots": canon.closed_object({}, {key: _TEXT for key in ("place", "person", "verb", "thing")}),
-            "stage": {"enum": ["before_reply", "after_reply", "followup"]},
-        },
-    }.items()
-}
+_SCRIPT_ID = re.compile(SCRIPT_ID_PATTERN)
 
 
 @dataclass(frozen=True)
@@ -368,18 +331,6 @@ def _regular_replies(
 def _script_id(base: World, scene: _Scene, kind: str, pieces: Sequence[BuiltPiece]) -> str:
     parts = [RULE, base.world_id, kind, list(scene.fresh), [piece.piece.piece_id for piece in pieces]]
     return "s-" + canon.sha256_hex(canon.json_bytes(parts))[:16]
-
-
-def _check_oracle(oracle: Sequence[dict]) -> None:
-    if not oracle or not isinstance(oracle[0], dict) or oracle[0].get("kind") != "header":
-        raise FormatError("a script must begin with an oracle header")
-    for index, row in enumerate(oracle):
-        if not isinstance(row, dict):
-            raise FormatError("an oracle script row must be an object")
-        kind = row.get("kind")
-        if not isinstance(kind, str) or kind not in _ORACLE_SCHEMAS or (index and kind == "header"):
-            raise FormatError("an oracle script row has an invalid kind")
-        canon.check_record(row, _ORACLE_SCHEMAS[kind], f"oracle script {kind}")
 
 
 def _make_script(

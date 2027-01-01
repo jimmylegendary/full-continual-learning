@@ -19,8 +19,8 @@ from fcl.bench.data.hooks import PieceDraft, WorldHook
 from fcl.bench.data.latent import LatentContext, make_statement
 from fcl.bench.data.planner import WorldParams
 from fcl.contracts import canon, files
-from fcl.contracts.errors import BAD_REQUEST, LEDGER_MISMATCH, SEAL_INVALID, ContractError
-from fcl.model.data_ext import ext_base, extension
+from fcl.contracts.errors import BAD_REQUEST, LEDGER_MISMATCH, SEAL_INVALID, ContractError, FormatError
+from fcl.model.data_ext import cue_hard, ext_base, extension, formation_scripts, ol1_episodes
 from fcl.model.data_ext.name_spans import name_spans
 from fcl.model.data_ext.neighbours import neighbours
 from fcl.model.data_ext.question_pairs import QuestionPair, question_leaks, question_pairs
@@ -220,13 +220,38 @@ def test_common_writer_checks_cumulative_question_references(tmp_path, stage):
     contents = _contents(ref)
     contents.update(dict.fromkeys(extension.CUE_FILES, b""))
     contents[extension.QUESTIONS] = extension.build_question_registry(ref.world_id, (*_pair().texts, extra))
-    if stage == "dev-repeat":
-        contents["oracle/cue_hard_items.jsonl"] = [{"question_id": extra_id, "gold": "sank"}]
-    else:
-        contents["learner/scripts/s-0123456789ab.jsonl"] = [
-            {"seq": 1, "kind": "obs", "piece_id": "piece", "text": "An observation."},
+    contents["oracle/cue_hard_items.jsonl"] = [{
+        "kind": "v-rule", "question_id": extra_id, "gold": "sank", "subtype": "v-rule",
+        "revision_stmt": "rev-1", "piece_id": "piece", "eval_after_piece_id": "piece",
+        "final_valid": True,
+    }]
+    if stage == "dev-repeat+thin-path":
+        script_id = "s-0123456789abcdef"
+        contents[f"learner/scripts/{script_id}.jsonl"] = [
+            {"seq": 1, "piece_id": "piece", "kind": "obs", "text": "An observation."},
         ]
-        contents["oracle/scripts/s-0123456789ab.jsonl"] = [{"ask_first": {"question_id": extra_id}}]
+        contents[f"oracle/scripts/{script_id}.jsonl"] = [
+            {
+                "kind": "header", "script_id": script_id, "script": "return", "known": ["A"],
+                "fresh": ["B"], "m": 3, "both_below_m": False, "followup_candidate_count": 1,
+                "excluded_followup_ids": [],
+            },
+            {
+                "kind": "step", "after": 1, "piece_id": "piece", "context": "A", "opens_buffer": False,
+                "context_case": "form", "schema_case": "form", "boundary": "open",
+            },
+            {
+                "kind": "reply", "after": 1, "context": "B",
+                "answer": "No, none of those. I mean Pold hall.", "told_stmt": None,
+                "observed_count": 0, "reached_m": False,
+            },
+            {
+                "kind": "question", "after": 1, "question_id": extra_id, "context": "B", "gold": "sank",
+                "subtype": "r-inst", "value_domain": "outcome",
+                "slots": {"place": "Pold", "person": "Peln", "verb": "kerm", "thing": "frulk"},
+                "stage": "followup",
+            },
+        ]
     dest = tmp_path / "extension"
     manifest = extension.write_extension(
         dest, part=stage, column="dev-A", base=ref, cue_world=cue, rules={},
@@ -258,6 +283,83 @@ def _snapshot(root):
         )
         for path in root.rglob("*")
     }
+
+
+def _double_slash(path):
+    return "/" + str(path)
+
+
+@pytest.mark.parametrize("source_kind", ["input", "tokenizer"])
+def test_cli_paths_refuse_double_slash_source_overlap(tmp_path, source_kind):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "sentinel").write_bytes(b"original\n")
+    before = _snapshot(tmp_path)
+    with pytest.raises(FormatError, match="double-slash root"):
+        if source_kind == "input":
+            extension.check_cli_paths(out=source / "output", inputs=(_double_slash(source),))
+        else:
+            extension.check_cli_paths(out=source / "output", tokenizer=_double_slash(source))
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.fixture(scope="module")
+def cli_stages(generated, counter, tmp_path_factory):
+    base, _ = generated
+    cue = tmp_path_factory.mktemp("cli-cue") / "input"
+    cue_hard.build_cue_hard(base, counter, cue)
+    return base, cue
+
+
+@pytest.mark.parametrize(("command", "overlap"), [
+    ("ext_base", "tokenizer"),
+    ("cue_hard", "tokenizer"),
+    ("cue_hard", "input"),
+    ("formation_scripts", "tokenizer"),
+    ("formation_scripts", "base"),
+    ("formation_scripts", "input"),
+    ("ol1_episodes", "tokenizer"),
+])
+def test_cli_entrypoints_refuse_double_slash_output_overlap_before_mutation(
+    command, overlap, cli_stages, tokenizer_folder, tmp_path, capsys,
+):
+    base_source, cue_source = cli_stages
+    tokenizer = tmp_path / "tokenizer"
+    shutil.copytree(tokenizer_folder, tokenizer)
+
+    base = input_dir = None
+    if command == "cue_hard":
+        input_dir = tmp_path / "input"
+        shutil.copytree(base_source, input_dir)
+    elif command == "formation_scripts":
+        base = tmp_path / "base"
+        input_dir = tmp_path / "input"
+        shutil.copytree(base_source, base)
+        shutil.copytree(cue_source, input_dir)
+
+    source = {"tokenizer": tokenizer, "base": base, "input": input_dir}[overlap]
+    target = source / "blocked-output"
+    out = _double_slash(target)
+    if command == "ext_base":
+        module = ext_base
+        argv = ["--tokenizer", str(tokenizer), "--partition", "dev-A", "--seed", str(SEED), "--out", out]
+    elif command == "cue_hard":
+        module = cue_hard
+        argv = ["--tokenizer", str(tokenizer), "--input", str(input_dir), "--out", out]
+    elif command == "formation_scripts":
+        module = formation_scripts
+        argv = ["--tokenizer", str(tokenizer), "--base", str(base), "--input", str(input_dir), "--out", out]
+    else:
+        module = ol1_episodes
+        argv = ["--tokenizer", str(tokenizer), "--count", "1", "--out", out]
+
+    before = _snapshot(tmp_path)
+    status = module.main(argv)
+    after = _snapshot(tmp_path)
+    error = capsys.readouterr().err
+    assert status == 2, (status, target.exists())
+    assert "refused: BAD_REQUEST: a path has a double-slash root" in error
+    assert after == before
 
 
 @pytest.mark.parametrize(("out", "input_path", "tokenizer", "message"), [

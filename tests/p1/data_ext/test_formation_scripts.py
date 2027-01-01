@@ -15,9 +15,20 @@ from fcl.bench.data import assemble, labels, render, replay
 from fcl.bench.data.banks import bank
 from fcl.bench.data.hooks import PieceDraft
 from fcl.contracts import canon, files, matching, vocab
-from fcl.contracts.errors import BAD_REQUEST, ContractError
-from fcl.model.data_ext import cue_hard, ext_base, formation_scripts as formation
-from fcl.model.data_ext.extension import BASE_FILES, CUE_FILES, QUESTIONS, read_extension
+from fcl.contracts.errors import BAD_REQUEST, ContractError, FormatError
+from fcl.model.data_ext import cue_audit, cue_hard, ext_base, formation_scripts as formation
+from fcl.model.data_ext.extension import (
+    BASE_FILES,
+    CUE_FILES,
+    NAME_SPANS,
+    NEIGHBOURS,
+    QUESTION_PAIRS,
+    QUESTIONS,
+    build_question_registry,
+    make_question_id,
+    read_extension,
+    write_extension,
+)
 
 _SEED = 1000001
 _PLACE = {"A": "Mera", "B": "Pold", "C": "Venn", "D": "Torm"}
@@ -300,6 +311,180 @@ def _tree(root):
 
 def _jsonl(data):
     return [canon.parse_json(line) for line in data.splitlines()]
+
+
+def _script_extension(folder, base):
+    script_id = "s-0123456789abcdef"
+    question_text = "Which outcome is being recalled?"
+    question_id = make_question_id(base.world_id, question_text)
+    learner_path = f"learner/scripts/{script_id}.jsonl"
+    oracle_path = f"oracle/scripts/{script_id}.jsonl"
+    learner = ({"seq": 1, "piece_id": "p-1", "kind": "obs", "text": "[Day 1] Mera hall."},)
+    oracle = (
+        {
+            "kind": "header", "script_id": script_id, "script": "return", "known": ["A"],
+            "fresh": ["B"], "m": 3, "both_below_m": False, "followup_candidate_count": 1,
+            "excluded_followup_ids": [],
+        },
+        {
+            "kind": "step", "after": 1, "piece_id": "p-1", "context": "A", "opens_buffer": False,
+            "context_case": "form", "schema_case": "form", "boundary": "open",
+        },
+        {
+            "kind": "reply", "after": 1, "context": "B", "answer": "No, none of those. I mean Pold hall.",
+            "told_stmt": None, "observed_count": 0, "reached_m": False,
+        },
+        {
+            "kind": "question", "after": 1, "question_id": question_id, "context": "B", "gold": "froze",
+            "subtype": "r-inst", "value_domain": "outcome",
+            "slots": {"place": "Pold", "person": "Peln", "verb": "kerm", "thing": "frulk"},
+            "stage": "followup",
+        },
+    )
+    write_extension(
+        folder, part="dev-repeat+thin-path", column=base.seed_range, base=base, cue_world=None, rules={},
+        files_map={
+            QUESTIONS: build_question_registry(base.world_id, [question_text]),
+            QUESTION_PAIRS: (), NEIGHBOURS: (), NAME_SPANS: (),
+            cue_audit.ITEMS: (), cue_audit.ROUTES: (), learner_path: learner, oracle_path: oracle,
+        },
+        allowed_files=BASE_FILES | CUE_FILES | {learner_path, oracle_path},
+    )
+    return folder, script_id, question_id, learner_path, oracle_path
+
+
+def _rehash_extension(folder, updates):
+    record = canon.parse_json((folder / "manifest.json").read_bytes())
+    for name, rows in updates.items():
+        data = rows if isinstance(rows, bytes) else b"".join(canon.json_bytes(row) + b"\n" for row in rows)
+        (folder / name).write_bytes(data)
+        record["files"][name] = hashlib.sha256(data).hexdigest()
+    (folder / "manifest.json").write_bytes(canon.json_bytes(record) + b"\n")
+
+
+def _replaced_script_question(folder, base, oracle_path, oracle, text, *, gold=None):
+    question = next(row for row in oracle if row["kind"] == "question")
+    question["question_id"] = make_question_id(base.world_id, text)
+    if gold is not None:
+        question["gold"] = gold
+    _rehash_extension(folder, {
+        oracle_path: oracle,
+        QUESTIONS: build_question_registry(base.world_id, [text]),
+    })
+
+
+@pytest.mark.parametrize("damage", [
+    "header-extra", "step-extra", "reply-extra", "question-extra", "step-question-id", "reply-question-id",
+])
+def test_rehashed_oracle_script_rows_are_closed(verified_inputs, tmp_path, damage):
+    _, _, verified = verified_inputs
+    folder, _, _, _, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    row = {
+        "header-extra": oracle[0], "step-extra": oracle[1], "reply-extra": oracle[2],
+        "question-extra": oracle[3], "step-question-id": oracle[1], "reply-question-id": oracle[2],
+    }[damage]
+    if damage.endswith("question-id"):
+        question_text = "A separate attack question for an excluded row?"
+        attack_id = make_question_id(verified.base.world_id, question_text)
+        row["question_id"] = attack_id
+        questions = build_question_registry(
+            verified.base.world_id, ["Which outcome is being recalled?", question_text],
+        )
+        _rehash_extension(folder, {oracle_path: oracle, QUESTIONS: questions})
+    else:
+        row["extra"] = True
+        _rehash_extension(folder, {oracle_path: oracle})
+    with pytest.raises(FormatError, match="Additional properties"):
+        read_extension(
+            folder, base=verified.base,
+            allowed_files=BASE_FILES | CUE_FILES | {
+                "learner/scripts/s-0123456789abcdef.jsonl", oracle_path,
+            },
+        )
+
+
+@pytest.mark.parametrize("damage", ["header-path", "step-after", "step-piece-id"])
+def test_rehashed_oracle_script_path_and_step_pairs_match(verified_inputs, tmp_path, damage):
+    _, _, verified = verified_inputs
+    folder, _, _, _, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    if damage == "header-path":
+        oracle[0]["script_id"] = "s-ffffffffffffffff"
+    elif damage == "step-after":
+        oracle[1]["after"] = 2
+    else:
+        oracle[1]["piece_id"] = "p-2"
+    _rehash_extension(folder, {oracle_path: oracle})
+    with pytest.raises(FormatError):
+        read_extension(
+            folder, base=verified.base,
+            allowed_files=BASE_FILES | CUE_FILES | {
+                "learner/scripts/s-0123456789abcdef.jsonl", oracle_path,
+            },
+        )
+
+
+def test_rehashed_script_header_excluded_followups_are_not_question_references(verified_inputs, tmp_path):
+    _, _, verified = verified_inputs
+    folder, _, _, _, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    oracle[0]["excluded_followup_ids"] = [make_question_id(verified.base.world_id, "excluded candidate")]
+    _rehash_extension(folder, {oracle_path: oracle})
+    read_extension(
+        folder, base=verified.base,
+        allowed_files=BASE_FILES | CUE_FILES | {
+            "learner/scripts/s-0123456789abcdef.jsonl", oracle_path,
+        },
+    )
+
+
+@pytest.mark.parametrize("form", ["froze", "freeze"])
+def test_rehashed_script_question_rejects_gold_and_outcome_form_leak(verified_inputs, tmp_path, form):
+    _, _, verified = verified_inputs
+    folder, _, _, _, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    leaked_text = f"Which outcome is being recalled? {form.upper()}."
+    _replaced_script_question(folder, verified.base, oracle_path, oracle, leaked_text)
+    with pytest.raises(FormatError, match="contains its answer"):
+        read_extension(
+            folder, base=verified.base,
+            allowed_files=BASE_FILES | CUE_FILES | {
+                "learner/scripts/s-0123456789abcdef.jsonl", oracle_path,
+            },
+        )
+
+
+def test_rehashed_script_skips_answer_scan_for_hold_gold(verified_inputs, tmp_path):
+    _, _, verified = verified_inputs
+    folder, _, _, _, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    _replaced_script_question(
+        folder, verified.base, oracle_path, oracle,
+        f"Which outcome was mentioned as {vocab.HOLD_ANSWER}, including FREEZE, before it was known?",
+        gold=vocab.HOLD_ANSWER,
+    )
+    read_extension(
+        folder, base=verified.base,
+        allowed_files=BASE_FILES | CUE_FILES | {
+            "learner/scripts/s-0123456789abcdef.jsonl", oracle_path,
+        },
+    )
+
+
+@pytest.mark.parametrize("damage", ["empty", "non-string-kind"])
+def test_rehashed_oracle_script_rejects_empty_or_invalid_rows(verified_inputs, tmp_path, damage):
+    _, _, verified = verified_inputs
+    folder, _, _, _, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    rows = b"" if damage == "empty" else [{"kind": 7}]
+    _rehash_extension(folder, {oracle_path: rows, QUESTIONS: []})
+    with pytest.raises(FormatError):
+        read_extension(
+            folder, base=verified.base,
+            allowed_files=BASE_FILES | CUE_FILES | {
+                "learner/scripts/s-0123456789abcdef.jsonl", oracle_path,
+            },
+        )
 
 
 def test_cumulative_cli_preserves_cue_and_replays_bytes(verified_inputs, tokenizer_folder, tmp_path):

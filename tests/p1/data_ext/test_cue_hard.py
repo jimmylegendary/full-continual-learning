@@ -19,14 +19,18 @@ from fcl.bench.data.cuts import Cut
 from fcl.bench.data.hooks import PieceDraft
 from fcl.bench.data.splits import load_split
 from fcl.contracts import canon, files, vocab
-from fcl.contracts.errors import ContractError
+from fcl.contracts.errors import ContractError, FormatError
 from fcl.model.data_ext import cue_audit, cue_hard, worlds
 from fcl.model.data_ext.extension import (
     BASE_FILES,
     CUE_FILES,
+    NAME_SPANS,
+    NEIGHBOURS,
+    QUESTION_PAIRS,
     QUESTIONS,
     SCHEMA_VERSION,
     ExtensionManifest,
+    build_question_registry,
     check_base_world,
     make_question_id,
     read_extension,
@@ -259,6 +263,92 @@ def generated(counter, tmp_path_factory):
 
 def _json(path, record):
     path.write_bytes(canon.json_bytes(record) + b"\n")
+
+
+def _cue_extension(folder, base):
+    text = "Which clue was recorded first?"
+    question_id = make_question_id(base.world_id, text)
+    base_row = {"kind": "base", "item_id": "base-item"}
+    rule_row = {
+        "kind": "v-rule", "question_id": question_id, "gold": "froze", "subtype": "v-rule",
+        "revision_stmt": "rev-1", "piece_id": "p-1", "eval_after_piece_id": "p-1", "final_valid": True,
+    }
+    route_row = {
+        "piece_id": "p-1", "boundary": "open", "route_hit": False,
+        "route_roles_out_hit": False, "recent_hit": False, "extracted_count": 0,
+    }
+    write_extension(
+        folder, part="dev-repeat", column=base.seed_range, base=base, cue_world=None, rules={},
+        files_map={
+            QUESTIONS: build_question_registry(base.world_id, [text]), QUESTION_PAIRS: (),
+            NEIGHBOURS: (), NAME_SPANS: (), cue_audit.ITEMS: (base_row, rule_row),
+            cue_audit.ROUTES: (route_row,),
+        },
+        allowed_files=BASE_FILES | CUE_FILES,
+    )
+    return question_id, text
+
+
+def _rehash_extension(folder, updates):
+    record = canon.parse_json((folder / "manifest.json").read_bytes())
+    for name, rows in updates.items():
+        data = b"".join(canon.json_bytes(row) + b"\n" for row in rows)
+        (folder / name).write_bytes(data)
+        record["files"][name] = hashlib.sha256(data).hexdigest()
+    (folder / "manifest.json").write_bytes(canon.json_bytes(record) + b"\n")
+
+
+@pytest.mark.parametrize("damage", ["base-unknown", "base-question-id", "rule-unknown", "route-question-id"])
+def test_rehashed_cue_oracle_rows_are_closed(generated, tmp_path, damage):
+    folder = tmp_path / "extension"
+    _, question_text = _cue_extension(folder, generated.original.base)
+    items = [canon.parse_json(line) for line in (folder / cue_audit.ITEMS).read_bytes().splitlines()]
+    routes = [canon.parse_json(line) for line in (folder / cue_audit.ROUTES).read_bytes().splitlines()]
+    if damage == "base-unknown":
+        items[0]["extra"] = True
+    elif damage == "rule-unknown":
+        items[1]["extra"] = True
+    if damage in ("base-question-id", "route-question-id"):
+        attack_text = "Which separate clue was recorded later?"
+        attack_id = make_question_id(generated.original.base.world_id, attack_text)
+        target = items[0] if damage == "base-question-id" else routes[0]
+        target["question_id"] = attack_id
+        questions = build_question_registry(generated.original.base.world_id, [question_text, attack_text])
+        _rehash_extension(folder, {cue_audit.ITEMS: items, cue_audit.ROUTES: routes, QUESTIONS: questions})
+    else:
+        _rehash_extension(folder, {cue_audit.ITEMS: items, cue_audit.ROUTES: routes})
+    with pytest.raises(FormatError, match="Additional properties"):
+        read_extension(folder, base=generated.original.base, allowed_files=BASE_FILES | CUE_FILES)
+
+
+@pytest.mark.parametrize("form", ["froze", "freeze"])
+def test_rehashed_cue_question_rejects_gold_and_outcome_form_leak(generated, tmp_path, form):
+    folder = tmp_path / "extension"
+    old_question_id, old_text = _cue_extension(folder, generated.original.base)
+    items = [canon.parse_json(line) for line in (folder / cue_audit.ITEMS).read_bytes().splitlines()]
+    leaked_text = f"{old_text} {form.upper()}."
+    new_question_id = make_question_id(generated.original.base.world_id, leaked_text)
+    items[1]["question_id"] = new_question_id
+    questions = build_question_registry(generated.original.base.world_id, [leaked_text])
+    assert old_question_id != new_question_id
+    _rehash_extension(folder, {cue_audit.ITEMS: items, QUESTIONS: questions})
+    with pytest.raises(FormatError, match="contains its answer"):
+        read_extension(folder, base=generated.original.base, allowed_files=BASE_FILES | CUE_FILES)
+
+
+def test_rehashed_cue_question_answer_substrings_are_not_word_matches(generated, tmp_path):
+    folder = tmp_path / "extension"
+    old_question_id, old_text = _cue_extension(folder, generated.original.base)
+    items = [canon.parse_json(line) for line in (folder / cue_audit.ITEMS).read_bytes().splitlines()]
+    safe_text = f"{old_text} The note used the word defroze."
+    new_question_id = make_question_id(generated.original.base.world_id, safe_text)
+    items[1]["question_id"] = new_question_id
+    _rehash_extension(folder, {
+        cue_audit.ITEMS: items,
+        QUESTIONS: build_question_registry(generated.original.base.world_id, [safe_text]),
+    })
+    assert old_question_id != new_question_id
+    read_extension(folder, base=generated.original.base, allowed_files=BASE_FILES | CUE_FILES)
 
 
 def _rehash(folder):
