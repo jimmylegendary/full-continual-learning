@@ -137,6 +137,16 @@ def _scores(summary: Mapping) -> dict:
     }
 
 
+def _activity_total(activity: Mapping | None) -> dict | None:
+    """합계는 검증되어 저장된 칸 값으로만 계산한다."""
+    if activity is None:
+        return None
+    return {
+        name: sum(cell[name] for cell in activity.values())
+        for name in ("asked", "searched", "answer_calls", "unavailable")
+    }
+
+
 def _costs(rows: Sequence[Mapping], tiers: Iterable[str]) -> tuple[dict, dict]:
     """(run 전체의 비용, 칸마다의 비용). 모두 장부에서만 센다."""
     whole, cells = ledger.five_values(rows), ledger.tier_values(rows)
@@ -196,6 +206,8 @@ def describe_run(
     costs, by_tier = (None, {}) if rows is None else _costs(rows, result["tiers"])
     model, execution = run.manifest["model"], run.execution
     moved = meta["carried_items"]  # None이면 옮긴 기록을 읽지 못해 수를 모른다
+    is_bm25 = integrity.is_bm25_arm(run.arm)
+    activity = meta.get("question_activity") if is_bm25 else None
     return {
         **diagnostic,
         "run_id": run.run_id,
@@ -216,11 +228,14 @@ def describe_run(
         "invalid_reasons": result["invalid_reasons"],
         "costs": costs,
         "probes": _probes(run, done),
+        **({"question_activity": _activity_total(activity)} if is_bm25 else {}),
         "tiers": {
             tier: {
                 "costs": by_tier.get(tier),
                 "scores": _scores(summary) if valid else None,
                 "carried_items": None if moved is None else moved.get(tier, 0),
+                **({"question_activity": None if activity is None else activity.get(tier)}
+                   if is_bm25 else {}),
             }
             for tier, summary in result["tiers"].items()
         },
@@ -343,6 +358,28 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
              cell["scores"] and cell["scores"]["unavailable"], cell["carried_items"])
          for run, tier, cell in cells],
     )  # fmt: skip
+    rag_runs = [run for run in runs if "question_activity" in run]
+    if rag_runs:
+        activity_names = ("asked", "searched", "answer_calls", "unavailable")
+        activity_rows = [
+            own(run, "전체", name, (run["question_activity"] or {}).get(name))
+            for run in rag_runs for name in activity_names
+        ]
+        activity_rows += [
+            own(run, tier, name, (cell.get("question_activity") or {}).get(name))
+            for run, tier, cell in cells if "question_activity" in run for name in activity_names
+        ]
+        lines += _table(
+            "RAG 검색 활동",
+            ["칸", "항목", "count"],
+            activity_rows,
+        )
+        lines += [
+            "`asked`는 고유한 첫 사용자 문항과 칸의 수이고, `searched`는 검색 완료 증거가 확인된 수다. "
+            "`answer_calls`는 논리상 첫 답 요청만 세며 PMI 원시 행은 합친다. retry와 재질문은 이 값에서 빼고 "
+            "기존 비용에 남긴다. `unavailable`은 첫 요청에서 길이 근거가 확인된 불가 수다.",
+            "",
+        ]
     for diagnostic, prefix in ((False, ""), (True, "진단 ")):
         group = [cell for cell in cells if ("diagnostic" in cell[0]) == diagnostic]
         if not group:

@@ -68,6 +68,10 @@ _BOOL = {"type": "boolean"}
 _COUNT = {"type": "integer", "minimum": 0}
 _TIER = {"enum": list(vocab.TIERS)}
 _CHECKED = nullable(_BOOL)  # null은 보지 못했다는 뜻이다
+_ACTIVITY = closed_object(
+    {name: _COUNT for name in ("asked", "searched", "answer_calls", "unavailable")}
+)
+_ACTIVITY_BY_TIER = closed_object({}, {tier: _ACTIVITY for tier in vocab.TIERS})
 
 BLOCKERS = (
     "invalid_reasons", "ledger_match", "weights_origin", "code_dirty", "code_source",
@@ -125,7 +129,9 @@ _SCORE_META = compile_schema(
             "retried_items": _COUNT,
             # 다시 물은 문항 가운데 첫 답이 정식 판정으로는 형식 실패가 아닌 것
             "retry_judgement_differs": _COUNT,
-        }
+        },
+        # Optional so existing v3 scoring files remain readable.
+        {"question_activity": nullable(_ACTIVITY_BY_TIER)},
     )
 )
 
@@ -221,6 +227,7 @@ def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
         raise ContractError(LEDGER_MISMATCH, done_changed)
     if not _is_carried_of(run, result, was_read=meta["carried_items"] is not None):
         raise ContractError(LEDGER_MISMATCH, carried_changed)
+    _check_question_activity(run, result, meta)
     if valid:
         try:
             integrity.check_done_files(run, done)
@@ -229,6 +236,37 @@ def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
     if mismatched_done:
         raise MissingDoneHash(LEDGER_MISMATCH, done_changed)
     return result, meta, done
+
+
+def _check_question_activity(run: Run, result: Mapping, meta: Mapping) -> None:
+    """Activity exists only for a fully checked run whose arm is the registered BM25 arm."""
+    activity = meta.get("question_activity")
+    if activity is None:
+        return
+    if (
+        not integrity.is_bm25_arm(run.arm)
+        or meta["question_match"] is not True
+        or meta["stream_match"] is not True
+        or integrity.ledger_match(meta["ledger_checks"]) is not True
+        or result["invalid_reasons"]
+        or set(activity) != set(result["tiers"])
+    ):
+        raise ContractError(LEDGER_MISMATCH, "report: search activity does not match the scored run")
+    if any(
+        counts["asked"] != counts["searched"]
+        or counts["asked"] != counts["answer_calls"] + counts["unavailable"]
+        for counts in activity.values()
+    ):
+        raise ContractError(LEDGER_MISMATCH, "report: search activity counts do not balance")
+    for tier, counts in activity.items():
+        by_type = result["tiers"][tier]["by_type"].values()
+        scored_asked = sum(summary["n"] for summary in by_type)
+        scored_unavailable = sum(
+            summary["categories"]["unavailable"]
+            for summary in result["tiers"][tier]["by_type"].values()
+        )
+        if counts["asked"] != scored_asked or counts["unavailable"] != scored_unavailable:
+            raise ContractError(LEDGER_MISMATCH, "report: search activity differs from scored items")
 
 
 def _check_ledger_hash(run: Run, expected: str | None, name: str) -> None:
@@ -319,6 +357,101 @@ def verify_diagnostic(
     if any(cell.status != "ready" for cell in canonical.cells.values()):
         raise FormatError("diagnostic input: the run contains a NOT RUN tier")
     return canonical
+
+
+class _RuntimePromptTokenizer:
+    """Local tokenizer-only view that mirrors the runtime prompt token count."""
+
+    _FILES = (
+        "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json",
+        "chat_template.jinja", "config.json",
+    )
+
+    def __init__(
+        self, path: str | os.PathLike, model: Mapping
+    ):
+        from fcl.contracts.diagnostic import checked_path
+        from tokenizers import Tokenizer
+
+        given = Path(path)
+        source = given.parent if given.name == "tokenizer.json" else given
+        file_hashes = model["files"]
+        names = [name for name in self._FILES if name in file_hashes]
+        if "tokenizer.json" not in names:
+            raise FormatError("score: the tokenizer file is not in the model manifest")
+        if file_hashes["tokenizer.json"] != model["tokenizer_sha256"]:
+            raise FormatError("score: model tokenizer hash does not match its file list")
+        if model["chat_template_sha256"] is not None and not any(
+            name != "tokenizer.json" for name in names
+        ):
+            raise FormatError("score: chat template assets are not in the model manifest")
+        folder = None
+        verified = {}
+        for name in names:
+            path = checked_path(source / name)
+            try:
+                data = path.read_bytes()
+            except OSError as error:
+                raise FormatError(
+                    f"score: model tokenizer file cannot be read ({type(error).__name__})"
+                ) from None
+            if sha256_hex(data) != file_hashes[name]:
+                raise FormatError("score: model tokenizer file SHA-256 differs")
+            verified[name] = data
+            folder = path.parent
+        if folder is None:
+            raise FormatError("score: model tokenizer files are missing")
+        token_data = verified["tokenizer.json"]
+        self.sha256 = sha256_hex(token_data)
+        self.chat_template_sha256 = None
+        self._plain = None
+        self._templated = None
+        if len(verified) == 1:
+            try:
+                self._plain = Tokenizer.from_str(token_data.decode("utf-8"))
+                self._plain.no_truncation()
+                self._plain.no_padding()
+            except Exception as error:
+                raise FormatError(f"score: tokenizer cannot be read ({type(error).__name__})") from None
+            return
+
+        import tempfile
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="fcl-score-tokenizer-") as temporary:
+                for name, data in verified.items():
+                    Path(temporary, name).write_bytes(data)
+                from transformers import AutoTokenizer
+
+                self._templated = AutoTokenizer.from_pretrained(
+                    temporary, local_files_only=True, trust_remote_code=False, use_fast=True
+                )
+                template = getattr(self._templated, "chat_template", None)
+                if template is not None and not isinstance(template, str):
+                    raise FormatError("score: runtime tokenizer has no single chat template")
+                self.chat_template_sha256 = None if template is None else sha256_hex(template.encode())
+        except FormatError:
+            raise
+        except Exception as error:
+            raise FormatError(f"score: runtime tokenizer cannot be read ({type(error).__name__})") from None
+        if self.chat_template_sha256 != model["chat_template_sha256"]:
+            raise FormatError("score: chat template SHA-256 differs")
+
+    def count_prompt(self, prompt: str, *, chat_template: bool) -> int:
+        if not isinstance(prompt, str) or type(chat_template) is not bool:
+            raise FormatError("score: runtime prompt and template flag are malformed")
+        if chat_template:
+            if self._templated is None or self.chat_template_sha256 is None:
+                raise FormatError("score: chat template assets are required")
+            rendered = self._templated.apply_chat_template(
+                [{"role": "user", "content": prompt}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            return len(self._templated(rendered, add_special_tokens=False)["input_ids"])
+        if self._templated is not None:
+            return len(self._templated(prompt, add_special_tokens=True)["input_ids"])
+        return len(self._plain.encode(prompt, add_special_tokens=True).ids)
 
 
 # --- 옮긴 예측 --------------------------------------------------------------------------------
@@ -544,15 +677,29 @@ def evaluate(
     # 세계의 내용은 세계가 run의 것이고 장부가 온전해야 견줄 수 있다
     look = not interim and is_world and checks["metrics"] is True
     stream = question = (None, None)
+    question_activity = None
     reasked: list[str] = []
     if look:
         stream = _compared("stream_match", lambda: integrity.compare_stream(run, found, world))
         if run.sealed_mode is not None and (not run.in_arm_group or chat_template is not None):
+            compare_options = {} if diagnostic is None else {"diagnostic": diagnostic}
+            if integrity.is_bm25_arm(run.arm):
+                needs_unavailable_tokenizer = any(
+                    event.get("event") == "unavailable" and event.get("tier") in tiers
+                    for event in found.events
+                )
+                prompt_tokenizer = (
+                    _RuntimePromptTokenizer(
+                        tokenizer,
+                        run.manifest["model"],
+                    )
+                    if tokenizer is not None and needs_unavailable_tokenizer else None
+                )
+                compare_options["tokenizer"] = prompt_tokenizer
             question = _compared(
                 "question_match",
                 lambda: integrity.compare_questions(
-                    run, found, world, own, chat_template,
-                    **({} if diagnostic is None else {"diagnostic": diagnostic}),
+                    run, found, world, own, chat_template, **compare_options,
                 ),
             )
         reasked = [tier for tier in plan.reasked if tier not in carried]
@@ -560,6 +707,14 @@ def evaluate(
         replace(state, invalid_reasons=tuple(reasons), ledger_match=matched),
         world.items, [*own, *made], world.person_names, tiers=tiers,
     )  # fmt: skip
+
+    if (
+        integrity.is_bm25_arm(run.arm) and question[0] is True and stream[0] is True and matched is True
+        and not interim and not result["invalid_reasons"]
+    ):
+        question_activity = integrity.question_activity(run, found, tiers)
+        if not question_activity:
+            question_activity = None
 
     retried = [prediction for prediction in own if prediction.retry_texts]
     differs = 0
@@ -616,6 +771,8 @@ def evaluate(
         "retried_items": len(retried),
         "retry_judgement_differs": differs,
     }
+    if integrity.is_bm25_arm(run.arm):
+        meta["question_activity"] = question_activity
     check_record(meta, _SCORE_META, "score meta")
     return Outcome(run, result, meta, carried)
 

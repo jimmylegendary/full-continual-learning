@@ -40,11 +40,12 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
+from fcl.bench.arms import rag as rag_arm
 from fcl.bench.arms.carry import CARRIED_FILE, request_parts
 from fcl.bench.arms.manifest import MAX_NEW_TOKENS, arm_module, arm_settings
 from fcl.contracts import files, ledger, scoring, vocab
 from fcl.contracts.adapter import (
-    GENERATED_TEXT_TRIMS, GeneratedText, arm_manifest_sha256, trim_generated_text,
+    GENERATED_TEXT_TRIMS, GeneratedText, SourcePiece, arm_manifest_sha256, trim_generated_text,
 )
 from fcl.contracts.askback import render_askback
 from fcl.contracts.budget import EXCEEDED, check_budget
@@ -520,6 +521,29 @@ def check_ledger(
         first_calls = {
             key for key, _ in _first_task_calls(list(_task_calls(rows)), found.events, _read_reasks(run))
         }
+        if is_bm25_arm(run.arm):
+            events_by_tier = {
+                tier: {
+                    event.get("item_id") for event in found.events
+                    if event.get("event") == "asked" and event.get("tier") == tier
+                    and isinstance(event.get("item_id"), str)
+                    and _ITEM_ID.fullmatch(event["item_id"])
+                }
+                for tier in run.tiers
+            }
+            segment_inputs = {
+                tier: sum(
+                    row["n_inputs"] for row in rows
+                    if row["row_type"] == "segment" and row["segment"] == "task"
+                    and row["tier"] == tier
+                )
+                for tier in run.tiers
+            }
+            wrong = [
+                tier for tier in run.tiers if segment_inputs[tier] != len(events_by_tier[tier])
+            ]
+            if wrong:
+                raise FormatError(f"BM25 question inputs differ from unique asked events in {wrong}")
         for tier in run.tiers:
             unavailable = {
                 prediction.item_id for prediction in predictions
@@ -957,7 +981,13 @@ def _unavailable_matches(
     window: int,
     parts: Mapping | None,
     answer_reserve: int,
+    *,
+    run: Run,
+    tokenizer: object | None,
+    chat_template: bool | None,
+    ask_index: int = 1,
 ) -> bool:
+    """Match a declined ask to its exact request and runtime token measurement."""
     if len(proofs) != 1:
         return False
     proof = proofs[0]
@@ -968,14 +998,175 @@ def _unavailable_matches(
     ):
         return False
     digest = proof.get("text_sha256")
+    if not is_bm25_arm(run.arm):
+        if parts is None:
+            return (
+                reserve <= answer_reserve
+                and isinstance(digest, str)
+                and bool(_SHA256.fullmatch(digest))
+            )
+        text = parts["prompt"] if "prompt" in parts else parts["context"]
+        return reserve == answer_reserve and digest == sha256_hex(text.encode())
     if parts is None:
-        return (
-            reserve <= answer_reserve
-            and isinstance(digest, str)
-            and bool(_SHA256.fullmatch(digest))
-        )
+        return False
+    model = run.manifest["model"]
+    sealed_template = model.get("chat_template_sha256")
+    expected_template = sealed_template is not None
+    if (
+        proof.get("ask_index") != ask_index
+        or type(chat_template) is not bool or chat_template != expected_template
+        or tokenizer is None
+        or getattr(tokenizer, "sha256", None) != model.get("tokenizer_sha256")
+        or getattr(tokenizer, "chat_template_sha256", object()) != sealed_template
+    ):
+        return False
     text = parts["prompt"] if "prompt" in parts else parts["context"]
-    return reserve == answer_reserve and digest == sha256_hex(text.encode())
+    if reserve != answer_reserve or digest != sha256_hex(text.encode()):
+        return False
+    try:
+        count_prompt = getattr(tokenizer, "count_prompt")
+        measured = count_prompt(text, chat_template=chat_template)
+    except (AttributeError, TypeError, ValueError, RuntimeError):
+        return False
+    return type(measured) is int and measured >= 0 and tokens == measured
+
+
+def is_bm25_arm(arm: str) -> bool:
+    """Whether the registered implementation for `arm` is the canonical BM25 module."""
+    try:
+        module = arm_module(arm)
+    except ContractError:
+        return False
+    return module is rag_arm and getattr(module, "CONTEXT_FROM_RECORDS", False) is True
+
+
+def _rag_source_pieces(world: World, tier: str) -> tuple[SourcePiece, ...]:
+    """Convert the learner-visible clean-world stream into adapter source pieces."""
+    return tuple(
+        SourcePiece.from_payload({
+            "kind": world.rendering,
+            "text": piece.text,
+            "session": piece.session,
+            "seq": piece.seq,
+            "piece_id": piece.piece_id,
+        })
+        for piece in world.pieces(tier)
+    )
+
+
+def _rag_search_contexts(
+    run: Run, found: Records, world: World, mode: str,
+) -> tuple[dict[tuple[str, str, int], tuple[SourcePiece, ...]], dict | None]:
+    """Independently replay every BM25 search and match its ordered derived record."""
+    expected: dict[tuple[str, str, int], tuple[SourcePiece, ...]] = {}
+    counts: Counter[tuple[str, str]] = Counter()
+    indexes = {}
+    allowed = {tier: set(world.item_ids(tier)) for tier in run.tiers}
+    for event in found.events:
+        if event.get("event") != "asked":
+            continue
+        item_id, tier = event.get("item_id"), event.get("tier")
+        if (
+            not isinstance(item_id, str) or not _ITEM_ID.fullmatch(item_id)
+            or not isinstance(tier, str) or tier not in allowed
+        ):
+            raise FormatError("a recorded BM25 question has an invalid item or tier")
+        if item_id not in allowed[tier]:
+            return expected, {"kind": "asked", "item_id": item_id, "tier": tier}
+        try:
+            question = world.question(item_id, mode)
+        except FormatError:
+            return expected, {"kind": "asked", "item_id": item_id, "tier": tier}
+        if event.get("request_sha256") != question_request_sha256(question, mode):
+            return expected, {"kind": "asked", "item_id": item_id, "tier": tier}
+        counts[item_id, tier] += 1
+        ask_index = counts[item_id, tier]
+        key = item_id, tier, ask_index
+        if tier not in indexes:
+            indexes[tier] = rag_arm.BM25Index(pieces=_rag_source_pieces(world, tier))
+        selected = indexes[tier].select(question.question)
+        references = [{"piece": piece.root_id} for piece in selected]
+        if run.derived.contexts.get(key) != references:
+            return expected, {"kind": "context", "item_id": item_id, "tier": tier}
+        expected[key] = selected
+
+    if run.derived.made or run.derived.requests:
+        raise FormatError("a BM25 run contains generated or diagnostic context records")
+    if set(run.derived.contexts) != set(expected):
+        wrong = sorted(set(run.derived.contexts) ^ set(expected))
+        if wrong:
+            item_id, tier, _ = wrong[0]
+            return expected, {"kind": "context", "item_id": item_id, "tier": tier}
+    return expected, None
+
+
+def question_activity(
+    run: Run, found: Records, tiers: Sequence[str],
+) -> dict[str, dict[str, int]] | None:
+    """Count first logical BM25 questions after their search evidence has been checked.
+
+    Reasks must also have a derived search row, but they do not add to the four first-ask
+    counters. PMI's multiple rows and generation retries count as one answer request here;
+    the existing model-call totals retain their own retry and row costs.
+    """
+    if not is_bm25_arm(run.arm):
+        return None
+    selected = tuple(tiers)
+    counts: Counter[tuple[str, str]] = Counter()
+    asked: dict[str, set[str]] = {tier: set() for tier in selected}
+    for event in found.events:
+        if event.get("event") != "asked":
+            continue
+        item_id, tier = event.get("item_id"), event.get("tier")
+        if tier not in asked or not isinstance(item_id, str):
+            continue
+        counts[item_id, tier] += 1
+        asked[tier].add(item_id)
+    expected_searches = {
+        (item_id, tier, index)
+        for (item_id, tier), amount in counts.items()
+        if tier in asked
+        for index in range(1, amount + 1)
+    }
+    recorded_searches = {
+        key for key in run.derived.contexts if key[1] in asked
+    }
+    if recorded_searches != expected_searches:
+        raise FormatError("BM25 search evidence does not cover each question and reask")
+
+    task_calls = list(_task_calls(found.rows or ()))
+    first_calls = {
+        key for key, _ in _first_task_calls(task_calls, found.events, _read_reasks(run))
+        if key[1] in asked
+    }
+    unavailable_first = {
+        (event.get("item_id"), event.get("tier"))
+        for event in found.events
+        if event.get("event") == "unavailable" and event.get("ask_index") == 1
+        and event.get("tier") in asked
+    }
+    result = {}
+    for tier in selected:
+        first_asked = {(item_id, tier) for item_id in asked[tier]}
+        first_searched = {
+            (item_id, tier) for item_id in asked[tier]
+            if (item_id, tier, 1) in recorded_searches
+        }
+        first_answered = {key for key in first_calls if key[1] == tier}
+        first_unavailable = {key for key in unavailable_first if key[1] == tier}
+        if (
+            first_searched != first_asked
+            or first_answered & first_unavailable
+            or first_answered | first_unavailable != first_asked
+        ):
+            raise FormatError("BM25 question activity does not match its search and answer evidence")
+        result[tier] = {
+            "asked": len(first_asked),
+            "searched": len(first_searched),
+            "answer_calls": len(first_answered),
+            "unavailable": len(first_unavailable),
+        }
+    return result
 
 
 def _pair_raw_calls(
@@ -1001,6 +1192,85 @@ def _pair_raw_calls(
     return by_index, unpaired, len(lines) != len(call_rows)
 
 
+def _check_rag_reasks(
+    run: Run,
+    world: World,
+    mode: str,
+    chat_template: bool | None,
+    tokenizer: object | None,
+    rag_contexts: Mapping[tuple[str, str, int], tuple[SourcePiece, ...]],
+    reasks: Sequence[Mapping],
+    task_calls: Sequence[tuple[tuple[str, str], Mapping]],
+    by_index: Mapping[int, Mapping],
+    unavailable: Mapping[tuple[str, str, int], Sequence[Mapping]],
+) -> dict | None:
+    """Check every repeated BM25 request, including its raw call or unavailable proof."""
+    expected = {key for key in rag_contexts if key[2] > 1}
+    seen: set[tuple[str, str, int]] = set()
+    calls: dict[tuple[str, str, int], list[tuple[Mapping, Mapping]]] = {}
+    for (item_id, tier), row in task_calls:
+        if row.get("probe"):
+            continue
+        index = row.get("ask_index")
+        if type(index) is not int or index < 1:
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+        key = item_id, tier, index
+        calls.setdefault(key, []).append((row, by_index.get(row["call_index"], {})))
+    for row in reasks:
+        item_id, tier, index = row.get("item_id"), row.get("tier"), row.get("ask_index")
+        key = item_id, tier, index
+        if (
+            not isinstance(item_id, str) or not isinstance(tier, str)
+            or type(index) is not int or key not in expected or key in seen
+        ):
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+        seen.add(key)
+        question = world.question(item_id, mode)
+        parts = request_parts(
+            run.arm, rag_contexts[key], question, mode, chat_template=chat_template,
+        )
+        attempt_calls = calls.get(key, ())
+        attempt_proofs = unavailable.get(key, ())
+        answer = row.get("answer")
+        if not isinstance(answer, Mapping):
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+        declined = answer.get("response_kind") == "unavailable"
+        if declined:
+            if attempt_calls or not _unavailable_matches(
+                attempt_proofs, run.execution["harness"]["served_context_w"], parts,
+                arm_settings(run.arm, chat_template)["answer_reserve_tokens"],
+                run=run, tokenizer=tokenizer, chat_template=chat_template, ask_index=index,
+            ):
+                return {"kind": "unavailable", "item_id": item_id, "tier": tier}
+            continue
+        if attempt_proofs:
+            return {"kind": "unavailable", "item_id": item_id, "tier": tier}
+        if not attempt_calls:
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+        prediction = scoring.Prediction(
+            item_id=item_id,
+            tier=tier,
+            raw_text=answer.get("raw_text", ""),
+            retry_texts=tuple(answer.get("retry_texts", ())),
+            response_kind=answer.get("response_kind", "answer"),
+            logprobs_by_option=answer.get("logprobs_by_option"),
+            ask_back_struct=answer.get("ask_back_struct"),
+        )
+        expected_hashes = _request_hashes(parts)
+        sent = [
+            (line.get("prompt_sha256"), line.get("continuation_sha256"))
+            for call, line in attempt_calls if call["retry_index"] == 0
+        ]
+        if sent != expected_hashes:
+            return {"kind": "request", "item_id": item_id, "tier": tier}
+        if not _arm_answer(parts, prediction, attempt_calls):
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+    if seen != expected:
+        item_id, tier, _ = min(expected ^ seen)
+        return {"kind": "answer", "item_id": item_id, "tier": tier}
+    return None
+
+
 def compare_questions(
     run: Run,
     found: Records,
@@ -1008,8 +1278,18 @@ def compare_questions(
     predictions: Sequence[scoring.Prediction],
     chat_template: bool | None,
     diagnostic: DiagnosticInput | None = None,
+    *,
+    tokenizer: object | None = None,
 ) -> dict | None:
     """첫 물음의 요청, 답과 불가의 근거. 처음 다른 자리나 None."""
+    mode = run.sealed_mode
+    rag_contexts = None
+    if is_bm25_arm(run.arm):
+        if mode is None:
+            return None
+        rag_contexts, difference = _rag_search_contexts(run, found, world, mode)
+        if difference is not None:
+            return difference
     lines, bad_lines = read_objects(run.path / CALLS_NAME)
     by_index, unpaired, wrong_count = _pair_raw_calls(lines, found.rows)
     task_calls = list(_task_calls(found.rows))
@@ -1037,7 +1317,7 @@ def compare_questions(
     failed: set[tuple[str, str]] = set()
     asked: dict[tuple[str, str], Mapping] = {}
     asked_count: Counter[tuple[str, str]] = Counter()
-    unavailable: dict[tuple[str, str], list[Mapping]] = {}
+    unavailable: dict[tuple[str, str, int], list[Mapping]] = {}
     misplaced: set[tuple[str, str]] = set()
     for event in found.events:
         name = event.get("event")
@@ -1053,13 +1333,12 @@ def compare_questions(
             if type(index) is not int or index < 1 or asked_count[key] != index:
                 misplaced.add(key)
                 max_ask.setdefault(key, 0)
-            elif index == 1:
-                unavailable.setdefault(key, []).append(event)
+            else:
+                unavailable.setdefault((*key, index), []).append(event)
     for reask in reasks:
         see_index((reask.get("item_id"), reask.get("tier")), reask)
     uncounted = {key for key, index in max_ask.items() if index > asked_count[key]}
 
-    mode = run.sealed_mode
     window = run.execution["harness"]["served_context_w"]
     reserve = MAX_NEW_TOKENS
     listed = None
@@ -1081,6 +1360,10 @@ def compare_questions(
         if run.in_arm_group:
             if diagnostic is not None:
                 context = listed.diagnostic_parts(diagnostic, world, item_id, tier, mode)
+            elif rag_contexts is not None:
+                context = rag_contexts.get((item_id, tier, 1))
+                if context is None:
+                    return {"kind": "context", **place}
             else:
                 context = world.pieces(tier) if listed is None else listed.parts_for(world, item_id, tier)
             if context is None:
@@ -1105,9 +1388,16 @@ def compare_questions(
             and event.get("request_sha256") != question_request_sha256(question, mode)
         ):
             return {"kind": "asked", **place}
+        if declined and calls and rag_contexts is not None:
+            return {"kind": "unavailable", **place}
         if key in misplaced or (
-            declined and not _unavailable_matches(unavailable.get(key, ()), window, parts, reserve)
+            declined and not _unavailable_matches(
+                unavailable.get((*key, 1), ()), window, parts, reserve,
+                run=run, tokenizer=tokenizer, chat_template=chat_template,
+            )
         ):
+            return {"kind": "unavailable", **place}
+        if not declined and unavailable.get((*key, 1)) and rag_contexts is not None:
             return {"kind": "unavailable", **place}
         if key in unpaired_items:
             return {"kind": "answer", **place}
@@ -1121,6 +1411,13 @@ def compare_questions(
             matches = _unrebuilt_text(prediction, calls)
         if not matches:
             return {"kind": "answer", **place}
+
+    if rag_contexts is not None:
+        if difference := _check_rag_reasks(
+            run, world, mode, chat_template, tokenizer, rag_contexts, reasks,
+            task_calls, by_index, unavailable,
+        ):
+            return difference
 
     for item_id, tier in max_ask:
         if not (isinstance(item_id, str) and _ITEM_ID.fullmatch(item_id) and tier in vocab.TIERS):

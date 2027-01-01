@@ -241,13 +241,210 @@ def test_the_tiers_that_were_not_run_are_told(tmp_path, f1):
         assert all(shown_tiers(text, title) == tiers for title in BY_TIER)
 
 
-def test_the_tiers_of_another_world_are_not_known(tmp_path, worlds, good):
+def test_a_different_world_is_rejected_before_scoring(tmp_path, worlds, good):
     run = copy_run(good, tmp_path)
-    _, meta = scored(run, worlds / "ex_f2", code=3)
-    assert meta["tiers_not_run"] is None
-    runs, text = reported(tmp_path, run)
-    assert runs["r1"]["tiers_not_run"] == "NOT RUN"
-    assert shown_tiers(text, BY_TIER[0]) == list(runs["r1"]["tiers"])
+    other = worlds / "ex_f2"
+    before = doubles.tree(run), doubles.tree(other)
+    assert main.main([
+        "score", "--run-dir", str(run), "--oracle-dir", str(other / "oracle"), "--mode", "gen"
+    ]) == 2
+    assert (doubles.tree(run), doubles.tree(other)) == before
+    assert not (run / "result.json").exists() and not (run / "score_meta.json").exists()
+
+
+def test_rag_activity_is_reported_by_run_and_tier(tmp_path, f1, monkeypatch):
+    run = play(tmp_path, f1)
+    scored(run, f1)
+    described = report.describe_run(run)
+    described["arm"] = "rag"
+    activity = {
+        "in": {"asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1},
+        "near": {"asked": 2, "searched": 2, "answer_calls": 2, "unavailable": 0},
+        "over2": {"asked": 1, "searched": 1, "answer_calls": 1, "unavailable": 0},
+    }
+    described["question_activity"] = {
+        name: sum(tier[name] for tier in activity.values())
+        for name in ("asked", "searched", "answer_calls", "unavailable")
+    }
+    for tier, cell in described["tiers"].items():
+        cell["question_activity"] = activity[tier]
+    monkeypatch.setattr(report, "describe_run", lambda *_args, **_kwargs: described)
+
+    written = report.build([run])
+    record = json.loads(written["report.json"])
+    shown = written["report.md"].decode()
+    assert record["runs"][0]["question_activity"] == {
+        "asked": 4, "searched": 4, "answer_calls": 3, "unavailable": 1,
+    }
+    assert record["runs"][0]["tiers"]["in"]["question_activity"] == activity["in"]
+    assert "## RAG 검색 활동" in shown
+    assert "| r1 | 근거 자격 있음 | 전체 | asked | 4 |" in shown
+    assert "| r1 | 근거 자격 있음 | in | answer_calls | 0 |" in shown
+    assert "| r1 | 근거 자격 있음 | in | unavailable | 1 |" in shown
+    assert "PMI 원시 행은 합친다" in shown
+
+
+def test_score_only_saves_activity_after_all_comparisons_pass(tmp_path, f1, monkeypatch):
+    activity_calls = []
+    activity_results = []
+    monkeypatch.setattr(score.integrity, "is_bm25_arm", lambda arm: arm == "ctx-full")
+    monkeypatch.setattr(score.integrity, "compare_questions", lambda *_args, **_kwargs: None)
+
+    def question_activity(_run, found, tiers):
+        activity_calls.append(tuple(tiers))
+        rows = {
+            tier: sum(
+                event.get("event") == "asked" and event.get("tier") == tier
+                for event in found.events
+            )
+            for tier in tiers
+        }
+        activity = {
+            tier: {
+                "asked": count,
+                "searched": count,
+                "answer_calls": count,
+                "unavailable": 0,
+            }
+            for tier, count in rows.items()
+        }
+        activity_results.append(activity)
+        return activity
+
+    monkeypatch.setattr(score.integrity, "question_activity", question_activity)
+    run = play(tmp_path / "matched", f1)
+    _, meta = scored(run, f1)
+    activity = activity_results[0]
+    assert meta["question_match"] is True and meta["question_activity"] == activity
+    assert activity_calls == [("in", "near", "over2")]
+
+    saved_meta = (run / "score_meta.json").read_bytes()
+    forged = json.loads(saved_meta)
+    forged["question_activity"]["in"].update(answer_calls=0, unavailable=1)
+    save(run / "score_meta.json", canon.json_bytes(forged) + b"\n")
+    with pytest.raises(ContractError) as caught:
+        score.check_scored_with_done(integrity.open_run(run))
+    assert caught.value.code == LEDGER_MISMATCH
+    save(run / "score_meta.json", saved_meta)
+
+    monkeypatch.setattr(
+        score.integrity, "compare_questions",
+        lambda *_args, **_kwargs: {"kind": "answer", "item_id": "F1-q1", "tier": "in"},
+    )
+    failed = play(tmp_path / "failed", f1, run_id="r2")
+    _, refused_meta = scored(failed, f1)
+    assert refused_meta["question_match"] is False and refused_meta["question_activity"] is None
+    assert activity_calls == [("in", "near", "over2")]
+
+
+def test_a_historical_v3_rag_score_without_activity_is_read_as_not_run(tmp_path, f1, monkeypatch):
+    run = play(tmp_path, f1)
+    scored(run, f1)
+    old_meta = json.loads((run / "score_meta.json").read_bytes())
+    old_meta.pop("question_activity", None)
+    save(run / "score_meta.json", canon.json_bytes(old_meta) + b"\n")
+    opened = integrity.open_run(run)
+    manifest = {
+        **opened.manifest,
+        "execution": {**opened.execution, "arm": "rag"},
+    }
+    historical = integrity.Run(opened.path, manifest, opened.manifest_sha256)
+    monkeypatch.setattr(report.integrity, "open_run", lambda *_args, **_kwargs: historical)
+    monkeypatch.setattr(report.integrity, "is_bm25_arm", lambda arm: arm == "rag")
+
+    described = report.describe_run(run)
+    assert described["question_activity"] is None
+    assert all(cell["question_activity"] is None for cell in described["tiers"].values())
+    rendered = report.render_markdown([described])
+    activity = table(rendered, "RAG 검색 활동")
+    assert [row for row in activity[1:] if row[2] == "전체"] == [
+        ["r1", "근거 자격 있음", "전체", name, "NOT RUN"]
+        for name in ("asked", "searched", "answer_calls", "unavailable")
+    ]
+
+
+def test_runtime_prompt_tokenizer_matches_plain_runtime_special_tokens(tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers, processors
+
+    raw = Tokenizer(models.WordLevel(
+        {"[UNK]": 0, "<s>": 1, "</s>": 2, "hello": 3}, unk_token="[UNK]"
+    ))
+    raw.pre_tokenizer = pre_tokenizers.Whitespace()
+    raw.post_processor = processors.BertProcessing(("</s>", 2), ("<s>", 1))
+    path = tmp_path / "tokenizer.json"
+    raw.save(str(path))
+    digest = canon.sha256_file(path)
+    runtime = score._RuntimePromptTokenizer(
+        path,
+        {"files": {"tokenizer.json": digest}, "tokenizer_sha256": digest,
+         "chat_template_sha256": None},
+    )
+    assert runtime.sha256 == digest
+    assert runtime.chat_template_sha256 is None
+    assert runtime.count_prompt("hello", chat_template=False) == 3
+
+
+def test_runtime_prompt_tokenizer_matches_bound_chat_template(tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    raw = Tokenizer(models.WordLevel(
+        {"[UNK]": 0, "<s>": 1, "user": 2, "assistant": 3, ":": 4, "hello": 5},
+        unk_token="[UNK]",
+    ))
+    raw.pre_tokenizer = pre_tokenizers.Whitespace()
+    template = (
+        "{{ bos_token }}{% for message in messages %}{{ message['role'] }}: "
+        "{{ message['content'] }}{% endfor %}{% if add_generation_prompt %}assistant:{% endif %}"
+    )
+    saved = PreTrainedTokenizerFast(
+        tokenizer_object=raw, unk_token="[UNK]", bos_token="<s>", chat_template=template,
+    )
+    folder = tmp_path / "assets"
+    saved.save_pretrained(folder)
+    names = [name for name in score._RuntimePromptTokenizer._FILES if (folder / name).is_file()]
+    hashes = {name: canon.sha256_file(folder / name) for name in names}
+    model = {
+        "files": hashes,
+        "tokenizer_sha256": hashes["tokenizer.json"],
+        "chat_template_sha256": canon.sha256_hex(template.encode()),
+    }
+
+    runtime = score._RuntimePromptTokenizer(folder, model)
+    rendered = saved.apply_chat_template(
+        [{"role": "user", "content": "hello"}], tokenize=False, add_generation_prompt=True
+    )
+    expected = len(saved(rendered, add_special_tokens=False)["input_ids"])
+    assert runtime.chat_template_sha256 == model["chat_template_sha256"]
+    assert runtime.count_prompt("hello", chat_template=True) == expected
+
+    config = folder / "tokenizer_config.json"
+    config.write_bytes(config.read_bytes() + b" ")
+    with pytest.raises(FormatError):
+        score._RuntimePromptTokenizer(folder, model)
+
+
+def test_runtime_prompt_tokenizer_refuses_unbound_or_missing_template_assets(tmp_path):
+    from tokenizers import Tokenizer, models
+
+    raw = Tokenizer(models.WordLevel({"[UNK]": 0, "hello": 1}, unk_token="[UNK]"))
+    path = tmp_path / "tokenizer.json"
+    raw.save(str(path))
+    digest = canon.sha256_file(path)
+    wrong = {
+        "files": {"tokenizer.json": "0" * 64},
+        "tokenizer_sha256": "0" * 64,
+        "chat_template_sha256": None,
+    }
+    with pytest.raises(FormatError):
+        score._RuntimePromptTokenizer(path, wrong)
+    missing = {
+        "files": {"tokenizer.json": digest, "tokenizer_config.json": "1" * 64},
+        "tokenizer_sha256": digest,
+        "chat_template_sha256": "2" * 64,
+    }
+    with pytest.raises(FormatError):
+        score._RuntimePromptTokenizer(path, missing)
 
 
 def test_the_report_names_the_world_of_each_run(tmp_path, worlds):
@@ -629,10 +826,10 @@ def test_a_line_without_its_hashes_does_not_fit(tmp_path, f1, good, column, file
 def test_a_meta_record_of_the_earlier_version_is_scored_again(tmp_path, f1, good):
     run = copy_run(good, tmp_path)
     scored(run, f1)
-    edit_json(run / "score_meta.json", schema_version="fcl.score-meta/v1")
+    edit_json(run / "score_meta.json", schema_version="fcl.score-meta/v2")
     reported(tmp_path, run, code=2)
     _, meta = scored(run, f1)
-    assert meta["schema_version"] == "fcl.score-meta/v2"
+    assert meta["schema_version"] == "fcl.score-meta/v3"
     reported(tmp_path, run)
     record = json.loads((tmp_path / "report/report.json").read_bytes())
     assert record["schema_version"] == "fcl.eval-report/v2"

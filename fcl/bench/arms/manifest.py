@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import ModuleType
 
-from fcl.bench.arms import base, ctx_full, oracle_ctx
+from fcl.bench.arms import base, ctx_full, oracle_ctx, rag
 from fcl.contracts import registry
 from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, SELECTOR_VERSION, check_selection
 from fcl.contracts.errors import FormatError
@@ -24,6 +24,7 @@ from fcl.runtime.manifest import STOP_RULES
 
 ARM_MODULES = {base.NAME: base, ctx_full.NAME: ctx_full}
 ARM_MODULES.update(dict.fromkeys(DIAGNOSTIC_ARMS, oracle_ctx))
+ARM_MODULES[rag.NAME] = rag
 MAX_NEW_TOKENS = 40
 
 
@@ -48,9 +49,10 @@ def arm_settings(
     """답에 영향을 주는 설정 전부. `chat_template`은 backend가 chat template을 적용하는가다."""
     if type(chat_template) is not bool:
         raise FormatError("arm settings: chat_template is a boolean")
+    module = arm_module(arm)
     settings = {
         "arm": arm,
-        "context": arm_module(arm).CONTEXT_SCHEME,
+        "context": module.CONTEXT_SCHEME,
         "prompt_template_sha256": PROMPT_TEMPLATE_SHA256,
         "chat_template_applied": chat_template,
         "max_new_tokens": MAX_NEW_TOKENS,
@@ -62,6 +64,8 @@ def arm_settings(
         "pmi_prior_context": ANSWER_CUE,
         "pmi_option_prefix": "" if chat_template else " ",
     }
+    if module is rag:
+        settings.update(rag.ARM_SETTINGS)
     if diagnostic is not None:
         check_selection(arm, diagnostic["k"], diagnostic["fill_tokens"])
         if tokenizer_sha256 is None:

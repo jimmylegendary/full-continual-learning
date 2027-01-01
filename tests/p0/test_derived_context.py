@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 from types import ModuleType
 
 import pytest
 
+from fcl.bench.arms import adapter as arm_adapter
+from fcl.bench.arms import rag as rag_arm
 from fcl.bench.arms.adapter import TransformerAdapter
 from fcl.bench.arms.carry import request_parts
 from fcl.bench.arms.manifest import ARM_MODULES
-from fcl.bench.eval import integrity
+from fcl.bench.eval import integrity, report
 from fcl.contracts import canon, files, registry
 from fcl.contracts.adapter import Answer, GeneratedText, SourcePiece, digest_state
 from fcl.contracts.errors import INTERNAL, LEDGER_MISMATCH, FormatError
@@ -68,6 +72,12 @@ def open_arm(patch, name):
 def registered(monkeypatch):
     with open_arm(monkeypatch, "ctx-compact"), open_arm(monkeypatch, "rag"):
         yield
+
+
+@pytest.fixture
+def registered_bm25(monkeypatch):
+    monkeypatch.setitem(registry.ARMS["transformer"], rag_arm.NAME, None)
+    yield
 
 
 @pytest.fixture(scope="session")
@@ -301,6 +311,332 @@ def test_a_list_of_pieces_without_a_made_text_is_enough(
         _, meta = scored(run, little_world)
         assert meta["ledger_checks"]["made_texts"] is True and meta["question_match"] is False
         assert meta["question_difference"]["kind"] == "context"
+
+
+@pytest.mark.parametrize("mode", ["gen", "choice-gen", "choice-pmi"])
+def test_registered_bm25_rebuilds_question_requests_and_raw_calls(
+    tmp_path, little_world, registered_bm25, mode,
+):
+    harness = Harness(tmp_path, little_world, tiers=["over2"], arm=rag_arm.NAME, mode=mode)
+    run = harness.play()
+    _, meta = scored(run, little_world, mode=mode)
+    assert integrity.is_bm25_arm("rag")
+    assert meta["question_match"] is True
+    run_record = integrity.open_run(run)
+    activity = integrity.question_activity(
+        run_record, integrity.read_records(run_record, ended=True), ["over2"],
+    )
+    asked = len(harness.asked_in("over2"))
+    assert activity == {
+        "over2": {"asked": asked, "searched": asked, "answer_calls": asked, "unavailable": 0}
+    }
+    if mode == "choice-pmi":
+        assert len(doubles.calls(doubles.metrics(tmp_path))) > asked
+
+
+def test_registered_bm25_rejects_derived_order_changes(
+    tmp_path, little_world, registered_bm25,
+):
+    harness = Harness(tmp_path, little_world, tiers=["over2"], arm=rag_arm.NAME)
+    run = harness.play()
+    _, meta = scored(run, little_world)
+    assert meta["question_match"] is True
+    entries = doubles.lines(run / DERIVED)
+    context = next(row for row in entries if row["kind"] == "context")
+    assert len(context["parts"]) > 1
+    context["parts"].reverse()
+    save_lines(run / DERIVED, entries)
+    relist(run)
+
+    _, meta = scored(run, little_world)
+    assert meta["question_match"] is False
+    assert meta["question_difference"]["kind"] == "context"
+
+
+def test_registered_bm25_reasks_are_checked_without_inflating_first_counts(
+    tmp_path, f1, registered_bm25,
+):
+    harness = Harness(tmp_path, f1, tiers=["in"], arm=rag_arm.NAME)
+
+    def ask_twice(client, item):
+        answer(client, harness, item)
+        answer(client, harness, item)
+
+    run = harness.play(ask=ask_twice)
+    _, meta = scored(run, f1)
+    assert meta["question_match"] is True
+    derived = doubles.lines(run / DERIVED)
+    assert [(row["item_id"], row["ask_index"]) for row in derived] == [
+        (harness.asked_in("in")[0], 1), (harness.asked_in("in")[0], 2),
+    ]
+    assert len(doubles.lines(run / "outputs/reasks.jsonl")) == 1
+    assert meta["question_activity"] == {
+        "in": {"asked": 1, "searched": 1, "answer_calls": 1, "unavailable": 0}
+    }
+    assert len(doubles.calls(doubles.metrics(tmp_path))) == 2
+
+
+def test_registered_bm25_requires_ask_indexes_on_task_calls(
+    tmp_path, f1, registered_bm25,
+):
+    harness = Harness(tmp_path, f1, tiers=["in"], arm=rag_arm.NAME)
+    run = harness.play()
+    rows = doubles.metrics(tmp_path)
+    for row in rows:
+        if row["row_type"] == "call" and row["segment"] == "task":
+            row.pop("ask_index", None)
+    save_lines(run / "metrics.jsonl", rows)
+    relist(run)
+
+    run_record = integrity.open_run(run)
+    found = integrity.read_records(run_record, ended=True)
+    predictions, _ = integrity.read_predictions(run / "outputs/predictions.jsonl")
+    difference = integrity.compare_questions(
+        run_record, found, integrity.World(Path(f1), "doc"),
+        [prediction for _, prediction in predictions], integrity.arm_template(run_record),
+    )
+    assert difference == {
+        "kind": "answer", "item_id": harness.asked_in("in")[0], "tier": "in",
+    }
+
+
+def test_registered_bm25_checks_unique_asked_count_against_task_segment_inputs(
+    tmp_path, f1, registered_bm25,
+):
+    harness = Harness(tmp_path, f1, tiers=["in"], arm=rag_arm.NAME)
+    run = harness.play()
+    rows = doubles.metrics(tmp_path)
+    task = next(
+        row for row in rows
+        if row["row_type"] == "segment" and row["segment"] == "task" and row["tier"] == "in"
+    )
+    task["n_inputs"] = 0
+    save_lines(run / "metrics.jsonl", rows)
+    relist(run)
+
+    run_record = integrity.open_run(run)
+    found = integrity.read_records(run_record, ended=True)
+    predictions, _ = integrity.read_predictions(run / "outputs/predictions.jsonl")
+    checks, _ = integrity.check_ledger(
+        run_record, found, integrity.World(Path(f1), "doc"),
+        [prediction for _, prediction in predictions], ["in"], {},
+    )
+    assert checks["asked_items"] is False
+
+
+def runtime_prompt_counter(tokenizer_dir):
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_dir, local_files_only=True)
+    template_hash = canon.sha256_hex(tokenizer.chat_template.encode())
+
+    class PromptCounter:
+        sha256 = canon.sha256_file(tokenizer_dir / "tokenizer.json")
+        chat_template_sha256 = template_hash
+
+        def count_prompt(self, text, *, chat_template):
+            if chat_template:
+                text = tokenizer.apply_chat_template(
+                    [{"role": "user", "content": text}], tokenize=False,
+                    add_generation_prompt=True,
+                )
+                return len(tokenizer(text, add_special_tokens=False)["input_ids"])
+            return len(tokenizer(text, add_special_tokens=True)["input_ids"])
+
+    return PromptCounter()
+
+
+def test_registered_bm25_validates_empty_calls_unavailable_proofs_and_report(
+    tmp_path, f1, registered_bm25, monkeypatch,
+):
+    from tests.p0 import tiny_model
+    from transformers import AutoTokenizer
+
+    tokenizer_dir = tiny_model.build_tiny_tokenizer(
+        tiny_model.default_corpus()[:100], tmp_path / "prompt-tokenizer", 400,
+    )
+    prompt_counter = runtime_prompt_counter(tokenizer_dir)
+
+    class CountingBackend(Scripted):
+        def __init__(self, *args):
+            super().__init__(*args)
+            self._runtime_tokenizer = AutoTokenizer.from_pretrained(
+                tokenizer_dir, local_files_only=True,
+            )
+            self.model_record["tokenizer_sha256"] = prompt_counter.sha256
+            self.model_record["chat_template_sha256"] = prompt_counter.chat_template_sha256
+            self.model_record["files"].update({
+                name: canon.sha256_file(tokenizer_dir / name)
+                for name in (
+                    "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
+                    "added_tokens.json", "chat_template.jinja", "config.json",
+                )
+                if (tokenizer_dir / name).is_file()
+            })
+
+        def count_tokens(self, prompt):
+            text = self._runtime_tokenizer.apply_chat_template(
+                [{"role": "user", "content": prompt}], tokenize=False,
+                add_generation_prompt=True,
+            )
+            count = len(self._runtime_tokenizer(text, add_special_tokens=False)["input_ids"])
+            if self._token_counts is not None:
+                self._token_counts[canon.sha256_hex(prompt.encode())] = count
+            return count
+
+    class EmptySelectionIndex:
+        index_bytes = 0
+        index_items = 0
+
+        def __init__(self, pieces=()):
+            pass
+
+        def add_piece(self, piece):
+            pass
+
+        def select(self, question_text):
+            return ()
+
+    monkeypatch.setattr(rag_arm, "BM25Index", EmptySelectionIndex)
+    monkeypatch.setattr(arm_adapter, "BM25Index", EmptySelectionIndex)
+    harness = Harness(
+        tmp_path, f1, tiers=["in"], arm=rag_arm.NAME, served_w=1, backend=CountingBackend,
+    )
+
+    def ask_twice(client, item):
+        answer(client, harness, item)
+        answer(client, harness, item)
+
+    run = harness.play(ask=ask_twice)
+    calls = run / "outputs/calls.jsonl"
+    assert calls.is_file() and calls.read_bytes() == b""
+    assert [row["ask_index"] for row in doubles.lines(run / "events.jsonl")
+            if row["event"] == "unavailable"] == [1, 2]
+    result, meta = scored(run, f1, extra=("--tokenizer", str(tokenizer_dir)))
+    assert result["invalid_reasons"] == []
+    assert meta["question_match"] is True
+    expected = {"asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1}
+    assert meta["question_activity"] == {"in": expected}
+    assert doubles.lines(run / DERIVED)[0]["parts"] == []
+
+    described = report.describe_run(run)
+    assert described["question_activity"] == expected
+    assert described["tiers"]["in"]["question_activity"] == expected
+    built = report.build([run])
+    published = json.loads(built[report.REPORT_JSON])
+    assert published["runs"][0]["question_activity"] == expected
+    assert published["runs"][0]["tiers"]["in"]["question_activity"] == expected
+
+    scored_run = integrity.open_run(run)
+    found = integrity.read_records(scored_run, ended=True)
+    world = integrity.World(Path(f1), "doc")
+    prediction_rows, _ = integrity.read_predictions(run / "outputs/predictions.jsonl")
+    predictions = [prediction for _, prediction in prediction_rows]
+    chat_template = integrity.arm_template(scored_run)
+    base_proof = next(
+        event for event in doubles.lines(run / "events.jsonl") if event["event"] == "unavailable"
+    )
+    assert integrity.compare_questions(
+        scored_run, found, world, predictions, chat_template, tokenizer=prompt_counter,
+    ) is None
+
+    missing_calls = copy_run(run, tmp_path / "missing-calls")
+    (missing_calls / "outputs/calls.jsonl").unlink()
+    missing_run = integrity.open_run(missing_calls)
+    with pytest.raises(FileNotFoundError):
+        integrity.compare_questions(
+            missing_run, integrity.read_records(missing_run, ended=True), world, predictions,
+            chat_template, tokenizer=prompt_counter,
+        )
+
+    wrong_index = copy_run(run, tmp_path / "wrong-index")
+    events_path = wrong_index / "events.jsonl"
+    events = doubles.lines(events_path)
+    proof = next(event for event in events if event["event"] == "unavailable")
+    proof["ask_index"] = 2
+    save_lines(events_path, events)
+    relist(wrong_index)
+    wrong_run = integrity.open_run(wrong_index)
+    wrong_difference = integrity.compare_questions(
+        wrong_run, integrity.read_records(wrong_run, ended=True), world, predictions,
+        chat_template, tokenizer=prompt_counter,
+    )
+    assert wrong_difference == {
+        "kind": "unavailable", "item_id": harness.asked_in("in")[0], "tier": "in",
+    }
+
+    missing_proof = copy_run(run, tmp_path / "missing-proof")
+    events_path = missing_proof / "events.jsonl"
+    events = [event for event in doubles.lines(events_path) if event["event"] != "unavailable"]
+    save_lines(events_path, events)
+    relist(missing_proof)
+    missing_run = integrity.open_run(missing_proof)
+    missing_difference = integrity.compare_questions(
+        missing_run, integrity.read_records(missing_run, ended=True), world, predictions,
+        chat_template, tokenizer=prompt_counter,
+    )
+    assert missing_difference == {
+        "kind": "unavailable", "item_id": harness.asked_in("in")[0], "tier": "in",
+    }
+
+    wrong_length = copy_run(run, tmp_path / "wrong-length")
+    events_path = wrong_length / "events.jsonl"
+    events = doubles.lines(events_path)
+    proof = next(event for event in events if event["event"] == "unavailable")
+    proof["tokens_in"] += 1
+    save_lines(events_path, events)
+    relist(wrong_length)
+    wrong_length_run = integrity.open_run(wrong_length)
+    wrong_length_difference = integrity.compare_questions(
+        wrong_length_run, integrity.read_records(wrong_length_run, ended=True), world, predictions,
+        chat_template, tokenizer=prompt_counter,
+    )
+    assert wrong_length_difference == {
+        "kind": "unavailable", "item_id": harness.asked_in("in")[0], "tier": "in",
+    }
+
+    answered_harness = Harness(
+        tmp_path / "answered", f1, tiers=["in"], arm=rag_arm.NAME, backend=CountingBackend,
+    )
+    answered_run = answered_harness.play()
+    call_bearing = copy_run(run, tmp_path / "call-bearing")
+    call_root = call_bearing.parent.parent
+    metrics = doubles.metrics(call_root)
+    answer_rows = doubles.metrics(tmp_path / "answered")
+    metrics.extend(row for row in answer_rows if row["row_type"] == "call")
+    save_lines(call_bearing / "metrics.jsonl", metrics)
+    save_lines(
+        call_bearing / "outputs/calls.jsonl",
+        doubles.lines(answered_run / "outputs/calls.jsonl"),
+    )
+    relist(call_bearing)
+    call_run = integrity.open_run(call_bearing)
+    call_difference = integrity.compare_questions(
+        call_run, integrity.read_records(call_run, ended=True), world, predictions,
+        chat_template, tokenizer=prompt_counter,
+    )
+    assert call_difference == {
+        "kind": "unavailable", "item_id": harness.asked_in("in")[0], "tier": "in",
+    }
+
+    answered_record = integrity.open_run(answered_run)
+    answered_predictions, _ = integrity.read_predictions(
+        answered_run / "outputs/predictions.jsonl",
+    )
+    answered_events_path = answered_run / "events.jsonl"
+    answered_events = doubles.lines(answered_events_path)
+    answered_events.append(base_proof)
+    save_lines(answered_events_path, answered_events)
+    relist(answered_run)
+    answered_record = integrity.open_run(answered_run)
+    answered_difference = integrity.compare_questions(
+        answered_record, integrity.read_records(answered_record, ended=True), world,
+        [prediction for _, prediction in answered_predictions],
+        integrity.arm_template(answered_record),
+    )
+    assert answered_difference == {
+        "kind": "unavailable", "item_id": harness.asked_in("in")[0], "tier": "in",
+    }
 
 
 def save_lines(path, entries):

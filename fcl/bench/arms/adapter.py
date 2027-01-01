@@ -24,7 +24,9 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from fcl.bench.arms.carry import request_parts
-from fcl.bench.arms.manifest import arm_settings
+from fcl.bench.arms import rag
+from fcl.bench.arms.manifest import arm_module, arm_settings
+from fcl.bench.arms.rag import BM25Index
 from fcl.contracts.adapter import (
     Answer,
     Backend,
@@ -64,6 +66,7 @@ class TransformerAdapter(GroupAdapter):
         self._backend = backend
         self._chat_template = backend.model_record["chat_template_sha256"] is not None
         self._diagnostic = spec.diagnostic_input
+        self._arm_module = arm_module(spec.arm)
         self._tier = "in"
         if (self._diagnostic is not None) != (spec.arm in DIAGNOSTIC_ARMS):
             raise FormatError("a diagnostic arm requires its verified input")
@@ -75,6 +78,7 @@ class TransformerAdapter(GroupAdapter):
             settings = {"diagnostic": self._diagnostic.seal, "tokenizer_sha256": tokenizer}
         self._settings = arm_settings(spec.arm, self._chat_template, **settings)
         self._pieces: list[SourcePiece] = []
+        self._index = BM25Index() if self._arm_module is rag else None
         self._opened: dict[str, SourcePiece] = {}  # diff의 기준: 열거나 복원한 때의 조각
 
     def arm_manifest(self) -> Mapping:
@@ -84,23 +88,38 @@ class TransformerAdapter(GroupAdapter):
 
     def _change(self) -> StateChange:
         size = _amounts(self._pieces)
-        return StateChange(StateSize(state_bytes=size["bytes"], records=size["pieces"]))
+        index_bytes = 0 if self._index is None else self._index.index_bytes
+        index_items = 0 if self._index is None else self._index.index_items
+        return StateChange(
+            StateSize(
+                state_bytes=size["bytes"] + index_bytes,
+                index_items=index_items,
+                records=size["pieces"],
+            )
+        )
+
+    def _replace_live_pieces(self, remaining: Sequence[SourcePiece]) -> None:
+        pieces = list(remaining)
+        index = BM25Index(pieces) if self._arm_module is rag else None
+        self._pieces, self._index = pieces, index
 
     def feed_piece(self, piece: SourcePiece) -> StateChange:
         self._pieces.append(piece)
+        if self._index is not None:
+            self._index.add_piece(piece)
         return self._change()
 
     def end_feed(self) -> StateChange:
         return self._change()
 
     def retract_source(self, root_id: str, remaining: Sequence[SourcePiece]) -> StateChange:
-        self._pieces = list(remaining)
+        self._replace_live_pieces(remaining)
         return self._change()
 
     def replace_source(
         self, root_id: str, replacement: SourcePiece, remaining: Sequence[SourcePiece]
     ) -> StateChange:
-        self._pieces = list(remaining)  # 새 조각이 옛 조각의 자리에 들어 있다
+        self._replace_live_pieces(remaining)  # 새 조각은 옛 조각의 논리 자리에 들어 있다
         return self._change()
 
     def state_digest(self) -> str:
@@ -124,7 +143,9 @@ class TransformerAdapter(GroupAdapter):
 
     def restore(self, directory: Path) -> StateChange:
         data = (directory / PIECES_FILE).read_bytes()
-        self._pieces = [SourcePiece(**parse_json(line)) for line in data.split(b"\n")[:-1]]
+        pieces = [SourcePiece(**parse_json(line)) for line in data.split(b"\n")[:-1]]
+        index = BM25Index(pieces) if self._arm_module is rag else None
+        self._pieces, self._index = pieces, index
         self._opened = {piece.root_id: piece for piece in self._pieces}
         return self._change()
 
@@ -153,12 +174,17 @@ class TransformerAdapter(GroupAdapter):
         if self._diagnostic is not None:
             row = self._diagnostic.row(self._tier, question.item_id)
             diagnostic = row.live_parts({piece.root_id: piece.text for piece in self._pieces})
+        context = None
+        if diagnostic is not None:
+            context = tuple(diagnostic)
+        elif self._arm_module is rag:
+            context = self._index.select(question.question)
         parts = request_parts(
-            self._arm, self._pieces if diagnostic is None else diagnostic,
-            question, mode, chat_template=self._chat_template,
+            self._arm, self._pieces if context is None else context, question, mode,
+            chat_template=self._chat_template,
         )
         answer = self._score_options(parts) if mode == "choice-pmi" else self._generate(parts)
-        return answer if diagnostic is None else replace(answer, context=diagnostic)
+        return answer if context is None else replace(answer, context=context)
 
     def _generate(self, parts: Mapping) -> Answer:
         prompt, limit = parts["prompt"], parts["max_new_tokens"]
