@@ -19,8 +19,9 @@ import pytest
 
 from experiments.p1.uj1 import ceiling_floor as cf
 from fcl.bench.data.tokens import TokenCounter
+from fcl.bench.eval import integrity, score
 from fcl.contracts import files
-from fcl.contracts.errors import SealError
+from fcl.contracts.errors import ContractError, LEDGER_MISMATCH, SealError
 from fcl.contracts.seal import derive_sealed_seed
 from fcl.model.data_ext.worlds import make_world
 from fcl.model.groups.binding import check_not_placeholder
@@ -535,12 +536,43 @@ def test_an_edited_sealed_run_can_be_identified_but_cannot_be_reported(pair, tmp
 
 @pytest.mark.parametrize("field", ["stream_match", "question_match"])
 @pytest.mark.parametrize("value", [False, None])
-def test_scoring_requires_both_comparisons_to_match(pair, tmp_path, capsys, field, value):
-    (base, full), given = pair
+def test_scoring_requires_both_comparisons_to_match(pair, tmp_path, field, value):
+    (base, _), _ = pair
     copy = editable(base, tmp_path / "copy")
-    in_json("score_meta.json", field, value=value)(copy)
-    told = refuse(capsys, tmp_path / "out", [copy, full], given)
-    assert "LEDGER_MISMATCH" in told and field in told
+    meta_path = copy / integrity.SCORE_META_FILE
+    meta = score.read_meta(meta_path)
+    assert meta[field] is True
+    differences = {
+        "stream_match": {"kind": "piece", "tier": None, "position": 1},
+        "question_match": {"kind": "answer", "item_id": "example", "tier": "in"},
+    }
+    meta[field] = value
+    meta[field.replace("_match", "_difference")] = differences[field] if value is False else None
+    blockers = set(meta["evidence_blockers"])
+    blockers.add(field)
+    meta["evidence_blockers"] = [name for name in score.BLOCKERS if name in blockers]
+    meta["evidence_eligible"] = not meta["evidence_blockers"]
+    score.write_meta(meta_path, meta)
+    run = integrity.open_run(copy)
+    score.write_comparison_proof(copy / integrity.SCORE_COMPARISONS_FILE, run, meta)
+    _, checked = score.check_scored(run)
+    assert checked[field] is value
+
+    with pytest.raises(ContractError) as error:
+        cf.read_scoring(copy)
+    assert error.value.code == LEDGER_MISMATCH and field in error.value.message
+
+
+def test_scoring_rejects_an_isolated_comparison_edit(pair, tmp_path):
+    (base, _), _ = pair
+    copy = editable(base, tmp_path / "copy")
+    in_json(integrity.SCORE_META_FILE, "stream_match", value=False)(copy)
+    run = integrity.open_run(copy)
+
+    with pytest.raises(ContractError) as error:
+        score.check_scored(run)
+    assert error.value.code == LEDGER_MISMATCH
+    assert "score metadata does not match the verified score" in error.value.message
 
 
 def test_all_scores_are_checked_before_any_world_is_read(pair, tmp_path, capsys):
@@ -572,7 +604,7 @@ def test_an_origin_that_is_not_that_of_the_run_is_refused(pair, tmp_path, capsys
     copy = editable(base, tmp_path / "copy")
     edit_json(copy / "score_meta.json", lambda record: record.update(changes))
     told = refuse(capsys, tmp_path / "out", [copy, full], given)
-    assert "LEDGER_MISMATCH" in told and "origin of the weights" in told
+    assert "LEDGER_MISMATCH" in told and "score metadata does not match the verified score" in told
 
 
 def rehashed(world: Path) -> None:
