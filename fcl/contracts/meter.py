@@ -272,14 +272,20 @@ class MeterRecorder:
         n_backward: int = 0,
         tflop_est: float | None = None,
         retry_index: int = 0,
+        ask_index: int | None = None,
         forward_context_tokens: Sequence[int] | None = None,
     ) -> None:
         """모델 연산이나 임베딩 한 건. 도구 호출은 `tool_call`로만 적는다(아니면 BAD_REQUEST).
 
         과제 구간에서 probe가 아닌 loglik은 문맥에 문항 id가 있어야 한다(`ledger.check_row`).
+        `ask_index`를 주면 계량기 문맥의 순번과 맞아야 한다. 행에는 문맥의 순번을 적는다.
         """
         if call_kind == "tool":
             raise ContractError(BAD_REQUEST, "a tool call is recorded with tool_call")
+        if ask_index is not None and (
+            type(ask_index) is not int or self.context.ask_index != ask_index
+        ):
+            raise ContractError(BAD_REQUEST, "ask_index does not match the active meter context")
         self._write(
             call_row(
                 self._stamp(),

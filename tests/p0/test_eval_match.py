@@ -656,7 +656,17 @@ def test_a_broken_count_of_what_could_be_carried_is_a_reason(tmp_path, f1, good_
 
     monkeypatch.setattr(score, "plan_carry", broken)
     result, meta = scored(copy_run(good_base, tmp_path), f1, code=3)
-    assert "옮길 수 있는 문항을 다시 계산하지 못함: RuntimeError" in result["invalid_reasons"]
+    assert set(result["invalid_reasons"]) == {
+        "옮길 수 있는 문항을 다시 계산하지 못함: RuntimeError",
+        "옮긴 기록의 1번째 줄(F1-q2): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 2번째 줄(F1-q1): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 3번째 줄(F1-q2): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 4번째 줄(F1-q4): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 5번째 줄(F1-q5): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "장부 대조 asked_items: near 칸에서 물은 문항이 물어야 할 것과 다름: ['F1-q2']",
+        "LEDGER_MISMATCH",
+        "MISSING_ITEMS",
+    }
     assert meta["carried_items"] == {}
 
 

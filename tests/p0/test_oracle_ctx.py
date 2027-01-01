@@ -15,7 +15,7 @@ from fcl.bench.arms.manifest import arm_settings
 from fcl.bench.arms.oracle_ctx import build_context
 from fcl.bench.audit.load import Stream
 from fcl.bench.data.tokens import TokenCounter
-from fcl.bench.eval import main, oracle_input, report, score
+from fcl.bench.eval import integrity, main, oracle_input, report, score
 from fcl.cli import commands
 from fcl.contracts import canon, files, registry
 from fcl.contracts.adapter import arm_manifest_sha256
@@ -41,6 +41,7 @@ from tests.p0.test_eval_score import (
     good,
     reseal,
     rewrite_manifest,
+    relist,
     save,
     scored,
     sealed_world,
@@ -269,7 +270,10 @@ def test_fill_impossibility_is_explicit(byte_counter):
     )
 
 
-def _harness(dev, tmp_path, *, rendering="obs", tiers=("over2",), served_w=2048):
+def _harness(
+    dev, tmp_path, *, rendering="obs", tiers=("over2",), served_w=2048,
+    prompt_tokenizer=None, model_record=None,
+):
     world, counter, _ = dev
     projection = project(dev, rendering, tiers)
     source = tmp_path / "projection.json"
@@ -278,10 +282,17 @@ def _harness(dev, tmp_path, *, rendering="obs", tiers=("over2",), served_w=2048)
     class DiagnosticBackend(Scripted):
         def __init__(self, spec, meter, raw_sink, before_op):
             super().__init__(spec, meter, raw_sink, before_op,
-                             record={"tokenizer_sha256": counter.sha256})
+                             record={
+                                 "tokenizer_sha256": counter.sha256,
+                                 "files": {"tokenizer.json": counter.sha256},
+                                 **(model_record or {}),
+                             })
 
         def count_tokens(self, prompt):
-            length = counter.count(prompt)
+            length = (
+                prompt_tokenizer.count_prompt(prompt, chat_template=True)
+                if prompt_tokenizer is not None else counter.count(prompt)
+            )
             if self._token_counts is not None:
                 self._token_counts[canon.sha256_hex(prompt.encode())] = length
             return length
@@ -433,6 +444,269 @@ def test_score_interim_and_ledger_require_the_identical_tokenizer(arms, dev, byt
         assert not ledger.exists()
     append(run, world.path, ledger, extra=("--tokenizer", str(tok)))
     assert ledger.exists()
+
+
+def _prompt_of_exact_size(runtime_tokenizer, *, chat_template, target):
+    low, high = 0, target + 8
+    while low < high:
+        middle = (low + high) // 2
+        prompt = " ".join(["hello"] * middle)
+        measured = runtime_tokenizer.count_prompt(prompt, chat_template=chat_template)
+        if measured < target:
+            low = middle + 1
+        else:
+            high = middle
+    prompt = " ".join(["hello"] * low)
+    assert runtime_tokenizer.count_prompt(prompt, chat_template=chat_template) == target
+    return prompt
+
+
+@pytest.fixture
+def templated_prompt_tokenizer(tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    raw = Tokenizer(models.WordLevel(
+        {"[UNK]": 0, "<s>": 1, "hello": 2, "user": 3, "assistant": 4, ":": 5},
+        unk_token="[UNK]",
+    ))
+    raw.pre_tokenizer = pre_tokenizers.Whitespace()
+    template = (
+        "{{ bos_token }}{% for message in messages %}{{ message['role'] }}: "
+        "{{ message['content'] }}{% endfor %}{% if add_generation_prompt %}assistant:{% endif %}"
+    )
+    saved = PreTrainedTokenizerFast(
+        tokenizer_object=raw, unk_token="[UNK]", bos_token="<s>", chat_template=template,
+    )
+    folder = tmp_path / "chat-tokenizer"
+    saved.save_pretrained(folder)
+    hashes = {
+        name: canon.sha256_file(folder / name)
+        for name in score._RuntimePromptTokenizer._FILES if (folder / name).is_file()
+    }
+    model = {
+        "files": hashes,
+        "tokenizer_sha256": hashes["tokenizer.json"],
+        "chat_template_sha256": canon.sha256_hex(template.encode()),
+    }
+    return score._RuntimePromptTokenizer(folder, model), model
+
+
+def _unavailable_proof(text, tokens, *, index=1):
+    return {
+        "ask_index": index,
+        "text_sha256": canon.sha256_hex(text.encode()),
+        "tokens_in": tokens,
+        "reserve_tokens": 40,
+        "served_w": 2048,
+    }
+
+
+def test_diagnostic_unavailable_checks_chat_template_length_and_reask_index(templated_prompt_tokenizer):
+    tokenizer, model = templated_prompt_tokenizer
+    run = SimpleNamespace(arm="oracle-ctx", manifest={"model": model})
+    available = _prompt_of_exact_size(tokenizer, chat_template=True, target=2008)
+    available_proof = _unavailable_proof(available, 2009)
+    assert 2008 + 40 == 2048
+    assert not integrity._unavailable_matches(
+        [available_proof], 2048, {"prompt": available}, 40, run=run,
+        tokenizer=tokenizer, chat_template=True,
+    )
+
+    too_long = _prompt_of_exact_size(tokenizer, chat_template=True, target=2010)
+    valid_reask = _unavailable_proof(too_long, 2010, index=2)
+    assert integrity._unavailable_matches(
+        [valid_reask], 2048, {"prompt": too_long}, 40, run=run,
+        tokenizer=tokenizer, chat_template=True, ask_index=2,
+    )
+    wrong_reask = {**valid_reask, "ask_index": 1}
+    assert not integrity._unavailable_matches(
+        [wrong_reask], 2048, {"prompt": too_long}, 40, run=run,
+        tokenizer=tokenizer, chat_template=True, ask_index=2,
+    )
+
+
+def test_diagnostic_unavailable_checks_plain_token_length(byte_counter):
+    counter, folder = byte_counter
+    tok = folder / "tokenizer.json"
+    digest = counter.sha256
+    model = {
+        "files": {"tokenizer.json": digest},
+        "tokenizer_sha256": digest,
+        "chat_template_sha256": None,
+    }
+    tokenizer = score._RuntimePromptTokenizer(tok, model)
+    run = SimpleNamespace(arm="oracle-ctx", manifest={"model": model})
+    prompt = "a" * 2008
+    assert tokenizer.count_prompt(prompt, chat_template=False) == 2008
+    inflated = _unavailable_proof(prompt, 2009)
+    assert not integrity._unavailable_matches(
+        [inflated], 2048, {"prompt": prompt}, 40, run=run,
+        tokenizer=tokenizer, chat_template=False,
+    )
+
+
+def test_reasked_diagnostic_unavailable_uses_the_sealed_chat_prompt_length(arms, dev, tmp_path):
+    world, _, _ = dev
+    asset_dir, prompt_tokenizer, model_record = _chat_assets_with_dev_tokenizer(dev, tmp_path)
+    harness, _ = _harness(
+        dev, tmp_path / "reasked", served_w=40,
+        prompt_tokenizer=prompt_tokenizer, model_record=model_record,
+    )
+
+    def ask_twice(client, item_id):
+        first = harness.ask(client, item_id)
+        second = harness.ask(client, item_id)
+        assert first.error is None and second.error is None
+
+    run = harness.play(ask=ask_twice)
+    tokenizer = asset_dir / "tokenizer.json"
+    _, pristine = scored(run, world.path, extra=("--tokenizer", str(tokenizer)))
+    assert pristine["question_match"] is True
+
+    events = doubles.lines(run / "events.jsonl")
+    proof_index = next(
+        index for index, event in enumerate(events)
+        if event["event"] == "unavailable" and event["ask_index"] == 2
+    )
+    proof = events[proof_index]
+    events[proof_index] = {**proof, "tokens_in": proof["tokens_in"] + 1}
+    save(run / "events.jsonl", b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+
+    _, meta = scored(run, world.path, extra=("--tokenizer", str(tokenizer)))
+    assert meta["question_match"] is False
+    assert meta["question_difference"] == {
+        "kind": "unavailable", "item_id": proof["item_id"], "tier": proof["tier"],
+    }
+
+
+def _chat_assets_with_dev_tokenizer(dev, root):
+    from transformers import AutoTokenizer
+
+    _, counter, tokenizer_path = dev
+    folder = root / "chat-model"
+    folder.mkdir(parents=True)
+    for name in score._RuntimePromptTokenizer._FILES:
+        source = tokenizer_path.parent / name
+        if source.is_file():
+            shutil.copyfile(source, folder / name)
+    fast = AutoTokenizer.from_pretrained(folder, local_files_only=True, trust_remote_code=False)
+    template = fast.chat_template
+    hashes = {
+        name: canon.sha256_file(folder / name)
+        for name in score._RuntimePromptTokenizer._FILES if (folder / name).is_file()
+    }
+    hashes["model.safetensors"] = doubles.HASH
+    model_record = {
+        "files": hashes,
+        "tokenizer_sha256": counter.sha256,
+        "chat_template_sha256": canon.sha256_hex(template.encode()),
+    }
+    model = {"files": hashes, **{key: value for key, value in model_record.items()
+                                  if key != "files"}}
+    prompt_tokenizer = score._RuntimePromptTokenizer(folder, model)
+    assert prompt_tokenizer.chat_template_sha256 == model["chat_template_sha256"]
+    return folder, prompt_tokenizer, model_record
+
+
+def _integrated_chat_inflated_length(arms, dev, tmp_path):
+    world, _, _ = dev
+    asset_dir, prompt_tokenizer, model_record = _chat_assets_with_dev_tokenizer(dev, tmp_path)
+    tiers = ("in", "near", "over2")
+    low, low_projection = _harness(
+        dev, tmp_path / "low", tiers=tiers, served_w=40,
+        prompt_tokenizer=prompt_tokenizer, model_record=model_record,
+    )
+    low_run = low.play()
+    high, high_projection = _harness(
+        dev, tmp_path / "high", tiers=tiers, served_w=2048,
+        prompt_tokenizer=prompt_tokenizer, model_record=model_record,
+    )
+    run = high.play()
+
+    low_events = doubles.lines(low_run / "events.jsonl")
+    declined = {
+        (event["item_id"], event["tier"], event["ask_index"]): event
+        for event in low_events if event["event"] == "unavailable"
+    }
+    assert len(declined) > 0
+    for (item_id, tier, _), proof in declined.items():
+        row = low_projection.row(tier, item_id)
+        question = low.questions[item_id]
+        parts = integrity.request_parts(
+            "oracle-ctx", row.parts, question, "gen", chat_template=True,
+        )
+        measured = prompt_tokenizer.count_prompt(parts["prompt"], chat_template=True)
+        assert proof["tokens_in"] == measured and measured + 40 > 40
+    events = doubles.lines(run / "events.jsonl")
+    asked = [event for event in events if event["event"] == "asked"]
+    assert len(asked) == len(declined)
+    for event in asked:
+        row = high_projection.row(event["tier"], event["item_id"])
+        question = high.questions[event["item_id"]]
+        parts = integrity.request_parts(
+            "oracle-ctx", row.parts, question, "gen", chat_template=True,
+        )
+        actual = prompt_tokenizer.count_prompt(parts["prompt"], chat_template=True)
+        assert actual + 40 <= 2048
+        inflated = {
+            **declined[(event["item_id"], event["tier"], 1)],
+            "tokens_in": 2049,
+            "served_w": 2048,
+        }
+        index = events.index(event)
+        events.insert(index + 1, inflated)
+    events_path = run / "events.jsonl"
+    save(events_path, b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+    return run, world, asset_dir, high_projection
+
+
+def test_integrated_chat_declines_with_inflated_2049_lengths_are_rejected(arms, dev, tmp_path):
+    run, world, tokenizer, _ = _integrated_chat_inflated_length(arms, dev, tmp_path)
+    _, meta = scored(run, world.path, extra=("--tokenizer", str(tokenizer)))
+    assert meta["question_match"] is False
+
+
+def test_integrated_chat_declines_with_inflated_lengths_cannot_enter_ledger(arms, dev, tmp_path):
+    run, world, tokenizer, _ = _integrated_chat_inflated_length(arms, dev, tmp_path)
+    scored(run, world.path, extra=("--tokenizer", str(tokenizer)))
+    ledger_path = tmp_path / "ledger.tsv"
+    append(run, world.path, ledger_path, code=2, extra=("--tokenizer", str(tokenizer)))
+    assert not ledger_path.exists()
+
+
+def test_diagnostic_unavailable_cannot_coexist_with_an_answer_call(arms, dev, tmp_path):
+    world, _, tokenizer = dev
+    declined_harness, _ = _harness(dev, tmp_path / "declined", served_w=40)
+    declined_run = declined_harness.play()
+    answered_harness, _ = _harness(dev, tmp_path / "answered", served_w=2048)
+    run = answered_harness.play()
+
+    proof = next(
+        event for event in doubles.lines(declined_run / "events.jsonl")
+        if event["event"] == "unavailable"
+    )
+    item_id, tier = proof["item_id"], proof["tier"]
+    assert any(
+        line["item_or_piece_id"] == item_id and line["call_kind"] == "generate"
+        for line in doubles.lines(run / "outputs/calls.jsonl")
+    )
+    events = doubles.lines(run / "events.jsonl")
+    asked_index = next(
+        index for index, event in enumerate(events)
+        if event["event"] == "asked" and event["item_id"] == item_id and event["tier"] == tier
+    )
+    events.insert(asked_index + 1, {**proof, "served_w": 2048})
+    save(run / "events.jsonl", b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+
+    _, meta = scored(run, world.path, extra=("--tokenizer", str(tokenizer)))
+    assert meta["question_match"] is False
+    assert meta["question_difference"] == {
+        "kind": "unavailable", "item_id": item_id, "tier": tier,
+    }
 
 
 @pytest.mark.parametrize("mismatch", ["split", "world-hash", "seal"])

@@ -62,6 +62,7 @@ from fcl.runtime.recorder import METRICS_NAME
 
 SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v3"
 CODE_SOURCES = ("git", "bootstrap")  # 근거로 쓸 수 있는 코드의 출처. `test`는 시험이 준 값이다
+_CARRIED_LINE = re.compile(r"^옮긴 기록의 ([1-9][0-9]*)번째 줄\(")
 
 _SHA256 = pattern(vocab.SHA256_PATTERN)
 _BOOL = {"type": "boolean"}
@@ -159,6 +160,85 @@ def _is_carried_of(run: Run, result: Mapping, *, was_read: bool) -> bool:
         return there and listed is None
 
 
+def _carried_counts(lines: Sequence[Carried]) -> dict[str, int]:
+    return dict(Counter(line.tier for line in lines))
+
+
+def _verified_carried_counts(run: Run, result: Mapping) -> dict[str, int] | None:
+    """Rebuild the accepted carry counts from the sealed result and current carry rows."""
+    path = run.path / CARRIED_FILE
+    try:
+        if not records.may_exist(path):
+            return {}
+        moved = parse_carried(path.read_bytes())
+    except (ContractError, OSError):
+        return None
+    if not moved:
+        return None
+
+    rejected = {
+        int(match.group(1))
+        for reason in result["invalid_reasons"]
+        if (match := _CARRIED_LINE.match(reason)) is not None
+    }
+    scored = {(item["item_id"], item["tier"]) for item in result["items"]}
+    tiers = set(result["tiers"])
+    approved = [
+        line
+        for number, line in enumerate(moved, start=1)
+        if number not in rejected
+        and line.tier in tiers
+        and (line.item_id, line.source_tier) in scored
+        and (line.item_id, line.tier) in scored
+    ]
+    return _carried_counts(approved)
+
+
+def _verified_evidence_blockers(
+    run: Run, result: Mapping, meta: Mapping, done: Mapping | None,
+) -> list[str]:
+    """Derive evidence blockers from result, run, DONE, and the recorded comparisons."""
+    code = run.manifest["code"]
+    origin = run.weights_origin
+    holds = {
+        "invalid_reasons": not result["invalid_reasons"],
+        "ledger_match": integrity.ledger_match(meta["ledger_checks"]) is True,
+        "weights_origin": origin == "pinned-revision",
+        "code_dirty": not code["dirty"],
+        "code_source": code.get("source") in CODE_SOURCES,
+        "done_status": done is not None and done["status"] == "OK",
+        "interim": not meta["interim"],
+        "stream_match": meta["stream_match"] is True,
+        "question_match": meta["question_match"] is True,
+        "diagnostic_arm": not run.is_diagnostic,
+    }
+    return [name for name in BLOCKERS if not holds[name]]
+
+
+def _scoring_metadata_matches(
+    run: Run, result: Mapping, meta: Mapping, done: Mapping | None,
+) -> bool:
+    code = run.manifest["code"]
+    origin = run.weights_origin
+    blockers = _verified_evidence_blockers(run, result, meta, done)
+    return (
+        result["ledger_match"] == integrity.ledger_match(meta["ledger_checks"])
+        and meta["invalid_reasons"] == result["invalid_reasons"]
+        and meta["weights_origin"] == origin
+        and meta["rehearsal"] == (origin == "random-init")
+        and meta["code_dirty"] == code["dirty"]
+        and meta["code_source"] == code.get("source")
+        and meta["arm_manifest_compared"] == run.in_arm_group
+        and meta["sealed_readout_mode"] == run.sealed_mode
+        and meta["interim"] == (not records.may_exist(run.path / records.DONE_NAME))
+        and (meta["stream_match"] is False) == (meta["stream_difference"] is not None)
+        and (meta["question_match"] is False) == (meta["question_difference"] is not None)
+        and meta["evidence_blockers"] == blockers
+        and meta["evidence_eligible"] == (not blockers)
+        and meta["carried_items"] == _verified_carried_counts(run, result)
+    )
+
+
 class ScoringFilesFormatError(FormatError):
     """읽은 채점 파일의 형식이나 판이 맞지 않는다."""
 
@@ -227,6 +307,8 @@ def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
         raise ContractError(LEDGER_MISMATCH, done_changed)
     if not _is_carried_of(run, result, was_read=meta["carried_items"] is not None):
         raise ContractError(LEDGER_MISMATCH, carried_changed)
+    if not _scoring_metadata_matches(run, result, meta, done):
+        raise ContractError(LEDGER_MISMATCH, "report: score metadata does not match the verified score")
     _check_question_activity(run, result, meta)
     if valid:
         try:
@@ -683,7 +765,7 @@ def evaluate(
         stream = _compared("stream_match", lambda: integrity.compare_stream(run, found, world))
         if run.sealed_mode is not None and (not run.in_arm_group or chat_template is not None):
             compare_options = {} if diagnostic is None else {"diagnostic": diagnostic}
-            if integrity.is_bm25_arm(run.arm):
+            if integrity.is_bm25_arm(run.arm) or run.is_diagnostic:
                 needs_unavailable_tokenizer = any(
                     event.get("event") == "unavailable" and event.get("tier") in tiers
                     for event in found.events
@@ -764,9 +846,7 @@ def evaluate(
         "question_match": question[0],
         "question_difference": question[1],
         "invalid_reasons": result["invalid_reasons"],
-        "carried_items": (
-            {tier: len(items) for tier, items in carried.items()} if carried_read else None
-        ),
+        "carried_items": _carried_counts(accepted) if carried_read else None,
         "reasked_tiers": reasked,
         "retried_items": len(retried),
         "retry_judgement_differs": differs,

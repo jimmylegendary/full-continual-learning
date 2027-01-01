@@ -184,7 +184,7 @@ def describe_run(
     run_dir: Path, *, oracle_dir: Path | None = None, tokenizer: Path | None = None,
     seal_file: Path | None = None, expected_seal: str | None = None,
 ) -> dict:
-    """run 폴더 하나의 보고. 없는 값은 None이다."""
+    """검증한 점수 메타와 run 비용을 보고한다. 없는 값은 None이다."""
     run = integrity.open_run(run_dir)
     result, meta, done = score.check_scored_with_done(run)
     diagnostic = {}

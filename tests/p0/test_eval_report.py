@@ -15,6 +15,7 @@ from fcl.bench.eval import integrity, main, report, score, wording
 from fcl.cli.commands import _open_costs
 from fcl.contracts import canon, files, ledger, scoring
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
+from fcl.runtime.recorder import COMPACT_RECORD
 from tests.contract import test_ledger as rows_by_hand
 from tests.p0 import runtime_doubles as doubles
 from tests.p0.test_cli_journey import places_in, watch_opens
@@ -60,7 +61,8 @@ def reported(tmp_path, *runs, code=0):
     return {run["run_id"]: run for run in record["runs"]}, (out / "report.md").read_text()
 
 
-def test_compact_report_independently_retokenizes_a_sealed_summary(tmp_path, f1, monkeypatch):
+@pytest.mark.parametrize("restored", [False, True], ids=["direct", "after-restore"])
+def test_compact_report_independently_retokenizes_a_sealed_summary(tmp_path, f1, monkeypatch, restored):
     from dataclasses import replace
 
     from fcl.contracts import registry
@@ -72,7 +74,14 @@ def test_compact_report_independently_retokenizes_a_sealed_summary(tmp_path, f1,
     harness = Harness(tmp_path, f1, arm="ctx-compact", tiers=["in"], origin="random-init")
     harness.arguments["config"] = replace(harness.arguments["config"], model_dir=str(tmp_path))
     harness.arguments["open_backend"] = compact_opener("mixed")
-    run = harness.play()
+
+    def feed_and_restore(client, tier):
+        harness.feed(client, tier)
+        client.ok("save", {"snapshot": "fed"})
+        client.ok("restore", {"snapshot": "fed", "reopen": True})
+        client.ok("end_feed")
+
+    run = harness.play(feed=feed_and_restore if restored else None)
     _, meta = scored(run, f1)
     assert meta["ledger_checks"]["made_texts"] is True
     options = {"oracle_dir": f1 / "oracle", "tokenizer": tokenizer}
@@ -82,14 +91,208 @@ def test_compact_report_independently_retokenizes_a_sealed_summary(tmp_path, f1,
 
     path = run / "outputs/derived.jsonl"
     journal = doubles.lines(path)
+    entry = next(
+        entry for entry in journal if entry["kind"] == COMPACT_RECORD
+        and any(attempt["outcome"] == "accepted" for attempt in entry["attempts"])
+    )
+    original_digest = canon.sha256_hex(canon.json_bytes(entry))
     accepted, = [attempt for entry in journal if entry["kind"] == "compact"
                  for attempt in entry["attempts"] if attempt["outcome"] == "accepted"]
     accepted["trimmed_tokens"] += 1
     path.write_bytes(b"".join(canon.json_bytes(entry) + b"\n" for entry in journal))
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    marker = next(
+        event for event in events
+        if event["event"] == "compact-end-feed" and event["derived_sha256"] == original_digest
+    )
+    marker["derived_sha256"] = canon.sha256_hex(canon.json_bytes(entry))
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
     relist(run)
     scored(run, f1)
     with pytest.raises(FormatError, match="output tokens differ after trimming and retokenization"):
         report.describe_run(run, **options)
+
+
+def _compact_failure_run(root, f1, *, scenario, served_w, budget=None, fail_at="end_feed"):
+    from dataclasses import replace
+
+    from tests.p0.test_arm_ctx_compact import compact_opener, write_compact_tokenizer
+    from tests.p0.test_eval_score import Harness
+
+    model_dir = root / "model"
+    model_dir.mkdir(parents=True)
+    tokenizer = write_compact_tokenizer(model_dir)
+    harness = Harness(
+        root / "run", f1, arm="ctx-compact", tiers=["in"], served_w=served_w,
+        origin="random-init", budget=budget,
+    )
+    harness.arguments["config"] = replace(harness.arguments["config"], model_dir=str(model_dir))
+    harness.arguments["open_backend"] = compact_opener(scenario)
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        tier = "in"
+        pieces = harness.stream[: harness.cuts[tier]["pieces"]]
+        records = [{
+            "kind": harness.rendering,
+            "text": piece.text,
+            "session": piece.session,
+            "seq": piece.seq,
+            "piece_id": piece.piece_id,
+        } for piece in pieces]
+        if records:
+            fed = client.send("experience_add", {"pieces": records})
+            if fail_at == "feed_piece":
+                failed = fed
+            else:
+                assert fed.error is None
+                failed = client.send("end_feed")
+        else:
+            failed = client.send("end_feed")
+        assert failed.error is not None
+        client.ok("shutdown")
+    harness.write_carried()
+    return harness.run, tokenizer
+
+
+@pytest.mark.parametrize(("scenario", "served_w", "budget", "field"), [
+    ("mixed", 512, None, "input_limit"),
+    ("twice", 8192, None, "failed_twice"),
+    ("blank", 8192, None, "blank_outputs"),
+    ("normal", 8192, {"tokens_out": 0}, "budget_interrupted"),
+], ids=["input-limit", "failed-twice", "blank-output", "budget-cut"])
+def test_compact_report_retains_independently_recorded_failure_counts(
+    tmp_path, f1, monkeypatch, scenario, served_w, budget, field,
+):
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / field, f1, scenario=scenario, served_w=served_w, budget=budget,
+    )
+    scored(run, f1, code=3)
+    record = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    assert record["compact_activity"][field] == 1
+    if field == "budget_interrupted":
+        assert record["compact_activity"]["raw_calls"] == 1
+        assert doubles.lines(run / "outputs/calls.jsonl")[0].get("text")
+
+
+def test_compact_report_rejects_a_deleted_input_limit_operation(tmp_path, f1, monkeypatch):
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / "missing", f1, scenario="normal", served_w=512,
+    )
+    scored(run, f1, code=3)
+    before = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    assert before["compact_activity"]["input_limit"] == 1
+
+    path = run / "outputs/derived.jsonl"
+    journal = doubles.lines(path)
+    missing = next(
+        index for index, entry in enumerate(journal)
+        if entry["kind"] == COMPACT_RECORD
+        and any(attempt["outcome"] == "input_limit" for attempt in entry["attempts"])
+    )
+    del journal[missing]
+    path.write_bytes(b"".join(canon.json_bytes(entry) + b"\n" for entry in journal))
+    relist(run)
+    scored(run, f1, code=3)
+
+    with pytest.raises(FormatError, match="compact"):
+        report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+
+
+def test_compact_report_rejects_completed_raw_output_relabelled_interrupted(
+    tmp_path, f1, monkeypatch,
+):
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / "interrupted", f1, scenario="twice", served_w=8192,
+    )
+    scored(run, f1, code=3)
+    before = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    assert before["compact_activity"]["failed_twice"] == 1
+    assert before["compact_activity"]["raw_calls"] == 2
+    raw = doubles.lines(run / "outputs/calls.jsonl")
+    assert len(raw) == 2 and all(isinstance(row.get("text"), str) for row in raw)
+
+    path = run / "outputs/derived.jsonl"
+    journal = doubles.lines(path)
+    entry = next(
+        entry for entry in journal if entry["kind"] == COMPACT_RECORD
+        and any(
+            attempt["retry_index"] == 1 and attempt["outcome"] == "over_limit"
+            for attempt in entry["attempts"]
+        )
+    )
+    original_digest = canon.sha256_hex(canon.json_bytes(entry))
+    attempt = next(
+        attempt for attempt in entry["attempts"]
+        if attempt["retry_index"] == 1 and attempt["outcome"] == "over_limit"
+    )
+    attempt["outcome"] = "interrupted"
+    del attempt["raw_tokens"]
+    del attempt["trimmed_tokens"]
+    path.write_bytes(b"".join(canon.json_bytes(entry) + b"\n" for entry in journal))
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    marker = next(
+        event for event in events
+        if event["event"] == "compact-end-feed" and event["derived_sha256"] == original_digest
+    )
+    marker["derived_sha256"] = canon.sha256_hex(canon.json_bytes(entry))
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+    scored(run, f1, code=3)
+
+    with pytest.raises(FormatError, match="compact"):
+        report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+
+
+def test_compact_report_rejects_feed_piece_overflow_relabelled_interrupted(
+    tmp_path, f1, monkeypatch,
+):
+    from fcl.bench.arms import ctx_compact
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", 16)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / "feed-piece", f1, scenario="twice", served_w=8192, fail_at="feed_piece",
+    )
+    scored(run, f1, code=3)
+    before = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    assert before["compact_activity"]["failed_twice"] == 1
+    assert before["compact_activity"]["raw_calls"] == 2
+
+    path = run / "outputs/derived.jsonl"
+    journal = doubles.lines(path)
+    entry = next(
+        entry for entry in journal
+        if entry["kind"] == COMPACT_RECORD and entry["method"] == "feed_piece"
+        and any(
+            attempt["retry_index"] == 1 and attempt["outcome"] == "over_limit"
+            for attempt in entry["attempts"]
+        )
+    )
+    attempt = next(
+        attempt for attempt in entry["attempts"]
+        if attempt["retry_index"] == 1 and attempt["outcome"] == "over_limit"
+    )
+    attempt["outcome"] = "interrupted"
+    del attempt["raw_tokens"]
+    del attempt["trimmed_tokens"]
+    path.write_bytes(b"".join(canon.json_bytes(entry) + b"\n" for entry in journal))
+    relist(run)
+    scored(run, f1, code=3)
+
+    with pytest.raises(FormatError, match="compact"):
+        report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
 
 
 def table(text, title):

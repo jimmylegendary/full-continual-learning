@@ -3,7 +3,7 @@
 **append.** 붙이기 전에 다시 채점해 run 폴더의 `result.json`, `score_meta.json`과 bytes가 같은지 본다.
 줄은 `recorder.append_run_line`이 만들고, 봉인한 manifest와 폴더의 이름과 `DONE`의 목록이 맞아야 붙는다.
 걸리거나 `DONE`이 읽히지 않으면 LEDGER_MISMATCH이고(종료 코드 3) 장부는 그대로다. INVALID인 run도 줄은 남고
-점수 칸은 빈다.
+점수 칸은 빈다. 진단 arm은 질문 대조까지 맞아야 줄을 붙인다.
 
 `--failed <이유>`는 `DONE`을 남기지 못하고 죽은 run의 FAILED 줄이다. 채점하지 않는다. 장부에는 이유를 적는
 열이 없어서 이유는 출력에만 나온다. 중단된 run은 붙이지 않는다.
@@ -126,4 +126,6 @@ def _score_again(options: argparse.Namespace) -> Mapping[str, list[str]]:
         raise ContractError(
             LEDGER_MISMATCH, f"scoring the run again gives another {' and '.join(changed)}"
         )
+    if outcome.run.is_diagnostic and outcome.meta["question_match"] is not True:
+        raise FormatError("diagnostic question evidence does not match")
     return outcome.carried

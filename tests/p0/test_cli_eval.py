@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import fcntl
+import io
 import json
 import os
 import shutil
@@ -741,7 +742,15 @@ def test_a_run_that_did_not_get_the_world_as_it_is_ends_the_command_in_error(
 ):
     """장부의 줄이 OK여도 투입이나 질문이 세계의 것과 다르면(또는 견주지 못했으면) 온전하지 않다."""
     path = again / first.folder("base").name / "score_meta.json"
-    path.write_text(json.dumps({**read(path), name: value}))
+    meta = read(path)
+    meta[name] = value
+    meta["evidence_eligible"] = False
+    meta["evidence_blockers"].append(name)
+    if value is False and name == "stream_match":
+        meta["stream_difference"] = {"kind": "piece", "tier": "in", "position": 1}
+    if value is False and name == "question_match":
+        meta["question_difference"] = {"kind": "answer", "item_id": "F1-q2", "tier": "in"}
+    path.write_text(json.dumps(meta))
     data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
     (row,) = data["runs"]
     assert (row["did"], row["ledger"], row[name]) == ("skipped", "OK", value)
@@ -1819,6 +1828,294 @@ def test_a_script_runs_a_batch_too(bench, first, again, f1):
     assert first.data["ledger_head"] in done.stderr
 
 
+def _rag_batch_runtime():
+    import argparse
+
+    from transformers import AutoTokenizer
+
+    from fcl.bench.arms.adapter import TransformerAdapter
+    from fcl.contracts import canon, registry
+    from fcl.runtime.config import read_config
+    from fcl.runtime.server import serve
+    from tests.p0.test_eval_score import GIT
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scenario", choices=("rag",))
+    parser.add_argument("--config", required=True, type=Path)
+    options = parser.parse_args()
+    config = read_config(options.config)
+    registry.ARMS["transformer"]["rag"] = None
+
+    class PromptBackend(doubles.BackendDouble):
+        def __init__(self, spec, meter, raw_sink=None, before_op=None, *, model_dir=None):
+            super().__init__(spec, meter, raw_sink, before_op)
+            self._prompt_tokenizer = AutoTokenizer.from_pretrained(
+                str(model_dir), local_files_only=True,
+            )
+            self.model_record["tokenizer_sha256"] = canon.sha256_file(
+                Path(model_dir) / "tokenizer.json"
+            )
+            template = self._prompt_tokenizer.chat_template
+            self.model_record["chat_template_sha256"] = (
+                None if template is None else canon.sha256_hex(template.encode())
+            )
+            self.model_record["files"].update({
+                name: canon.sha256_file(Path(model_dir) / name)
+                for name in (
+                    "config.json", "tokenizer.json", "tokenizer_config.json",
+                    "special_tokens_map.json", "chat_template.jinja", "model.safetensors",
+                )
+                if (Path(model_dir) / name).is_file()
+            })
+            self.model_max_context = 8192
+
+        def count_tokens(self, prompt):
+            tokenizer = self._prompt_tokenizer
+            rendered = prompt
+            if tokenizer.chat_template:
+                rendered = tokenizer.apply_chat_template(
+                    [{"role": "user", "content": prompt}], tokenize=False,
+                    add_generation_prompt=True,
+                )
+                count = len(tokenizer(rendered, add_special_tokens=False)["input_ids"])
+            else:
+                count = len(tokenizer(rendered, add_special_tokens=True)["input_ids"])
+            if self._token_counts is not None:
+                self._token_counts[canon.sha256_hex(prompt.encode())] = count
+            return count
+
+    def open_backend(spec, meter, *, model_dir=None, raw_sink=None, before_op=None):
+        return PromptBackend(spec, meter, raw_sink, before_op, model_dir=model_dir)
+
+    return serve(
+        sys.stdin.buffer, sys.stdout.buffer, config=config,
+        groups=doubles.table(TransformerAdapter), open_backend=open_backend, code_state=GIT,
+    )
+
+
+def _rag_cli(cli, monkeypatch):
+    from fcl.contracts import registry
+
+    found = cli()
+    found.link = transport.PipeLink(command=(sys.executable, "-B", "-m", __name__, "rag"))
+    monkeypatch.setitem(registry.ARMS["transformer"], "rag", None)
+    return found
+
+
+def _run_maybe_invalid(found, *argv):
+    code, stdout, stderr = found.call(*argv, "--json")
+    data = json.loads(stdout) if stdout else {}
+    assert code in (0, 3), (code, data.get("start_failures"), stderr)
+    return code, data
+
+
+def _inline_evaluator(monkeypatch):
+    from fcl.bench.eval import main as evaluator
+
+    calls = []
+
+    def evaluate(arguments, context):
+        argv = [os.fspath(value) for value in arguments]
+        calls.append(tuple(argv))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        before = dict(os.environ)
+        try:
+            os.environ.clear()
+            os.environ.update(context.environ)
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = evaluator.main(argv)
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
+        if code in (0, 3):
+            return code
+        line = next((line for line in reversed(stderr.getvalue().splitlines())
+                     if line.startswith("fcl-eval: ")), "")
+        fields = line.split(": ", 2)
+        if len(fields) == 3:
+            code = fields[1] if fields[1].isupper() else "INTERNAL"
+            message = fields[2] if code == fields[1] else line.removeprefix("fcl-eval: ")
+            raise errors.ContractError(code, message)
+        raise errors.ContractError("INTERNAL", f"evaluator exited {code}")
+
+    monkeypatch.setattr(commands, "_evaluate", evaluate)
+    return calls
+
+
+def _rag_cli_args(
+    world: Path, model: Path, runs: Path, *, arms="rag", tokenizer=None, base=SEALED_DOUBLE,
+) -> tuple:
+    extra = ("--runs-dir", runs, "--arms", arms, "--volume", "in", *DOC)
+    if tokenizer is not None:
+        extra += ("--tokenizer", tokenizer)
+    return asking(
+        world, model, *extra, base=base,
+        place=("--device", "cpu", "--dtype", "float32", "--served-w", "128"),
+    )
+
+
+def test_rag_only_accepts_an_explicit_tokenizer_for_an_over_limit_request(cli, bench, f1, monkeypatch):
+    found = _rag_cli(cli, monkeypatch)
+    eval_calls = _inline_evaluator(monkeypatch)
+    tokenizer = bench.model / "tokenizer.json"
+    runs = found.root / "runs"
+    data = found.run(*_rag_cli_args(f1, bench.model, runs, tokenizer=tokenizer))
+
+    row = by_arm(data)["rag", "doc"]
+    run = runs / row["run_id"]
+    manifest = read(run / "manifest.json")
+    meta = read(run / "score_meta.json")
+    assert manifest["execution"]["harness"]["served_context_w"] == 128
+    assert manifest["model"]["tokenizer_sha256"] == sha256_file(tokenizer)
+    assert (row["did"], row["ledger"], row["question_match"]) == ("ran", "OK", True)
+    assert meta["question_activity"]["in"] == {
+        "asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1,
+    }
+    assert (run / "outputs/calls.jsonl").read_bytes() == b""
+    context, = [line for line in doubles.lines(run / "outputs/derived.jsonl")
+                if line["kind"] == "context"]
+    assert context["parts"]
+    unavailable = [event for event in doubles.lines(run / "events.jsonl")
+                   if event["event"] == "unavailable"]
+    assert len(unavailable) == 1
+    for command in ("score", "ledger"):
+        matched = [call for call in eval_calls if call[0] == command and str(run) in call]
+        assert len(matched) == 1
+        assert matched[0][matched[0].index("--tokenizer") + 1] == str(tokenizer)
+
+
+def test_rag_in_a_mixed_batch_uses_the_model_tokenizer_for_score_and_ledger(
+    cli, bench, f1, monkeypatch,
+):
+    found = _rag_cli(cli, monkeypatch)
+    eval_calls = _inline_evaluator(monkeypatch)
+    tokenizer = bench.model / "tokenizer.json"
+    runs = found.root / "runs"
+    code, data = _run_maybe_invalid(
+        found, *_rag_cli_args(f1, bench.model, runs, arms="rag,base")
+    )
+
+    row = by_arm(data)["rag", "doc"]
+    run = runs / row["run_id"]
+    manifest = read(run / "manifest.json")
+    meta = read(run / "score_meta.json")
+    assert manifest["execution"]["harness"]["served_context_w"] == 128
+    assert manifest["model"]["tokenizer_sha256"] == sha256_file(tokenizer)
+    assert (row["did"], row["ledger"], row["question_match"]) == ("ran", "OK", True)
+    assert meta["question_activity"]["in"] == {
+        "asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1,
+    }
+    assert (run / "outputs/calls.jsonl").read_bytes() == b""
+    for command in ("score", "ledger"):
+        matched = [call for call in eval_calls if call[0] == command and str(run) in call]
+        assert len(matched) == 1
+        assert matched[0][matched[0].index("--tokenizer") + 1] == str(tokenizer)
+    assert code == 0
+
+
+def test_a_rag_score_without_question_activity_is_resettled(cli, bench, f1, monkeypatch):
+    found = _rag_cli(cli, monkeypatch)
+    eval_calls = _inline_evaluator(monkeypatch)
+    runs = found.root / "runs"
+    args = _rag_cli_args(f1, bench.model, runs)
+    initial = found.run(*args)
+    row = by_arm(initial)["rag", "doc"]
+    run = runs / row["run_id"]
+    assert row["question_match"] is True
+    assert read(run / "score_meta.json")["question_activity"] is not None
+    ledger_before = (runs / "ledger.tsv").read_bytes()
+
+    meta = read(run / "score_meta.json")
+    meta["question_activity"] = None
+    (run / "score_meta.json").write_bytes(json_bytes(meta) + b"\n")
+    scored_before = (run / "result.json").read_bytes()
+    meta_before = (run / "score_meta.json").read_bytes()
+    rewrite_lines(runs / "ledger.tsv", lambda line: line.update(manifest_sha256="0" * 64))
+    mismatched_ledger = (runs / "ledger.tsv").read_bytes()
+    score_calls = len([call for call in eval_calls if call[0] == "score" and str(run) in call])
+
+    refused_code, refused = _run_maybe_invalid(found, *args)
+    (refused_row,) = refused["runs"]
+    assert refused_code == 3
+    assert refused_row["did"] == "refused" and refused_row["reason"].startswith("LEDGER_MISMATCH")
+    assert (run / "result.json").read_bytes() == scored_before
+    assert (run / "score_meta.json").read_bytes() == meta_before
+    assert (runs / "ledger.tsv").read_bytes() == mismatched_ledger
+    assert len([call for call in eval_calls if call[0] == "score" and str(run) in call]) == score_calls
+
+    (runs / "ledger.tsv").write_bytes(ledger_before)
+    previous_scores = len([call for call in eval_calls if call[0] == "score" and str(run) in call])
+
+    code, repeated = _run_maybe_invalid(found, *args)
+    (again,) = repeated["runs"]
+    assert (code, again["did"], again["question_match"], again["ledger"]) == (0, "scored", True, "OK")
+    assert read(run / "score_meta.json")["question_activity"]["in"] == {
+        "asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1,
+    }
+    assert (runs / "ledger.tsv").read_bytes() == ledger_before
+    assert len([call for call in eval_calls if call[0] == "score" and str(run) in call]) \
+        == previous_scores + 1
+
+
+def test_an_incompletely_scored_rag_run_is_not_reused_as_skipped(cli, bench, f1, monkeypatch):
+    from fcl.bench.eval import main as evaluator
+    from fcl.contracts import scoring
+
+    found = _rag_cli(cli, monkeypatch)
+    eval_calls = _inline_evaluator(monkeypatch)
+    runs = found.root / "runs"
+    args = _rag_cli_args(f1, bench.model, runs)
+    _, data = _run_maybe_invalid(found, *args)
+    row = by_arm(data)["rag", "doc"]
+    assert (row["did"], row["ledger"]) == ("ran", "OK")
+    run = runs / row["run_id"]
+    result_before = (run / "result.json").read_bytes()
+    book = runs / "ledger.tsv"
+
+    def evaluate_legacy(arguments):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        before = dict(os.environ)
+        try:
+            os.environ.clear()
+            os.environ.update(found.environ)
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                return evaluator.main(list(map(os.fspath, arguments)))
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
+
+    assert evaluate_legacy(("score", "--run-dir", run, "--oracle-dir", f1 / "oracle",
+                            "--mode", "gen")) == scoring.EXIT_SCORED
+    legacy_meta = read(run / "score_meta.json")
+    assert legacy_meta["question_match"] is not True
+    assert legacy_meta["question_activity"] is None
+    assert (run / "result.json").read_bytes() == result_before
+    book.unlink()
+    assert evaluate_legacy(("ledger", "append", "--run-dir", run, "--oracle-dir", f1 / "oracle",
+                            "--ledger", book)) == scoring.EXIT_SCORED
+    ledger_before = book.read_bytes()
+
+    previous_scores = len([call for call in eval_calls if call[0] == "score" and str(run) in call])
+    repeated_code, repeated = _run_maybe_invalid(found, *args)
+    (again,) = repeated["runs"]
+    assert again["did"] != "skipped"
+    if again["did"] == "scored":
+        assert repeated_code == 0
+        assert again["question_match"] is True
+        assert read(run / "score_meta.json")["question_activity"]["in"] == {
+            "asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1,
+        }
+        assert (run / "result.json").read_bytes() == result_before
+        assert book.read_bytes() == ledger_before
+        assert len([call for call in eval_calls if call[0] == "score" and str(run) in call]) \
+            == previous_scores + 1
+    else:
+        assert again["did"] == "refused" and again["reason"].startswith("LEDGER_MISMATCH")
+        assert repeated_code == 3
+        assert (run / "result.json").read_bytes() == result_before
+        assert book.read_bytes() == ledger_before
+
+
 def _compact_batch_runtime():
     import argparse
 
@@ -1954,4 +2251,6 @@ def test_compact_batch_replays_a_random_init_chat_model(cli, f1, monkeypatch, co
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["rag"]:
+        sys.exit(_rag_batch_runtime())
     sys.exit(_compact_batch_runtime())

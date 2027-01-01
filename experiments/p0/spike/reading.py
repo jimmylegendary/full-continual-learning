@@ -57,7 +57,10 @@ def _call_id(seed: int, rendering: str, line: str, mode: str) -> str:
     return f"{seed}-{rendering}-{line}-{mode}"
 
 
-def validate_saved_value(part: Mapping, part_path: str, seeds: Collection[int]) -> None:
+def validate_saved_value(
+    part: Mapping, part_path: str, seeds: Collection[int], *,
+    selected_items_by_seed: Mapping | None = None,
+) -> None:
     """저장된 BS-1·BS-2 호출의 식별자, 문항, 깊이, 합계를 확인한다. OOM은 일부 호출을 남길 수 있다."""
     value = part["value"]
     if not isinstance(value, Mapping):
@@ -158,7 +161,14 @@ def validate_saved_value(part: Mapping, part_path: str, seeds: Collection[int]) 
     if item == "BS-1" and stage == "long" and rendering == RENDERING and outcome == "ok":
         _check_revise_lines(value, mode_groups, seeds, part_path)
     if item == "BS-2" and config == UNRELATED:
-        _check_unrelated_picks(value.get("picks"), calls, seeds, outcome, part_path)
+        selected_items = (
+            selected_items_by_seed
+            if selected_items_by_seed is not None
+            else value.get("selected_items_by_seed")
+        )
+        _check_unrelated_picks(
+            value.get("picks"), calls, seeds, outcome, part_path, selected_items
+        )
 
 
 def _check_revise_lines(
@@ -189,11 +199,15 @@ def _check_revise_lines(
 
 def _check_unrelated_picks(
     picks: object, calls: Sequence[Mapping], seeds: Collection[int], outcome: str, part_path: str,
+    selected_items: object,
 ) -> None:
     if picks is None and outcome == "oom":
         picks = []
     if not isinstance(picks, list):
         raise SavedValueError(f"{part_path}: picks is not an array")
+
+    expected = _normalize_selected_items(selected_items, seeds, part_path)
+    expected_keys = {(seed, item_id) for seed, item_ids in expected.items() for item_id in item_ids}
 
     successful: dict[int, set[str]] = {}
     seen = set()
@@ -219,11 +233,24 @@ def _check_unrelated_picks(
         elif (
             not isinstance(piece_ids, list) or not piece_ids
             or any(not isinstance(piece_id, str) or not piece_id for piece_id in piece_ids)
+            or len(piece_ids) != len(set(piece_ids))
             or note is not None
         ):
             raise SavedValueError(f"{context}: invalid successful pick")
         else:
             successful.setdefault(seed, set()).add(item_id)
+
+    if outcome == "ok" and seen != expected_keys:
+        missing = sorted(expected_keys - seen)
+        unexpected = sorted(seen - expected_keys)
+        raise SavedValueError(
+            f"{part_path}: unrelated picks differ from the selected item set "
+            f"(missing={missing}, unexpected={unexpected})"
+        )
+    if unexpected := sorted(seen - expected_keys):
+        raise SavedValueError(
+            f"{part_path}: unrelated picks contain unselected items {unexpected}"
+        )
 
     for call in calls:
         seed, mode = call["seed"], call["mode"]
@@ -231,6 +258,41 @@ def _check_unrelated_picks(
             raise SavedValueError(
                 f"{part_path}: seed={seed} mode={mode!r} unrelated calls must match successful picks"
             )
+
+
+def _normalize_selected_items(
+    selected_items: object, seeds: Collection[int], part_path: str,
+) -> dict[int, set[str]]:
+    if not isinstance(selected_items, Mapping):
+        raise SavedValueError(f"{part_path}: selected_items_by_seed is not an object")
+
+    expected_seeds = set(seeds)
+    if not expected_seeds:
+        raise SavedValueError(f"{part_path}: no selected seeds")
+    found: dict[int, set[str]] = {}
+    for raw_seed, raw_item_ids in selected_items.items():
+        if type(raw_seed) is int:
+            seed = raw_seed
+        elif isinstance(raw_seed, str) and raw_seed.isdecimal():
+            seed = int(raw_seed)
+        else:
+            raise SavedValueError(f"{part_path}: invalid selected seed {raw_seed!r}")
+        if seed not in expected_seeds or seed in found:
+            raise SavedValueError(f"{part_path}: unexpected or duplicate selected seed {seed}")
+        if not isinstance(raw_item_ids, Collection) or isinstance(raw_item_ids, (str, bytes)):
+            raise SavedValueError(f"{part_path}: selected item IDs for seed={seed} are not a collection")
+        item_ids = list(raw_item_ids)
+        if (
+            not item_ids
+            or any(not isinstance(item_id, str) or not item_id for item_id in item_ids)
+            or len(item_ids) != len(set(item_ids))
+        ):
+            raise SavedValueError(f"{part_path}: invalid selected item IDs for seed={seed}")
+        found[seed] = set(item_ids)
+
+    if missing := sorted(expected_seeds - set(found)):
+        raise SavedValueError(f"{part_path}: missing selected items for seeds {missing}")
+    return found
 
 
 def _check_same_asked_items(calls: Sequence[Mapping], context: str) -> None:
@@ -500,7 +562,13 @@ def measure_floor(context) -> dict:
         else:
             calls += _unrelated(context, world, items, picks)
         print(f"world {world.seed}: done", flush=True)
-    return {"scored_calls": calls, "picks": picks or None}
+    value = {"scored_calls": calls, "picks": picks or None}
+    if context.child.config == UNRELATED:
+        value["selected_items_by_seed"] = {
+            str(world.seed): [item.item_id for item in world.chosen()]
+            for world in context.worlds
+        }
+    return value
 
 
 def _no_evidence(context, world: World, items: Sequence[ItemRecord]) -> list[dict]:

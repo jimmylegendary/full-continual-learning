@@ -348,26 +348,15 @@ def scored_source(tmp_path_factory):
         tiny_model.world_corpus(), tokenizer, tiny_model.WORLD_VOCAB_SIZE
     )
     assert worlds.prepare(tokenizer, source, small=True)
-    small = worlds.read_worlds(source)
-    full = [
-        worlds.World(
-            world.folder,
-            {
-                "seed": world.seed,
-                "world_hash": world.world_hash,
-                "item_ids": worlds.choose_items(list(world.items.values()), 5, world.seed),
-            },
-        )
-        for world in small
-    ]
+    selected = worlds.read_worlds(source)
     names = [
         "long.BS-1.obs", "long.BS-1.doc", "long.BS-2.no-evidence", "long.BS-2.unrelated",
     ]  # fmt: skip
     run = make_run({"m0": names})
     records.write_json(source / records.RUN_FILE, run)
-    hashes = {str(world.seed): world.world_hash for world in full}
+    hashes = {str(world.seed): world.world_hash for world in selected}
     for name in names:
-        value = measure(full, name, knowing(full))[0]
+        value = measure(selected, name, knowing(selected))[0]
         records.write_json(
             records.part_path(source, "m0", name),
             records.make_part(
@@ -896,6 +885,38 @@ def test_report_rejects_malformed_unrelated_picks(scored_source, tmp_path, capsy
     assert f"parts/m0/{name}.json" in error and expected in error
 
 
+def test_report_uses_the_prepared_world_sample_when_selection_and_picks_change(
+    scored_source, tmp_path, capsys,
+):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[0]
+    value = part["value"]
+    selected = value["selected_items_by_seed"][str(seed)]
+    item_id = selected[0]
+    outside = "F1-q999"
+    assert outside not in selected
+    selected[0] = outside
+    pick = next(row for row in value["picks"] if row["seed"] == seed and row["item_id"] == item_id)
+    pick.update(
+        item_id=outside, piece_ids=None, discarded=999, note=reading.NOT_PICKED
+    )
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert "unrelated picks differ from the selected item set" in error
+    assert outside in error
+
+
+def test_report_handles_missing_prepared_worlds_as_a_mismatch(scored_source, tmp_path, capsys):
+    source = tmp_path / "source"
+    shutil.copytree(scored_source, source)
+    (source / records.WORLDS_FILE).unlink()
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"{records.WORLDS_FILE}: cannot verify selected items (FileNotFoundError)" in error
+
+
 def test_report_rejects_an_invalid_empty_unrelated_note(scored_source, tmp_path, capsys):
     name = "long.BS-2.unrelated"
     source, path, part = _copied_scored_part(scored_source, tmp_path, name)
@@ -1348,11 +1369,32 @@ def test_a_child_stays_in_the_process_group_of_the_parent(tmp_path):
     assert (tmp_path / "log").read_text().split() == [str(os.getpgid(0)), str(os.getsid(0))]
 
 
-def unasked_value(run, name):
+def selected_items_by_seed(folder, small):
+    selected = {}
+    for world in worlds.read_worlds(folder):
+        by_type = worlds.choose_items(
+            list(world.items.values()), worlds.items_per_type(small), world.seed
+        )
+        selected[world.seed] = [item_id for item_ids in by_type.values() for item_id in item_ids]
+    return selected
+
+
+def unasked_value(run, name, selected):
     """모델을 부르지 않는 무관한 줄의 합법적인 빈 호출 기록."""
     _, item, config = records.split_name(name)
     assert (item, config) == ("BS-2", "unrelated")
-    rendering, lines, value = "obs", ("unrelated",), {"picks": []}
+    rendering, lines = "obs", ("unrelated",)
+    value = {
+        "picks": [
+            {
+                "seed": seed, "item_id": item_id, "piece_ids": None, "discarded": 0,
+                "note": reading.NOT_PICKED,
+            }
+            for seed, item_ids in selected.items()
+            for item_id in item_ids
+        ],
+        "selected_items_by_seed": {str(seed): list(item_ids) for seed, item_ids in selected.items()},
+    }  # fmt: skip
     value["scored_calls"] = [
         {
             "seed": seed, "rendering": rendering, "line": line, "mode": mode, "asked": 0,
@@ -1365,10 +1407,17 @@ def unasked_value(run, name):
     return value
 
 
-def writes(out, run, label, name, outcome="ok", then="", *, value=None, world_hashes=None) -> list[str]:
+def writes(
+    out, run, label, name, outcome="ok", then="", *, value=None, world_hashes=None,
+    worlds_source=None,
+) -> list[str]:
     """part를 하나 쓰고 `then`을 하는 명령."""
     if outcome == "ok" and value is None:
-        value = unasked_value(run, name)
+        value = unasked_value(
+            run,
+            name,
+            selected_items_by_seed(worlds_source or out, run["arguments"]["small"]),
+        )
     if world_hashes is None:
         world_hashes = {
             str(seed): sha256(f"fixture-world-{seed}".encode()).hexdigest()
@@ -1390,10 +1439,13 @@ def writes(out, run, label, name, outcome="ok", then="", *, value=None, world_ha
     return [sys.executable, "-c", script, str(path), str(payload)]
 
 
-def run_all(out, run, commands, timeout_s=60):
+def run_all(out, run, commands, timeout_s=60, *, worlds_source=None):
     """부모가 하는 것처럼 자식을 모두 돌리고 합친다. 종료 코드를 돌려준다."""
     out.mkdir()
     records.write_json(out / "run.json", run)
+    if worlds_source is not None:
+        shutil.copyfile(worlds_source / records.WORLDS_FILE, out / records.WORLDS_FILE)
+        shutil.copytree(worlds_source / records.WORLDS_DIR, out / records.WORLDS_DIR)
     children = [
         plan.Child.from_name(label, name)
         for label, names in run["children"].items()
@@ -1406,18 +1458,22 @@ def run_all(out, run, commands, timeout_s=60):
     return parent.finish(out, out)
 
 
-def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path, capsys):
+def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
+    tmp_path, capsys, scored_source,
+):
     out, names = tmp_path / "out", ["quick.BS-1.first", "long.BS-1.obs", "long.BS-2.no-evidence", "long.BS-2.unrelated"]
     run = make_run({"m0": names}, rehearsal=False, small=False)
+    run["fixed"]["world seeds"] = worlds.world_seeds(True)
     commands = {
         "quick.BS-1.first": ["sleep", "300"],
         "long.BS-1.obs": ["sh", "-c", "kill -9 $$"],
         "long.BS-2.no-evidence": ["sh", "-c", "exit 3"],
         "long.BS-2.unrelated": writes(
-            out, run, "m0", "long.BS-2.unrelated", then="sys.stdout.flush(); os._exit(5)"
+            out, run, "m0", "long.BS-2.unrelated", then="sys.stdout.flush(); os._exit(5)",
+            worlds_source=scored_source,
         ),
     }
-    assert run_all(out, run, commands, timeout_s=3) == 1
+    assert run_all(out, run, commands, timeout_s=3, worlds_source=scored_source) == 1
     assert sorted(tree(out / "parts")) == sorted(["m0", *(f"m0/{name}.json" for name in names)])
     parts = {name: read(out / f"parts/m0/{name}.json") for name in names}
     told = {name: (p["outcome"], p["weights_origin"], p["value"]) for name, p in parts.items()}
@@ -1425,7 +1481,10 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path,
         "quick.BS-1.first": ("timeout", None, None),
         "long.BS-1.obs": ("error", None, None),
         "long.BS-2.no-evidence": ("error", None, None),
-        "long.BS-2.unrelated": ("ok", "pinned-revision", unasked_value(run, names[3])),
+        "long.BS-2.unrelated": (
+            "ok", "pinned-revision",
+            unasked_value(run, names[3], selected_items_by_seed(scored_source, False)),
+        ),
     }
     assert parts["long.BS-1.obs"]["reason"] == {"kind": "signal", "signal": 9}
     assert parts["long.BS-2.no-evidence"]["reason"] == {"kind": "exit", "exit_code": 3}
@@ -1447,14 +1506,14 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path,
     assert read(out / "BS-1.json")["evidence"] is False
 
 
-def test_out_of_memory_is_a_result(tmp_path):
+def test_out_of_memory_is_a_result(tmp_path, scored_source):
     out, names = tmp_path / "out", ["long.BS-1.obs", "long.BS-2.unrelated"]
     run = make_run({"m0": names})
     commands = {
         names[0]: writes(out, run, "m0", names[0], outcome="oom"),
-        names[1]: writes(out, run, "m0", names[1]),
+        names[1]: writes(out, run, "m0", names[1], worlds_source=scored_source),
     }
-    assert run_all(out, run, commands) == 0
+    assert run_all(out, run, commands, worlds_source=scored_source) == 0
     assert read(out / "spike.json")["items"]["BS-1"]["children"]["oom"] == 1
     assert "oom, X: full" in (out / "tables.md").read_text(encoding="utf-8")
 

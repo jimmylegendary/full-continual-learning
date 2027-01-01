@@ -14,6 +14,7 @@ import pytest
 from fcl.bench.arms import carry
 from fcl.bench.eval import report, score
 from fcl.contracts import canon, scoring
+from fcl.contracts.errors import LEDGER_MISMATCH, ContractError
 from tests.p0.test_eval_score import (
     Breaking,
     Harness,
@@ -202,6 +203,27 @@ def test_rejected_rows_do_not_count_as_carried_in_score_or_report(tmp_path, worl
     assert meta["carried_items"] == {"near": 1}
     assert report.describe_run(run)["tiers"]["over2"]["carried_items"] == 0
     assert score.evaluate(run, world / "oracle", "gen").carried == {"near": ["F2-q5"]}
+
+
+def test_report_rejects_a_count_added_for_a_rejected_carry(tmp_path, worlds):
+    run, world = _partial_reask(tmp_path, worlds)
+    _, meta = scored(run, world, code=3)
+    assert meta["carried_items"] == {"near": 1}
+    original = report.describe_run(run)
+    assert original["tiers"]["over2"]["carried_items"] == 0
+
+    sealed = {
+        name: (run / name).read_bytes()
+        for name in ("result.json", "DONE", "carried.jsonl")
+    }
+    edit_json(run / score.SCORE_META_FILE, carried_items__over2=1)
+
+    with pytest.raises(ContractError) as rejected:
+        report.describe_run(run)
+    assert (rejected.value.code, rejected.value.message) == (
+        LEDGER_MISMATCH, "report: score metadata does not match the verified score",
+    )
+    assert {name: (run / name).read_bytes() for name in sealed} == sealed
 
 
 def test_old_partial_carry_score_cannot_be_reused(tmp_path, worlds):

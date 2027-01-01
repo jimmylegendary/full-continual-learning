@@ -1018,11 +1018,17 @@ class Session:
         before = len(self.meter.rows)
 
         def write(error: str | None) -> None:
-            self.recorder.append_optional(DERIVED_NAME, {
+            record = {
                 "kind": COMPACT_RECORD, "version": 1, "method": method, "tier": self.tier,
                 "source": origin, "row_start": before, "row_stop": len(self.meter.rows),
                 "error": error, "attempts": attempts,
-            })
+            }
+            if method == "end_feed":
+                self._event(
+                    "compact-end-feed", derived_sha256=sha256_hex(json_bytes(record)),
+                    count=int(error is None and self._segment is not None),
+                )
+            self.recorder.append_optional(DERIVED_NAME, record)
 
         self._compact_attempts = attempts
         try:

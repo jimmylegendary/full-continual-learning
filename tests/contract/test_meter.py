@@ -464,6 +464,17 @@ def test_a_bad_ask_index_is_not_written(segment, value):
     assert (rows, writer.next_call_index) == ([], 1)
 
 
+def test_a_call_can_only_confirm_the_active_ask_index():
+    writer, rows, _ = recorder(MeterContext(item_or_piece_id="q1", ask_index=2), segment="task")
+    writer.call("generate", tokens_in_logical=1, tokens_out=1, wall_ms=1, ask_index=2)
+    assert rows[0]["ask_index"] == 2
+
+    for value in (1, True, "2"):
+        with raises_code(BAD_REQUEST):
+            writer.call("generate", tokens_in_logical=1, tokens_out=1, wall_ms=1, ask_index=value)
+    assert len(rows) == writer.next_call_index - 1 == 1
+
+
 def test_each_input_is_counted_and_named():
     """사용자의 답에는 조각의 id가 없다. 순번은 구간마다 1부터다."""
     writer, rows, timer = recorder(MeterContext())

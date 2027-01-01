@@ -237,6 +237,7 @@ class Meter(Protocol):
         n_backward: int = 0,
         tflop_est: float | None = None,
         retry_index: int = 0,
+        ask_index: int | None = None,
         forward_context_tokens: Sequence[int] | None = None,
     ) -> None:
         """모델 연산 한 건 → call 행 하나. backend만 부른다.
@@ -245,6 +246,7 @@ class Meter(Protocol):
         `tokens_cache_read`에 따로 적는다(docs/18 §5.1). 행의 `tokens_in_uncached`는
         `tokens_in_logical − tokens_cache_read`다. 문항이나 조각의 id, probe 여부, origin,
         요청한 모델과 응답한 모델, context 한도는 인자가 아니고 기록하는 쪽의 문맥에서 채운다.
+        `ask_index`를 주면 계량기 문맥의 순번과 대조하고 문맥의 값을 행에 적는다.
         backward가 있으면 `tflop_est`가 꼭 있어야 한다(docs/22 C3).
         `forward_context_tokens`는 autograd 블록에서만 주며, 각 forward의 cache를 포함한 길이다.
         """

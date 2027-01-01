@@ -100,6 +100,7 @@ def read_parts(
     problems += [f"not in the plan: {'/'.join(file)}" for file in sorted(listed - files.keys())]
     found = {}
     seeds = None
+    selected_items_by_seed = None
     for file, key in files.items():
         if file not in listed:
             continue
@@ -115,7 +116,41 @@ def read_parts(
                     if run is None:
                         run = records.read_json(folder / records.RUN_FILE)
                     seeds = _planned_seeds(run)
-                reading.validate_saved_value(record, f"{records.PARTS}/{'/'.join(file)}", seeds)
+                if record["item"] == "BS-2" and record["config"] == reading.UNRELATED:
+                    if selected_items_by_seed is None:
+                        arguments = run.get("arguments") if isinstance(run, Mapping) else None
+                        small = arguments.get("small") if isinstance(arguments, Mapping) else None
+                        if not isinstance(small, bool):
+                            raise Mismatch(f"{records.RUN_FILE}: invalid small flag")
+                        per_type = worlds.items_per_type(small)
+                        selected = {}
+                        try:
+                            for world in worlds.read_worlds(folder):
+                                chosen = worlds.choose_items(
+                                    list(world.items.values()), per_type, world.seed
+                                )
+                                selected[world.seed] = {
+                                    item_id for item_ids in chosen.values() for item_id in item_ids
+                                }
+                        except (
+                            OSError, ValueError, FormatError, KeyError, TypeError,
+                            worlds.MaterialError,
+                        ) as error:
+                            raise Mismatch(
+                                f"{records.WORLDS_FILE}: cannot verify selected items "
+                                f"({type(error).__name__})"
+                            ) from None
+                        if set(selected) != seeds:
+                            raise Mismatch(
+                                f"{records.WORLDS_FILE}: selected world seeds differ from the plan"
+                            )
+                        selected_items_by_seed = selected
+                reading.validate_saved_value(
+                    record,
+                    f"{records.PARTS}/{'/'.join(file)}",
+                    seeds,
+                    selected_items_by_seed=selected_items_by_seed,
+                )
         except reading.SavedValueError as error:
             problems.append(str(error))
         except (OSError, ValueError, FormatError) as error:

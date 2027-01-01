@@ -1071,6 +1071,53 @@ def test_partial_unrelated_oom_keeps_picks_without_requiring_missing_calls(small
     reading.validate_saved_value(part, "long.BS-2.unrelated.json", [world.seed for world in small])
 
 
+def test_successful_unrelated_sample_cannot_disappear_with_empty_call_views(small):
+    value, _ = measure(small, "long.BS-2.unrelated")
+    value["picks"] = []
+    value["scored_calls"] = [
+        reading.score_call(world, reading.UNRELATED, mode, [])
+        for world in small
+        for mode in MODES
+    ]
+    part = {
+        "stage": "long", "item": "BS-2", "config": "unrelated", "outcome": "ok",
+        "value": value, "world_hashes": {str(world.seed): world.world_hash for world in small},
+    }  # fmt: skip
+
+    with pytest.raises(reading.SavedValueError):
+        reading.validate_saved_value(part, "long.BS-2.unrelated.json", [world.seed for world in small])
+
+
+def test_successful_unrelated_rejects_a_failed_pick_outside_the_sample(small):
+    value, _ = measure(small, "long.BS-2.unrelated")
+    value["picks"].append(
+        {
+            "seed": small[0].seed, "item_id": "F1-q999", "piece_ids": None,
+            "discarded": 999, "note": reading.NOT_PICKED,
+        }
+    )  # fmt: skip
+    part = {
+        "stage": "long", "item": "BS-2", "config": "unrelated", "outcome": "ok",
+        "value": value, "world_hashes": {str(world.seed): world.world_hash for world in small},
+    }  # fmt: skip
+
+    with pytest.raises(reading.SavedValueError):
+        reading.validate_saved_value(part, "long.BS-2.unrelated.json", [world.seed for world in small])
+
+
+def test_successful_unrelated_rejects_duplicate_piece_ids_in_a_pick(small):
+    value, _ = measure(small, "long.BS-2.unrelated")
+    pick = next(row for row in value["picks"] if row["piece_ids"] is not None)
+    pick["piece_ids"].append(pick["piece_ids"][0])
+    part = {
+        "stage": "long", "item": "BS-2", "config": "unrelated", "outcome": "ok",
+        "value": value, "world_hashes": {str(world.seed): world.world_hash for world in small},
+    }  # fmt: skip
+
+    with pytest.raises(reading.SavedValueError):
+        reading.validate_saved_value(part, "long.BS-2.unrelated.json", [world.seed for world in small])
+
+
 def test_nothing_asked_is_not_sent_to_the_scorer(small, monkeypatch):
     def never(*args, **kwargs):
         raise AssertionError("aggregate was called")

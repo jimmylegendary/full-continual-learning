@@ -733,7 +733,13 @@ def test_the_run_record_takes_its_arm_names_from_the_registry():
 
 def test_a_plus_in_an_arm_name_is_an_ordinary_character(tmp_path):
     assert manifest.select_flags(["--arm", "oracle-ctx+k"]) == {"--arm": "oracle-ctx+k"}
-    _accepted(_built(arm="oracle-ctx+k"), tmp_path / "run")
+    _accepted(
+        _built(
+            arm="oracle-ctx+k",
+            diagnostic_input={"sha256": H, "k": 4, "fill_tokens": None},
+        ),
+        tmp_path / "run",
+    )
     # `+`가 정규식의 「하나 이상」으로 읽히면 앞의 글자가 되풀이된 이름이 통과한다.
     for wrong in ("oracle-ctxk", "oracle-ctxxk", "oracle-ctx+", "oracle-ctx k"):
         for call in (lambda: manifest.select_flags(["--arm", wrong]), lambda: _built(arm=wrong)):

@@ -59,7 +59,7 @@ from pathlib import Path
 from fcl.bench.arms import ctx_compact
 from fcl.bench.arms.carry import CARRIED_FILE, CarryPlan, Cell, plan_carry, write_carried
 from fcl.bench.eval import oracle_input, places
-from fcl.bench.eval.integrity import open_run
+from fcl.bench.eval.integrity import is_bm25_arm, open_run
 from fcl.bench.eval.ledger_line import LEDGER_FILE
 from fcl.bench.eval.score import (
     SCORE_META_FILE,
@@ -130,7 +130,10 @@ def add_arguments(own: argparse.ArgumentParser) -> None:
                      help=f"run 폴더들과 {LEDGER_FILE}을 둘 폴더. 기본값은 {DEFAULT_RUNS_DIR}이고 "
                      f"{RESULTS_DIR_ENV}이 있으면 그 아래의 runs다")  # fmt: skip
     own.add_argument("--out-dir", type=Path, help="보고서를 쓸 폴더. 기본값은 run 폴더들 곁의 eval-<hash>.report")
-    own.add_argument("--tokenizer", type=Path, help="진단 입력과 보고서 검증에 쓸 model-dir tokenizer.json")
+    own.add_argument(
+        "--tokenizer", type=Path,
+        help="oracle, RAG 질문 대조와 보고서 검증에 쓸 model-dir tokenizer.json",
+    )
     own.add_argument("--budget-file", type=Path,
                      help=f"run마다의 상한 {', '.join(vocab.BUDGET_KEYS)}의 JSON. 없는 항목은 상한이 없다")  # fmt: skip
     own.add_argument("--harness-seed", type=int, default=0, help="기본값 0")
@@ -388,9 +391,11 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
     if records.may_exist(runs / LEDGER_FILE):
         ledger.verify_ledger((runs / LEDGER_FILE).read_bytes())
 
-    needs_tokenizer = bool(set(arms).intersection((*DIAGNOSTIC_ARMS, ctx_compact.NAME)))
+    needs_tokenizer = bool(set(arms).intersection((*DIAGNOSTIC_ARMS, ctx_compact.NAME))) or any(
+        is_bm25_arm(arm) for arm in arms
+    )
     if options.tokenizer is not None and not needs_tokenizer:
-        raise FormatError("--tokenizer requires an oracle or ctx-compact arm")
+        raise FormatError("--tokenizer requires an oracle, RAG or ctx-compact arm")
     tokenizer_path, tokenizer_sha256 = None, None
     if needs_tokenizer:
         model_tokenizer = Path(model_dir) / oracle_input.TOKENIZER_FILE
@@ -755,18 +760,24 @@ class _Batch:
         reuse = line is not None and scored
         if reuse:
             try:
-                check_scored(run)
+                _, prior_meta = check_scored(run)
             except (ScoringFilesFormatError, MissingDoneHash):
                 check_ledger_inputs(run, line)
                 did = "scored"
             else:
-                if not run.is_diagnostic:
+                incomplete_rag = is_bm25_arm(run.arm) and (
+                    prior_meta["question_match"] is not True
+                    or prior_meta.get("question_activity") is None
+                )
+                if incomplete_rag:
+                    check_ledger_inputs(run, line)
+                if not run.is_diagnostic and not incomplete_rag:
                     did = "skipped"
         if did != "skipped":
             if not reuse and not records.may_exist(folder / CARRIED_FILE):
                 self._write_carried(attempt, self._carry(attempt.job, manifest))
             own = ("--run-dir", folder, "--oracle-dir", self.plan.world.path / "oracle", *self.plan.seal)
-            if run.is_diagnostic or run.arm == ctx_compact.NAME:
+            if run.is_diagnostic or run.arm == ctx_compact.NAME or is_bm25_arm(run.arm):
                 own += ("--tokenizer", self.plan.tokenizer)
             self._evaluate("score", *own, "--mode", self.plan.mode)
             if line is None:

@@ -24,11 +24,11 @@ import pytest
 
 from fcl.bench.arms import carry
 from fcl.bench.arms.adapter import TransformerAdapter
-from fcl.bench.eval import integrity, main, score
+from fcl.bench.eval import integrity, main, report, score
 from fcl.contracts import canon, files, ledger, registry, scoring
 from fcl.contracts.adapter import Generation, Score
 from fcl.contracts.askback import render_askback
-from fcl.contracts.errors import FormatError
+from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from fcl.contracts.seal import derive_sealed_seed
 from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig
@@ -441,9 +441,17 @@ def test_a_carry_format_error_is_a_reason_of_the_run(tmp_path, f1, good_base, mo
 
     monkeypatch.setattr(score, "carry_plan", bad_record)
     result, meta = scored(copy_run(good_base, tmp_path), f1, code=3)
-    assert (
-        "옮길 수 있는 문항을 다시 계산하지 못함: the learner record is malformed"
-    ) in result["invalid_reasons"]
+    assert set(result["invalid_reasons"]) == {
+        "옮길 수 있는 문항을 다시 계산하지 못함: the learner record is malformed",
+        "옮긴 기록의 1번째 줄(F1-q2): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 2번째 줄(F1-q1): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 3번째 줄(F1-q2): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 4번째 줄(F1-q4): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 5번째 줄(F1-q5): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "장부 대조 asked_items: near 칸에서 물은 문항이 물어야 할 것과 다름: ['F1-q2']",
+        "LEDGER_MISMATCH",
+        "MISSING_ITEMS",
+    }
     assert meta["carried_items"] == {}
 
 
@@ -1630,3 +1638,103 @@ def test_the_commands_run_from_a_clean_copy_with_a_tiny_model(tmp_path, f1):
     assert done.returncode == 0, done.stderr
     assert "무작위 초기화 모델, 근거 아님" in (tmp_path / "report/report.md").read_text()
     assert not [name for _, _, names in os.walk(code) for name in names if name.endswith(".pyc")]
+
+
+def test_an_existing_diagnostic_score_cannot_gain_evidence_by_editing_meta(
+    tmp_path, monkeypatch,
+):
+    from fcl.contracts import registry
+    from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS
+    from tests.p0.test_data_names import build_test_counter
+    from tests.p0.test_oracle_ctx import _harness
+    from tests.p0.test_world_generate import write_folder
+
+    check_arm = registry.check_arm
+
+    def permit_diagnostic(group, arm):
+        if group != "transformer" or arm not in DIAGNOSTIC_ARMS:
+            return check_arm(group, arm)
+
+    monkeypatch.setattr(registry, "check_arm", permit_diagnostic)
+    tokenizer_dir = tmp_path / "tokenizer"
+    tokenizer_dir.mkdir()
+    counter = build_test_counter(tokenizer_dir)
+    world = write_folder(tmp_path, "dev", 1000000, counter)
+    tokenizer = tokenizer_dir / "tokenizer.json"
+    harness, _ = _harness((world, counter, tokenizer), tmp_path, served_w=40)
+    run = harness.play()
+
+    _, original = scored(run, world.path, extra=("--tokenizer", str(tokenizer)))
+    assert original["evidence_eligible"] is False
+    assert original["evidence_blockers"] == ["diagnostic_arm"]
+    _, checked, done = score.check_scored_with_done(integrity.open_run(run))
+    assert checked == original and done["status"] == "OK"
+    clean_report = json.loads(report.build(
+        [run], oracle_dir=world.path / "oracle", tokenizer=tokenizer,
+    )[report.REPORT_JSON])["runs"][0]
+    assert clean_report["evidence_eligible"] is False
+    assert clean_report["evidence_blockers"] == ["diagnostic_arm"]
+
+    edit_json(
+        run / score.SCORE_META_FILE,
+        evidence_eligible=True,
+        evidence_blockers=[],
+        carried_items={"in": 99},
+    )
+    expected = (LEDGER_MISMATCH, "report: score metadata does not match the verified score")
+    rejected = []
+    for check in (
+        lambda: score.check_scored_with_done(integrity.open_run(run)),
+        lambda: report.build([run], oracle_dir=world.path / "oracle", tokenizer=tokenizer),
+    ):
+        try:
+            check()
+        except ContractError as error:
+            rejected.append((error.code, error.message))
+        else:
+            rejected.append(None)
+    assert rejected == [expected, expected]
+
+
+def test_a_diagnostic_unavailable_is_compared_with_the_sealed_prompt_tokenizer(
+    tmp_path, monkeypatch,
+):
+    from fcl.contracts import registry
+    from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS
+    from tests.p0.test_data_names import build_test_counter
+    from tests.p0.test_oracle_ctx import _harness
+    from tests.p0.test_world_generate import write_folder
+
+    check_arm = registry.check_arm
+
+    def permit_diagnostic(group, arm):
+        if group != "transformer" or arm not in DIAGNOSTIC_ARMS:
+            return check_arm(group, arm)
+
+    monkeypatch.setattr(registry, "check_arm", permit_diagnostic)
+    tokenizer_dir = tmp_path / "tokenizer"
+    tokenizer_dir.mkdir()
+    counter = build_test_counter(tokenizer_dir)
+    world = write_folder(tmp_path, "dev", 1000000, counter)
+    tokenizer = tokenizer_dir / "tokenizer.json"
+    harness, _ = _harness((world, counter, tokenizer), tmp_path)
+    counter.count = lambda _text: 4096
+    run = harness.play()
+    unavailable = [
+        event for event in doubles.lines(run / "events.jsonl")
+        if event["event"] == "unavailable"
+    ]
+    assert unavailable
+
+    result, meta = scored(run, world.path, extra=("--tokenizer", str(tokenizer)))
+    assert result["invalid_reasons"] == []
+    assert meta["question_match"] is False
+    assert meta["question_difference"] == {
+        "kind": "unavailable",
+        "item_id": unavailable[0]["item_id"],
+        "tier": unavailable[0]["tier"],
+    }
+    published = report.describe_run(
+        run, oracle_dir=world.path / "oracle", tokenizer=tokenizer,
+    )
+    assert published["evidence_blockers"] == ["question_match", "diagnostic_arm"]
