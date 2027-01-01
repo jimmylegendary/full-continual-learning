@@ -1340,15 +1340,70 @@ class _CompactReplay:
             self.state = compact_arm.CompactState(committed, pending, temporary)
 
 
+def _compact_failure_candidate(event: Mapping) -> bool:
+    if event.get("event") != "group-failed" or not isinstance(event.get("reason"), str):
+        return False
+    operation = event["reason"].partition(":")[0]
+    return any(
+        operation == method or operation.endswith(f" ({method})")
+        for method in ("feed_piece", "end_feed", "retract_source", "replace_source")
+    )
+
+
 def _compact_failure_reason(event: Mapping) -> tuple[str, str] | None:
     if event.get("event") != "group-failed" or not isinstance(event.get("reason"), str):
         return None
-    operation, separator, detail = event["reason"].partition(": ")
-    if separator:
-        for method in ("feed_piece", "end_feed", "retract_source", "replace_source"):
-            if operation == method or operation.endswith(f" ({method})"):
-                return method, detail
+    reason = event["reason"]
+    operation, separator, detail = reason.partition(": ")
+    if not separator or len(reason) > 240:
+        return None
+    method = {
+        "experience_add (feed_piece)": "feed_piece",
+        "end_feed": "end_feed",
+        "source_retract (retract_source)": "retract_source",
+        "source_replace (replace_source)": "replace_source",
+    }.get(operation)
+    normalized_detail = " ".join(detail.split())
+    truncated_space = (
+        len(reason) == 240 and detail.endswith(" ") and detail[:-1] == normalized_detail
+    )
+    if method is not None and normalized_detail and (detail == normalized_detail or truncated_space):
+        return method, normalized_detail
     return None
+
+
+def _check_feed_segment_events(
+    found: Records, rows: Sequence[Mapping],
+) -> None:
+    event_pairs = []
+    open_tier = None
+    for event in found.events:
+        kind, segment = event.get("event"), event.get("segment")
+        if kind == "segment-open" and segment == "feed":
+            tier = event.get("tier")
+            if open_tier is not None or not isinstance(tier, str):
+                raise FormatError("compact feed segment events do not match the ledger")
+            open_tier = tier
+        elif kind == "segment-close" and segment == "feed":
+            tier, count = event.get("tier"), event.get("count")
+            if open_tier is None or tier != open_tier or type(count) is not int:
+                raise FormatError("compact feed segment events do not match the ledger")
+            event_pairs.append((tier, count))
+            open_tier = None
+    if open_tier is not None:
+        raise FormatError("compact feed segment events do not match the ledger")
+
+    ledger_pairs = []
+    for row in rows:
+        if row.get("row_type") != "segment" or row.get("segment") != "feed":
+            continue
+        tier = row.get("tier")
+        count = row.get("n_inputs")
+        if not isinstance(tier, str) or type(count) is not int:
+            raise FormatError("compact feed segment events do not match the ledger")
+        ledger_pairs.append((tier, count))
+    if event_pairs != ledger_pairs:
+        raise FormatError("compact feed segment events do not match the ledger")
 
 
 def _compact_operation_raw_calls(entry: Mapping, rows: Sequence[Mapping]) -> int | None:
@@ -1450,6 +1505,7 @@ def _check_compact_end_feeds(
     found: Records, rows: Sequence[Mapping], tiers: Mapping[tuple, str], compact: Sequence[Mapping],
 ) -> None:
     operations = [entry for entry in compact if entry["kind"] == COMPACT_RECORD]
+    _check_feed_segment_events(found, rows)
     end_feeds = [entry for entry in operations if entry["method"] == "end_feed"]
     markers = found.events_of("compact-end-feed")
     marked_start = len(end_feeds)
@@ -1482,11 +1538,7 @@ def _check_compact_end_feeds(
     event_positions = {id(event): position for position, event in enumerate(found.events)}
     active_feed_tiers = _active_feed_tiers(found.events)
 
-    failures = [
-        (method, event, detail) for event in found.events
-        if (parsed := _compact_failure_reason(event)) is not None
-        for method, detail in (parsed,)
-    ]
+    failures = [event for event in found.events if _compact_failure_candidate(event)]
     failed_entries = [
         entry for entry in operations
         if entry["error"] is not None and entry["error"] != BUDGET_EXCEEDED
@@ -1494,7 +1546,11 @@ def _check_compact_end_feeds(
     if len(failures) != len(failed_entries):
         raise FormatError("compact failures do not match operation events")
     failure_markers = {}
-    for entry, (method, event, detail) in zip(failed_entries, failures):
+    for entry, event in zip(failed_entries, failures):
+        parsed = _compact_failure_reason(event)
+        if parsed is None:
+            raise FormatError("compact outcome differs from its stop reason")
+        method, detail = parsed
         if (
             entry["method"] != method or entry["tier"] != event.get("tier")
             or active_feed_tiers[event_positions[id(event)]] != entry["tier"]
@@ -1635,6 +1691,33 @@ def _check_compact_end_feeds(
         previous_modern = boundary
     if consumed_modern_budget != tagged_budget_events:
         raise FormatError("compact budget markers do not match modern budget stops")
+
+    budget_entries = [entry for entry in operations if entry["error"] == BUDGET_EXCEEDED]
+    if budget_entries:
+        if budget_entries != operations[-1:]:
+            raise FormatError("compact budget stop is not the final operation")
+        entry = budget_entries[-1]
+        budget_position = last_budget_event
+        if budget_position < 0:
+            raise FormatError("compact budget stop has no matched budget event")
+        marker = operation_markers.get(id(entry), end_feed_markers.get(id(entry)))
+        for event in found.events[budget_position + 1:]:
+            if event is marker:
+                continue
+            kind = event.get("event")
+            if (
+                (kind == "segment-close" and event.get("segment") == "feed")
+                or kind in ("end", "state-mutated", "oracle-blocked")
+            ):
+                continue
+            raise FormatError("compact budget stop is followed by session work")
+        trailing_rows = rows[entry["row_stop"]:]
+        if len(trailing_rows) > 1 or any(
+            row.get("row_type") != "segment" or row.get("segment") != "feed"
+            or tiers.get((row["clock_id"], row["segment_seq"])) != entry["tier"]
+            for row in trailing_rows
+        ):
+            raise FormatError("compact budget stop is followed by ledger work")
 
     state_positions = {
         index: row for index, row in enumerate(rows)

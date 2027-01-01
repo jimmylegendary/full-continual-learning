@@ -1083,6 +1083,18 @@ class CompactTraceBackend(Scripted):
         return super()._answer(prompt, retry_index)
 
 
+def _rebind_compact_marker(run, old_digest, entry):
+    event_name = "compact-end-feed" if entry["method"] == "end_feed" else "compact-operation"
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    marker = next(
+        event for event in events
+        if event.get("event") == event_name and event.get("derived_sha256") == old_digest
+    )
+    marker["derived_sha256"] = canon.sha256_hex(canon.json_bytes(entry))
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+
+
 def test_compact_resume_reuses_the_same_publication_without_a_feed_call(
     tmp_path, little_world, compact_registered,
 ):
@@ -1151,6 +1163,7 @@ def test_integrity_rejects_forged_compact_transcript(
     transcript = doubles.lines(path)
     chunk = next(row for row in transcript if row["kind"] == "compact"
                  and any(attempt["previous"] for attempt in row["attempts"]))
+    original_digest = canon.sha256_hex(canon.json_bytes(chunk))
     attempt = next(attempt for attempt in chunk["attempts"] if attempt["previous"])
     if case == "prior":
         attempt["previous_revision"] += 1
@@ -1172,10 +1185,33 @@ def test_integrity_rejects_forged_compact_transcript(
     else:
         chunk["attempts"] = []
     path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in transcript))
+    if case != "stale":
+        _rebind_compact_marker(run, original_digest, chunk)
     relist(run)
     result, meta = scored(run, little_world, code=3)
     assert meta["ledger_checks"]["made_texts"] is False
     assert any(reason in detail for detail in result["invalid_reasons"]), result
+
+
+def test_integrity_rejects_a_stale_compact_operation_marker(
+    tmp_path, little_world, compact_registered,
+):
+    run = Harness(tmp_path, little_world, arm=ctx_compact.NAME, tiers=["near", "over2"],
+                  served_w=8192, backend=CompactTraceBackend).play()
+    path = run / DERIVED
+    transcript = doubles.lines(path)
+    chunk = next(row for row in transcript if row["kind"] == "compact"
+                 and any(attempt["previous"] for attempt in row["attempts"]))
+    attempt = next(attempt for attempt in chunk["attempts"] if attempt["previous"])
+    attempt["previous_revision"] += 1
+    path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in transcript))
+    relist(run)
+    result, meta = scored(run, little_world, code=3)
+    assert meta["ledger_checks"]["made_texts"] is False
+    assert any(
+        "compact operation marker differs from its record" in detail
+        for detail in result["invalid_reasons"]
+    ), result
 
 
 def main():

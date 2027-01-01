@@ -374,6 +374,168 @@ def _assert_compact_made_texts_rejected(run, f1, tokenizer):
         report.build([run], **options)
 
 
+def _append_zero_raw_end_feed_after_budget(run, budget_entry):
+    from fcl.contracts.errors import INTERNAL
+
+    derived_path = run / "outputs/derived.jsonl"
+    journal = doubles.lines(derived_path)
+    budget_entry = next(row for row in journal if row == budget_entry)
+    old_digest = canon.sha256_hex(canon.json_bytes(budget_entry))
+    interrupted = dict(budget_entry)
+    interrupted["error"] = INTERNAL
+    interrupted["row_start"] = budget_entry["row_stop"]
+    interrupted["row_stop"] = budget_entry["row_stop"]
+    attempt = dict(budget_entry["attempts"][0])
+    attempt["retry_index"] = 0
+    attempt["outcome"] = "interrupted"
+    for field in ("raw_tokens", "trimmed_tokens", "publication"):
+        attempt.pop(field, None)
+        interrupted.pop(field, None)
+    interrupted["attempts"] = [attempt]
+    journal.append(interrupted)
+    derived_path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in journal))
+
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    original_marker_index = next(
+        index for index, event in enumerate(events)
+        if event.get("event") == "compact-end-feed"
+        and event.get("derived_sha256") == old_digest
+    )
+    original_marker = events[original_marker_index]
+    failure = {
+        "at": original_marker["at"],
+        "event": "group-failed",
+        "tier": budget_entry["tier"],
+        "error_code": INTERNAL,
+        "reason": (
+            "end_feed: interruption before raw recording"
+            if interrupted["version"] == 1
+            else "end_feed: compact generation was interrupted"
+        ),
+    }
+    marker = dict(original_marker)
+    marker["derived_sha256"] = canon.sha256_hex(canon.json_bytes(interrupted))
+    marker["count"] = 0
+    if interrupted["version"] == 2:
+        marker["error_code"] = INTERNAL
+    events[original_marker_index + 1:original_marker_index + 1] = [failure, marker]
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+
+
+@pytest.mark.parametrize("version", [1, 2], ids=["v1", "v2"])
+def test_compact_report_rejects_zero_raw_end_feed_after_budget_end_feed(
+    tmp_path, f1, monkeypatch, version,
+):
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / f"budget-end-feed-v{version}", f1,
+        scenario="mixed", served_w=8192, budget={"calls": 1}, fail_at="end_feed",
+    )
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    budget_entry = next(
+        row for row in journal
+        if row.get("kind") == COMPACT_RECORD and row.get("method") == "end_feed"
+        and row.get("error") == BUDGET_EXCEEDED
+    )
+    assert [attempt["outcome"] for attempt in budget_entry["attempts"]] == ["over_limit", "budget"]
+    if version == 1:
+        budget_entry = _legacy_prefix_through(run, budget_entry)
+
+    tampered = copy_run(run, tmp_path / f"tampered-v{version}")
+    tampered_entry = next(
+        row for row in doubles.lines(tampered / "outputs/derived.jsonl")
+        if row.get("kind") == COMPACT_RECORD and row.get("method") == "end_feed"
+        and row.get("error") == BUDGET_EXCEEDED
+    )
+
+    options = {"oracle_dir": f1 / "oracle", "tokenizer": tokenizer}
+    _, original_meta = scored(run, f1, code=3)
+    assert original_meta["ledger_checks"]["made_texts"] is True
+    expected_counts = (1, 1, 0, 2)
+    described = report.describe_run(run, **options)
+    activity = described["compact_activity"]
+    assert (
+        activity["bundles_attempted"], activity["budget_interrupted"],
+        activity["other_interruptions"], activity["raw_calls"],
+    ) == expected_counts
+    built = report.build([run], **options)
+    built_record = json.loads(built["report.json"])
+    activity = built_record["compact_activity"]
+    assert (
+        activity["bundles_attempted"], activity["budget_interrupted"],
+        activity["other_interruptions"], activity["raw_calls"],
+    ) == expected_counts
+
+    _append_zero_raw_end_feed_after_budget(tampered, tampered_entry)
+    relist(tampered)
+    _assert_compact_made_texts_rejected(tampered, f1, tokenizer)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "end_feed:     ",
+        "ask (end_feed): interruption before raw recording",
+    ],
+    ids=["blank-detail", "wrong-method-prefix"],
+)
+def test_compact_report_rejects_unproducible_v1_end_feed_failure_reason(
+    tmp_path, f1, monkeypatch, reason,
+):
+    run, tokenizer, entry = _legacy_pre_raw_failure_run(
+        tmp_path, f1, monkeypatch, "end_feed", after_over_limit=True,
+    )
+    assert entry["version"] == 1 and entry["method"] == "end_feed"
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    failure = next(
+        event for event in events
+        if event.get("event") == "group-failed"
+        and event.get("tier") == entry["tier"]
+        and event.get("error_code") == entry["error"]
+        and event.get("reason") == "end_feed: interruption before raw recording"
+    )
+    failure["reason"] = reason
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+    _assert_compact_made_texts_rejected(run, f1, tokenizer)
+
+
+def test_compact_report_rejects_duplicate_feed_reopen_before_v1_end_feed_failure(
+    tmp_path, f1, monkeypatch,
+):
+    run, tokenizer, entry = _legacy_pre_raw_failure_run(
+        tmp_path, f1, monkeypatch, "end_feed", after_over_limit=True,
+    )
+    assert entry["version"] == 1 and entry["method"] == "end_feed"
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    failure_index = next(
+        index for index, event in enumerate(events)
+        if event.get("event") == "group-failed"
+        and event.get("tier") == entry["tier"]
+        and event.get("error_code") == entry["error"]
+        and event.get("reason") == "end_feed: interruption before raw recording"
+    )
+    feed_open = next(
+        event for event in events[:failure_index]
+        if event.get("event") == "segment-open" and event.get("segment") == "feed"
+        and event.get("tier") == entry["tier"]
+    )
+    feed_close = next(
+        event for event in events[failure_index + 1:]
+        if event.get("event") == "segment-close" and event.get("segment") == "feed"
+        and event.get("tier") == entry["tier"]
+    )
+    events[failure_index:failure_index] = [dict(feed_close), dict(feed_open)]
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+    _assert_compact_made_texts_rejected(run, f1, tokenizer)
+
+
 def _budget_compact_failure(tmp_path, f1, monkeypatch, method):
     from fcl.bench.arms import ctx_compact
     from fcl.contracts import registry
