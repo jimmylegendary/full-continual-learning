@@ -17,6 +17,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -738,6 +739,215 @@ def rewrite_output(run, relative, data):
     done_path.write_text(json.dumps(done, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def replay_hope_checks(journey):
+    arm = "hope-nosleep"
+    seen = journey.original.seen[arm]
+    world = SimpleNamespace(folder=journey.original.out / "world", world_sha256=seen["world_hash"])
+    journey.out.mkdir()
+    journey.sessions(arm, world, seen["item_ids"][0])
+    return journey.judge(arm, (None, []), len(seen["item_ids"]))
+
+
+@pytest.mark.parametrize("index", [0, 1, 2, 3])
+@pytest.mark.parametrize("remove", [False, True], ids=["changed", "missing"])
+def test_every_reask_requires_its_cli_answer_line(hope_replay, index, remove):
+    def edit(run, _state):
+        relative = "outputs/reasks.jsonl"
+        rows = lines(run / relative)
+        answer = rows[index]["answer"]
+        if remove:
+            del answer["answer_line"]
+        else:
+            answer["answer_line"] += " changed"
+        rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+
+    journey = hope_replay()
+    journey.edit_run = edit
+    checks = replay_hope_checks(journey)
+    assert checks["run-ok"].status == "PASS", checks
+    assert checks["model-records-matched"].status == "FAIL", checks
+
+
+@pytest.mark.parametrize("field", ["raw_text", "retry_texts", "response_kind", "trace", "state_digest"])
+def test_task_reask_fields_match_its_reply_and_event(hope_replay, field):
+    def edit(run, _state):
+        relative = "outputs/reasks.jsonl"
+        rows = lines(run / relative)
+        if field == "state_digest":
+            rows[2][field] = "0" * 64
+        else:
+            del rows[2]["answer"][field]
+        rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+
+    journey = hope_replay()
+    journey.edit_run = edit
+    checks = replay_hope_checks(journey)
+    assert checks["model-records-matched"].status == "FAIL", checks
+
+
+def test_reasks_allow_a_changed_answer_after_rebuild(hope_replay):
+    journey = hope_replay()
+    before_task = journey.original.replies["second"].records()[4]["result"]["answers"]
+    changed = before_task[0]["answer_line"] + " changed after rebuild"
+
+    def edit_reply(phase, rows):
+        if phase == "second":
+            rows[8]["result"]["answers"][0]["answer_line"] = changed
+
+    def edit_run(run, _state):
+        relative = "outputs/reasks.jsonl"
+        rows = lines(run / relative)
+        rows[2]["answer"]["answer_line"] = changed
+        rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+
+    journey.edit_reply = edit_reply
+    journey.edit_run = edit_run
+    checks = replay_hope_checks(journey)
+    assert checks["run-ok"].status == "PASS", checks
+    assert checks["model-records-matched"].status == "PASS", checks
+
+
+@pytest.mark.parametrize("line", [5, 9])
+def test_hope_task_rejects_an_unknown_response_kind(hope_replay, line):
+    def edit(phase, rows):
+        if phase == "second":
+            rows[line - 1]["result"]["answers"][0]["response_kind"] = "INVALID_TEST_KIND"
+
+    journey = hope_replay()
+    journey.edit_reply = edit
+    assert replay_hope_checks(journey)["run-ok"].status == "FAIL"
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("exit_code", float("nan")),
+    ("expected", float("nan")),
+    ("exit_code", float("inf")),
+    ("expected", float("-inf")),
+])
+def test_nonfinite_script_fields_still_produce_a_failure_report(hope_replay, field, value):
+    def edit(phase, rows):
+        if phase == "first":
+            rows[0][field] = value
+
+    journey = hope_replay()
+    journey.edit_reply = edit
+    check_hope_failure(journey.run(), "run-ok")
+    report = json.loads((journey.out / uj1.RESULT_FILE).read_bytes())
+    assert report["exit_code"] == 1
+    assert report["arms"]["hope-nosleep"]["status"] == "FAIL"
+
+
+class TransformerReplies(uj1.Journey):
+    """Replay the script output while running the journey's session checks."""
+
+    def __init__(self, tmp_path, arm):
+        super().__init__(uj1.Plan(
+            arms=(arm,), out=tmp_path / "out", model=tmp_path, tokenizer=tmp_path,
+            base=TINY, device="cpu", counter=None, code={}, look=uj1.Ended(0, "", ""),
+        ))
+        self.out.mkdir()
+        self.replies = {}
+
+    def command(self, arm, program, *words):
+        assert (program, *words[:2]) == ("fcl", "script", "--file")
+        rows = self.replies[words[-1].stem]
+        ended = uj1.Ended(0, "".join(json.dumps(row) + "\n" for row in rows), "")
+        self.note(arm, [program, *words], ended, 0.0)
+        return ended
+
+
+def transformer_script_results(arm, run_id, item_ids):
+    digest = "a" * 64
+    start = dict(run_id=run_id, arm=arm, group="transformer", served_w=256, state_digest="b" * 64)
+    pieces = [dict(piece_id=f"p{n}", root_id="c" * 64) for n in range(1, 3)]
+    close = dict(cell="in", state_digest=digest)
+    answers = [
+        dict(item_id=item_id, response_kind="answer", raw_text="yes", retry_texts=[], answer_line="yes")
+        for item_id in item_ids
+    ]
+    save = dict(snapshot=uj1.SNAPSHOT, bundle_sha256="d" * 64, state_digest=digest)
+    restored = dict(snapshot=uj1.SNAPSHOT, state_digest=digest, pieces=len(pieces))
+
+    def task(found):
+        return dict(cell="in", readout_mode="gen", answers=[dict(answer) for answer in found])
+
+    stages = {
+        "first": [
+            ("session start", dict(start)),
+            ("experience add", dict(cell="in", added=len(pieces), pieces=pieces)),
+            ("experience close", dict(close)),
+            ("ask", task(answers[:1])),
+            ("save", save),
+            ("session stop", dict(run_id=run_id, run_state="SUSPENDED")),
+        ],
+        "second": [
+            ("session resume", dict(start, cell="in", restored=dict(restored))),
+            ("restore", dict(restored, cell="in")),
+            ("experience close", dict(close)),
+            ("ask", task(answers[:1])),
+            ("task", task(answers)),
+            ("session stop", dict(run_id=run_id, run_state="OK", done={"status": "OK"})),
+        ],
+    }
+    return {
+        f"{arm}-{phase}": [
+            dict(line=line, command=command, ok=True, exit_code=0, result=result)
+            for line, (command, result) in enumerate(stages[phase], start=1)
+        ]
+        for phase in stages
+    }
+
+
+@pytest.mark.parametrize("arm", BENCH)
+@pytest.mark.parametrize(("phases", "line", "path", "value"), [
+    pytest.param((), 0, (), None, id="valid"),
+    pytest.param(("first",), 1, ("result",), {}, id="empty-start"),
+    pytest.param(("first",), 2, ("result",), {}, id="empty-add"),
+    pytest.param(("first",), 3, ("result",), {}, id="empty-first-close"),
+    pytest.param(("first",), 5, ("result", "state_digest"), "bad", id="bad-save-digest"),
+    pytest.param(("first",), 6, ("result",), {}, id="empty-suspend"),
+    pytest.param(("second",), 1, ("result",), {}, id="empty-resume"),
+    pytest.param(("second",), 2, ("result", "state_digest"), "bad", id="bad-restore-digest"),
+    pytest.param(("second",), 3, ("result",), {}, id="empty-second-close"),
+    pytest.param(("second",), 3, ("result", "state_digest"), None, id="missing-close-digest"),
+    pytest.param(("first", "second"), 4, ("result", "answers", 0, "item_id"), "not-requested",
+                 id="same-wrong-item"),
+    pytest.param(("second",), 5, ("result",), {}, id="empty-task"),
+    pytest.param(("second",), 5, ("result", "cell"), "near", id="wrong-task-cell"),
+    pytest.param(("second",), 5, ("result", "readout_mode"), "choice-gen", id="wrong-task-mode"),
+    pytest.param(("second",), 5, ("result", "answers", 1, "item_id"), "q1", id="wrong-task-item-order"),
+    pytest.param(("second",), 5, ("result", "answers", 0, "response_kind"), "INVALID_TEST_KIND",
+                 id="unknown-task-kind"),
+    pytest.param(("second",), 5, ("result", "answers", 0, "answer_line"), 123,
+                 id="invalid-task-answer-line"),
+    pytest.param(("second",), 6, ("result",), {}, id="empty-final-stop"),
+])
+def test_transformer_checks_each_script_result(tmp_path, arm, phases, line, path, value):
+    journey = TransformerReplies(tmp_path, arm)
+    world = SimpleNamespace(folder=tmp_path / "world", world_sha256="e" * 64)
+    item_ids = ["q1", "q2"]
+    files.write_cuts(world.folder / files.CUTS_FILE, {
+        rendering: {tier: {"pieces": 2, "item_ids": item_ids} for tier in ("in", "near", "over2")}
+        for rendering in ("obs", "doc")
+    })
+    journey.replies = transformer_script_results(arm, journey.run_id(arm), item_ids)
+    for phase in phases:
+        target = journey.replies[f"{arm}-{phase}"][line - 1]
+        for part in path[:-1]:
+            target = target[part]
+        if value is None:
+            del target[path[-1]]
+        else:
+            target[path[-1]] = value
+
+    journey.sessions(arm, world, item_ids[0])
+    seen = journey.seen[arm]
+    check = uj1.run_ok(
+        seen["codes"], {"status": "OK"}, line_codes=seen["line_codes"], flow_ok=seen["flow_ok"],
+    )
+    assert check.status == ("FAIL" if phases else "PASS"), check
+
+
 @pytest.mark.parametrize(("script", "line", "field", "value"), [
     pytest.param("second", 8, "result", None, id="final-close-no-result"),
     pytest.param("second", 8, "state_digest", None, id="final-close-no-digest"),
@@ -1255,6 +1465,33 @@ def test_only_the_expected_refusal_is_not_run(code):
         assert uj1.refused_start(other, code).status == "FAIL"
 
 
+@pytest.mark.parametrize("code", ["GROUP_NOT_AVAILABLE", "ARM_NOT_AVAILABLE"])
+@pytest.mark.parametrize(("field", "value", "status"), [
+    pytest.param(None, None, "NOT RUN", id="valid"),
+    pytest.param("command", None, "FAIL", id="missing-command"),
+    pytest.param("command", "ask", "FAIL", id="wrong-command"),
+    pytest.param("exit_code", None, "FAIL", id="missing-line-exit"),
+    pytest.param("exit_code", 0, "FAIL", id="success-line-exit"),
+    pytest.param("exit_code", False, "FAIL", id="boolean-line-exit"),
+    pytest.param("exit_code", 2.0, "FAIL", id="float-line-exit"),
+    pytest.param("message", None, "FAIL", id="missing-message"),
+    pytest.param("message", "", "FAIL", id="empty-message"),
+    pytest.param("message", " \t", "FAIL", id="blank-message"),
+    pytest.param("message", 42, "FAIL", id="nonstring-message"),
+])
+def test_refused_script_start_requires_a_session_start_error(code, field, value, status):
+    row = dict(line=1, command="session start", ok=False, expected=True, exit_code=2,
+               error={"code": code, "message": "arm is unavailable"})
+    if field is not None:
+        target = row["error"] if field == "message" else row
+        if value is None:
+            del target[field]
+        else:
+            target[field] = value
+
+    assert uj1.refused_start(row, code, script_exit=0).status == status
+
+
 def test_the_status_of_an_arm():
     six = {name: GOOD[name] for name in SIX}
     hope = {
@@ -1304,6 +1541,32 @@ def test_the_lines_of_a_script_are_read_whole():
     text = '{"line": 1, "result": "a\u2028b\u0085c"}\n{"line": 2}\n{"line": 3, "res'
     found = uj1.Ended(None, text, "").records()
     assert found == [{"line": 1, "result": "a\u2028b\u0085c"}, {"line": 2}]
+
+
+@pytest.mark.parametrize("stdout", [
+    pytest.param('{"line":1}\n\n', id="extra-lf"),
+    pytest.param('{"line":1}\n \t\n', id="whitespace-line"),
+    pytest.param('{"line":1}\n \r\t\n', id="whitespace-with-cr"),
+    pytest.param('{"line":1}\n\n{"line":2}\n', id="middle-empty-line"),
+    pytest.param('{"line":1,"ok":false,"ok":true}\n', id="duplicate-ok"),
+    pytest.param('{"line":99,"line":1}\n', id="duplicate-line"),
+    pytest.param('{"line":1,"result":{"ok":false,"ok":true}}\n', id="nested-duplicate"),
+    pytest.param('{"line":1,"exit_code":NaN}\n', id="nan"),
+    pytest.param('{"line":1,"exit_code":Infinity}\n', id="infinity"),
+    pytest.param('{"line":1,"exit_code":-Infinity}\n', id="negative-infinity"),
+    pytest.param('{"line":1,"exit_code":1e1000}\n', id="overflowing-number"),
+])
+def test_strict_script_stdout_rejects_non_json_rows(stdout):
+    with pytest.raises(ValueError):
+        uj1.Ended(0, stdout, "").records(strict=True)
+
+
+def test_strict_script_stdout_uses_lf_boundaries():
+    assert uj1.Ended(0, "", "").records(strict=True) == []
+    row = {"line": 1, "result": "a\u2028b\u2029c"}
+    text = json.dumps(row, ensure_ascii=False)
+    for stdout in (text, text + "\n"):
+        assert uj1.Ended(0, stdout, "").records(strict=True) == [row]
 
 
 def test_the_paths_in_a_text_are_changed():

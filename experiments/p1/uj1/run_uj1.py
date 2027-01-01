@@ -48,14 +48,14 @@ from pathlib import Path  # noqa: E402
 
 import fcl  # noqa: E402
 from fcl.bench.data.tokens import TokenCounter  # noqa: E402
-from fcl.contracts import files, ledger, scoring  # noqa: E402
+from fcl.contracts import files, ledger, scoring, vocab  # noqa: E402
 from fcl.contracts.errors import (  # noqa: E402
     ARM_NOT_AVAILABLE,
     GROUP_NOT_AVAILABLE,
     ContractError,
     FormatError,
 )
-from fcl.contracts.canon import root_id  # noqa: E402
+from fcl.contracts.canon import json_bytes, parse_json, root_id  # noqa: E402
 from fcl.model.data_ext.worlds import MadeWorld, make_world  # noqa: E402
 from fcl.model.contracts.record_checks import check_against_ledger  # noqa: E402
 from fcl.model.contracts.records import RECORDS_FILE, parse_records  # noqa: E402
@@ -83,6 +83,7 @@ HOPE_CHECKS = (*CHECKS, "source-rebuilt", "model-records-matched")
 PLACEHOLDER_CHECK = "placeholder-seen"
 # 다시 물은 뒤의 답이 달라도 raw_text는 같다(처음 생성한 글이다). 그래서 다섯을 모두 견준다
 ANSWER_FIELDS = ("item_id", "raw_text", "retry_texts", "answer_line", "response_kind")
+ANSWER_KINDS = tuple(kind for kind in vocab.RESPONSE_KINDS if kind != "unavailable")
 
 EXIT_DONE, EXIT_FAILED, EXIT_REFUSED, EXIT_NOT_RUN = 0, 1, 2, 4
 LIMIT_S = 3600.0  # 자식 process 하나의 시간 한도
@@ -205,6 +206,10 @@ def _lines_succeeded(records: Sequence[Mapping | None], commands: Sequence[str])
     )
 
 
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(vocab.SHA256_PATTERN, value) is not None
+
+
 def _tasks_succeeded(result: Mapping | None, item_ids: Sequence[str]) -> bool:
     if not isinstance(result, Mapping) or (result.get("cell"), result.get("readout_mode")) != (TIER, "gen"):
         return False
@@ -215,9 +220,9 @@ def _tasks_succeeded(result: Mapping | None, item_ids: Sequence[str]) -> bool:
         and [answer.get("item_id") for answer in answers if isinstance(answer, Mapping)] == list(item_ids)
         and all(
             isinstance(answer, Mapping)
-            and isinstance(answer.get("response_kind"), str)
-            and answer["response_kind"] != "unavailable"
+            and answer.get("response_kind") in ANSWER_KINDS
             and all(name in answer for name in ANSWER_FIELDS)
+            and (answer["answer_line"] is None or isinstance(answer["answer_line"], str))
             for answer in answers
         )
     )
@@ -439,16 +444,24 @@ def refused_start(
     error = record.get("error")
     if not isinstance(error, Mapping):
         return Check(FAIL, f"session start의 {expected} 거부 응답이 없다")
-    matches = error.get("code") == expected
+    code, message = error.get("code"), error.get("message")
+    matches = code == expected
     if script_exit is not None:
-        matches = matches and type(record.get("line")) is int and record["line"] == 1
-        matches = matches and record.get("ok") is False
-        matches = matches and type(record.get("expected")) is bool and record["expected"] is True
-        matches = matches and type(script_exit) is int and script_exit == 0
+        matches = (
+            matches
+            and type(record.get("line")) is int and record["line"] == 1
+            and record.get("command") == "session start"
+            and record.get("ok") is False
+            and type(record.get("exit_code")) is int and record["exit_code"] == 2
+            and record.get("expected") is True
+            and isinstance(message, str) and bool(message.strip())
+            and type(script_exit) is int and script_exit == 0
+        )
     elif "expected" in record:
         matches = matches and record.get("expected") is True
     status = NOT_RUN if matches else FAIL
-    return Check(status, f"session start: {error.get('code')}: {error.get('message')}")
+    return Check(status, f"session start: {code if isinstance(code, str) else None}: "
+                         f"{message if isinstance(message, str) else None}")
 
 
 def _source_rebuilt(
@@ -569,6 +582,8 @@ def _model_records_matched(
     again: Mapping | None = None,
     piece_count: int = 0,
     final_task_ids: Sequence[str] = (),
+    before_answers: Sequence[Mapping] = (),
+    after_answers: Sequence[Mapping] = (),
 ) -> Check:
     """DONE seal, defined run identity, event/questions and recorded metrics agree."""
     try:
@@ -656,20 +671,35 @@ def _model_records_matched(
             ]
             if (
                 prediction_ids != expected_ids
-                or any(row.get("tier") != TIER or row.get("response_kind") == "unavailable" for row in predictions)
+                or any(row.get("tier") != TIER or row.get("response_kind") not in ANSWER_KINDS for row in predictions)
                 or any(type(row.get("ask_index")) is not int for row in reasks)
                 or reask_order != expected_reask_order
                 or any(
                     row.get("tier") != TIER
                     or not isinstance(row.get("answer"), dict)
-                    or row["answer"].get("response_kind") == "unavailable"
+                    or row["answer"].get("response_kind") not in ANSWER_KINDS
                     for row in reasks
                 )
             ):
                 return Check(FAIL, "predictions/reasks order, counts or response kinds differ")
-            repeated = reasks[0]
-            if repeated.get("state_digest") != asked[1].get("state_digest"):
-                return Check(FAIL, "ask_index 2 state digest differs from its event")
+            if len(before_answers) != len(expected_ids) or len(after_answers) != len(expected_ids):
+                return Check(FAIL, "CLI task answers do not cover the recorded reasks")
+            replies = [again, before_answers[0], *after_answers]
+            reask_events = [asked[1], asked[2], *asked[len(before_rebuild):]]
+            for index, (row, reply, event) in enumerate(zip(reasks, replies, reask_events, strict=True)):
+                recorded = row["answer"]
+                # The CLI adds item_id to the runtime answer. The recorder puts it on the outer row.
+                if (
+                    not isinstance(reply, Mapping)
+                    or reply.get("item_id") != row["item_id"]
+                    or not _is_sha256(row.get("state_digest"))
+                    or row["state_digest"] != event.get("state_digest")
+                    or not isinstance(recorded.get("answer_line"), str)
+                    or json_bytes(recorded) != json_bytes({
+                        name: value for name, value in reply.items() if name != "item_id"
+                    })
+                ):
+                    return Check(FAIL, f"reask row {index} differs from its CLI answer or asked event")
             prediction = predictions[0]
             prediction_fields = ("raw_text", "retry_texts", "response_kind")
             if not isinstance(first_answer, Mapping) or first_answer.get("item_id") != first_item or any(
@@ -677,13 +707,7 @@ def _model_records_matched(
                 for name in prediction_fields
             ):
                 return Check(FAIL, "first script answer and prediction differ")
-            reask_fields = (*prediction_fields, "answer_line")
-            repeated_answer = repeated["answer"]
-            if not isinstance(again, Mapping) or again.get("item_id") != first_item or any(
-                name not in repeated_answer or name not in again or repeated_answer[name] != again[name]
-                for name in reask_fields
-            ):
-                return Check(FAIL, "second script answer and ask_index 2 answer differ")
+            repeated_answer = reasks[0]["answer"]
             if any(prediction[name] != repeated_answer[name] for name in prediction_fields):
                 return Check(FAIL, "first prediction and ask_index 2 answer differ")
             feed_rows = [
@@ -741,17 +765,16 @@ class Ended:
 
     def records(self, *, strict: bool = False) -> list[dict]:
         """`fcl script`가 낸 줄들. 기본은 끊긴 줄을 버리고, strict는 형식 오류를 올린다."""
-        def reject_constant(_value: str):
-            raise ValueError("invalid JSON constant")
-
-        options = {"parse_constant": reject_constant} if strict else {}
+        if self.stdout == "":
+            return []
+        lines = self.stdout.split("\n")  # splitlines()는 답 안의 U+2028 같은 문자에서도 끊는다
+        if self.stdout.endswith("\n"):
+            lines.pop()
         found = []
-        for line in self.stdout.split("\n"):  # splitlines()는 답 안의 U+2028 같은 문자에서도 끊는다
-            if strict and not line.strip():
-                continue
+        for line in lines:
             try:
-                record = json.loads(line, **options)
-            except (ValueError, RecursionError) as error:
+                record = parse_json(line.encode("utf-8")) if strict else json.loads(line)
+            except (FormatError, ValueError, RecursionError) as error:
                 if strict:
                     raise ValueError("malformed fcl script output") from error
                 continue
@@ -923,15 +946,16 @@ class Journey:
             found = [None] * len(argvs)
         summaries = []
         for argv, record in zip(argvs, summary_records, strict=True):
-            error = (record or {}).get("error")
+            record = record or {}
+            code, expected, error = record.get("exit_code"), record.get("expected"), record.get("error")
             if isinstance(error, Mapping):
-                error = {name: self.mask(str(value)) for name, value in error.items()}
+                error = {name: self.mask(value) for name, value in error.items() if isinstance(value, str)}
             elif error is not None:
                 error = {"message": "malformed error response"}
             summaries.append({
                 "argv": [self.mask(word) for word in argv],
-                "exit_code": record and record.get("exit_code"),  # null은 돌지 않은 줄이다
-                "expected": record and record.get("expected"),
+                "exit_code": code if type(code) is int and code.bit_length() <= 32 else None,
+                "expected": expected if type(expected) is bool else None,
                 "error": error,
             })
         self.commands[-1]["lines"] = summaries
@@ -956,6 +980,7 @@ class Journey:
         if arm == "hope-nosleep":
             self.hope_sessions(world, item)
             return
+        transformer = GROUP_OF_ARM[arm] == "transformer"
         on = ("--state", self.out / "state" / arm)
         questions = world.folder / files.QUESTION_FILES["gen"]
         ask = ("ask", *on, "--set", questions, "--item", item, "--trace")
@@ -975,6 +1000,34 @@ class Journey:
         )
         if first.code != 0 or not _lines_succeeded(rows, first_commands):
             return
+        if transformer:
+            cut = files.read_cuts(world.folder / files.CUTS_FILE)[RENDERING][TIER]
+            item_ids, piece_count = cut["item_ids"], cut["pieces"]
+            run_id = self.run_id(arm)
+            start, added, saved, stop = (rows[index]["result"] for index in (0, 1, 4, 5))
+            pieces = added.get("pieces")
+            if not (
+                (start.get("run_id"), start.get("group"), start.get("arm")) == (run_id, "transformer", arm)
+                and _is_sha256(start.get("state_digest"))
+                and added.get("cell") == TIER
+                and type(added.get("added")) is int and added["added"] == piece_count
+                and isinstance(pieces, list) and len(pieces) == piece_count
+                and all(
+                    isinstance(piece, Mapping)
+                    and isinstance(piece.get("piece_id"), str) and bool(piece["piece_id"])
+                    and _is_sha256(piece.get("root_id"))
+                    for piece in pieces
+                )
+                and _is_sha256(seen["saved"])
+                and _digest(rows[2]) == seen["saved"]
+                and _tasks_succeeded(rows[3]["result"], (item,))
+                and saved.get("snapshot") == SNAPSHOT
+                and _is_sha256(saved.get("bundle_sha256"))
+                and stop.get("run_id") == run_id
+                and stop.get("run_state") == "SUSPENDED"
+                and "done" not in stop
+            ):
+                return
         second, rows = self.script(arm, "second", [
             ("session", "resume", *on, "--run", self.run_dir(arm), "--model-dir", self.plan.model,
              "--on-stop", "close"),
@@ -989,7 +1042,30 @@ class Journey:
         second_commands = (
             "session resume", "restore", "experience close", "ask", "task", "session stop",
         )
-        seen["flow_ok"] = second.code == 0 and _lines_succeeded(rows, second_commands)
+        if second.code != 0 or not _lines_succeeded(rows, second_commands):
+            return
+        if transformer:
+            resume, restored, stop = (rows[index]["result"] for index in (0, 1, 5))
+            resumed = resume.get("restored")
+            done = stop.get("done")
+            if not (
+                (resume.get("run_id"), resume.get("group"), resume.get("arm")) == (run_id, "transformer", arm)
+                and _is_sha256(resume.get("state_digest"))
+                and resume.get("cell") == restored.get("cell") == TIER
+                and isinstance(resumed, Mapping)
+                and resumed.get("snapshot") == restored.get("snapshot") == SNAPSHOT
+                and resumed.get("state_digest") == seen["restored"] == seen["saved"]
+                and type(resumed.get("pieces")) is int and resumed["pieces"] == piece_count
+                and type(restored.get("pieces")) is int and restored["pieces"] == piece_count
+                and _digest(rows[2]) == seen["restored"]
+                and _tasks_succeeded(rows[3]["result"], (item,))
+                and _tasks_succeeded(rows[4]["result"], item_ids)
+                and stop.get("run_id") == run_id
+                and stop.get("run_state") == "OK"
+                and isinstance(done, Mapping) and done.get("status") == "OK"
+            ):
+                return
+        seen["flow_ok"] = True
 
     def hope_sessions(self, world: MadeWorld, item: str) -> None:
         """HOPE의 ①②④⑪ 및 철회·교체 경로를 두 개의 fcl script로 실행한다."""
@@ -1130,7 +1206,9 @@ class Journey:
         seen["explicit_restored"] = explicit_result
         seen["restored"] = _digest(rows[1])
         seen["closed_after_restore"] = _digest(rows[2])
-        seen["again"] = _answer(rows[3])
+        again_result = _result(rows[3])
+        again_ok = _tasks_succeeded(again_result, (item,))
+        seen["again"] = again_result["answers"][0] if again_ok else _answer(rows[3])
         seen["second_stop"] = _result(rows[9])
         retract_result = _result(rows[5])
         replace_result = _result(rows[6])
@@ -1145,10 +1223,12 @@ class Journey:
             and replace_result.get("pieces") == piece_count - 1
             and _digest(rows[6]) is not None
         )
-        final_task = _result(rows[8])
-        final_task_ok = _tasks_succeeded(final_task, item_ids)
-        seen["final_task_ids"] = [answer["item_id"] for answer in final_task["answers"]] if final_task_ok else []
-        seen["tasks_ok"] = _tasks_succeeded(_result(rows[4]), item_ids) and final_task_ok
+        before_task, after_task = _result(rows[4]), _result(rows[8])
+        before_answers = before_task["answers"] if _tasks_succeeded(before_task, item_ids) else []
+        after_answers = after_task["answers"] if _tasks_succeeded(after_task, item_ids) else []
+        seen.update(before_answers=before_answers, after_answers=after_answers)
+        seen["final_task_ids"] = [answer["item_id"] for answer in after_answers]
+        seen["tasks_ok"] = bool(before_answers and after_answers)
         events = self._events(arm)
         seen["resume_event"] = _one_event(events, "resume")
         seen["restore_events"] = [row for row in events if row.get("event") == "restore"]
@@ -1164,7 +1244,7 @@ class Journey:
             and seen.get("first_flow_ok") is True
             and seen.get("rebuild_cli_ok") is True
             and seen["closed_after_restore"] == seen["saved"]
-            and _tasks_succeeded(_result(rows[3]), (item,))
+            and again_ok
             and seen["tasks_ok"]
             and seen["resume_run_id"] == self.run_id(arm)
             and isinstance(resumed, Mapping)
@@ -1332,6 +1412,7 @@ class Journey:
             found["model-records-matched"] = _model_records_matched(
                 run, seen.get("item_ids"), seen.get("answer"), again=seen.get("again"),
                 piece_count=seen.get("piece_count", 0), final_task_ids=seen.get("final_task_ids", ()),
+                before_answers=seen.get("before_answers", ()), after_answers=seen.get("after_answers", ()),
             )
         if PLACEHOLDER_CHECK in names_of(arm):
             try:
