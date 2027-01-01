@@ -36,7 +36,7 @@ import re
 import stat
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
@@ -50,6 +50,9 @@ from fcl.contracts.askback import render_askback
 from fcl.contracts.budget import EXCEEDED, check_budget
 from fcl.contracts.canon import (
     check_record, closed_object, compile_schema, parse_json, pattern, root_id, sha256_hex,
+)
+from fcl.contracts.diagnostic import (
+    DIAGNOSTIC_ARMS, DIAGNOSTIC_NAME, DIAGNOSTIC_PART_REF, DiagnosticInput, DiagnosticPart,
 )
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from fcl.contracts.files import ItemRecord, Piece, Question, question_request_sha256
@@ -128,6 +131,10 @@ class Run:
     @property
     def in_arm_group(self) -> bool:
         return self.execution["group"] == ARM_GROUP
+
+    @property
+    def is_diagnostic(self) -> bool:
+        return self.in_arm_group and self.arm in DIAGNOSTIC_ARMS
 
     @property
     def sealed_mode(self) -> str | None:
@@ -235,15 +242,16 @@ _CONTEXT = compile_schema(closed_object({
     "kind": {"const": "context"}, "item_id": pattern(vocab.ITEM_ID_PATTERN),
     "tier": _TIER, "ask_index": _POSITIVE,
     "parts": {"type": "array", "items": {"oneOf": [
-        closed_object({"made": _POSITIVE}), closed_object({"piece": _ROOT}),
+        closed_object({"made": _POSITIVE}), closed_object({"piece": _ROOT}), DIAGNOSTIC_PART_REF,
     ]}},
-}))
+}, {"question_request_sha256": _ROOT}))
 
 
 @dataclass(frozen=True)
 class _Derived:
     made: Mapping[int, Mapping]
     contexts: Mapping[tuple[str, str, int], Sequence[Mapping]]
+    requests: Mapping[tuple[str, str, int], str] = field(default_factory=dict)
 
     def parts_for(
         self, world: World, item_id: str, tier: str
@@ -256,15 +264,28 @@ class _Derived:
             if "made" in part:
                 row = self.made[part["made"]]
                 parts.append(GeneratedText(row["text"], tuple(row["root_ids"])))
-            elif (piece := world.by_root.get(part["piece"])) is not None:
+            elif (piece := world.by_root.get(part.get("piece"))) is not None:
                 parts.append(piece)
             else:
                 return None
         return parts
 
+    def diagnostic_parts(
+        self, diagnostic: DiagnosticInput, world: World, item_id: str, tier: str, mode: str,
+        ask_index: int = 1,
+    ) -> tuple[DiagnosticPart, ...]:
+        key = item_id, tier, ask_index
+        question = world.question(item_id, mode)
+        if self.requests.get(key) != question_request_sha256(question, mode):
+            raise FormatError("the diagnostic context is not bound to this question request")
+        row = diagnostic.row(tier, item_id)
+        if self.contexts.get(key) != [part.reference() for part in row.parts]:
+            raise FormatError("the diagnostic context differs from the canonical selection")
+        return row.parts
+
 
 def _read_derived(path: Path) -> _Derived:
-    made, contexts = {}, {}
+    made, contexts, requests = {}, {}, {}
     try:
         if not stat.S_ISDIR(path.parent.lstat().st_mode) or not stat.S_ISREG(path.lstat().st_mode):
             raise FormatError("the derived context is not a regular output file")
@@ -287,8 +308,13 @@ def _read_derived(path: Path) -> _Derived:
                 raise FormatError("a question has two context lists for one ask")
             if any("made" in part and part["made"] not in made for part in line["parts"]):
                 raise FormatError("the context refers to an unrecorded made text")
+            bound = "question_request_sha256" in line
+            if any(("diagnostic" in part) != bound for part in line["parts"]):
+                raise FormatError("the diagnostic parts and the question binding must come together")
+            if bound:
+                requests[key] = line["question_request_sha256"]
             contexts[key] = line["parts"]
-    return _Derived(made, contexts)
+    return _Derived(made, contexts, requests)
 
 
 def read_predictions(path: Path) -> tuple[list[tuple[int, scoring.Prediction]], list[str]]:
@@ -408,11 +434,16 @@ def check_done_files(run: Run, done: Mapping | None) -> None:
     if done is None:
         raise FormatError("DONE이 읽히지 않아 견줄 목록이 없음")
     compared = records.verify_outputs(run.path, done)
+    required = set(REQUIRED_OUTPUTS)
+    if diagnostic := run.execution.get("diagnostic_input"):
+        required.add(DIAGNOSTIC_NAME)
+        if done["outputs"].get(DIAGNOSTIC_NAME) != diagnostic["sha256"]:
+            raise FormatError("DONE does not bind the sealed diagnostic input")
     wrong = {
         "없어진 파일": compared["missing"],
         "바뀐 파일": compared["mismatched"],
         "목록에 없는 파일": sorted(set(compared["unexpected"]) - set(AFTER_DONE)),
-        "목록에 빠진 필수 파일": sorted(set(REQUIRED_OUTPUTS) - set(done["outputs"])),
+        "목록에 빠진 필수 파일": sorted(required - set(done["outputs"])),
         "일반 파일이 아닌 것": [entry["path"] or "이름 모름" for entry in compared["irregular"]],
     }
     if told_of := [f"{what} {names}" for what, names in wrong.items() if names]:
@@ -536,6 +567,8 @@ def _check_made_texts(run: Run, found: Records, world: World) -> None:
     derived = run.derived
     if not (derived.made or derived.contexts):
         return
+    if derived.requests and not run.is_diagnostic:
+        raise FormatError("diagnostic context references require a diagnostic arm")
     known = world.by_root
     used = {root for made in derived.made.values() for root in made["root_ids"]}
     used.update(
@@ -632,10 +665,47 @@ def world_reasons(run: Run, world: World) -> list[str]:
 def arm_template(run: Run) -> bool | None:
     """run의 arm 설정이 chat template을 쓴 것인가. 지금 코드가 낼 수 있는 설정이 아니면 None이다."""
     sealed = run.execution.get("arm_manifest_sha256")
+    diagnostic = run.execution.get("diagnostic_input")
     for chat_template in (False, True):
-        if arm_manifest_sha256(arm_settings(run.arm, chat_template)) == sealed:
+        settings = arm_settings(
+            run.arm, chat_template, diagnostic=diagnostic,
+            tokenizer_sha256=run.manifest["model"]["tokenizer_sha256"] if diagnostic else None,
+        )
+        if arm_manifest_sha256(settings) == sealed:
             return chat_template
     return None
+
+
+def verify_diagnostic_uses(
+    run: Run, found: Records, world: World, diagnostic: DiagnosticInput,
+    mode: str, predictions: Sequence[scoring.Prediction],
+) -> None:
+    """Bind every submitted diagnostic context to its request and canonical source ranges."""
+    derived = run.derived
+    if set(derived.contexts) != set(derived.requests):
+        raise FormatError("a diagnostic run has an unbound context list")
+    counts: Counter = Counter()
+    for event in found.events_of("asked"):
+        key = event.get("item_id"), event.get("tier")
+        if not all(isinstance(value, str) for value in key):
+            raise FormatError("a diagnostic request is missing its question or tier")
+        counts[key] += 1
+        indexed = (*key, counts[key])
+        if indexed not in derived.requests:
+            continue
+        if derived.requests[indexed] != event.get("request_sha256"):
+            raise FormatError("the diagnostic context belongs to another recorded request")
+    for item_id, tier, index in derived.requests:
+        if index > counts[item_id, tier]:
+            raise FormatError("the diagnostic context has no recorded question request")
+        derived.diagnostic_parts(diagnostic, world, item_id, tier, mode, index)
+    for prediction in predictions:
+        if (prediction.item_id, prediction.tier, 1) not in derived.requests:
+            raise FormatError("a diagnostic prediction has no verified context")
+    for row in _read_reasks(run):
+        key = row.get("item_id"), row.get("tier"), row.get("ask_index")
+        if type(key[2]) is not int or key not in derived.requests:
+            raise FormatError("a diagnostic reask has no verified context")
 
 
 def find_reasons(run: Run, found: Records) -> list[str]:
@@ -937,6 +1007,7 @@ def compare_questions(
     world: World,
     predictions: Sequence[scoring.Prediction],
     chat_template: bool | None,
+    diagnostic: DiagnosticInput | None = None,
 ) -> dict | None:
     """첫 물음의 요청, 답과 불가의 근거. 처음 다른 자리나 None."""
     lines, bad_lines = read_objects(run.path / CALLS_NAME)
@@ -1008,7 +1079,10 @@ def compare_questions(
         calls = first_calls.get(key, ())
         parts = None
         if run.in_arm_group:
-            context = world.pieces(tier) if listed is None else listed.parts_for(world, item_id, tier)
+            if diagnostic is not None:
+                context = listed.diagnostic_parts(diagnostic, world, item_id, tier, mode)
+            else:
+                context = world.pieces(tier) if listed is None else listed.parts_for(world, item_id, tier)
             if context is None:
                 return {"kind": "context", **place}
             parts = request_parts(

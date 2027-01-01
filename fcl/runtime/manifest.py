@@ -140,6 +140,7 @@
 | 순서 파일 hash | 필수(null 허용) | manifest.execution.order_file_sha256 |
 | 세션 예산(계약의 여섯 항목) | 선택(key를 뺄 수 있음) | manifest.execution.session_budget |
 | arm manifest hash | 선택(key를 뺄 수 있음) | manifest.execution.arm_manifest_sha256 |
+| 진단 입력 봉인과 선택값 | 선택(key를 뺄 수 있음) | manifest.execution.diagnostic_input |
 | 계약의 판 | 선택(key를 뺄 수 있음) | manifest.execution.contract_version |
 | run의 읽기 방식 | 선택(key를 뺄 수 있음) | manifest.execution.readout_mode |
 | 장치 | 선택(key를 뺄 수 있음) | manifest.execution.device |
@@ -212,6 +213,7 @@ import jsonschema
 
 from fcl.contracts import CONTRACT_VERSION, canon, registry, vocab
 from fcl.contracts.budget import Budget
+from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, DIAGNOSTIC_SEAL, check_selection
 from fcl.contracts.errors import ERROR_CODES, INTERNAL, ContractError, FormatError
 from fcl.contracts.protocol import BUDGET_SCHEMA, OPS, STORE_MOVES
 from fcl.runtime.guard import ORACLE_DIR
@@ -358,6 +360,7 @@ EVENT_VALUE_FORMATS = {
     "reasks_sha256": _HEX_SHA256,
     "model_records_sha256": _HEX_SHA256,
     "derived_sha256": _HEX_SHA256,
+    "diagnostic_input_sha256": _HEX_SHA256,
     "events_sha256": _HEX_SHA256,
     "error_code": {"enum": list(ERROR_CODES)},
     "action": {"enum": list(STORE_MOVES)},  # 조회는 이벤트를 남기지 않는다
@@ -653,6 +656,7 @@ def _v1_schema() -> dict:
                 {
                     "session_budget": BUDGET_SCHEMA,
                     "arm_manifest_sha256": _HEX_SHA256,
+                    "diagnostic_input": DIAGNOSTIC_SEAL,
                     # 판을 올리면 앞 판을 이 목록에 남겨 옛 기록을 계속 읽는다.
                     "contract_version": {"enum": [CONTRACT_VERSION]},
                     "readout_mode": {"enum": list(vocab.READOUT_MODES)},
@@ -817,6 +821,16 @@ def _check_v1(manifest: Mapping) -> None:
             raise ManifestError("manifest: a session without a world has no world fields")
     elif any(value is None for value in world):
         raise ManifestError("manifest: world fields are null only with data.no_world")
+    diagnostic = execution.get("diagnostic_input")
+    if (diagnostic is not None) != (execution["arm"] in DIAGNOSTIC_ARMS):
+        raise ManifestError("manifest: diagnostic arms require a diagnostic input seal")
+    if diagnostic is not None:
+        if data.get("no_world", False) or execution["group"] != "transformer":
+            raise ManifestError("manifest: a diagnostic input needs a transformer run with a world")
+        try:
+            check_selection(execution["arm"], diagnostic["k"], diagnostic["fill_tokens"])
+        except FormatError as error:
+            raise ManifestError(error.message) from None
     if (model["revision"] is None) != (model.get("weights_origin") == "random-init"):
         raise ManifestError("manifest: revision is null exactly for random-init weights")
     order = list(vocab.TIERS)
@@ -966,6 +980,7 @@ def build_manifest(
     product: Mapping | None = None,
     session_budget: Mapping | None = None,
     arm_manifest_sha256: str | None = None,
+    diagnostic_input: Mapping | None = None,
     contract_version: str | None = None,
     readout_mode: str | None = None,
     device: str | None = None,
@@ -1011,6 +1026,8 @@ def build_manifest(
         execution["session_budget"] = dict(session_budget)
     if arm_manifest_sha256 is not None:
         execution["arm_manifest_sha256"] = arm_manifest_sha256
+    if diagnostic_input is not None:
+        execution["diagnostic_input"] = dict(diagnostic_input)
     if contract_version is not None:
         execution["contract_version"] = contract_version
     if readout_mode is not None:

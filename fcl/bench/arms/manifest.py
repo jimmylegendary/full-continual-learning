@@ -12,15 +12,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from types import ModuleType
 
-from fcl.bench.arms import base, ctx_full
+from fcl.bench.arms import base, ctx_full, oracle_ctx
 from fcl.contracts import registry
+from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, SELECTOR_VERSION, check_selection
 from fcl.contracts.errors import FormatError
 from fcl.contracts.prompt import ANSWER_CUE, PROMPT_TEMPLATE_SHA256, RETRY_LIMIT
 from fcl.runtime.manifest import STOP_RULES
 
-ARM_MODULES = {module.NAME: module for module in (base, ctx_full)}
+ARM_MODULES = {base.NAME: base, ctx_full.NAME: ctx_full}
+ARM_MODULES.update(dict.fromkeys(DIAGNOSTIC_ARMS, oracle_ctx))
 MAX_NEW_TOKENS = 40
 
 
@@ -38,11 +41,14 @@ def arm_module(arm: str) -> ModuleType:
     return module
 
 
-def arm_settings(arm: str, chat_template: bool) -> dict:
+def arm_settings(
+    arm: str, chat_template: bool, *,
+    diagnostic: Mapping | None = None, tokenizer_sha256: str | None = None,
+) -> dict:
     """답에 영향을 주는 설정 전부. `chat_template`은 backend가 chat template을 적용하는가다."""
     if type(chat_template) is not bool:
         raise FormatError("arm settings: chat_template is a boolean")
-    return {
+    settings = {
         "arm": arm,
         "context": arm_module(arm).CONTEXT_SCHEME,
         "prompt_template_sha256": PROMPT_TEMPLATE_SHA256,
@@ -56,3 +62,15 @@ def arm_settings(arm: str, chat_template: bool) -> dict:
         "pmi_prior_context": ANSWER_CUE,
         "pmi_option_prefix": "" if chat_template else " ",
     }
+    if diagnostic is not None:
+        check_selection(arm, diagnostic["k"], diagnostic["fill_tokens"])
+        if tokenizer_sha256 is None:
+            raise FormatError("arm settings: a diagnostic tokenizer hash is required")
+        settings.update(
+            selector_version=SELECTOR_VERSION,
+            seed_policy="world-harness-item-root",
+            token_unit="context-without-special-tokens",
+            diagnostic=dict(diagnostic),
+            tokenizer_sha256=tokenizer_sha256,
+        )
+    return settings

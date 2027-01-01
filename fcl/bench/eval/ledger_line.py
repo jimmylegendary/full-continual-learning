@@ -22,7 +22,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from fcl.bench.eval import integrity, places, score
+from fcl.bench.eval import integrity, oracle_input, places, score
 from fcl.contracts import ledger, scoring
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from fcl.runtime import manifest as records
@@ -41,6 +41,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     append.add_argument("--phase", default=ledger.DEFAULT_PHASE, help="원장 분류. 기본값 P0")
     append.add_argument("--failed", metavar="이유", help="DONE 없이 죽은 run의 FAILED 줄")
     score.add_seal_arguments(append)
+    oracle_input.add_tokenizer_argument(append)
     verify = commands.add_parser("verify", help="hash 사슬을 확인한다")
     verify.add_argument("--expected-head", metavar="SHA256", help="밖에 적어 둔 끝 hash")
     show = commands.add_parser("show", help="줄과 끝 hash를 보인다")
@@ -119,6 +120,7 @@ def _score_again(options: argparse.Namespace) -> Mapping[str, list[str]]:
     outcome = score.evaluate(
         options.run_dir, options.oracle_dir, mode,
         seal_file=options.seal_file, expected_seal=options.expected_seal,
+        tokenizer=options.tokenizer,
     )  # fmt: skip
     if changed := [name for name, data in outcome.files.items() if present[name] != data]:
         raise ContractError(

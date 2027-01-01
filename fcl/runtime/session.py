@@ -221,6 +221,7 @@ from fcl.contracts.adapter import (
 from fcl.contracts.budget import Budget
 from fcl.contracts.canon import json_bytes, parse_json, root_id, sha256_file, sha256_hex
 from fcl.contracts.clock import SegmentClock
+from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, DiagnosticPart, checked_path, read_input
 from fcl.contracts.errors import (
     BUDGET_EXCEEDED,
     FEED_CLOSED,
@@ -233,7 +234,7 @@ from fcl.contracts.errors import (
     ContractError,
     FormatError,
 )
-from fcl.contracts.files import Question, question_request_sha256
+from fcl.contracts.files import WORLD_MANIFEST_NAME, Question, question_request_sha256
 from fcl.contracts.meter import MeterContext
 from fcl.contracts.protocol import STORE_READS, Request, Response, State, next_state
 from fcl.contracts.vocab import RENDERINGS
@@ -355,6 +356,38 @@ def _checked_spec(payload: Mapping, config: RunConfig) -> tuple[SessionSpec, str
     if run_dir.is_relative_to(state_dir) or state_dir.is_relative_to(run_dir):
         raise FormatError("the run folder and the state folder are apart")
     spec = replace(spec, run_dir=str(run_dir), state_dir=str(state_dir))
+    if config.diagnostic_input is not None:
+        if config.world is None or config.diagnostic_input_sha256 is None:
+            raise FormatError("diagnostic input needs a world and the expected SHA-256")
+        if spec.group != "transformer" or spec.arm not in DIAGNOSTIC_ARMS:
+            raise FormatError("diagnostic input needs a diagnostic transformer arm")
+        path = checked_path(config.diagnostic_input, outside=(run_dir, state_dir))
+        if any(
+            os.path.lexists(parent / marker)
+            for parent in path.parents
+            for marker in (WORLD_MANIFEST_NAME, SOURCE_LEDGER_NAME)
+        ):
+            raise FormatError("diagnostic input: the transport must be outside world and state folders")
+        diagnostic = read_input(path, config.diagnostic_input_sha256)
+        expected = {
+            **{name: config.world[name] for name in (
+                "world_sha256", "split_id", "seal_manifest_sha256"
+            )},
+            "world_seed": spec.seeds["world_seed"],
+            "harness_seed": spec.seeds["harness_seed"],
+            "rendering": config.rendering,
+            "arm": spec.arm,
+        }
+        if any(getattr(diagnostic, name) != value for name, value in expected.items()):
+            raise FormatError("diagnostic input: the selection does not match the run")
+        given = tuple((cell.tier, cell.pieces) for cell in diagnostic.cells.values())
+        if given != tuple((tier.name, tier.pieces) for tier in config.tiers):
+            raise FormatError("diagnostic input: the tiers do not match the run")
+        if unready := [cell.tier for cell in diagnostic.cells.values() if cell.status != "ready"]:
+            raise FormatError(f"diagnostic input: NOT RUN for {', '.join(unready)}")
+        spec = replace(spec, diagnostic_input=diagnostic)
+    elif spec.arm in DIAGNOSTIC_ARMS or config.diagnostic_input_sha256 is not None:
+        raise FormatError("a diagnostic arm needs its input file and expected SHA-256")
     if spec.checkpoint is None:
         return spec, None
     path, digest = checkpoint_file(spec.checkpoint)
@@ -513,6 +546,9 @@ class Session:
             raw_sink=self.meter.raw_sink, before_op=self.meter.check_op,
         )  # fmt: skip
         check_opened(spec.backend, self.backend)
+        if spec.diagnostic_input is not None:
+            if spec.diagnostic_input.tokenizer_sha256 != self.backend.model_record["tokenizer_sha256"]:
+                raise FormatError("diagnostic input: tokenizer SHA-256 differs")
         self._weights = self.backend.weights_sha256()
         settings = self._open_adapter(adapter_class)
         manifest = build_run_manifest(
@@ -533,6 +569,8 @@ class Session:
                 manifest, host=host, pid=os.getpid(), state_digest=self._digest,
                 weights_sha256=self._weights,
             )  # fmt: skip
+            if spec.diagnostic_input is not None:
+                self.recorder.seal_diagnostic(spec.diagnostic_input)
             self.meter.allow_rows()
             self._drain_records("open_session")
             self._close_prep()
@@ -1022,8 +1060,20 @@ class Session:
             pending.append((row, roots))
         return pending
 
-    def _record_context(self, answer: Answer, item_id: str, ask_index: int) -> None:
+    def _record_context(
+        self, answer: Answer, item_id: str, ask_index: int, request_sha256: str,
+        diagnostic: tuple[DiagnosticPart, ...] | None,
+    ) -> None:
         context = answer.context
+        if diagnostic is not None:
+            if context != diagnostic:
+                raise ContractError(INTERNAL, "the answer did not use its verified diagnostic context")
+            self.recorder.append_optional(DERIVED_NAME, {
+                "kind": "context", "item_id": item_id, "tier": self.tier, "ask_index": ask_index,
+                "question_request_sha256": request_sha256,
+                "parts": [part.reference() for part in diagnostic],
+            })
+            return
         if context is None:
             return
         if type(context) is not tuple:
@@ -1530,6 +1580,10 @@ class Session:
         # 앞 질문 뒤에 바뀌었으면 이 질문은 군에 가지 않고 세지도 않는다
         self._check_state(*around, item_id=item_id)
         request_sha256 = question_request_sha256(question, mode)
+        diagnostic = None
+        if self.spec.diagnostic_input is not None:
+            row = self.spec.diagnostic_input.row(self.tier, item_id)
+            diagnostic = row.live_parts({piece.root_id: piece.text for piece in self.ledger.pieces})
         self._asks[item_id, self.tier] += 1
         ask_index = self._asks[item_id, self.tier]
         if ask_index == 1:  # 앞의 구간이나 앞 프로세스에서 물은 문항은 이미 셌다
@@ -1543,6 +1597,8 @@ class Session:
             try:
                 with (observe() if observe is not None else nullcontext()) as counted:
                     with self._group_call("ask"):
+                        if diagnostic is not None:
+                            self.adapter.set_question_tier(self.tier)
                         answer = self.adapter.ask(question, mode)
             except Exception as error:  # 실패한 질문도 state를 바꾸지 않았는지 본다
                 failure = error
@@ -1563,7 +1619,7 @@ class Session:
             self.meter.raise_if_exceeded()  # 군이 예산의 예외를 삼켰을 때
             try:
                 record = _answer_record(question, mode, answer)
-                self._record_context(answer, item_id, ask_index)
+                self._record_context(answer, item_id, ask_index, request_sha256, diagnostic)
             except Exception as error:  # 군의 답이 응답의 형식에 맞지 않는다
                 failure = error
         if failure is not None:

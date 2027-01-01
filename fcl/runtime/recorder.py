@@ -110,6 +110,7 @@ from fcl.contracts import CONTRACT_VERSION, ledger, scoring
 from fcl.contracts.adapter import SessionSpec
 from fcl.contracts.budget import budget_values
 from fcl.contracts.canon import json_bytes, parse_json, sha256_file, sha256_hex
+from fcl.contracts.diagnostic import DIAGNOSTIC_NAME, DiagnosticInput
 from fcl.contracts.errors import (
     LEDGER_MISMATCH,
     REVISION_MISMATCH,
@@ -145,6 +146,7 @@ _OPTIONAL_APPENDED_FILES = {
     "model_records_sha256": MODEL_RECORDS_NAME,
     "derived_sha256": DERIVED_NAME,
 }
+_OPTIONAL_FILES = {**_OPTIONAL_APPENDED_FILES, "diagnostic_input_sha256": DIAGNOSTIC_NAME}
 # 이은 쪽이 중단 이벤트에서 읽는 값. 하나라도 없으면 무엇을 이을지 모른다
 _SUSPENDED_VALUES = (
     "tier", "snapshot", "bundle_sha256", "state_digest", "source_ledger_sha256", "manifest_sha256",
@@ -273,6 +275,7 @@ def build_run_manifest(
             readout_mode=config.readout_mode,
             device=spec.device,
             checkpoint=checkpoint,
+            diagnostic_input=None if spec.diagnostic_input is None else spec.diagnostic_input.seal,
         )
     except records.ManifestError as error:
         raise FormatError(str(error)) from None
@@ -361,10 +364,13 @@ def read_suspension(run_dir: Path) -> Suspension:
         raise changed(records.EVENTS_NAME)
     read.update(lines[-1])
     bodies, written = {}, {records.EVENTS_NAME: read}
-    for field, name in (_SUSPENDED_FILES | _OPTIONAL_APPENDED_FILES).items():
+    sealed_input = manifest["execution"].get("diagnostic_input")
+    if last.get("diagnostic_input_sha256") != (sealed_input or {}).get("sha256"):
+        raise changed(DIAGNOSTIC_NAME)
+    for field, name in (_SUSPENDED_FILES | _OPTIONAL_FILES).items():
         path = run_dir / name
         try:
-            if field in _OPTIONAL_APPENDED_FILES:
+            if field in _OPTIONAL_FILES:
                 if field not in last:
                     if records.may_exist(path):
                         raise changed(name)
@@ -522,7 +528,7 @@ class RunRecorder:
         if resumed:
             self._written.update(
                 (name, resumed.written[name].copy())
-                for name in _OPTIONAL_APPENDED_FILES.values() if name in resumed.written
+                for name in _OPTIONAL_FILES.values() if name in resumed.written
             )
 
     def seal(self, manifest: Mapping, *, host: Mapping, **fields) -> None:
@@ -548,7 +554,7 @@ class RunRecorder:
             there = set(os.listdir(self.run_dir))  # 봉인하기 앞부터 있던 항목
             if records.EVENTS_NAME in there:  # 덧붙이면 남의 파일이 바뀐다
                 raise FormatError("the run folder already has an events file")
-            for name in _OPTIONAL_APPENDED_FILES.values():
+            for name in _OPTIONAL_FILES.values():
                 if records.may_exist(self.run_dir / name):
                     raise FormatError(f"the run folder already has {name}")
             self.manifest_sha256 = records.write_manifest(self.run_dir, manifest)
@@ -569,6 +575,13 @@ class RunRecorder:
         (self.run_dir / _OUTPUTS_DIR).mkdir()
         for name in _EMPTY_FILES:
             (self.run_dir / name).touch(exist_ok=False)
+
+    def seal_diagnostic(self, diagnostic: DiagnosticInput) -> None:
+        path = self.run_dir / DIAGNOSTIC_NAME
+        with path.open("xb") as stream:
+            self._started.insert(0, DIAGNOSTIC_NAME)
+            stream.write(diagnostic.data)
+        self._written[DIAGNOSTIC_NAME] = hashlib.sha256(diagnostic.data)
 
     def withdraw(self) -> None:
         """시작이 실패했다. `seal`부터 run 폴더에 만든 것을 지우고, 없던 폴더였으면 폴더도 지운다.
@@ -758,7 +771,7 @@ class RunRecorder:
 
     def _changed_optional_files(self) -> list[str]:
         found = []
-        for name in _OPTIONAL_APPENDED_FILES.values():
+        for name in _OPTIONAL_FILES.values():
             if name in self._written:
                 matches = self._is_file(name) and self._is_written(name)
             else:
@@ -831,7 +844,7 @@ class RunRecorder:
         }
         hashes.update(
             (field, self._written[name].hexdigest())
-            for field, name in _OPTIONAL_APPENDED_FILES.items() if name in self._written
+            for field, name in _OPTIONAL_FILES.items() if name in self._written
         )
         self.event(
             "suspend", host=host, contaminated=contaminated(host),

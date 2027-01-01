@@ -13,9 +13,10 @@ import pytest
 from fcl.bench.arms.adapter import TransformerAdapter
 from fcl.bench.arms.carry import request_parts
 from fcl.bench.arms.manifest import ARM_MODULES
+from fcl.bench.eval import integrity
 from fcl.contracts import canon, files, registry
 from fcl.contracts.adapter import Answer, GeneratedText, SourcePiece, digest_state
-from fcl.contracts.errors import INTERNAL, LEDGER_MISMATCH
+from fcl.contracts.errors import INTERNAL, LEDGER_MISMATCH, FormatError
 from fcl.runtime import manifest as records
 from tests.p0 import runtime_doubles as doubles
 from tests.p0.test_eval_score import GIT, Harness, Scripted, copy_run, f1, relist, scored, worlds
@@ -28,6 +29,20 @@ RAW_NOTES = ("First note", "  Second note  ", "Third note", "Fourth note")
 NEW_ROOT = "f" * 64
 NOTE_PROMPT = "Update the notes:\n"
 PROBE_PROMPT = "Read a copy of the notes."
+
+
+def test_diagnostic_parts_require_an_explicit_question_binding(tmp_path):
+    path = tmp_path / "derived.jsonl"
+    part = {"diagnostic": {
+        "root_id": NEW_ROOT, "spans": [{"start": 0, "end": 1}], "text_sha256": NEW_ROOT,
+    }}
+    row = {"kind": "context", "item_id": "i1", "tier": "in", "ask_index": 1, "parts": [part]}
+    path.write_bytes(canon.json_bytes(row) + b"\n")
+    with pytest.raises(FormatError, match="question binding"):
+        integrity._read_derived(path)
+    row["question_request_sha256"] = NEW_ROOT
+    path.write_bytes(canon.json_bytes(row) + b"\n")
+    assert integrity._read_derived(path).requests == {("i1", "in", 1): NEW_ROOT}
 
 
 def build_context(context):

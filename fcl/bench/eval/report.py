@@ -22,8 +22,7 @@ import argparse
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
-from fcl.bench.eval import integrity, places, wording
-from fcl.bench.eval.score import check_scored_with_done
+from fcl.bench.eval import integrity, oracle_input, places, score, wording
 from fcl.contracts import ledger, scoring, vocab
 from fcl.contracts.canon import json_bytes, parse_json, sha256_hex
 from fcl.contracts.errors import ContractError, FormatError
@@ -170,10 +169,27 @@ def _costs(rows: Sequence[Mapping], tiers: Iterable[str]) -> tuple[dict, dict]:
     return total, by_tier
 
 
-def describe_run(run_dir: Path) -> dict:
+def describe_run(
+    run_dir: Path, *, oracle_dir: Path | None = None, tokenizer: Path | None = None,
+    seal_file: Path | None = None, expected_seal: str | None = None,
+) -> dict:
     """run 폴더 하나의 보고. 없는 값은 None이다."""
     run = integrity.open_run(run_dir)
-    result, meta, done = check_scored_with_done(run)
+    result, meta, done = score.check_scored_with_done(run)
+    diagnostic = {}
+    if run.is_diagnostic:
+        if oracle_dir is None:
+            raise FormatError("report: a diagnostic run requires --oracle-dir and --tokenizer")
+        world = score._open_world(run, oracle_dir, seal_file, expected_seal)
+        verified = score.verify_diagnostic(run, world, tokenizer)
+        diagnostic["diagnostic"] = {
+            **verified.seal,
+            "context_tokens": {
+                tier: {item_id: row.context_tokens for item_id, row in cell.rows.items()}
+                for tier, cell in verified.cells.items()
+            },
+            "served_w": run.execution["harness"]["served_context_w"],
+        }
     wording.check_label(result["status"], result["grade"])
     valid = not result["invalid_reasons"]
     rows = _rows(run, done)
@@ -181,6 +197,7 @@ def describe_run(run_dir: Path) -> dict:
     model, execution = run.manifest["model"], run.execution
     moved = meta["carried_items"]  # None이면 옮긴 기록을 읽지 못해 수를 모른다
     return {
+        **diagnostic,
         "run_id": run.run_id,
         "world_sha256": result["world_hash"],
         "group": execution["group"],
@@ -326,28 +343,32 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
              cell["scores"] and cell["scores"]["unavailable"], cell["carried_items"])
          for run, tier, cell in cells],
     )  # fmt: skip
-    fields = ("n", "scored", "correct", "accuracy", "unavailable")
-    lines += _table(
-        "과제별 정답률",
-        ["칸", "과제", "문항", "채점", "정답", "정답률", "불가"],
-        [own(run, tier, name, *(
-            cell["scores"] and cell["scores"]["by_type"][name][field] for field in fields))
-         for run, tier, cell in cells for name in vocab.TASK_TYPES],
-    )  # fmt: skip
-    fields = ("askback_accuracy", "hold_spurious", "hold_spurious_rate", "hedged_answer_rate")
-    lines += _table(
-        "되묻기와 보류",
-        ["칸", "되묻기 정확도", "hold_spurious", "hold_spurious 비율",
-         "보류 문구와 값이 함께 나온 답의 비율"],
-        [own(run, tier, *(cell["scores"] and cell["scores"]["askback"][name] for name in fields))
-         for run, tier, cell in cells],
-    )  # fmt: skip
-    lines += _table(
-        "보조: 과제 종류를 합친 값",
-        ["칸", "종류별 정답률의 평균"],
-        [own(run, tier, cell["scores"] and cell["scores"]["secondary"]["macro_accuracy"])
-         for run, tier, cell in cells],
-    )  # fmt: skip
+    for diagnostic, prefix in ((False, ""), (True, "진단 ")):
+        group = [cell for cell in cells if ("diagnostic" in cell[0]) == diagnostic]
+        if not group:
+            continue
+        fields = ("n", "scored", "correct", "accuracy", "unavailable")
+        lines += _table(
+            f"{prefix}과제별 정답률",
+            ["칸", "과제", "문항", "채점", "정답", "정답률", "불가"],
+            [own(run, tier, name, *(
+                cell["scores"] and cell["scores"]["by_type"][name][field] for field in fields))
+             for run, tier, cell in group for name in vocab.TASK_TYPES],
+        )  # fmt: skip
+        fields = ("askback_accuracy", "hold_spurious", "hold_spurious_rate", "hedged_answer_rate")
+        lines += _table(
+            f"{prefix}되묻기와 보류",
+            ["칸", "되묻기 정확도", "hold_spurious", "hold_spurious 비율",
+             "보류 문구와 값이 함께 나온 답의 비율"],
+            [own(run, tier, *(cell["scores"] and cell["scores"]["askback"][name] for name in fields))
+             for run, tier, cell in group],
+        )  # fmt: skip
+        lines += _table(
+            "진단 보조 지표" if diagnostic else "보조: 과제 종류를 합친 값",
+            ["칸", "종류별 정답률의 평균"],
+            [own(run, tier, cell["scores"] and cell["scores"]["secondary"]["macro_accuracy"])
+             for run, tier, cell in group],
+        )  # fmt: skip
 
     notes = [
         f"- {run['run_id']}: {again['tier']} 칸은 모든 문항을 앞 칸에서 옮길 수 있어, 과제 구간이 비지 "
@@ -374,9 +395,16 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
     return "\n".join(lines)
 
 
-def build(run_dirs: Sequence[Path]) -> dict[str, bytes]:
+def build(
+    run_dirs: Sequence[Path], *, oracle_dir: Path | None = None, tokenizer: Path | None = None,
+    seal_file: Path | None = None, expected_seal: str | None = None,
+) -> dict[str, bytes]:
     """파일 이름 → bytes. 문구 검사를 지난 것만 돌려준다."""
-    runs = [describe_run(run_dir) for run_dir in run_dirs]
+    runs = [
+        describe_run(run_dir, oracle_dir=oracle_dir, tokenizer=tokenizer,
+                     seal_file=seal_file, expected_seal=expected_seal)
+        for run_dir in run_dirs
+    ]  # fmt: skip
     if len({run["run_id"] for run in runs}) != len(runs):
         raise FormatError("report: two run folders have the same run_id")
     text = render_markdown(runs)
@@ -394,11 +422,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="채점한 run 폴더. 여러 번 준다")  # fmt: skip
     parser.add_argument("--out-dir", required=True, type=Path,
                         help=f"{REPORT_JSON}과 {REPORT_MARKDOWN}을 쓸 폴더(run 폴더와 세계 폴더 밖)")  # fmt: skip
+    parser.add_argument("--oracle-dir", type=Path, help="진단 run의 세계를 재검증할 때 쓴다")
+    score.add_seal_arguments(parser)
+    oracle_input.add_tokenizer_argument(parser)
 
 
 def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
     out = places.report_dir(options.out_dir, environ, runs=options.run_dir)
-    written = build(options.run_dir)
+    written = build(
+        options.run_dir, oracle_dir=options.oracle_dir, tokenizer=options.tokenizer,
+        seal_file=options.seal_file, expected_seal=options.expected_seal,
+    )
     out.mkdir(parents=True, exist_ok=True)
     for name, data in written.items():
         (out / name).write_bytes(data)

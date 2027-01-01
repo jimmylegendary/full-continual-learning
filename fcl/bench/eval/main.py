@@ -13,7 +13,7 @@ import os
 import sys
 from collections.abc import Mapping, Sequence
 
-from fcl.bench.eval import ledger_line, report, score
+from fcl.bench.eval import ledger_line, oracle_input, report, score
 from fcl.contracts import registry, scoring
 from fcl.contracts.errors import INTERNAL, LEDGER_MISMATCH, ContractError
 from fcl.contracts.scoring import ScoringExtensions
@@ -27,6 +27,7 @@ _COMMANDS = {
     scoring.SCORE_COMMAND: (score, "run 하나를 채점한다"),
     "report": (report, "채점한 run 여럿의 보고서를 만든다"),
     "ledger": (ledger_line, "장부에 줄을 붙이고, 사슬을 확인하고, 줄을 보인다"),
+    "oracle-export": (oracle_input, "진단 문맥을 내보낸다"),
 }
 
 

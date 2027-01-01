@@ -113,7 +113,7 @@ class Harness:
         self, root, world, *, arm="ctx-full", rendering="doc", mode="gen", tiers=None,
         run_id="r1", answers=None, budget=None, code=GIT, origin="pinned-revision",
         seal_mode=True, config=None, adapter=TransformerAdapter, backend=Scripted, seeds=None,
-        served_w=2048,
+        served_w=2048, diagnostic=None,
     ):  # fmt: skip
         self.root, self.world, self.arm, self.rendering = Path(root), Path(world), arm, rendering
         self.mode, self.run_id = mode, run_id
@@ -151,7 +151,10 @@ class Harness:
         )
         cells = [
             carry.Cell(tier, self.stream[: self.cuts[tier]["pieces"]],
-                       [self.questions[item] for item in self.cuts[tier]["item_ids"]])
+                       [self.questions[item] for item in self.cuts[tier]["item_ids"]],
+                       None if diagnostic is None else {
+                           item: row.parts for item, row in diagnostic.cells[tier].rows.items()
+                       })
             for tier in self.tiers
         ]  # fmt: skip
         self.plan = carry.plan_carry(arm, cells, mode, chat_template=False)
@@ -398,21 +401,21 @@ def test_the_end_record_and_its_hash_come_from_one_read(tmp_path, f1, good, monk
 
 @pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
 def test_a_failed_read_is_not_a_reason_of_the_run(tmp_path, f1, good_base, monkeypatch, existing):
-    reasked = score._reasked
+    plan_carry = score.carry_plan
 
     def call_with_fault(run, number):
         faults = []
 
-        def recompute(opened, world, moved, chat_template):
+        def recompute(opened, world, chat_template, **kwargs):
             for name in ("stream", "cuts", "_questions"):
-                del vars(world)[name]
+                vars(world).pop(name, None)
             stream = world.root / files.STREAM_FILES[world.rendering]
             with monkeypatch.context() as patch:
                 faults.append(doubles.fault_on_read(patch, stream, number))
-                return reasked(opened, world, moved, chat_template)
+                return plan_carry(opened, world, chat_template, **kwargs)
 
         with monkeypatch.context() as patch:
-            patch.setattr(score, "_reasked", recompute)
+            patch.setattr(score, "carry_plan", recompute)
             code = main.main(
                 ["score", "--run-dir", str(run), "--oracle-dir", str(f1 / "oracle"), "--mode", "gen"]
             )
@@ -433,14 +436,15 @@ def test_a_failed_read_is_not_a_reason_of_the_run(tmp_path, f1, good_base, monke
 
 
 def test_a_carry_format_error_is_a_reason_of_the_run(tmp_path, f1, good_base, monkeypatch):
-    def bad_record(*args):
+    def bad_record(*args, **kwargs):
         raise FormatError("the learner record is malformed")
 
-    monkeypatch.setattr(score, "_reasked", bad_record)
-    result, _ = scored(copy_run(good_base, tmp_path), f1, code=3)
-    assert result["invalid_reasons"] == [
+    monkeypatch.setattr(score, "carry_plan", bad_record)
+    result, meta = scored(copy_run(good_base, tmp_path), f1, code=3)
+    assert (
         "옮길 수 있는 문항을 다시 계산하지 못함: the learner record is malformed"
-    ]
+    ) in result["invalid_reasons"]
+    assert meta["carried_items"] == {}
 
 
 def test_another_mode_than_the_sealed_one_writes_nothing(tmp_path, f1, good):
@@ -569,22 +573,11 @@ def test_a_run_that_went_on_in_a_new_session_is_scored_and_gets_its_line(
 # --- (2) 세계와 봉인 ---------------------------------------------------------------------------
 
 
-def nothing_scored(result):
-    return all(value["scored"] == 0 and value["accuracy"] is None
-               for tier in result["tiers"].values() for value in tier["by_type"].values())  # fmt: skip
+def test_the_folder_of_another_world_is_refused(tmp_path, worlds, good):
+    refused(copy_run(good, tmp_path), worlds / "ex_f2")
 
 
-def test_the_folder_of_another_world_is_invalid(tmp_path, worlds, good):
-    result, meta = scored(copy_run(good, tmp_path), worlds / "ex_f2", code=3)
-    assert "run manifest의 세계 hash이(가) 세계 폴더의 것과 다름" in result["invalid_reasons"]
-    assert nothing_scored(result)
-    # 다른 세계의 문항과 견주는 두 대조는 보지 못한 것이다
-    checks = meta["ledger_checks"]
-    assert {name for name in checks if checks[name] is None} == {"tiers", "asked_items"}
-    assert result["ledger_match"] is None and meta["stream_match"] is None
-
-
-def test_a_world_with_one_edited_item_line_is_invalid(tmp_path, f1, good):
+def test_a_world_with_one_edited_item_line_is_refused(tmp_path, f1, good):
     world = tmp_path / "world"
     shutil.copytree(f1, world)
 
@@ -596,9 +589,7 @@ def test_a_world_with_one_edited_item_line_is_invalid(tmp_path, f1, good):
     run = copy_run(good, tmp_path)
     refused(run, world)  # manifest가 옛 것이면 계약을 어긴 폴더다
     rewrite_manifest(world)
-    result, _ = scored(run, world, code=3)
-    assert "run manifest의 세계 hash이(가) 세계 폴더의 것과 다름" in result["invalid_reasons"]
-    assert nothing_scored(result)  # 문항 id가 모두 같아도 점수가 없다
+    refused(run, world)
 
 
 def test_an_unreadable_world_writes_nothing(tmp_path, f1, good):
@@ -648,22 +639,19 @@ def test_a_world_that_breaks_the_contract_does_not_replace_a_score(
     assert doubles.tree(tmp_path) == before
 
 
-@pytest.mark.parametrize(
-    ("places", "reason"),
-    [
-        ({"data__split_id": "train"}, "run manifest의 분할이(가) 세계 폴더의 것과 다름"),
-        (
-            {"execution__seeds__world_seed": 7},
-            "run manifest의 world_seed이(가) 세계 폴더의 것과 다름",
-        ),
-    ],
-    ids=["split", "seed"],
-)
-def test_the_split_and_the_seed_of_the_world_are_compared(tmp_path, f1, good, places, reason):
+def test_the_split_of_the_world_is_checked_before_opening(tmp_path, f1, good):
     run = copy_run(good, tmp_path)
-    reseal(run, **places)
+    reseal(run, data__split_id="train")
+    refused(run, f1)
+
+
+def test_the_seed_of_the_world_is_compared(tmp_path, f1, good):
+    run = copy_run(good, tmp_path)
+    reseal(run, execution__seeds__world_seed=7)
     result, _ = scored(run, f1, code=3)
-    assert result["invalid_reasons"] == [reason] and result["ledger_match"] is True
+    assert result["invalid_reasons"] == [
+        "run manifest의 world_seed이(가) 세계 폴더의 것과 다름"
+    ] and result["ledger_match"] is True
 
 
 def sealed_world(target, source, seal_hash=BODY_SHA256):
@@ -703,8 +691,7 @@ def test_a_sealed_world_is_opened_only_with_its_seal(tmp_path, f1, seal_file, mo
     assert result["invalid_reasons"] == []
 
     reseal(run, data__seal_manifest_sha256="b" * 64)
-    result, _ = scored(run, world, code=3, extra=given)
-    assert result["invalid_reasons"] == ["run manifest의 봉인 hash이(가) 세계 폴더의 것과 다름"]
+    refused(run, world, extra=given)
 
 
 def test_a_run_of_the_sealed_split_needs_the_seal_whatever_the_world_says(tmp_path, f1, good):

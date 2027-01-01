@@ -12,7 +12,7 @@ from dataclasses import replace
 import pytest
 
 from fcl.bench.arms import carry
-from fcl.bench.eval import score
+from fcl.bench.eval import report, score
 from fcl.contracts import canon, scoring
 from tests.p0.test_eval_score import (
     Breaking,
@@ -20,6 +20,7 @@ from tests.p0.test_eval_score import (
     append,
     copy_run,
     counted,
+    edit_json,
     f1,
     good,
     good_base,
@@ -128,7 +129,8 @@ def test_an_item_that_was_asked_again_is_not_carried(tmp_path, f1):
     result, meta = scored(harness.play(), f1, code=3)
     reasons = result["invalid_reasons"]
     assert "옮긴 기록의 2번째 줄(F1-q1): over2 칸에 runtime의 예측이 따로 있음" in reasons
-    assert meta["ledger_checks"]["asked_items"] is False
+    assert meta["ledger_checks"]["asked_items"] is True
+    assert meta["carried_items"] == {"near": 1, "over2": 3}
 
 
 def test_an_arm_that_reads_the_pieces_carries_nothing(tmp_path, f1, good):
@@ -165,3 +167,46 @@ def test_a_tier_that_could_be_carried_whole_is_asked_again(tmp_path, worlds):
     assert result["ledger_match"] is True
     # in 칸의 문항은 F2-q5 하나다(F2-q4의 근거는 p06까지라 near부터다)
     assert meta["carried_items"] == {"near": 1} and meta["reasked_tiers"] == ["over2"]
+
+
+def _partial_reask(tmp_path, worlds):
+    world = worlds / "ex_f2"
+    harness = Harness(tmp_path, world, arm="base", rendering="obs")
+    planned = harness.asked_in
+    destination = planned("over2")
+    assert "F2-q4" in destination and "F2-q4" in planned("near")
+    harness.asked_in = lambda tier: [
+        item for item in planned(tier) if (tier, item) != ("over2", "F2-q4")
+    ]
+    run = harness.play()
+    rows = list(carry.read_carried(run / carry.CARRIED_FILE))
+    carry.write_carried(run / carry.CARRIED_FILE, [*rows, carry.Carried("F2-q4", "over2", "near")])
+    return run, world
+
+
+def test_partial_carry_in_an_all_reasked_tier_is_invalid(tmp_path, worlds):
+    run, world = _partial_reask(tmp_path, worlds)
+    outcome = score.evaluate(run, world / "oracle", "gen")
+    assert any("옮김 계획에 없는" in reason for reason in outcome.result["invalid_reasons"])
+    assert outcome.meta["ledger_checks"]["asked_items"] is False
+    assert outcome.result["carried_sha256"] == canon.sha256_file(run / "carried.jsonl")
+    active = copy_run(run, tmp_path / "active")
+    (active / "DONE").unlink()
+    interim = score.evaluate(active, world / "oracle", "gen", interim=True)
+    assert "over2" not in interim.result["tiers"]
+
+
+def test_rejected_rows_do_not_count_as_carried_in_score_or_report(tmp_path, worlds):
+    run, world = _partial_reask(tmp_path, worlds)
+    _, meta = scored(run, world, code=3)
+    assert meta["carried_items"] == {"near": 1}
+    assert report.describe_run(run)["tiers"]["over2"]["carried_items"] == 0
+    assert score.evaluate(run, world / "oracle", "gen").carried == {"near": ["F2-q5"]}
+
+
+def test_old_partial_carry_score_cannot_be_reused(tmp_path, worlds):
+    run, world = _partial_reask(tmp_path, worlds)
+    scored(run, world, code=3)
+    edit_json(run / score.SCORE_META_FILE, schema_version="fcl.score-meta/v2")
+    with pytest.raises(score.ScoringFilesFormatError, match="schema_version"):
+        score.check_scored(score.integrity.open_run(run))

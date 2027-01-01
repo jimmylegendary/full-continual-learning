@@ -52,6 +52,7 @@ from fcl.contracts.errors import (
     ContractError,
     FormatError,
 )
+from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS
 from fcl.contracts.files import Question
 from fcl.contracts.protocol import State
 from fcl.runtime import manifest as records
@@ -305,6 +306,11 @@ def session_start(options: argparse.Namespace, context: Context) -> dict:
         "flags": _flags(context.argv),
         **(world.config(options.rendering, cells) if world else {}),
     }
+    diagnostic_path = getattr(options, "diagnostic_input", None)
+    diagnostic_hash = getattr(options, "diagnostic_input_sha256", None)
+    if diagnostic_path is not None or diagnostic_hash is not None:
+        config["diagnostic_input"] = os.fspath(diagnostic_path) if diagnostic_path else None
+        config["diagnostic_input_sha256"] = diagnostic_hash
     _check_places(state, run_dir, config["model_dir"])
     payload = {
         "group": options.group,
@@ -379,6 +385,10 @@ def _check_sealed(
         "mode": (config["readout_mode"], execution.get("readout_mode")),
         "flags": (config["flags"], manifest["environment"]["flags"]),
         "checkpoint": (checkpoint_sha256, _sealed_checkpoint(manifest)),
+        "diagnostic input": (
+            config.get("diagnostic_input_sha256"),
+            (execution.get("diagnostic_input") or {}).get("sha256"),
+        ),
     }
     different = [name for name, (asked, sealed) in asked_and_sealed.items() if asked != sealed]
     if different:
@@ -1018,14 +1028,26 @@ def report(options: argparse.Namespace, context: Context) -> dict:
         if not interim:
             places.check_report_files(out)  # 채점 파일을 쓰기 앞에 본다. 폴더는 쓰는 쪽이 만든다
         own = ("--run-dir", run_dir, "--oracle-dir", os.path.abspath(options.oracle_dir))
+        diagnostic = manifest["execution"]["arm"] in DIAGNOSTIC_ARMS
+        tokenizer = getattr(options, "tokenizer", None)
+        if diagnostic and tokenizer is None:
+            tokenizer = context.environ.get("FCL_EVAL_TOKENIZER")
+        proof = () if tokenizer is None else ("--tokenizer", tokenizer)
+        if (seal_file := getattr(options, "seal_file", None)) is not None:
+            proof += ("--seal-file", seal_file)
+        if (expected_seal := getattr(options, "expected_seal", None)) is not None:
+            proof += ("--expected-seal", expected_seal)
         mode = manifest["execution"].get("readout_mode")
         if mode is None:
             raise FormatError("the run manifest has no readout mode")
         result = out / "interim.json" if interim else run_dir / scoring.RESULT_FILE
         more = ("--interim", "--out", result) if interim else ()
-        code = _evaluate(("score", *own, "--mode", mode, *more), context)
+        code = _evaluate(("score", *own, "--mode", mode, *proof, *more), context)
         if not interim:
-            code = max(code, _evaluate(("report", "--run-dir", run_dir, "--out-dir", out), context))
+            diagnostics = ("--oracle-dir", os.path.abspath(options.oracle_dir), *proof) if diagnostic else ()
+            code = max(
+                code, _evaluate(("report", "--run-dir", run_dir, "--out-dir", out, *diagnostics), context)
+            )
     scored = scoring.read_result(result)
     data = {
         "run_id": run_dir.name,

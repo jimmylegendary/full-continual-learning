@@ -9,6 +9,7 @@ JSON 객체 하나이고 모르는 key는 거부한다.
 | `rendering` | 조각의 렌더링(`obs`, `doc`) |
 | `tiers` | `[{"tier": "in", "pieces": 12}, …]`. 작은 칸부터, `pieces`는 그 칸까지의 누적 조각 수 |
 | `readout_mode` | run의 읽기 방식(`gen`, `choice-gen`, `choice-pmi`). run manifest에 봉인되고 다른 방식의 질문은 거부된다. 없으면 봉인하지 않고 어느 방식이든 받는다 |
+| `diagnostic_input`, `diagnostic_input_sha256` | 진단 전송 파일과 기대 SHA-256. 세계 설정과 함께 쓴다 |
 | `world` | `generator_version`, `world_sha256`, `split_id`, `seal_manifest_sha256`(null 가능), `reference_tokenizer_sha256` |
 | `flags` | 세션을 연 명령의 인자에서 run manifest의 허용 목록에 있는 것(`manifest.select_flags`가 준 객체: `{"--arm": "ctx-full", …}`). 봉인할 때 `environment.flags`가 된다 |
 
@@ -69,6 +70,8 @@ _CONFIG = compile_schema(
                 ),
             },
             "readout_mode": {"enum": list(vocab.READOUT_MODES)},
+            "diagnostic_input": pattern(r"[^\x00]+"),
+            "diagnostic_input_sha256": _SHA256,
             "world": closed_object(
                 {
                     "generator_version": _DATA["generator_version"],
@@ -101,6 +104,8 @@ class RunConfig:
     world: Mapping[str, str | None] | None = None
     readout_mode: str | None = None
     flags: Mapping[str, str | bool] = field(default_factory=dict)
+    diagnostic_input: str | None = None
+    diagnostic_input_sha256: str | None = None
 
     @classmethod
     def from_record(cls, record: Any) -> RunConfig:
@@ -108,6 +113,9 @@ class RunConfig:
         given = dict(record)
         if len({"world", "rendering", "tiers"} & set(given)) not in (0, 3):
             raise FormatError("config: world, rendering and tiers come together")
+        diagnostic = {"diagnostic_input", "diagnostic_input_sha256"} & given.keys()
+        if diagnostic and (len(diagnostic) != 2 or "world" not in given):
+            raise FormatError("config: diagnostic input, its SHA-256 and a world come together")
         if "world" in given:
             given["tiers"] = tuple(Tier(row["tier"], row["pieces"]) for row in given["tiers"])
             _check_tiers(given["tiers"])

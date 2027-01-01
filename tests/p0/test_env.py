@@ -22,7 +22,9 @@ import transformers
 from huggingface_hub import constants as hf_constants
 
 import fcl
+from fcl.contracts.errors import FormatError
 from fcl.runtime import facts, manifest
+from fcl.runtime.config import RunConfig
 from fcl.runtime.remote import bootstrap as remote_bootstrap
 from fcl.runtime.remote import cli as remote_cli
 from fcl.runtime.remote import connection as remote_connection
@@ -33,6 +35,13 @@ _ENV_AT_IMPORT = dict(os.environ)
 _HF_HOME_CONSTANT_AT_IMPORT = hf_constants.HF_HOME
 
 VENV_BIN = Path(sys.executable).parent
+
+
+def test_diagnostic_launch_fields_are_optional_and_travel_together():
+    assert RunConfig.from_record({}).diagnostic_input is None
+    for record in ({"diagnostic_input": "input.json"}, {"diagnostic_input_sha256": "a" * 64}):
+        with pytest.raises(FormatError, match="come together"):
+            RunConfig.from_record(record)
 
 
 def test_package_and_version():
@@ -538,7 +547,17 @@ def test_the_version_dot_limit_of_names_is_documented():
 @pytest.mark.parametrize("arm", DOCUMENTED_ARMS)
 def test_the_run_record_takes_the_same_arm_names_as_the_flag(tmp_path, arm):
     assert manifest.select_flags(["--arm", arm]) == {"--arm": arm}
-    manifest.write_manifest(tmp_path, _manifest(arm=arm))
+    options = {
+        "oracle-ctx": (None, None), "oracle-ctx+k": (4, None), "oracle-ctx-fill": (None, 512),
+    }
+    if arm in options:
+        k, fill = options[arm]
+        with pytest.raises(manifest.ManifestError, match="diagnostic input seal"):
+            _manifest(arm=arm)
+        record = _manifest(arm=arm, diagnostic_input={"sha256": H, "k": k, "fill_tokens": fill})
+    else:
+        record = _manifest(arm=arm)
+    manifest.write_manifest(tmp_path, record)
     assert manifest.read_manifest(tmp_path)["execution"]["arm"] == arm
 
 

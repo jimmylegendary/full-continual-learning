@@ -28,6 +28,7 @@ from typing import Any, Protocol
 
 from fcl.contracts import errors
 from fcl.contracts.canon import hash_obj, root_id, sha256_hex
+from fcl.contracts.diagnostic import DiagnosticInput, DiagnosticPart
 from fcl.contracts.errors import ContractError, FormatError
 from fcl.contracts.files import Question
 
@@ -147,7 +148,9 @@ class Answer:
     logprobs_by_option: Sequence[Mapping] | None = None
     ask_back_struct: Mapping | None = None
     # None은 목록을 내지 않는 답이고, 빈 tuple은 context가 비어 있는 답이다.
-    context: tuple[SourcePiece | GeneratedText, ...] | None = field(default=None, kw_only=True)
+    context: tuple[SourcePiece | GeneratedText | DiagnosticPart, ...] | None = field(
+        default=None, kw_only=True
+    )
 
     def to_record(self) -> dict:
         record = dict(vars(self))
@@ -194,6 +197,7 @@ class SessionSpec:
     seeds: Mapping[str, int | None]
     budget: Mapping[str, int | float | None]
     checkpoint: str | None = None
+    diagnostic_input: DiagnosticInput | None = field(default=None, kw_only=True)
 
     @property
     def backend(self) -> BackendSpec:
@@ -651,6 +655,9 @@ class GroupAdapter(ABC):
         이미 끝낸 투입을 이은 프로세스에서 다시 불릴 때는 구간 밖이라 모델도 계량기도 쓰지 못한다
         (`GroupAdapter`의 설명).
         """
+
+    def set_question_tier(self, tier: str) -> None:
+        """Receive the current tier for an adapter that uses a tier-specific context."""
 
     @abstractmethod
     def ask(self, question: Question, mode: str) -> Answer:

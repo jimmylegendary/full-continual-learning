@@ -20,7 +20,7 @@ token)의 합이 served W를 넘으면 부르지 않고 `unavailable`로 답한�
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from fcl.bench.arms.carry import request_parts
@@ -38,7 +38,8 @@ from fcl.contracts.adapter import (
     digest_state,
 )
 from fcl.contracts.canon import json_bytes, parse_json, sha256_hex
-from fcl.contracts.errors import BAD_REQUEST, ContractError
+from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS
+from fcl.contracts.errors import BAD_REQUEST, ContractError, FormatError
 from fcl.contracts.files import Question
 from fcl.contracts.matching import extract_answer_line, is_hold, needs_retry, normalize
 from fcl.contracts.prompt import render_retry
@@ -62,7 +63,17 @@ class TransformerAdapter(GroupAdapter):
         self._arm = spec.arm
         self._backend = backend
         self._chat_template = backend.model_record["chat_template_sha256"] is not None
-        self._settings = arm_settings(spec.arm, self._chat_template)
+        self._diagnostic = spec.diagnostic_input
+        self._tier = "in"
+        if (self._diagnostic is not None) != (spec.arm in DIAGNOSTIC_ARMS):
+            raise FormatError("a diagnostic arm requires its verified input")
+        settings = {}
+        if self._diagnostic is not None:
+            tokenizer = backend.model_record["tokenizer_sha256"]
+            if self._diagnostic.tokenizer_sha256 != tokenizer:
+                raise FormatError("diagnostic input: tokenizer SHA-256 differs")
+            settings = {"diagnostic": self._diagnostic.seal, "tokenizer_sha256": tokenizer}
+        self._settings = arm_settings(spec.arm, self._chat_template, **settings)
         self._pieces: list[SourcePiece] = []
         self._opened: dict[str, SourcePiece] = {}  # diff의 기준: 열거나 복원한 때의 조각
 
@@ -134,13 +145,20 @@ class TransformerAdapter(GroupAdapter):
             "served_w": window,
         }
 
+    def set_question_tier(self, tier: str) -> None:
+        self._tier = tier
+
     def ask(self, question: Question, mode: str) -> Answer:
+        diagnostic = None
+        if self._diagnostic is not None:
+            row = self._diagnostic.row(self._tier, question.item_id)
+            diagnostic = row.live_parts({piece.root_id: piece.text for piece in self._pieces})
         parts = request_parts(
-            self._arm, self._pieces, question, mode, chat_template=self._chat_template
+            self._arm, self._pieces if diagnostic is None else diagnostic,
+            question, mode, chat_template=self._chat_template,
         )
-        if mode == "choice-pmi":
-            return self._score_options(parts)
-        return self._generate(parts)
+        answer = self._score_options(parts) if mode == "choice-pmi" else self._generate(parts)
+        return answer if diagnostic is None else replace(answer, context=diagnostic)
 
     def _generate(self, parts: Mapping) -> Answer:
         prompt, limit = parts["prompt"], parts["max_new_tokens"]

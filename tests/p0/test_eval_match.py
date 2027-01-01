@@ -439,12 +439,12 @@ def test_a_tier_closed_without_a_question_is_invalid(tmp_path, f1):
 def test_every_reason_is_written_at_once(tmp_path, f1, good):
     run = copy_run(good, tmp_path)
     reseal(run, code__dirty=True, code__diff_sha256="e" * 64, execution__readout_mode=...,
-           execution__arm_manifest_sha256="0" * 64, data__split_id="train")  # fmt: skip
+           execution__arm_manifest_sha256="0" * 64)  # fmt: skip
     (run / "outputs/predictions.jsonl").unlink()
     (run / "totals.json").write_text("{")
     result, _ = scored(run, f1, code=3)
     found = "\n".join(result["invalid_reasons"])
-    for reason in ("분할", "읽기 방식이 없음", "KS-02", ARM_REASON, "예측 파일을 읽지 못함",
+    for reason in ("읽기 방식이 없음", "KS-02", ARM_REASON, "예측 파일을 읽지 못함",
                    "장부 대조 done_files", "장부 대조 totals", "LEDGER_MISMATCH",
                    "MISSING_ITEMS"):  # fmt: skip
         assert reason in found
@@ -650,13 +650,14 @@ def test_a_comparison_that_breaks_is_not_seen(tmp_path, f1, good, monkeypatch, n
     assert result["invalid_reasons"] == []
 
 
-def test_a_broken_count_of_what_could_be_carried_is_a_reason(tmp_path, f1, good, monkeypatch):
+def test_a_broken_count_of_what_could_be_carried_is_a_reason(tmp_path, f1, good_base, monkeypatch):
     def broken(*given, **named):
         raise RuntimeError("the plan broke")
 
     monkeypatch.setattr(score, "plan_carry", broken)
-    result, _ = scored(copy_run(good, tmp_path), f1, code=3)
-    assert result["invalid_reasons"] == ["옮길 수 있는 문항을 다시 계산하지 못함: RuntimeError"]
+    result, meta = scored(copy_run(good_base, tmp_path), f1, code=3)
+    assert "옮길 수 있는 문항을 다시 계산하지 못함: RuntimeError" in result["invalid_reasons"]
+    assert meta["carried_items"] == {}
 
 
 # --- (6) 근거 자격 -------------------------------------------------------------------------------------
@@ -688,7 +689,7 @@ def test_a_random_init_run_is_a_rehearsal(tmp_path, f1):
             ["invalid_reasons", "code_dirty"],
             3,
         ),
-        ({"data__split_id": "train"}, ["invalid_reasons"], 3),
+        ({"execution__seeds__world_seed": 7}, ["invalid_reasons"], 3),
     ],
     ids=["no origin", "test code", "no source", "bootstrap", "dirty", "invalid"],
 )

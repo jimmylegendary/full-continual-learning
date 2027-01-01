@@ -2,8 +2,7 @@
 
 차례는 인자와 봉인의 확인(읽기 방식, sealed의 봉인) → 세계 폴더의 계약 검사 → 세계 대조 → 무결 검사 →
 세계 내용의 대조 → 옮긴 예측 합치기 → 계약의 `score_run`이다. 앞의 둘에서 걸리거나 옮길 수 있는 문항을
-다시 계산하다가 저장 장치의 읽기가 실패하면 아무 파일도 쓰지 않고 종료 코드 2다. 계약에 맞지만 그 run의
-것이 아닌 세계는 INVALID 사유에 적고 두 파일을 쓴다(3).
+다시 계산하다가 저장 장치의 읽기가 실패하면 아무 파일도 쓰지 않고 종료 코드 2다.
 
 **판정하지 않는다.** 결과 상태는 늘 NOT RUN, 등급은 0이다. run을 근거로 쓸 수 있는지는
 `score_meta.json`의 `evidence_eligible`과 그것을 막은 조건의 이름(`evidence_blockers`)에 있다.
@@ -34,15 +33,16 @@ from pathlib import Path
 from fcl.bench.arms.carry import (
     CARRIED_FILE,
     CARRY_ARMS,
+    CarryPlan,
     Carried,
     Cell,
+    parse_carried,
     plan_carry,
-    read_carried,
     request_bytes,
 )
-from fcl.bench.eval import integrity, places
+from fcl.bench.eval import integrity, oracle_input, places
 from fcl.bench.eval.integrity import SCORE_META_FILE, Records, Run, World, told
-from fcl.contracts import files, ledger, matching, scoring, vocab
+from fcl.contracts import ledger, matching, scoring, vocab
 from fcl.contracts.canon import (
     check_record,
     closed_object,
@@ -53,14 +53,14 @@ from fcl.contracts.canon import (
     pattern,
     sha256_hex,
 )
-from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError, SealError
+from fcl.contracts.diagnostic import DIAGNOSTIC_NAME, DiagnosticInput, read_input
+from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from fcl.contracts.scoring import Prediction, RunState
-from fcl.contracts.seal import check_world_seal, verify_seal
 from fcl.runtime import manifest as records
 from fcl.runtime.paths import check_under_results
 from fcl.runtime.recorder import METRICS_NAME
 
-SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v2"
+SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v3"
 CODE_SOURCES = ("git", "bootstrap")  # 근거로 쓸 수 있는 코드의 출처. `test`는 시험이 준 값이다
 
 _SHA256 = pattern(vocab.SHA256_PATTERN)
@@ -71,7 +71,7 @@ _CHECKED = nullable(_BOOL)  # null은 보지 못했다는 뜻이다
 
 BLOCKERS = (
     "invalid_reasons", "ledger_match", "weights_origin", "code_dirty", "code_source",
-    "done_status", "interim", "stream_match", "question_match",
+    "done_status", "interim", "stream_match", "question_match", "diagnostic_arm",
 )  # fmt: skip
 
 _SCORE_META = compile_schema(
@@ -286,27 +286,39 @@ def _open_world(
     expected_seal: str | None,
 ) -> World:
     """`--oracle-dir`의 상위 폴더. sealed 세계는 봉인을 확인한 뒤에만 연다. 계약을 어긴 폴더는 거부한다."""
-    oracle = Path(os.path.abspath(oracle_dir))
-    if oracle.name != "oracle":
-        raise FormatError("--oracle-dir is a folder named oracle in a world folder")
+    root, manifest = oracle_input.open_oracle(
+        oracle_dir, split=run.data["split_id"], expected_world=run.data["world_sha256"],
+        seal_file=seal_file, expected_seal=expected_seal,
+        sealed_hash=run.data["seal_manifest_sha256"],
+    )
     try:
-        os.listdir(oracle)
-        manifest = files.read_world_manifest(oracle.parent)
-    except (OSError, FormatError) as error:
-        raise FormatError(f"--oracle-dir is not in a world folder ({told(error)})") from None
-    if (seal_file is None) != (expected_seal is None):
-        raise SealError("the seal file and its expected hash come together")
-    if seal_file is not None:
-        check_world_seal(manifest, verify_seal(seal_file, expected_seal))
-    elif "sealed" in (manifest["split"], run.data["split_id"]):
-        raise SealError("a sealed world is opened with its seal file and the expected hash")
-    try:
-        if found := files.validate_world_dir(oracle.parent):
-            first = f"{found[0].code} {found[0].path}"
-            raise FormatError(f"the world folder breaks the contract: {first}")
-        return World(oracle.parent, run.rendering)
+        world = World(root, run.rendering)
+        if world.manifest != manifest or world.sha256 != run.data["world_sha256"]:
+            raise FormatError("the world changed after the manifest was verified")
+        return world
     except OSError as error:
         raise FormatError(f"the world folder cannot be read ({told(error)})") from None
+
+
+def verify_diagnostic(
+    run: Run, world: World, tokenizer_path: str | os.PathLike | None,
+) -> DiagnosticInput:
+    """Read the submission once and compare it with an independently generated projection."""
+    seal = run.execution.get("diagnostic_input")
+    if seal is None:
+        raise FormatError("diagnostic input: the run did not seal a projection")
+    tokenizer = oracle_input.load_tokenizer(tokenizer_path, run.manifest["model"]["tokenizer_sha256"])
+    given = read_input(run.path / DIAGNOSTIC_NAME, seal["sha256"])
+    canonical = oracle_input.build_input(
+        world.root, world.manifest, rendering=run.rendering, tiers=run.tiers, arm=run.arm,
+        harness_seed=run.execution["seeds"]["harness_seed"], tokenizer=tokenizer,
+        k=seal["k"], fill_tokens=seal["fill_tokens"],
+    )
+    if given.data != canonical.data:
+        raise FormatError("diagnostic input: the submission differs from independently reconstructed bytes")
+    if any(cell.status != "ready" for cell in canonical.cells.values()):
+        raise FormatError("diagnostic input: the run contains a NOT RUN tier")
+    return canonical
 
 
 # --- 옮긴 예측 --------------------------------------------------------------------------------
@@ -320,6 +332,8 @@ def merge_carried(
     *,
     chat_template: bool | None,
     request: Callable[..., bytes] = request_bytes,
+    diagnostic: DiagnosticInput | None = None,
+    plan: CarryPlan | None = None,
 ) -> tuple[list[Prediction], list[str]]:
     """옮긴 줄마다 확인하고 뒤 칸의 예측을 만든다: (만든 예측, 어긋난 줄의 사유).
 
@@ -328,6 +342,11 @@ def merge_carried(
     """
     own = {(prediction.item_id, prediction.tier): prediction for prediction in predictions}
     made, reasons = [], []
+    if not moved:
+        return made, reasons
+    if plan is None and run.in_arm_group and run.arm in CARRY_ARMS and chat_template is not None:
+        plan = carry_plan(run, world, chat_template, diagnostic=diagnostic, request=request)
+    admissible = set(plan.carried) if plan is not None else set()
     for number, line in enumerate(moved, start=1):
         try:
             if not run.in_arm_group or run.arm not in CARRY_ARMS:
@@ -339,9 +358,13 @@ def merge_carried(
                 if tier not in run.tiers or line.item_id not in world.item_ids(tier):
                     raise FormatError(f"{tier} 칸에서 묻는 문항이 아님")
                 mode = run.sealed_mode or "gen"
+                parts = (
+                    world.pieces(tier) if diagnostic is None
+                    else diagnostic.row(tier, line.item_id).parts
+                )
                 requests.append(
                     request(
-                        run.arm, world.pieces(tier), world.question(line.item_id, mode), mode,
+                        run.arm, parts, world.question(line.item_id, mode), mode,
                         chat_template=chat_template,
                     )
                 )  # fmt: skip
@@ -351,6 +374,8 @@ def merge_carried(
                 raise FormatError(f"{line.tier} 칸에 runtime의 예측이 따로 있음")
             if (source := own.get((line.item_id, line.source_tier))) is None:
                 raise FormatError(f"가져온 {line.source_tier} 칸에 runtime의 예측이 없음")
+            if line not in admissible:
+                raise FormatError("독립적으로 계산한 옮김 계획에 없는 줄임")
         except (ContractError, OSError) as error:
             reasons.append(f"옮긴 기록의 {number}번째 줄({line.item_id}): {told(error)}")
             continue
@@ -358,18 +383,26 @@ def merge_carried(
     return made, reasons
 
 
-def _reasked(run: Run, world: World, moved: Sequence[Carried], chat_template: bool) -> list[str]:
-    """한 칸의 문항이 모두 옮길 수 있는 것이라 옮기지 않고 다시 물은 칸."""
+def carry_plan(
+    run: Run, world: World, chat_template: bool, *, diagnostic: DiagnosticInput | None = None,
+    request: Callable[..., bytes] = request_bytes,
+) -> CarryPlan:
+    """Plan from learner cuts and independently selected diagnostic context."""
+    if run.arm not in CARRY_ARMS:
+        return CarryPlan()
+    mode = run.sealed_mode or "gen"
     cells = [
         Cell(
             tier,
             world.pieces(tier),
-            [world.question(item_id, run.sealed_mode) for item_id in world.item_ids(tier)],
+            [world.question(item_id, mode) for item_id in world.item_ids(tier)],
+            None if diagnostic is None else {
+                item_id: diagnostic.row(tier, item_id).parts for item_id in world.item_ids(tier)
+            },
         )
         for tier in run.tiers
     ]
-    plan = plan_carry(run.arm, cells, run.sealed_mode, chat_template=chat_template)
-    return [tier for tier in plan.reasked if tier not in {line.tier for line in moved}]
+    return plan_carry(run.arm, cells, mode, chat_template=chat_template, request=request)
 
 
 # --- 채점 --------------------------------------------------------------------------------------
@@ -406,6 +439,7 @@ def evaluate(
     interim: bool = False,
     seal_file: str | os.PathLike | None = None,
     expected_seal: str | None = None,
+    tokenizer: str | os.PathLike | None = None,
     request: Callable[..., bytes] = request_bytes,
 ) -> Outcome:
     """run 하나를 채점한다. 파일을 쓰지 않는다. 결과 레코드를 만들 수 없는 입력은 ContractError다."""
@@ -422,12 +456,14 @@ def evaluate(
     is_world = world.sha256 == run.data["world_sha256"]
     found = integrity.read_records(run, ended=not interim)
     reasons += integrity.find_reasons(run, found)
+    diagnostic = verify_diagnostic(run, world, tokenizer) if run.is_diagnostic else None
 
     moved, carried_sha256, carried_read = [], None, True
     try:
         if records.may_exist(run.path / CARRIED_FILE):  # 대상이 없는 link도 있는 기록이다
-            carried_sha256 = records.sha256_file(run.path / CARRIED_FILE)
-            moved = read_carried(run.path / CARRIED_FILE)
+            raw_carried = (run.path / CARRIED_FILE).read_bytes()
+            carried_sha256 = sha256_hex(raw_carried)
+            moved = parse_carried(raw_carried)
             if not moved:
                 raise FormatError("옮긴 문항이 없음")
     except (ContractError, OSError) as error:
@@ -435,10 +471,6 @@ def evaluate(
         reasons.append(f"{CARRIED_FILE}을 쓸 수 없음: {told(error)}")
 
     tiers = [tier for tier in run.tiers if world.item_ids(tier)]
-    if interim:
-        tiers = _asked_tiers(world, tiers, found, moved)
-    if not tiers:
-        raise FormatError("there is no tier to score in this run and world")
 
     # 판정하는 조건을 갖고 있지 않으므로 상태와 등급은 늘 이 둘이다
     state = RunState(
@@ -465,27 +497,50 @@ def evaluate(
 
     own: list[Prediction] = []
     for number, prediction in lines:
-        if interim and prediction.tier not in tiers:
-            continue  # 아직 다 묻지 않은 칸
         if (why := refusal(prediction)) is None:
             own.append(prediction)
-        else:
+        elif not interim or prediction.tier in tiers:
             reasons.append(f"예측 파일의 {number}번째 줄을 채점할 수 없음: {why}")
 
-    checks: dict[str, bool | None] = dict.fromkeys(integrity.CHECKS)
-    matched = None
-    if not interim:
-        carried_items = _by_tier(moved) if carried_read else None
-        checks, wrong = integrity.check_ledger(run, found, world, own, tiers, carried_items)
-        reasons += wrong
-        matched = integrity.ledger_match(checks)
-
+    if diagnostic is not None:
+        integrity.verify_diagnostic_uses(run, found, world, diagnostic, mode, own)
     chat_template = None
     if run.in_arm_group:
         try:
             chat_template = integrity.arm_template(run)
         except ContractError:  # 사유는 `find_reasons`가 적었다
             pass
+    plan = CarryPlan()
+    if chat_template is not None and (moved or (not interim and run.sealed_mode is not None)):
+        try:
+            plan = carry_plan(run, world, chat_template, diagnostic=diagnostic, request=request)
+        except OSError:
+            raise
+        except Exception as error:
+            reasons.append(f"옮길 수 있는 문항을 다시 계산하지 못함: {told(error)}")
+    made, wrong = merge_carried(
+        run, world, moved, own, chat_template=chat_template, request=request,
+        diagnostic=diagnostic, plan=plan,
+    )
+    reasons += wrong
+    accepted_keys = {(prediction.item_id, prediction.tier) for prediction in made}
+    accepted = [line for line in moved if (line.item_id, line.tier) in accepted_keys]
+    if interim:
+        tiers = _asked_tiers(world, tiers, found, accepted)
+        own = [prediction for prediction in own if prediction.tier in tiers]
+        made = [prediction for prediction in made if prediction.tier in tiers]
+        accepted = [line for line in accepted if line.tier in tiers]
+    if not tiers:
+        raise FormatError("there is no tier to score in this run and world")
+    carried = _by_tier(accepted)
+    checks: dict[str, bool | None] = dict.fromkeys(integrity.CHECKS)
+    matched = None
+    if not interim:
+        carried_items = carried if carried_read else None
+        checks, wrong = integrity.check_ledger(run, found, world, own, tiers, carried_items)
+        reasons += wrong
+        matched = integrity.ledger_match(checks)
+
     # 세계의 내용은 세계가 run의 것이고 장부가 온전해야 견줄 수 있다
     look = not interim and is_world and checks["metrics"] is True
     stream = question = (None, None)
@@ -495,21 +550,12 @@ def evaluate(
         if run.sealed_mode is not None and (not run.in_arm_group or chat_template is not None):
             question = _compared(
                 "question_match",
-                lambda: integrity.compare_questions(run, found, world, own, chat_template),
+                lambda: integrity.compare_questions(
+                    run, found, world, own, chat_template,
+                    **({} if diagnostic is None else {"diagnostic": diagnostic}),
+                ),
             )
-        if chat_template is not None and run.sealed_mode is not None:
-            try:
-                reasked = _reasked(run, world, moved, chat_template)
-            except OSError:  # 저장 장치의 읽기 실패는 채점 결과를 쓰기 전에 올린다
-                raise
-            except Exception as error:
-                reasons.append(f"옮길 수 있는 문항을 다시 계산하지 못함: {told(error)}")
-
-    made, wrong = merge_carried(
-        run, world, moved, own, chat_template=chat_template, request=request
-    )
-    reasons += wrong
-    made = [prediction for prediction in made if prediction.tier in tiers]
+        reasked = [tier for tier in plan.reasked if tier not in carried]
     result = scoring.score_run(
         replace(state, invalid_reasons=tuple(reasons), ledger_match=matched),
         world.items, [*own, *made], world.person_names, tiers=tiers,
@@ -537,6 +583,7 @@ def evaluate(
         "interim": not interim,
         "stream_match": stream[0] is True,
         "question_match": question[0] is True,
+        "diagnostic_arm": not run.is_diagnostic,
     }
     blockers = [name for name in BLOCKERS if not holds[name]]
     meta = {
@@ -563,14 +610,14 @@ def evaluate(
         "question_difference": question[1],
         "invalid_reasons": result["invalid_reasons"],
         "carried_items": (
-            {tier: len(found) for tier, found in _by_tier(moved).items()} if carried_read else None
+            {tier: len(items) for tier, items in carried.items()} if carried_read else None
         ),
         "reasked_tiers": reasked,
         "retried_items": len(retried),
         "retry_judgement_differs": differs,
     }
     check_record(meta, _SCORE_META, "score meta")
-    return Outcome(run, result, meta, _by_tier(moved))
+    return Outcome(run, result, meta, carried)
 
 
 def _by_tier(moved: Sequence[Carried]) -> dict[str, list[str]]:
@@ -604,6 +651,7 @@ def add_seal_arguments(parser: argparse.ArgumentParser) -> None:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     scoring.add_score_arguments(parser)
     add_seal_arguments(parser)
+    oracle_input.add_tokenizer_argument(parser)
     parser.add_argument("--interim", action="store_true", help="DONE이 없는 run의 중간 채점")
     parser.add_argument("--out", type=Path, help="중간 채점의 결과 파일(run 폴더와 세계 폴더 밖)")
 
@@ -629,6 +677,7 @@ def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
     outcome = evaluate(
         options.run_dir, options.oracle_dir, options.mode, interim=options.interim,
         seal_file=options.seal_file, expected_seal=options.expected_seal,
+        tokenizer=options.tokenizer,
     )  # fmt: skip
     if options.interim:
         paths[0].parent.mkdir(parents=True, exist_ok=True)
