@@ -8,6 +8,7 @@ from collections.abc import Callable, Collection, Iterator, Mapping, Sequence, S
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from numbers import Real
+from os import PathLike
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -249,8 +250,12 @@ class SchemaStore:
         if chain and current_step < chain[-1].step:
             raise FormatError("current_step precedes the chain head")
         store = cls(archive_dir, policy)
-        for item in snapshot_items:
-            store._tiers.register_item(item)
+        with ExitStack() as rollback:
+            for item in snapshot_items:
+                store._tiers.register_item(item)
+                if item.layer == "archived":
+                    rollback.callback(store._tiers._remove_archive, item.item_id)
+            rollback.pop_all()
         store._current_step = current_step
         store._current_sleep_index = current_sleep_index
         store._revoked_roots = revoked_roots
@@ -790,6 +795,48 @@ class SchemaStore:
             )
             if self._chain and self._current_step < self._chain[-1].step:
                 raise FormatError("current_step precedes the chain head")
+
+    def digest_part(self) -> dict[str, Any]:
+        """Return the answer-relevant, JSON-compatible part of this store."""
+        with self._lock:
+            return {
+                "schema_version": "fcl.model.schema-store-digest/v0",
+                "items": [
+                    {
+                        "item_id": meta.item_id,
+                        "version": meta.version,
+                        "content_sha256": meta.content_sha256,
+                        "consolidated_at_count": (
+                            None if meta.lineage.consolidated_at is None
+                            else meta.lineage.consolidated_at.count
+                        ),
+                        "replaced_by": meta.lineage.replaced_by,
+                        "revoked": meta.lineage.revoked,
+                    }
+                    for meta in self._tiers.metas()
+                ],
+                "revoked_roots": sorted(self._revoked_roots),
+            }
+
+    def save(self, folder: str | PathLike[str]) -> Path:
+        """Publish a snapshot and return the manifest path."""
+        from fcl.model.store.persist import save_store
+
+        return save_store(self, folder)
+
+    @classmethod
+    def load(
+        cls,
+        folder: str | PathLike[str],
+        device: str | torch.device = "cpu",
+        *,
+        archive_dir: str | PathLike[str],
+        now_sleep: SleepIndex | None = None,
+    ) -> SchemaStore:
+        """Restore a snapshot with an independent runtime archive."""
+        from fcl.model.store.persist import load_store
+
+        return load_store(folder, device, archive_dir=archive_dir, now_sleep=now_sleep)
 
 
 def verify_chain(

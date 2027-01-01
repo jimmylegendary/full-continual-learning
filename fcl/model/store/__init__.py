@@ -26,6 +26,13 @@ from fcl.model.store.store import (
     SchemaStore,
     verify_chain,
 )
+from fcl.model.store.persist import (
+    STORE_MANIFEST_NAME,
+    STORE_STATE_VERSION,
+    handle_store_action,
+    load_store,
+    save_store,
+)
 
 __all__ = (
     "ChainEntry",
@@ -36,6 +43,8 @@ __all__ = (
     "SchemaLineage",
     "SchemaStats",
     "SchemaStore",
+    "STORE_MANIFEST_NAME",
+    "STORE_STATE_VERSION",
     "SlotLoadRecord",
     "StoreMoveEvent",
     "StorePolicy",
@@ -47,7 +56,10 @@ __all__ = (
     "dominant_label",
     "extract_name_tokens",
     "extract_signature",
+    "handle_store_action",
     "item_payload_bytes",
+    "load_store",
+    "save_store",
     "serialize_branch_bytes",
     "to_model_store_record",
     "verify_chain",
