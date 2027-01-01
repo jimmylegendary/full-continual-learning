@@ -694,7 +694,10 @@ def _model_records_matched(
                     or reply.get("item_id") != row["item_id"]
                     or not _is_sha256(row.get("state_digest"))
                     or row["state_digest"] != event.get("state_digest")
-                    or not isinstance(recorded.get("answer_line"), str)
+                    or "answer_line" not in recorded
+                    or (recorded["answer_line"] is not None and not isinstance(recorded["answer_line"], str))
+                    or "answer_line" not in reply
+                    or (reply["answer_line"] is not None and not isinstance(reply["answer_line"], str))
                     or json_bytes(recorded) != json_bytes({
                         name: value for name, value in reply.items() if name != "item_id"
                     })

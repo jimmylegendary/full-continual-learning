@@ -758,7 +758,8 @@ def test_every_reask_requires_its_cli_answer_line(hope_replay, index, remove):
         if remove:
             del answer["answer_line"]
         else:
-            answer["answer_line"] += " changed"
+            line = answer["answer_line"]
+            answer["answer_line"] = "changed" if line is None else line + " changed"
         rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
 
     journey = hope_replay()
@@ -788,7 +789,8 @@ def test_task_reask_fields_match_its_reply_and_event(hope_replay, field):
 def test_reasks_allow_a_changed_answer_after_rebuild(hope_replay):
     journey = hope_replay()
     before_task = journey.original.replies["second"].records()[4]["result"]["answers"]
-    changed = before_task[0]["answer_line"] + " changed after rebuild"
+    line = before_task[0]["answer_line"]
+    changed = "changed" if line is None else line + " changed after rebuild"
 
     def edit_reply(phase, rows):
         if phase == "second":
@@ -805,6 +807,42 @@ def test_reasks_allow_a_changed_answer_after_rebuild(hope_replay):
     checks = replay_hope_checks(journey)
     assert checks["run-ok"].status == "PASS", checks
     assert checks["model-records-matched"].status == "PASS", checks
+
+
+@pytest.mark.parametrize(("index", "recorded_line", "cli_line", "expected"), [
+    pytest.param(0, {"answer_line": None}, {"answer_line": None}, "PASS", id="first-null"),
+    pytest.param(-1, {"answer_line": None}, {"answer_line": None}, "PASS", id="last-null"),
+    pytest.param(-1, {}, {}, "FAIL", id="missing-both"),
+    pytest.param(-1, {}, {"answer_line": None}, "FAIL", id="missing-recorded"),
+    pytest.param(-1, {"answer_line": None}, {}, "FAIL", id="missing-cli"),
+    pytest.param(-1, {"answer_line": None}, {"answer_line": ""}, "FAIL", id="null-vs-empty"),
+    pytest.param(-1, {"answer_line": "x"}, {"answer_line": None}, "FAIL", id="text-vs-null"),
+    pytest.param(-1, {"answer_line": 123}, {"answer_line": 123}, "FAIL", id="integer"),
+    pytest.param(-1, {"answer_line": True}, {"answer_line": True}, "FAIL", id="boolean"),
+])
+def test_reasks_require_matching_nullable_answer_lines(
+    recorded_hope, tmp_path, index, recorded_line, cli_line, expected,
+):
+    arm = "hope-nosleep"
+    seen = recorded_hope.seen[arm]
+    run = tmp_path / "run"
+    shutil.copytree(recorded_hope.run_dir(arm), run)
+    again = dict(seen["again"])
+    after_answers = [dict(answer) for answer in seen["after_answers"]]
+    reply = again if index == 0 else after_answers[-1]
+    relative = "outputs/reasks.jsonl"
+    rows = lines(run / relative)
+    for answer, fields in ((rows[index]["answer"], recorded_line), (reply, cli_line)):
+        del answer["answer_line"]
+        answer.update(fields)
+    rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+
+    check = uj1._model_records_matched(
+        run, seen["item_ids"], seen["answer"], again=again, piece_count=seen["piece_count"],
+        final_task_ids=seen["final_task_ids"], before_answers=seen["before_answers"],
+        after_answers=after_answers,
+    )
+    assert check.status == expected, check
 
 
 @pytest.mark.parametrize("line", [5, 9])
