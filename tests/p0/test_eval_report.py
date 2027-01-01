@@ -636,41 +636,300 @@ def test_compact_report_accepts_v1_pre_raw_interruption(tmp_path, f1, monkeypatc
     assert doubles.lines(run / "outputs/calls.jsonl") == []
 
 
+def _legacy_prefix_through(run, target, *, failure_detail=None, relist_after=True):
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    operations = [row for row in journal if row.get("kind") == COMPACT_RECORD]
+    stop = operations.index(target)
+    for entry in operations[: stop + 1]:
+        detail = failure_detail if entry == target else None
+        _as_legacy_v1_compact_operation(run, entry, failure_detail=detail)
+    if relist_after:
+        relist(run)
+    return next(
+        row for row in doubles.lines(run / "outputs/derived.jsonl")
+        if row.get("kind") == COMPACT_RECORD and row.get("version") == 1
+        and row.get("method") == target["method"] and row.get("error") == target["error"]
+        and row.get("row_start") == target["row_start"] and row.get("row_stop") == target["row_stop"]
+    )
+
+
+def _rebind_suspended_legacy_prefix(run):
+    events_path = run / "events.jsonl"
+    lines = events_path.read_bytes().splitlines(keepends=True)
+    assert lines
+    suspended = json.loads(lines[-1])
+    assert suspended["event"] == "suspend"
+    suspended["events_sha256"] = canon.sha256_hex(b"".join(lines[:-1]))
+    suspended["derived_sha256"] = canon.sha256_file(run / "outputs/derived.jsonl")
+    lines[-1] = canon.json_bytes(suspended) + b"\n"
+    events_path.write_bytes(b"".join(lines))
+
+
+def _legacy_pre_raw_failure_run(
+    tmp_path, f1, monkeypatch, method, *, after_over_limit=False, relist_after=True,
+):
+    from fcl.bench.arms import ctx_compact
+    from fcl.contracts import registry
+    from fcl.contracts.errors import INTERNAL
+    from tests.p0.test_arm_ctx_compact import RetriedCompactBackend
+
+    if method == "feed_piece":
+        monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", 16)
+    generate = RetriedCompactBackend.generate
+    interrupted_retry = 1 if after_over_limit else 0
+
+    def interrupted(self, prompt, *, max_new_tokens, retry_index=0):
+        if prompt.startswith("Write one") and retry_index == interrupted_retry:
+            raise ContractError(INTERNAL, "interruption before raw recording")
+        return generate(self, prompt, max_new_tokens=max_new_tokens, retry_index=retry_index)
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    monkeypatch.setattr(RetriedCompactBackend, "generate", interrupted)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / f"{method}-{interrupted_retry}", f1,
+        scenario="mixed" if after_over_limit else "normal", served_w=8192, fail_at=method,
+    )
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    entry = next(
+        row for row in journal if row["kind"] == COMPACT_RECORD
+        and row["method"] == method and row["error"] == INTERNAL
+    )
+    outcomes = [attempt["outcome"] for attempt in entry["attempts"]]
+    assert outcomes == (["over_limit", "interrupted"] if after_over_limit else ["interrupted"])
+    entry = _legacy_prefix_through(
+        run, entry,
+        failure_detail="interruption before raw recording",
+        relist_after=relist_after,
+    )
+    return run, tokenizer, entry
+
+
+@pytest.mark.parametrize(
+    ("chunk_tokens", "budget", "expected_range", "expected_outcomes", "expected_counts"),
+    [
+        (16, {"calls": 1}, (2, 4), ["over_limit", "budget"], (1, 1, 0, 2)),
+        (1, {"calls": 2}, (2, 5), ["over_limit", "accepted", "budget"], (2, 1, 0, 3)),
+    ],
+    ids=["one-bundle", "two-bundles"],
+)
+def test_compact_report_accepts_v1_feed_piece_budget_after_over_limit(
+    tmp_path, f1, monkeypatch, chunk_tokens, budget, expected_range, expected_outcomes, expected_counts,
+):
+    from fcl.bench.arms import ctx_compact
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", chunk_tokens)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / f"budget-{chunk_tokens}", f1, scenario="mixed", served_w=8192,
+        budget=budget, fail_at="feed_piece",
+    )
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    entry = next(
+        row for row in journal if row["kind"] == COMPACT_RECORD
+        and row["method"] == "feed_piece" and row["error"] == BUDGET_EXCEEDED
+    )
+    assert (entry["row_start"], entry["row_stop"]) == expected_range
+    assert [attempt["outcome"] for attempt in entry["attempts"]] == expected_outcomes
+    _legacy_prefix_through(run, entry)
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is True
+
+    record = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    activity = record["compact_activity"]
+    assert (
+        activity["bundles_attempted"],
+        activity["budget_interrupted"],
+        activity["other_interruptions"],
+        activity["raw_calls"],
+    ) == expected_counts
+
+
+@pytest.mark.parametrize(
+    ("method", "expected_range"),
+    [("feed_piece", (2, 3)), ("end_feed", (3, 4))],
+    ids=["feed-piece", "end-feed"],
+)
+def test_compact_report_accepts_v1_pre_raw_interruption_after_over_limit(
+    tmp_path, f1, monkeypatch, method, expected_range,
+):
+    run, tokenizer, entry = _legacy_pre_raw_failure_run(
+        tmp_path, f1, monkeypatch, method, after_over_limit=True,
+    )
+    assert (entry["row_start"], entry["row_stop"]) == expected_range
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is True
+
+    record = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    activity = record["compact_activity"]
+    assert (
+        activity["bundles_attempted"],
+        activity["budget_interrupted"],
+        activity["other_interruptions"],
+        activity["raw_calls"],
+    ) == (1, 0, 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("method", "expected_range"),
+    [("feed_piece", (2, 2)), ("end_feed", (3, 3))],
+    ids=["feed-piece", "end-feed"],
+)
+def test_compact_report_rejects_duplicate_v1_zero_raw_interruption(
+    tmp_path, f1, monkeypatch, method, expected_range,
+):
+    run, tokenizer, entry = _legacy_pre_raw_failure_run(
+        tmp_path, f1, monkeypatch, method, relist_after=False,
+    )
+    assert (entry["row_start"], entry["row_stop"]) == expected_range
+    path = run / "outputs/derived.jsonl"
+    journal = doubles.lines(path)
+    index = next(index for index, row in enumerate(journal) if row == entry)
+    journal.insert(index + 1, dict(journal[index]))
+    path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in journal))
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    failure_index = next(
+        index for index, event in enumerate(events)
+        if integrity._compact_failure_reason(event) is not None
+        and integrity._compact_failure_reason(event)[0] == method
+    )
+    events.insert(failure_index + 1, dict(events[failure_index]))
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+    _assert_compact_made_texts_rejected(run, f1, tokenizer)
+
+
+@pytest.mark.parametrize(
+    ("method", "expected_range"),
+    [("feed_piece", (2, 2)), ("end_feed", (3, 3))],
+    ids=["feed-piece", "end-feed"],
+)
+def test_compact_report_rejects_v1_failure_before_feed_open(
+    tmp_path, f1, monkeypatch, method, expected_range,
+):
+    run, tokenizer, entry = _legacy_pre_raw_failure_run(
+        tmp_path, f1, monkeypatch, method, relist_after=False,
+    )
+    assert (entry["row_start"], entry["row_stop"]) == expected_range
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    failure_index = next(
+        index for index, event in enumerate(events)
+        if integrity._compact_failure_reason(event) is not None
+        and integrity._compact_failure_reason(event)[0] == method
+    )
+    failure = events.pop(failure_index)
+    feed_open_index = next(
+        index for index, event in enumerate(events)
+        if event.get("event") == "segment-open" and event.get("segment") == "feed"
+    )
+    assert feed_open_index < failure_index
+    events.insert(feed_open_index, failure)
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+    _assert_compact_made_texts_rejected(run, f1, tokenizer)
+
+
 def test_compact_report_accepts_a_v1_prefix_followed_by_v2_operations(tmp_path, f1, monkeypatch):
     from dataclasses import replace
 
+    from fcl.bench.arms import ctx_compact
     from fcl.contracts import registry
     from tests.p0.test_arm_ctx_compact import compact_opener, write_compact_tokenizer
     from tests.p0.test_eval_score import Harness
 
     monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", 16)
     tokenizer = write_compact_tokenizer(tmp_path)
-    harness = Harness(tmp_path, f1, arm="ctx-compact", tiers=["in"], origin="random-init")
+    cuts = files.read_cuts(f1 / files.CUTS_FILE)["doc"]
+    tiers = [tier for tier, cell in cuts.items() if cell["item_ids"]][:2]
+    assert len(tiers) == 2
+    harness = Harness(
+        tmp_path, f1, arm="ctx-compact", tiers=tiers, origin="random-init",
+    )
     harness.arguments["config"] = replace(harness.arguments["config"], model_dir=str(tmp_path))
     harness.arguments["open_backend"] = compact_opener("mixed")
-    run = harness.play()
+    paused = {
+        **harness.arguments,
+        "config": replace(harness.arguments["config"], on_shutdown="suspend"),
+    }
+    with doubles.running(**paused) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, tiers[0])
+        for item_id in harness.asked_in(tiers[0]):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    run = harness.run
+    assert not (run / "DONE").exists()
 
-    journal = doubles.lines(run / "outputs/derived.jsonl")
-    operations = [row for row in journal if row["kind"] == COMPACT_RECORD]
-    assert len(operations) >= 2
-    for entry in operations[:-1]:
+    suspended_operations = [
+        row for row in doubles.lines(run / "outputs/derived.jsonl")
+        if row.get("kind") == COMPACT_RECORD
+    ]
+    prefix_count = len(suspended_operations)
+    assert prefix_count > 0
+    for entry in suspended_operations:
         _as_legacy_v1_compact_operation(run, entry)
+    _rebind_suspended_legacy_prefix(run)
+
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("restore")
+        client.ok("end_feed")
+        harness.feed(client, tiers[1])
+        for item_id in harness.asked_in(tiers[1]):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
     relist(run)
+
     versions = [
         row["version"] for row in doubles.lines(run / "outputs/derived.jsonl")
         if row["kind"] == COMPACT_RECORD
     ]
-    assert versions[0] == 1 and versions[-1] == 2
-    scored(run, f1)
+    assert versions[:prefix_count] == [1] * prefix_count
+    assert len(versions) > prefix_count and all(version == 2 for version in versions[prefix_count:])
+    events = doubles.lines(run / "events.jsonl")
+    restore_position = next(i for i, event in enumerate(events) if event.get("event") == "restore")
+    resumed_feed_open = next(
+        i for i, event in enumerate(events)
+        if i > restore_position and event.get("event") == "segment-open"
+        and event.get("segment") == "feed" and event.get("tier") == tiers[1]
+    )
+    resumed_restore_close = next(
+        i for i, event in enumerate(events)
+        if i > restore_position and event.get("event") == "compact-end-feed"
+        and event.get("tier") == tiers[0] and event.get("count") == 0
+    )
+    resumed_end_feed = next(
+        i for i, event in enumerate(events)
+        if i > resumed_feed_open and event.get("event") == "compact-end-feed"
+        and event.get("tier") == tiers[1]
+    )
+    assert restore_position < resumed_restore_close < resumed_feed_open < resumed_end_feed
+    _, meta = scored(run, f1)
+    assert meta["ledger_checks"]["made_texts"] is True
     record = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
-    assert record["compact_activity"]["bundles_attempted"] >= 1
+    assert record["compact_activity"]["bundles_attempted"] == 15
+    assert record["compact_activity"]["budget_interrupted"] == 0
+    assert record["compact_activity"]["other_interruptions"] == 0
+    assert record["compact_activity"]["raw_calls"] == 30
 
 
 @pytest.mark.parametrize("method", ["end_feed", "feed_piece"], ids=["end-feed", "feed-piece"])
+@pytest.mark.parametrize("version", [1, 2], ids=["v1", "v2"])
 def test_compact_report_rejects_an_empty_range_duplicate_before_budget_failure(
-    tmp_path, f1, monkeypatch, method,
+    tmp_path, f1, monkeypatch, version, method,
 ):
     run, tokenizer = _budget_compact_failure(tmp_path, f1, monkeypatch, method)
+    if version == 1:
+        target = next(
+            row for row in doubles.lines(run / "outputs/derived.jsonl")
+            if row["kind"] == COMPACT_RECORD and row["method"] == method
+            and row["error"] == BUDGET_EXCEEDED
+        )
+        _legacy_prefix_through(run, target)
     path = run / "outputs/derived.jsonl"
     journal = doubles.lines(path)
     index = next(
@@ -687,10 +946,18 @@ def test_compact_report_rejects_an_empty_range_duplicate_before_budget_failure(
 
 
 @pytest.mark.parametrize("method", ["end_feed", "feed_piece"], ids=["end-feed", "feed-piece"])
+@pytest.mark.parametrize("version", [1, 2], ids=["v1", "v2"])
 def test_compact_report_rejects_budget_outcome_reclassified_as_interrupted(
-    tmp_path, f1, monkeypatch, method,
+    tmp_path, f1, monkeypatch, version, method,
 ):
     run, tokenizer = _budget_compact_failure(tmp_path, f1, monkeypatch, method)
+    if version == 1:
+        target = next(
+            row for row in doubles.lines(run / "outputs/derived.jsonl")
+            if row["kind"] == COMPACT_RECORD and row["method"] == method
+            and row["error"] == BUDGET_EXCEEDED
+        )
+        _legacy_prefix_through(run, target)
     path = run / "outputs/derived.jsonl"
     journal = doubles.lines(path)
     entry = next(
@@ -702,14 +969,16 @@ def test_compact_report_rejects_budget_outcome_reclassified_as_interrupted(
     attempt = next(attempt for attempt in entry["attempts"] if attempt["outcome"] == "budget")
     attempt["outcome"] = "interrupted"
     path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in journal))
-    _rebind_compact_operation_marker(run, original_digest, entry)
+    if version == 2 or method == "end_feed":
+        _rebind_compact_operation_marker(run, original_digest, entry)
     relist(run)
     _assert_compact_made_texts_rejected(run, f1, tokenizer)
 
 
 @pytest.mark.parametrize("method", ["end_feed", "feed_piece"], ids=["end-feed", "feed-piece"])
+@pytest.mark.parametrize("version", [1, 2], ids=["v1", "v2"])
 def test_compact_report_rejects_changed_group_failure_detail_after_two_over_limit_attempts(
-    tmp_path, f1, monkeypatch, method,
+    tmp_path, f1, monkeypatch, version, method,
 ):
     from fcl.bench.arms import ctx_compact
     from fcl.contracts import registry
@@ -720,6 +989,12 @@ def test_compact_report_rejects_changed_group_failure_detail_after_two_over_limi
     run, tokenizer = _compact_failure_run(
         tmp_path / method, f1, scenario="twice", served_w=8192, fail_at=method,
     )
+    if version == 1:
+        target = next(
+            row for row in doubles.lines(run / "outputs/derived.jsonl")
+            if row["kind"] == COMPACT_RECORD and row["method"] == method and row["error"] is not None
+        )
+        _legacy_prefix_through(run, target)
     events_path = run / "events.jsonl"
     events = doubles.lines(events_path)
     failure = next(
