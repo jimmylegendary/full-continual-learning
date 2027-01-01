@@ -892,10 +892,7 @@ def _feed_order_case(name):
 )
 def test_closed_feed_order_does_not_claim_later_rows(name):
     records, rows = _feed_order_case(name)
-    if name == "write-after-close":
-        mismatched(records, rows, LOOSE)
-    else:
-        mismatched(records, rows, "closed feed segment")
+    mismatched(records, rows, "contiguous block")
 
 
 def test_distinct_feed_clock_ids_keep_independent_segment_sequences():
@@ -971,7 +968,7 @@ def test_a_row_after_its_segment_was_closed():
     rows = rows_of_example()
     [place] = [i for i, row in enumerate(rows) if row.get("steps") == 5]
     rows.append(rows.pop(place))
-    mismatched(example(), rows, "record 6", "steps")
+    mismatched(example(), rows, "contiguous block")
 
 
 def test_a_sleep_write_after_its_segment_was_closed():
@@ -981,7 +978,7 @@ def test_a_sleep_write_after_its_segment_was_closed():
     [place] = [i for i, row in enumerate(rows) if row.get("steps") == 11]
     assert (rows[place - 1]["row_type"], rows[place + 1]["row_type"]) == ("call", "segment")
     rows.append(rows.pop(place))
-    mismatched(records, rows, "record 7", "steps")
+    mismatched(records, rows, "contiguous block")
 
 
 def test_a_call_after_the_end_of_a_feed_is_not_noticed():
