@@ -67,7 +67,7 @@ def make_code(root: Path) -> Path:
 
 def make_model(code: Path, folder: Path) -> Path:
     """세계의 이름을 만들 수 있는 tokenizer가 든 무작위 초기화 소형 모델."""
-    made = clean_tree.run(code, "python", "-m", "tests.p0.tiny_model", "--out", folder, "--seed", 0,
+    made = clean_tree.run(code, "python", "-B", "-m", "tests.p0.tiny_model", "--out", folder, "--seed", 0,
                           "--world-names")  # fmt: skip
     assert made.returncode == 0, made.stderr
     return folder
@@ -119,7 +119,7 @@ class Ran:
 
 def run_script(code: Path, model: Path, out: Path, *more: object, **environ: str) -> Ran:
     """실제 명령 하나. 한도를 넘기면 이 시험이 띄운 process group만 끝낸다."""
-    argv = [clean_tree.VENV_BIN / "python", "-m", "experiments.p1.uj1.run_uj1", "--model-dir", model,
+    argv = [clean_tree.VENV_BIN / "python", "-B", "-m", "experiments.p1.uj1.run_uj1", "--model-dir", model,
             "--base", TINY, "--out", out, *more]  # fmt: skip
     child = subprocess.Popen(
         list(map(str, argv)), cwd=code, env={**clean_tree.environ(code), **environ},
@@ -640,6 +640,9 @@ class HopeReplay(uj1.Journey):
         self.replies = {}
         self.suspend_events = None
         self.edit_reply = None
+        self.edit_stdout = None
+        self.edit_refusal_stdout = None
+        self.refusal_stdout = {}
         self.edit_run = None
         self.add_refused_row = False
 
@@ -650,6 +653,10 @@ class HopeReplay(uj1.Journey):
             ended = self.hope_script_reply(arm, phase, program, words)
         else:
             ended = self.call_cli(program, words)
+            if script and arm in {"hope", "mel-full"} and self.edit_refusal_stdout is not None:
+                ended = self.edit_refusal_stdout(arm, ended)
+            if script and arm in {"hope", "mel-full"}:
+                self.refusal_stdout[arm] = ended.stdout
         if script and arm == "hope" and self.add_refused_row:
             [row] = self.original.ledger_rows
             unexpected = {**row, "run_id": "uj1-hope", "arm": "hope"}
@@ -686,11 +693,16 @@ class HopeReplay(uj1.Journey):
                             state / "source_ledger.jsonl")
             if self.edit_run is not None:
                 self.edit_run(run, state)
-        if self.edit_reply is None:
+        if self.edit_reply is None and self.edit_stdout is None:
             return ended
-        rows = ended.records()
-        self.edit_reply(phase, rows)
-        return uj1.Ended(ended.code, "".join(json.dumps(row) + "\n" for row in rows), ended.stderr)
+        stdout = ended.stdout
+        if self.edit_reply is not None:
+            rows = ended.records()
+            self.edit_reply(phase, rows)
+            stdout = "".join(json.dumps(row) + "\n" for row in rows)
+        if self.edit_stdout is not None:
+            stdout = self.edit_stdout(phase, stdout)
+        return uj1.Ended(ended.code, stdout, ended.stderr)
 
 
 @pytest.fixture(scope="session")
@@ -757,6 +769,63 @@ def test_incomplete_hope_script_reply_fails(hope_replay, script, line, field, va
     assert scripts == expected
 
 
+@pytest.mark.parametrize(("script", "mutation"), [
+    pytest.param("first", "extra-seven", id="first-extra-seven"),
+    pytest.param("second", "error-extra-eleven", id="second-error-extra-eleven"),
+    pytest.param("second", "auto-close-null-line", id="second-auto-close-null-line"),
+    pytest.param("first", "broken-json", id="first-broken-json"),
+    pytest.param("second", "non-object", id="second-non-object"),
+    pytest.param("second", "duplicate-line", id="second-duplicate-line"),
+    pytest.param("second", "out-of-order", id="second-out-of-order"),
+    pytest.param("second", "missing-line", id="second-missing-line"),
+])
+def test_script_stdout_has_exact_ordered_line_coverage(hope_replay, script, mutation):
+    def edit(phase, rows):
+        if phase != script:
+            return
+        if mutation == "extra-seven":
+            rows.append({**rows[-1], "line": 7})
+        elif mutation == "error-extra-eleven":
+            rows.append({
+                **rows[-1], "line": 11, "ok": False, "exit_code": 2,
+                "error": {"code": "UNEXPECTED", "message": "unexpected result"},
+            })
+        elif mutation == "auto-close-null-line":
+            rows.append({
+                "line": None, "command": "session stop", "ok": True, "exit_code": 0,
+                "error": None, "result": {},
+            })
+        elif mutation == "duplicate-line":
+            rows.insert(8, dict(rows[7]))
+        elif mutation == "out-of-order":
+            rows[7], rows[8] = rows[8], rows[7]
+        elif mutation == "missing-line":
+            rows.pop(7)
+
+    journey = hope_replay()
+    if mutation in {"broken-json", "non-object"}:
+        suffix = "{broken\n" if mutation == "broken-json" else "[]\n"
+        journey.edit_stdout = lambda phase, stdout: stdout + suffix if phase == script else stdout
+    else:
+        journey.edit_reply = edit
+    check_hope_failure(journey.run(), "run-ok")
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param(False, id="false-boolean"),
+    pytest.param(1, id="integer-one"),
+    pytest.param("false", id="false-text"),
+])
+def test_second_script_line_eight_requires_success_boolean(hope_replay, value):
+    def edit(phase, rows):
+        if phase == "second":
+            rows[7]["ok"] = value
+
+    journey = hope_replay()
+    journey.edit_reply = edit
+    check_hope_failure(journey.run(), "run-ok")
+
+
 def test_both_asks_must_answer_the_requested_item(hope_replay):
     def edit(_phase, rows):
         rows[3]["result"]["answers"][0]["item_id"] = "not-requested"
@@ -771,6 +840,44 @@ def test_reask_answer_line_must_match_the_cli_reply(hope_replay):
         relative = "outputs/reasks.jsonl"
         rows = lines(run / relative)
         rows[0]["answer"]["answer_line"] = "changed-answer"
+        rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+
+    journey = hope_replay()
+    journey.edit_run = edit
+    check_hope_failure(journey.run(), "model-records-matched")
+
+
+def test_predictions_keep_the_requested_order(hope_replay):
+    def edit(run, _state):
+        relative = "outputs/predictions.jsonl"
+        rows = lines(run / relative)
+        assert len(rows) > 1
+        rows.reverse()
+        rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+
+    journey = hope_replay()
+    journey.edit_run = edit
+    check_hope_failure(journey.run(), "model-records-matched")
+
+
+def test_reasks_keep_the_requested_order(hope_replay):
+    def edit(run, _state):
+        relative = "outputs/reasks.jsonl"
+        rows = lines(run / relative)
+        assert len(rows) > 2
+        rows[1:] = reversed(rows[1:])
+        rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+
+    journey = hope_replay()
+    journey.edit_run = edit
+    check_hope_failure(journey.run(), "model-records-matched")
+
+
+def test_reasks_require_the_matching_ask_index(hope_replay):
+    def edit(run, _state):
+        relative = "outputs/reasks.jsonl"
+        rows = lines(run / relative)
+        rows[-1]["ask_index"] = 999
         rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
 
     journey = hope_replay()
@@ -808,6 +915,119 @@ def test_the_ledger_rejects_rows_for_refused_arms(hope_replay, arms):
     assert [(row["run_id"], row["arm"]) for row in rows] == expected
     assert result["arms"]["hope"]["checks"]["ledger-verified"]["status"] == "FAIL"
     assert result["exit_code"] == 1
+
+
+@pytest.mark.parametrize("mutation", [
+    pytest.param("malformed", id="malformed-stdout"),
+    pytest.param("extra", id="extra-output-line"),
+])
+@pytest.mark.parametrize("arm", ["hope", "mel-full"], ids=["first-refusal-arm", "second-refusal-arm"])
+def test_refused_arms_require_exactly_one_json_line(hope_replay, arm, mutation):
+    def edit(found_arm, ended):
+        if found_arm != arm:
+            return ended
+        if mutation == "malformed":
+            return uj1.Ended(ended.code, ended.stdout + "{broken\n", ended.stderr)
+        row = json.loads(ended.stdout.splitlines()[0])
+        return uj1.Ended(
+            ended.code, ended.stdout + json.dumps({**row, "line": 2}) + "\n", ended.stderr,
+        )
+
+    journey = hope_replay((arm,))
+    journey.edit_refusal_stdout = edit
+    result = journey.run()
+    assert result["arms"][arm]["status"] == "FAIL"
+    assert result["exit_code"] == 1
+
+
+@pytest.mark.parametrize("value", [
+    pytest.param(True, id="true-boolean"),
+    pytest.param(0, id="integer-zero"),
+])
+@pytest.mark.parametrize("arm", ["hope", "mel-full"], ids=["first-refusal-arm", "second-refusal-arm"])
+def test_refusal_stdout_requires_false_boolean_ok(hope_replay, arm, value):
+    def edit(found_arm, ended):
+        if found_arm != arm:
+            return ended
+        row = json.loads(ended.stdout.splitlines()[0])
+        row["ok"] = value
+        return uj1.Ended(ended.code, json.dumps(row) + "\n", ended.stderr)
+
+    journey = hope_replay((arm,))
+    journey.edit_refusal_stdout = edit
+    result = journey.run()
+    assert result["arms"][arm]["status"] == "FAIL"
+    assert result["exit_code"] == 1
+
+
+@pytest.mark.parametrize(("arm", "error_code"), [
+    pytest.param("hope", "ARM_NOT_AVAILABLE", id="first-refusal-arm"),
+    pytest.param("mel-full", "GROUP_NOT_AVAILABLE", id="second-refusal-arm"),
+])
+def test_refusal_stdout_is_one_expected_failure_line(hope_replay, arm, error_code):
+    journey = hope_replay((arm,))
+    result = journey.run()
+    raw = journey.refusal_stdout[arm]
+    assert len(raw.splitlines()) == 1
+    [row] = [json.loads(raw.splitlines()[0])]
+    assert type(row.get("line")) is int and row["line"] == 1
+    assert type(row.get("ok")) is bool and row["ok"] is False
+    assert row.get("expected") is True
+    assert isinstance(row.get("error"), dict) and row["error"].get("code") == error_code
+    assert result["arms"][arm]["status"] == "NOT RUN"
+
+
+@pytest.mark.parametrize("leftover", [
+    pytest.param("blank", id="blank-ledger"),
+    pytest.param("header-only", id="header-only-ledger"),
+    pytest.param("recorded", id="recorded-ledger-row"),
+])
+def test_refusal_only_execution_rejects_a_leftover_ledger(hope_replay, leftover):
+    journey = hope_replay(("hope", "mel-full"))
+    verify = journey.verify
+    data = {
+        "blank": b"",
+        "header-only": ledger.LEDGER_HEADER,
+        "recorded": journey.original.ledger.read_bytes(),
+    }[leftover]
+
+    def verify_with_leftover():
+        journey.ledger.write_bytes(data)
+        return verify()
+
+    journey.verify = verify_with_leftover
+    result = journey.run()
+    assert journey.ledger.read_bytes() == data
+    if leftover == "header-only":
+        [checked] = [
+            command for command in result["commands"]
+            if command["argv"][:3] == ["fcl-eval", "ledger", "verify"]
+        ]
+        assert checked["exit_code"] == 0
+    assert result["exit_code"] == 1
+    assert all(arm["status"] == "FAIL" for arm in result["arms"].values())
+    assert all(
+        arm["checks"]["ledger-verified"]["status"] == "FAIL"
+        for arm in result["arms"].values()
+    )
+
+
+def test_a_missing_final_ledger_head_fails_all_arms(hope_replay):
+    journey = hope_replay(("hope", "hope-nosleep"))
+    verify = journey.verify
+
+    def verify_without_head():
+        journey.head = None
+        return verify()
+
+    journey.verify = verify_without_head
+    result = journey.run()
+    assert result["arms"]["hope-nosleep"]["checks"]["ledger-verified"]["status"] == "FAIL"
+    assert result["exit_code"] == 1
+    assert all(
+        arm["checks"]["ledger-verified"]["status"] == "FAIL"
+        for arm in result["arms"].values()
+    )
 
 
 @pytest.mark.parametrize("status", ["PLACEHOLDER", "UNKNOWN"])
@@ -1068,14 +1288,14 @@ def test_the_exit_code(given, expected):
 def test_a_child_over_its_limit_is_ended_with_its_own_children():
     """손자가 stdout을 쥐고 있어, 손자까지 끝나야 돌아온다."""
     wait = "import signal; signal.pause()"
-    program = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', '{wait}']); {wait}"
-    ended = uj1.spawn([sys.executable, "-c", program], dict(os.environ), limit=3.0)
+    program = f"import subprocess, sys; subprocess.Popen([sys.executable, '-B', '-c', '{wait}']); {wait}"
+    ended = uj1.spawn([sys.executable, "-B", "-c", program], dict(os.environ), limit=3.0)
     assert ended.code is None
 
 
 def test_a_child_within_its_limit_keeps_its_code_and_text():
     program = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
-    ended = uj1.spawn([sys.executable, "-c", program], dict(os.environ), limit=60.0)
+    ended = uj1.spawn([sys.executable, "-B", "-c", program], dict(os.environ), limit=60.0)
     assert (ended.code, ended.stdout, ended.stderr) == (3, "out\n", "err\n")
 
 

@@ -193,12 +193,15 @@ def _line_codes(records: Sequence[Mapping | None]) -> list[int | None]:
 def _lines_succeeded(records: Sequence[Mapping | None], commands: Sequence[str]) -> bool:
     return len(records) == len(commands) and all(
         isinstance(record, Mapping)
+        and type(record.get("line")) is int
+        and record["line"] == number
         and record.get("command") == command
+        and record.get("ok") is True
         and type(record.get("exit_code")) is int
         and record["exit_code"] == 0
         and record.get("error") is None
         and isinstance(record.get("result"), dict)
-        for record, command in zip(records, commands, strict=True)
+        for number, (record, command) in enumerate(zip(records, commands, strict=True), 1)
     )
 
 
@@ -434,15 +437,18 @@ def refused_start(
     if not isinstance(record, Mapping):
         return Check(FAIL, f"session start의 {expected} 거부 응답이 없다")
     error = record.get("error")
-    if error is None:
+    if not isinstance(error, Mapping):
         return Check(FAIL, f"session start의 {expected} 거부 응답이 없다")
     matches = error.get("code") == expected
     if script_exit is not None:
-        matches = matches and record.get("expected") is True and script_exit == 0
+        matches = matches and type(record.get("line")) is int and record["line"] == 1
+        matches = matches and record.get("ok") is False
+        matches = matches and type(record.get("expected")) is bool and record["expected"] is True
+        matches = matches and type(script_exit) is int and script_exit == 0
     elif "expected" in record:
         matches = matches and record.get("expected") is True
     status = NOT_RUN if matches else FAIL
-    return Check(status, f"session start: {error['code']}: {error['message']}")
+    return Check(status, f"session start: {error.get('code')}: {error.get('message')}")
 
 
 def _source_rebuilt(
@@ -642,11 +648,17 @@ def _model_records_matched(
             predictions = _jsonl(run_dir / scoring.PREDICTIONS_FILE)
             reasks = _jsonl(run_dir / "outputs" / "reasks.jsonl")
             prediction_ids = [row.get("item_id") for row in predictions]
+            reask_order = [(row.get("item_id"), row.get("ask_index")) for row in reasks]
+            expected_reask_order = [
+                (first_item, 2),
+                (first_item, 3),
+                *((item_id, 4 if item_id == first_item else 2) for item_id in expected_ids),
+            ]
             if (
-                len(predictions) != len(expected_ids)
-                or set(prediction_ids) != set(expected_ids)
+                prediction_ids != expected_ids
                 or any(row.get("tier") != TIER or row.get("response_kind") == "unavailable" for row in predictions)
-                or len(reasks) != len(expected_ids) + 2
+                or any(type(row.get("ask_index")) is not int for row in reasks)
+                or reask_order != expected_reask_order
                 or any(
                     row.get("tier") != TIER
                     or not isinstance(row.get("answer"), dict)
@@ -654,13 +666,11 @@ def _model_records_matched(
                     for row in reasks
                 )
             ):
-                return Check(FAIL, "predictions/reasks counts or response kinds differ")
+                return Check(FAIL, "predictions/reasks order, counts or response kinds differ")
             repeated = reasks[0]
-            if repeated.get("item_id") != first_item or repeated.get("ask_index") != 2:
-                return Check(FAIL, "the first repeated request is not ask_index 2 for the requested item")
             if repeated.get("state_digest") != asked[1].get("state_digest"):
                 return Check(FAIL, "ask_index 2 state digest differs from its event")
-            prediction = next(row for row in predictions if row["item_id"] == first_item)
+            prediction = predictions[0]
             prediction_fields = ("raw_text", "retry_texts", "response_kind")
             if not isinstance(first_answer, Mapping) or first_answer.get("item_id") != first_item or any(
                 name not in prediction or name not in first_answer or prediction[name] != first_answer[name]
@@ -729,13 +739,28 @@ class Ended:
     stdout: str
     stderr: str
 
-    def records(self) -> list[dict]:
-        """`fcl script`가 낸 줄들. 끊긴 줄은 버린다."""
+    def records(self, *, strict: bool = False) -> list[dict]:
+        """`fcl script`가 낸 줄들. 기본은 끊긴 줄을 버리고, strict는 형식 오류를 올린다."""
+        def reject_constant(_value: str):
+            raise ValueError("invalid JSON constant")
+
+        options = {"parse_constant": reject_constant} if strict else {}
         found = []
         for line in self.stdout.split("\n"):  # splitlines()는 답 안의 U+2028 같은 문자에서도 끊는다
-            with contextlib.suppress(ValueError):
-                found.append(json.loads(line))
-        return [record for record in found if isinstance(record, dict)]
+            if strict and not line.strip():
+                continue
+            try:
+                record = json.loads(line, **options)
+            except (ValueError, RecursionError) as error:
+                if strict:
+                    raise ValueError("malformed fcl script output") from error
+                continue
+            if not isinstance(record, dict):
+                if strict:
+                    raise ValueError("fcl script output row is not an object")
+                continue
+            found.append(record)
+        return found
 
 
 def spawn(argv: Sequence[str], environ: Mapping[str, str], limit: float = LIMIT_S) -> Ended:
@@ -876,14 +901,28 @@ class Journey:
             "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in given), encoding="utf-8"
         )
         ended = self.command(arm, "fcl", "script", "--file", path)
-        by_line = {}
-        for record in ended.records():
-            number = record.get("line")
-            if type(number) is int:
-                by_line[number] = None if number in by_line else record
-        found = [by_line.get(number) for number in range(1, len(argvs) + 1)]
+        try:
+            strict_records = ended.records(strict=True)
+        except ValueError:
+            strict_records = []
+            framed = False
+        else:
+            framed = len(strict_records) == len(argvs) and all(
+                type(record.get("line")) is int and record["line"] == number
+                for number, record in enumerate(strict_records, 1)
+            )
+        if framed:
+            found = summary_records = strict_records
+        else:
+            by_line = {}
+            for record in ended.records():
+                number = record.get("line")
+                if type(number) is int:
+                    by_line[number] = None if number in by_line else record
+            summary_records = [by_line.get(number) for number in range(1, len(argvs) + 1)]
+            found = [None] * len(argvs)
         summaries = []
-        for argv, record in zip(argvs, found, strict=True):
+        for argv, record in zip(argvs, summary_records, strict=True):
             error = (record or {}).get("error")
             if isinstance(error, Mapping):
                 error = {name: self.mask(str(value)) for name, value in error.items()}
@@ -912,6 +951,7 @@ class Journey:
     def sessions(self, arm: str, world: MadeWorld, item: str) -> None:
         """①②④⑪을 process 둘로 돈다. 첫 process가 실패하면 둘째는 돌지 않는다."""
         seen = self.seen[arm]
+        seen["flow_ok"] = False
         seen["world_hash"] = world.world_sha256
         if arm == "hope-nosleep":
             self.hope_sessions(world, item)
@@ -930,7 +970,10 @@ class Journey:
         seen["answer"], seen["saved"] = _answer(rows[3]), _digest(rows[4])
         seen["codes"] = [first.code]
         seen["line_codes"] = _line_codes(rows)
-        if first.code != 0:
+        first_commands = (
+            "session start", "experience add", "experience close", "ask", "save", "session stop",
+        )
+        if first.code != 0 or not _lines_succeeded(rows, first_commands):
             return
         second, rows = self.script(arm, "second", [
             ("session", "resume", *on, "--run", self.run_dir(arm), "--model-dir", self.plan.model,
@@ -943,6 +986,10 @@ class Journey:
         seen["codes"].append(second.code)
         seen["line_codes"].extend(_line_codes(rows))
         seen["restored"], seen["again"] = _digest(rows[1]), _answer(rows[3])
+        second_commands = (
+            "session resume", "restore", "experience close", "ask", "task", "session stop",
+        )
+        seen["flow_ok"] = second.code == 0 and _lines_succeeded(rows, second_commands)
 
     def hope_sessions(self, world: MadeWorld, item: str) -> None:
         """HOPE의 ①②④⑪ 및 철회·교체 경로를 두 개의 fcl script로 실행한다."""
@@ -1262,7 +1309,7 @@ class Journey:
                 expected_run_id=self.run_id(arm),
                 expected_world_hash=seen.get("world_hash"),
                 manifest=manifest,
-                flow_ok=seen.get("flow_ok", False) if arm == "hope-nosleep" else None,
+                flow_ok=seen.get("flow_ok", False),
             ),
             "scored": scored(
                 seen.get("scored_with"), result,
@@ -1354,7 +1401,14 @@ class Journey:
         verified = self.verify()
         expected_rows = [(self.run_id(arm), arm) for arm in ran]
         ledger_rows = [(row["run_id"], row["arm"]) for row in self.ledger_rows]
-        ledger_order_ok = ledger_rows == expected_rows and verified[0] in (0, None)
+        if ran:
+            ledger_order_ok = (
+                self.head is not None
+                and type(verified[0]) is int and verified[0] == 0
+                and ledger_rows == expected_rows
+            )
+        else:
+            ledger_order_ok = not self.ledger.exists() and verified[0] is None and ledger_rows == []
 
         arms = {}
         for arm in plan.arms:
@@ -1365,7 +1419,10 @@ class Journey:
                 pids = {"script": os.getpid(), **self.pids(arm)}
             if not ledger_order_ok:
                 checks["ledger-verified"] = Check(
-                    FAIL, f"verify exit {verified[0]}, ledger rows {ledger_rows}, expected {expected_rows}",
+                    FAIL,
+                    f"verify exit {verified[0]}, ledger exists {self.ledger.exists()}, "
+                    f"final head present {self.head is not None}, ledger rows {ledger_rows}, "
+                    f"expected {expected_rows}",
                 )
             arms[arm] = {
                 "group": GROUP_OF_ARM[arm],
