@@ -1,0 +1,907 @@
+"""Real CPU journey, record projection, reply integrity, and cold-import gates."""
+
+from __future__ import annotations
+
+import math
+import os
+import ast
+import inspect
+import shutil
+import subprocess
+import sys
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+import torch
+
+from fcl.contracts import canon
+from fcl.contracts.adapter import SourcePiece
+from fcl.contracts.clock import SegmentClock
+from fcl.contracts.errors import BUDGET_EXCEEDED, ContractError, FormatError
+from fcl.contracts.files import ItemRecord, Nearest, Question
+from fcl.contracts.ledger import parse_metrics
+from fcl.contracts.meter import MeterContext, MeterRecorder
+from fcl.contracts.matching import classify, extract_answer_line
+from fcl.contracts.scoring import Prediction, RunState, match_prediction
+from fcl.model.contracts.ask_reply import check_reply, parse_reply
+from fcl.model.contracts.arms import DEFINITION_SHA256
+from fcl.model.contracts.record_checks import check_against_ledger, check_records
+from fcl.model.contracts.records import encode_record, parse_records
+from fcl.model.fast.attach import attach
+from fcl.model.fast.branch import BranchSpec, down_projections, init_branch
+from fcl.model.fast.write import write_steps
+from fcl.model.store import SchemaItem, SchemaLineage, SchemaStats, SchemaStore, StorePolicy, count_names
+from fcl.model.switch import trace as trace_module
+from fcl.model.switch.question import SwitchBundle, SwitchConfig
+from fcl.model.switch.signals import extract_baseline_signals, verify_store_binding
+from tests.p1.model_switch.conftest import CORPUS
+
+
+PROBES = (
+    ("The door was open.", "blue"),
+    ("The tray was empty.", "A small lamp"),
+    ("The boat was waiting.", "the pier"),
+    ("The floor was clean.", "four shells by the hall"),
+)
+QUIET_TEXT = "a small stone rests beside the gate."
+
+
+def _piece(text: str, piece_id: str) -> SourcePiece:
+    return SourcePiece(canon.root_id(piece_id, text), "obs", text, piece_id)
+
+
+def _config(signature, *, tau_f, tau_z, tau_g, delta, m=3):
+    config = SwitchConfig(
+        signature=signature,
+        tau_f=tau_f,
+        tau_g=tau_g,
+        tau_z=tau_z,
+        default_mean=0.0,
+        default_std=1.0,
+        probe_pairs=PROBES,
+        probe_sha256=canon.hash_obj([list(pair) for pair in PROBES]),
+        k_w=2,
+        eta=0.15,
+        z_ref=10.0,
+        delta=delta,
+        n_f=2,
+        m=m,
+        tau_f_q=-1.0,
+        tau_a=-0.05,
+    )
+    return trace_module.canonicalize_config(config)
+
+
+def _open_prep(runtime):
+    context = MeterContext(
+        origin="observed",
+        model_requested=runtime.backend.spec.model_id,
+        model_responded=runtime.backend.spec.model_id,
+        context_limit=runtime.backend.spec.served_w,
+    )
+    clock = SegmentClock("switch-test")
+    meter = MeterRecorder(clock, runtime._metrics.append, context)
+    runtime.clock = clock
+    runtime.meter = meter
+    runtime.backend._meter = meter
+    clock.open("prep")
+
+
+def _trained_branch(runtime, token_ids, *, steps, eta):
+    with runtime.backend.autograd("train") as model, attach(
+        model, BranchSpec(), init_seed=37
+    ) as slot:
+        branch, record = write_steps(
+            model, slot, slot.state, token_ids, steps, eta,
+        )
+    assert len(record.clip_ratios) == steps, "seed branch uses measured training updates"
+    return branch
+
+
+def _seed_item(runtime, item_id, signal, branch, *, names, key=None):
+    runtime.store.add_item(
+        SchemaItem(
+            item_id=item_id,
+            version=1,
+            layer="resident",
+            key=signal.key if key is None else key,
+            active_support=signal.support,
+            name_counts=names,
+            stats=SchemaStats(),
+            lineage=SchemaLineage(source_root_ids=(canon.sha256_hex(item_id.encode()),)),
+            branch=branch,
+        ),
+        step=runtime.store.current_step + 1,
+        apply_ld7=False,
+    )
+
+
+def _snapshot_engine(runtime, config, archive_path, item_id, policy):
+    store = SchemaStore(archive_path, policy)
+    binding = verify_store_binding(store, config.signature, None)
+    matrices = down_projections(runtime.backend._model)
+    key = torch.zeros(runtime.backend.shape.hidden, dtype=torch.float32)
+    key[0] = 1.0
+    item = SchemaItem(
+        item_id=item_id,
+        version=1,
+        layer="archived",
+        key=key,
+        active_support=tuple(
+            sorted((matrix.path, tuple(range(min(64, matrix.in_dim)))) for matrix in matrices)
+        ),
+        name_counts=(),
+        stats=SchemaStats(),
+        lineage=SchemaLineage(source_root_ids=(canon.sha256_hex(item_id.encode()),)),
+        branch=init_branch(BranchSpec(), matrices, init_seed=37),
+    )
+    store.add_item(item, step=1, apply_ld7=False)
+    binding = replace(binding, store_digest_sha256=canon.hash_obj(store.digest_part()))
+    return trace_module.SwitchEngine(
+        runtime.backend,
+        config,
+        SwitchBundle(store, binding),
+        meter=runtime.meter,
+        clock=runtime.clock,
+        observe_calls=runtime.observe_calls,
+        observe_rows=lambda: runtime.rows,
+    )
+
+
+def _engine(runtime, config, binding=None):
+    if binding is None:
+        binding = verify_store_binding(runtime.store, config.signature, None)
+    return trace_module.SwitchEngine(
+        runtime.backend,
+        config,
+        SwitchBundle(runtime.store, binding),
+        meter=runtime.meter,
+        clock=runtime.clock,
+        observe_calls=runtime.observe_calls,
+        observe_rows=lambda: runtime.rows,
+    )
+
+
+def _close_segment(runtime):
+    runtime._metrics.append(runtime.clock.close())
+
+
+def _feed(engine, runtime, piece):
+    with runtime.meter.feeding(piece.root_id, piece.piece_id):
+        change = engine.feed_piece(piece)
+        runtime.meter.state(change.size)
+    return change
+
+
+def _end_feed(engine, runtime, *, state: bool):
+    change = engine.end_feed()
+    if state:
+        runtime.meter.state(change.size)
+    return change
+
+
+def _roundtrip_metrics(rows, path):
+    expected = [dict(row) for row in rows]
+    path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in expected))
+    actual = parse_metrics(path.read_bytes())
+    assert actual == expected, "metrics.jsonl bytes round trip"
+    return actual
+
+
+def _force_generations(runtime, plans):
+    """Give real greedy decoding fixed token logits while keeping the model forward."""
+    backend = runtime.backend
+    tokenizer = backend._tokenizer
+    eos = tokenizer.eos_token_id
+    vocabulary = len(tokenizer)
+    prepared = []
+    for text, margin in plans:
+        ids = (*tokenizer.encode(text, add_special_tokens=False), eos)
+        prepared.append((ids, float(margin)))
+
+    generation_index = 0
+    step_index = 0
+
+    def force_logits(_module, _args, kwargs, output):
+        nonlocal generation_index, step_index
+        if kwargs.get("use_cache") is not True:
+            return output
+        assert generation_index < len(prepared), "unexpected generation call in smoke path"
+        ids, margin = prepared[generation_index]
+        assert step_index < len(ids), "generation passed its fixed end token"
+        token_id = ids[step_index]
+        competitor = (token_id + 1) % vocabulary
+        with torch.no_grad():
+            output.logits.fill_(-60.0)
+            output.logits[..., competitor] = 0.0
+            output.logits[..., token_id] = margin
+        step_index += 1
+        if token_id == eos:
+            generation_index += 1
+            step_index = 0
+        return output
+
+    return backend._model.register_forward_hook(force_logits, with_kwargs=True)
+
+
+def _unknown_item(item_id: str, question: str, name: str | None, value: str | None):
+    cell = "obs/near"
+    return ItemRecord(
+        item_id=item_id,
+        world_id="fixture-world",
+        type="unknown",
+        subtype="near",
+        family="F1",
+        value_domain="color",
+        question=question,
+        options=("not stated",),
+        gold="not stated",
+        option_types=("hold",),
+        evidence_stmts=(),
+        superseded_stmts=(),
+        anti_stmts=(),
+        hops=0,
+        gap_class=None,
+        n_sim=None,
+        position_bin=None,
+        band=1,
+        case_q="direct",
+        answerable=False,
+        nearest=None if name is None else Nearest("person", name, value),
+        valid_cells=(cell,),
+        gold_by_cell={cell: "not stated"},
+    )
+
+
+def _assert_c4(answer, question: Question, *, name: str | None, value: str | None, kind: str):
+    parsed = parse_reply(answer.raw_text)
+    assert check_reply(answer.raw_text, answer.ask_back_struct) == parsed, "reply struct round trip"
+    assert answer.answer_line == extract_answer_line(answer.raw_text), "reply answer line"
+    if kind == "estimate":
+        assert answer.raw_text.count("\n") == 1, "estimate keeps both reply lines"
+    item = _unknown_item(question.item_id, question.question, name, value)
+    direct = classify(item, answer.raw_text, () if name is None else (name,))
+    prediction = Prediction(
+        item_id=question.item_id,
+        tier="near",
+        raw_text=answer.raw_text,
+        retry_texts=answer.retry_texts,
+        response_kind=answer.response_kind,
+        logprobs_by_option=None,
+        ask_back_struct=answer.ask_back_struct,
+    )
+    scored = match_prediction(
+        item,
+        prediction,
+        () if name is None else (name,),
+        RunState("run-1", "gen", "obs", "PASS", 0, world_hash=canon.sha256_hex(b"fixture-world")),
+    )
+    assert (direct.category, direct.subcategory) == ("hold_appropriate", f"hold_{kind}"), "direct C4 class"
+    assert scored is not None and (scored.category, scored.subcategory) == (
+        "hold_appropriate", f"hold_{kind}"
+    ), "scorer C4 class"
+
+
+def _attempt_confidence(attempt):
+    values = attempt["valid_logprobs"]
+    return None if not values else math.fsum(values) / len(values)
+
+
+def _metric_call_by_index(rows):
+    return {
+        row["call_index"]: row
+        for row in rows
+        if row["row_type"] == "call" and row["call_kind"] == "generate"
+    }
+
+
+def _check_attempt_joins(runtime, answer, question: Question, ask_index: int):
+    attempts = answer.trace["attempts"]
+    rows_by_index = _metric_call_by_index(runtime.rows)
+    span = answer.trace["call_span"]
+    span_rows = runtime.observe_calls(span["start"], span["stop"])
+    assert [row["call_index"] for row in span_rows] == list(range(span["start"], span["stop"])), "question call span is complete"
+    assert [row["call_kind"] for row in span_rows] == ["hidden"] + ["generate"] * len(attempts), "question span has one signature call plus attempts"
+    span_tflop = trace_module._sum_tflops(span_rows)
+    assert answer.trace["tflop"] == pytest.approx(span_tflop), "question span tflop matches its call range"
+    generate_rows = [row for row in runtime.rows if row["row_type"] == "call" and row["call_kind"] == "generate"]
+    raw_rows = [row for row in runtime.raw if row["call_kind"] == "generate"]
+    assert len(generate_rows) == len(raw_rows), "raw sink count matches generated call count"
+    raw_by_index = {
+        call["call_index"]: raw
+        for call, raw in zip(generate_rows, raw_rows, strict=True)
+    }
+    for attempt in attempts:
+        start, stop = attempt["call_index_start"], attempt["call_index_stop"]
+        assert stop == start + 1 and start in rows_by_index, "attempt has one metered generate call"
+        call = rows_by_index[start]
+        raw = raw_by_index[start]
+        assert attempt["ask_index"] == ask_index and call["ask_index"] == ask_index, "attempt ask_index joins ledger"
+        assert call["retry_index"] == attempt["retry_index"], "retry index joins ledger"
+        assert tuple(raw["token_ids"]) == tuple(attempt["token_ids"]), "raw token bytes join attempt"
+        assert raw["prompt_sha256"] == attempt["prompt_sha256"], "raw prompt hash joins attempt"
+        assert raw["text"] == attempt["raw_text"], "raw generated text joins attempt"
+        tops = raw["top_logprobs"]
+        assert [top[0][0] for top in tops] == list(attempt["token_ids"]), "greedy token ids are top one"
+        eos = runtime.backend._tokenizer.eos_token_id
+        decoded_ids = list(attempt["token_ids"][:-1] if attempt["token_ids"][-1] == eos else attempt["token_ids"])
+        decoded = runtime.backend._tokenizer.decode(
+            decoded_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False
+        ).lstrip()
+        assert decoded == attempt["raw_text"], "independent token decode matches raw text"
+        top_values = tuple(top[0][1] for top in tops)
+        expected = top_values[:-1] if attempt["token_ids"][-1] == eos else top_values
+        assert tuple(attempt["valid_logprobs"]) == pytest.approx(expected), "confidence uses valid token rows"
+        assert call["item_or_piece_id"] == question.item_id, "attempt call is scoped to this question"
+
+
+def test_cpu_trace_records_question_roundtrip_and_bundle_restore(
+    switch_runtime, switch_signature, tmp_path,
+):
+    runtime = switch_runtime
+    runtime.store = SchemaStore(tmp_path / "archive", StorePolicy(k_res=1, archive_after_idle=1))
+    _open_prep(runtime)
+    texts = (CORPUS[0], CORPUS[1], CORPUS[2], QUIET_TEXT)
+    signals = {
+        text: extract_baseline_signals(
+            runtime.backend, switch_signature, runtime.backend.encode(text, template=True)
+        )
+        for text in texts
+    }
+    branch_a = _trained_branch(runtime, signals[CORPUS[0]].token_ids, steps=3, eta=0.3)
+    branch_b = _trained_branch(runtime, signals[CORPUS[1]].token_ids, steps=1, eta=0.15)
+    pairwise = [
+        float(torch.nn.functional.cosine_similarity(signals[left].key, signals[right].key, dim=0))
+        for index, left in enumerate(texts[:3])
+        for right in texts[:index]
+    ]
+    tau_f = 0.896614
+    assert max(
+        float(torch.nn.functional.cosine_similarity(signals[QUIET_TEXT].key, signals[text].key, dim=0))
+        for text in texts[:3]
+    ) < tau_f, "nameless query seed stays outside the feed matching threshold"
+    assert max(pairwise) == pytest.approx(0.793228, abs=2e-6), "fixed key separation matches CPU calibration"
+    config = _config(
+        switch_signature,
+        tau_f=tau_f,
+        tau_z=6.006744,
+        tau_g=-0.01,
+        delta=0.0001,
+        m=3,
+    )
+    binding = verify_store_binding(runtime.store, config.signature, None)
+    _seed_item(runtime, "seed-a", signals[CORPUS[0]], branch_a, names=count_names(CORPUS[0]))
+    _seed_item(runtime, "seed-b", signals[CORPUS[1]], branch_b, names=count_names(CORPUS[1]))
+    _seed_item(
+        runtime,
+        "seed-quiet",
+        signals[QUIET_TEXT],
+        init_branch(BranchSpec(), down_projections(runtime.backend._model), init_seed=37),
+        names=(),
+    )
+    binding = replace(binding, store_digest_sha256=canon.hash_obj(runtime.store.digest_part()))
+    _close_segment(runtime)
+    runtime.clock.open("feed", "near")
+    engine = _engine(runtime, config, binding)
+    records = []
+
+    first = _piece(CORPUS[0], "a-input")
+    assimilated = _feed(engine, runtime, first)
+    records.extend(engine.drain_records())
+    assert assimilated.trace["disposition"] == "assimilate", "seeded A takes actual assimilation path"
+    assert assimilated.trace["writes"] == (), "assimilation has no optimizer write"
+
+    rollback_piece = _piece(CORPUS[1], "b-input")
+    optimizer_before = records[-1]["clocks"]["optimizer"]
+    before_rollback = len(runtime.rows)
+    rollback = _feed(engine, runtime, rollback_piece)
+    records.extend(engine.drain_records())
+    assert rollback.trace["disposition"] == "accommodate", "calibrated B takes actual accommodation path"
+    assert rollback.trace["rolled_back"] is True, "real probe increase rolls the trained branch back"
+    (rolled_write,) = rollback.trace["writes"]
+    assert not rolled_write.kept and rolled_write.item_id == "seed-b", "rollback preserves the selected target"
+    assert rolled_write.steps == config.k_w, "rollback records real attempted steps"
+    actual_writes = [row for row in runtime.rows[before_rollback:] if row["row_type"] == "write"]
+    actual_steps = sum(row["steps"] for row in actual_writes)
+    assert actual_steps == rolled_write.steps, "rollback steps match meter writes"
+    projected_rollback = records[-1]
+    assert all(not write["kept"] for write in projected_rollback["writes"])
+    assert (
+        sum(write["steps"] for write in projected_rollback["writes"])
+        == actual_steps
+        == projected_rollback["clocks"]["optimizer"] - optimizer_before
+    ), "rollback projection and optimizer clock match metered writes"
+    assert runtime.backend._deltas.names == (), "temporary slot is detached after accommodation"
+
+    end_first, end_second = (_piece(CORPUS[2], f"c-{index}") for index in (1, 2))
+    waiting = _feed(engine, runtime, end_first)
+    records.extend(engine.drain_records())
+    assert waiting.trace["disposition"] == "form_pending", "first C member opens a buffer"
+    waiting = _feed(engine, runtime, end_second)
+    records.extend(engine.drain_records())
+    assert waiting.trace["disposition"] == "form_pending", "second C member stays below commit count"
+    before_flush = len(runtime.rows)
+    flush = _end_feed(engine, runtime, state=True)
+    records.extend(engine.drain_records())
+    assert flush.trace["writes"] and any(write.kept for write in flush.trace["writes"]), "end-feed flush commits the C buffer"
+    end_record = next(record for record in records if record["record_type"] == "feed-end")
+    assert end_record["tflop"] is not None and end_record["tflop"] > 0.0, "feed-end has positive measured cost"
+    calls_after_flush = sum(row["row_type"] == "call" for row in runtime.rows)
+    writes_after_flush = sum(row["row_type"] == "write" for row in runtime.rows)
+    steps_after_flush = runtime.store.current_step
+    no_op = _end_feed(engine, runtime, state=False)
+    no_op_records = engine.drain_records()
+    assert not no_op.trace["writes"] and no_op_records == (), "same-segment empty end-feed emits no record"
+    assert sum(row["row_type"] == "call" for row in runtime.rows) == calls_after_flush, "no-op end-feed adds zero calls"
+    assert sum(row["row_type"] == "write" for row in runtime.rows) == writes_after_flush, "no-op end-feed adds zero writes"
+    assert runtime.store.current_step == steps_after_flush, "no-op end-feed keeps store clock"
+    assert before_flush < len(runtime.rows), "end-feed used the real learner backend"
+    _close_segment(runtime)
+
+    moved = tuple(flush.trace["store_moves"])
+    assert moved, "real store policy moved an item after end-feed commit"
+    actual_move = moved[0]
+    moved_ids = {move.item_id for move in moved}
+    stored = runtime.store.get_meta(actual_move.item_id)
+    assert stored.layer == actual_move.target, "store move agrees with physical placement"
+    assert actual_move.target in {"lowered", "archived"}, "store policy moved the item out of resident tier"
+    store_row = next(
+        row for row in runtime.rows
+        if row["row_type"] == "store"
+        and row["source"] == actual_move.source
+        and row["target"] == actual_move.target
+        and row["moved_bytes"] == actual_move.moved_bytes
+        and row["wall_ms"] == actual_move.wall_ms
+    )
+    assert store_row["target"] == actual_move.target, "store move agrees with metrics row"
+    runtime.clock.open("task", "near")
+
+    clean_question = Question("q-clean", QUIET_TEXT, None)
+    clean_hook = _force_generations(runtime, [("not stated", 0.4)] * 3)
+    try:
+        clean = engine.ask(clean_question, tier="near", ask_index=1)
+    finally:
+        clean_hook.remove()
+    records.extend(engine.drain_records())
+    assert parse_reply(clean.raw_text).kind == "clean", "nameless selected item produces clean hold"
+    _assert_c4(clean, clean_question, name=None, value=None, kind="clean")
+    _check_attempt_joins(runtime, clean, clean_question, 1)
+    assert runtime.backend._deltas.names == (), "clean question leaves temporary slot empty"
+
+    askback_question = Question("q-askback", CORPUS[2], None)
+    askback_hook = _force_generations(runtime, [("not stated", margin) for margin in (0.5, 0.3, 0.2)])
+    try:
+        askback = engine.ask(askback_question, tier="near", ask_index=2)
+    finally:
+        askback_hook.remove()
+    records.extend(engine.drain_records())
+    askback_reply = parse_reply(askback.raw_text)
+    assert askback_reply.kind == "askback" and askback_reply.nearest_name is not None, "named item produces askback"
+    _assert_c4(askback, askback_question, name=askback_reply.nearest_name, value=None, kind="askback")
+    _check_attempt_joins(runtime, askback, askback_question, 2)
+
+    estimate_question = Question("q-estimate", CORPUS[1], None)
+    estimate_hook = _force_generations(runtime, [("violet", margin) for margin in (0.1, 0.5, 0.2)])
+    try:
+        estimate = engine.ask(estimate_question, tier="near", ask_index=3)
+    finally:
+        estimate_hook.remove()
+    records.extend(engine.drain_records())
+    estimate_reply = parse_reply(estimate.raw_text)
+    assert estimate_reply.kind == "estimate" and estimate_reply.value == "violet", "two-line estimate is returned"
+    _assert_c4(
+        estimate,
+        estimate_question,
+        name=estimate_reply.nearest_name,
+        value=estimate_reply.value,
+        kind="estimate",
+    )
+    _check_attempt_joins(runtime, estimate, estimate_question, 3)
+    attempts = estimate.trace["attempts"]
+    assert len(attempts) >= 2 and len({item["slot_id_or_empty"] for item in attempts}) >= 2, "same question checks two slots"
+    confidences = tuple(_attempt_confidence(attempt) for attempt in attempts)
+    assert len(set(confidences)) > 1, "slot generations have different measured confidence"
+    best_attempt = max(attempts, key=_attempt_confidence)
+    assert estimate.trace["confidence"] == pytest.approx(_attempt_confidence(best_attempt)), "hold uses winning attempt confidence"
+    assert best_attempt["selected_or_hold_reason"] == "hold_decision", "winning held attempt is identified in evidence"
+    assert best_attempt["slot_id_or_empty"] in {row["item_id"] for row in estimate.trace["loads"]}, "winning attempt was mounted"
+    assert estimate_reply.nearest_name == runtime.store.get_meta(best_attempt["slot_id_or_empty"]).label, "estimate label belongs to winning slot"
+    assert moved_ids & {entry["item_id"] for entry in estimate.trace["loads"]}, "moved item is mounted in a temporary slot"
+    assert runtime.backend._deltas.names == (), "estimate question detaches every candidate slot"
+
+    accepted_question = Question("q-accepted", CORPUS[1], None)
+    accepted_hook = _force_generations(runtime, [("violet", 4.0)])
+    try:
+        accepted = engine.ask(accepted_question, tier="near", ask_index=4)
+    finally:
+        accepted_hook.remove()
+    records.extend(engine.drain_records())
+    assert accepted.response_kind == "answer" and accepted.raw_text == "violet", "high-confidence generation is accepted"
+    (accepted_attempt,) = accepted.trace["attempts"]
+    assert accepted_attempt["selected_or_hold_reason"] == "selected", "accepted attempt is explicitly selected"
+    assert accepted.trace["confidence"] == pytest.approx(_attempt_confidence(accepted_attempt)), "accepted confidence comes from its token vector"
+    assert accepted.trace["confidence"] >= config.tau_a, "accepted confidence clears the configured threshold"
+    _check_attempt_joins(runtime, accepted, accepted_question, 4)
+
+    class ExtendedQuestion(Question):
+        def to_record(self):
+            return super().to_record() | {"gold": "hidden target"}
+
+    before_oracle_input = len(runtime.rows), len(runtime.raw), canon.hash_obj(runtime.store.digest_part())
+    with pytest.raises(FormatError):
+        engine.ask(ExtendedQuestion("q-extra", CORPUS[1], None), tier="near", ask_index=6)
+    assert (len(runtime.rows), len(runtime.raw), canon.hash_obj(runtime.store.digest_part())) == before_oracle_input, "closed question input rejects extra fields before model or store access"
+
+    question_records = [record for record in records if record["record_type"] == "question"]
+    answers = (clean, askback, estimate, accepted)
+    assert len(question_records) == len(answers), "one question record per public ask"
+    estimate_record = next(record for record in question_records if record["item_id"] == estimate_question.item_id)
+    assert estimate_record["confidence"] == pytest.approx(_attempt_confidence(best_attempt)), "question record confidence joins the selected attempt"
+    for answer, record in zip(answers, question_records, strict=True):
+        projected = record["reply"]
+        raw_matches = (
+            isinstance(projected, str) and projected.encode() == answer.raw_text.encode()
+            if answer.response_kind == "hold"
+            else projected is None
+        )
+        parsed_ok = checked_ok = True
+        if answer.response_kind == "hold":
+            expected_reply = parse_reply(answer.raw_text)
+            try:
+                parsed_ok = parse_reply(projected) == expected_reply
+            except ContractError:
+                parsed_ok = False
+            try:
+                checked_ok = check_reply(projected, answer.ask_back_struct) == expected_reply
+            except ContractError:
+                checked_ok = False
+        assert raw_matches and parsed_ok and checked_ok, (
+            "projected reply bytes and C4 parse/check agree "
+            f"(bytes={raw_matches}, parse={parsed_ok}, check={checked_ok})"
+        )
+
+    before_save_rows = len(runtime.rows)
+    before_digest = canon.hash_obj(runtime.store.digest_part())
+    bundle_dir = tmp_path / "bundle"
+    engine.save_bundle(bundle_dir)
+    assert len(runtime.rows) == before_save_rows, "bundle save performs zero model calls"
+    restored = trace_module.SwitchEngine.load_bundle(
+        bundle_dir,
+        runtime.backend,
+        config,
+        meter=runtime.meter,
+        clock=runtime.clock,
+        observe_calls=runtime.observe_calls,
+        observe_rows=lambda: runtime.rows,
+        archive_dir=tmp_path / "restored-archive",
+    )
+    assert len(runtime.rows) == before_save_rows, "bundle restore performs zero model calls"
+    assert canon.hash_obj(restored.bundle.store.digest_part()) == before_digest, "bundle restore keeps store hash"
+    assert restored.bundle.store.item_ids() == runtime.store.item_ids(), "restore preserves stored item ids"
+    assert all(
+        restored.route_for(item_id) == engine.route_for(item_id)
+        for item_id in runtime.store.item_ids()
+    ), "restore preserves route ids"
+    assert restored._completed == engine._completed and first.root_id in {
+        root for root, _ in restored._completed
+    }, "restore preserves completed-piece dedup keys"
+    assert runtime.store.archive_dir != restored.bundle.store.archive_dir, "restore uses a distinct archive path"
+    switch_payload = canon.parse_json((bundle_dir / "switch.json").read_bytes())
+    store_state = (bundle_dir / "store" / "store_state.json").read_bytes()
+    assert switch_payload["store_state_sha256"] == canon.sha256_hex(store_state), "saved payload bytes match snapshot hash"
+    assert switch_payload["store_digest_sha256"] == before_digest, "saved store digest matches original"
+    before_restore_ask = len(runtime.rows)
+    restore_hook = _force_generations(runtime, [("violet", margin) for margin in (0.1, 0.5, 0.2)])
+    try:
+        repeated = restored.ask(estimate_question, tier="near", ask_index=5)
+    finally:
+        restore_hook.remove()
+    assert repeated.raw_text == estimate.raw_text, "restore repeats the same reply"
+    assert repeated.trace["candidates"] == estimate.trace["candidates"], "restore repeats candidate rank"
+    assert canon.sha256_hex(repeated.raw_text.encode()) == canon.sha256_hex(estimate.raw_text.encode()), "restore repeats reply hash"
+    assert len(runtime.rows) > before_restore_ask, "only the repeated ask adds model calls"
+
+    _close_segment(runtime)
+    encoded = b"".join(encode_record(record) for record in records)
+    parsed_records = parse_records(encoded)
+    assert parsed_records == records, "closed record schema round trip"
+    assert sum(record["record_type"] == "arm" for record in parsed_records) == 1, "one arm record is projected"
+    assert next(record for record in parsed_records if record["record_type"] == "arm")["manifest"]["definition_sha256"] == DEFINITION_SHA256["mel-full"], "arm record is mel-full"
+    feed_end = next(record for record in parsed_records if record["record_type"] == "feed-end")
+    assert feed_end["tflop"] > 0.0, "ledger mismatch gate receives a positive feed-end sum"
+    first_blue_record = next(
+        record
+        for record in parsed_records
+        if record["record_type"] == "piece" and record["root_id"] == first.root_id
+    )
+    assert first_blue_record["piece_id"] == first.piece_id, "piece projection preserves source piece id"
+    assert first_blue_record["root_id"] == first.root_id, "piece projection preserves source root id"
+    assert [row["part"] for row in first_blue_record["judged"]] == [1], "piece projection preserves part order"
+    store_seq = next(
+        record["seq"]
+        for record in parsed_records
+        if record["record_type"] == "store" and record["item_id"] == actual_move.item_id
+    )
+    flush_seq = next(record["seq"] for record in parsed_records if record["record_type"] == "feed-end")
+    assert store_seq < flush_seq, "store move is recorded before feed-end publication"
+    check_records(parsed_records)
+    metrics_records = _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl")
+    check_against_ledger(parsed_records, metrics_records)
+    calls = [row for row in metrics_records if row["row_type"] == "call"]
+    writes = [row for row in metrics_records if row["row_type"] == "write"]
+    stores = [row for row in metrics_records if row["row_type"] == "store"]
+    print(
+        "trace-smoke "
+        f"records={len(parsed_records)} calls={len(calls)} "
+        f"forward={sum(row['n_forward'] for row in calls)} "
+        f"backward={sum(row['n_backward'] for row in calls)} "
+        f"write_rows={len(writes)} write_steps={sum(row['steps'] for row in writes)} "
+        f"store_rows={len(stores)} holds=3 accepted=1"
+    )
+
+
+def test_bad_bundle_is_rejected_before_lookup_or_forward(switch_runtime, switch_signature, tmp_path, monkeypatch):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=-1.0, tau_g=-1.0, delta=1.0)
+    engine = _snapshot_engine(
+        runtime,
+        config,
+        tmp_path / "source-archive-a",
+        "persist-a",
+        StorePolicy(k_res=1, archive_after_idle=20),
+    )
+    root = tmp_path / "snapshot"
+    engine.save_bundle(root)
+    other = _snapshot_engine(
+        runtime,
+        config,
+        tmp_path / "source-archive-b",
+        "persist-b",
+        StorePolicy(k_res=2, archive_after_idle=7),
+    )
+    other_root = tmp_path / "other-snapshot"
+    other.save_bundle(other_root)
+    assert (root / "store" / "store_state.json").read_bytes() != (
+        other_root / "store" / "store_state.json"
+    ).read_bytes(), "swap fixture contains two valid distinct store states"
+    cases = ("missing", "corrupt", "foreign", "thresholds", "mismatch", "swapped")
+    for case in cases:
+        candidate = tmp_path / f"{case}-snapshot"
+        shutil.copytree(root, candidate)
+        load_config = config
+        if case == "missing":
+            (candidate / "switch.json").unlink()
+        elif case == "corrupt":
+            state = canon.parse_json((candidate / "store" / "store_state.json").read_bytes())
+            path = candidate / "store" / state["items"][0]["file_relpath"]
+            path.write_bytes(path.read_bytes() + b"broken")
+        elif case == "foreign":
+            wrong_tokenizer = "0" * 64
+            wrong_config = trace_module.canonicalize_config(
+                replace(config, signature=replace(config.signature, tokenizer_sha256=wrong_tokenizer))
+            )
+            load_config = wrong_config
+        elif case == "thresholds":
+            load_config = trace_module.canonicalize_config(replace(config, tau_a=config.tau_a + 0.01))
+        else:
+            if case == "mismatch":
+                path = candidate / "switch.json"
+                payload = canon.parse_json(path.read_bytes())
+                payload["store_digest_sha256"] = "0" * 64
+                path.write_bytes(canon.json_bytes(payload) + b"\n")
+            elif case == "swapped":
+                shutil.rmtree(candidate / "store")
+                shutil.copytree(other_root / "store", candidate / "store")
+
+        lookup_calls = []
+        forward_calls = []
+        original_search = SchemaStore.search_candidates
+
+        def watch_search(store, *args, **kwargs):
+            lookup_calls.append((args, kwargs))
+            return original_search(store, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(SchemaStore, "search_candidates", watch_search)
+            handle = runtime.backend._model.register_forward_hook(
+                lambda *_args: forward_calls.append(True)
+            )
+            before = len(runtime.rows), len(runtime.raw)
+            archive_target = tmp_path / f"{case}-restored-archive"
+            try:
+                with pytest.raises(FormatError, match="."):
+                    trace_module.SwitchEngine.load_bundle(
+                        candidate,
+                        runtime.backend,
+                        load_config,
+                        meter=runtime.meter,
+                        clock=runtime.clock,
+                        observe_calls=runtime.observe_calls,
+                        observe_rows=lambda: runtime.rows,
+                        archive_dir=archive_target,
+                    )
+            finally:
+                handle.remove()
+            assert lookup_calls == [], "invalid bundle is refused before candidate lookup"
+            assert forward_calls == [], "invalid bundle is refused before full model forward"
+            assert (len(runtime.rows), len(runtime.raw)) == before, "invalid bundle adds no model rows"
+            assert not archive_target.exists(), "invalid bundle leaves no restored archive target"
+
+
+@pytest.mark.parametrize("emit_second", [False, True])
+def test_policy_partial_move_keeps_original_error_and_retry_is_noop(
+    switch_runtime, switch_signature, tmp_path, emit_second,
+):
+    runtime = switch_runtime
+    runtime.store = SchemaStore(tmp_path / "bounded-archive", StorePolicy(k_res=1, archive_after_idle=20))
+    _open_prep(runtime)
+    signal = extract_baseline_signals(
+        runtime.backend, switch_signature, runtime.backend.encode(CORPUS[1], template=True)
+    )
+    config = _config(switch_signature, tau_f=0.95, tau_z=-1.0, tau_g=-1_000_000.0, delta=10.0)
+    binding = verify_store_binding(runtime.store, config.signature, None)
+    empty_branch = init_branch(BranchSpec(), down_projections(runtime.backend._model), init_seed=37)
+    _seed_item(runtime, "inactive-a", signal, empty_branch, names=(), key=-signal.key)
+    _seed_item(runtime, "inactive-b", signal, empty_branch, names=(), key=-signal.key)
+    _seed_item(runtime, "active", signal, empty_branch, names=count_names(CORPUS[1]))
+    binding = replace(binding, store_digest_sha256=canon.hash_obj(runtime.store.digest_part()))
+    _close_segment(runtime)
+    runtime.clock.open("feed", "near")
+    engine = _engine(runtime, config, binding)
+    original_move = runtime.meter.store_move
+    original_error = ContractError(BUDGET_EXCEEDED, "second store move refused")
+    seen = []
+
+    def partial_move(**event):
+        seen.append(event)
+        if len(seen) == 2:
+            if emit_second:
+                original_move(**event)
+            raise original_error
+        original_move(**event)
+
+    runtime.meter.store_move = partial_move
+    piece = _piece(CORPUS[1], "policy-retry")
+    with pytest.raises(ContractError) as raised:
+        with runtime.meter.feeding(piece.root_id, piece.piece_id):
+            try:
+                engine.feed_piece(piece)
+            except ContractError:
+                assert engine.last_change is not None, "failed policy request keeps completed content trace"
+                runtime.meter.state(engine.last_change.size)
+                raise
+    assert raised.value is original_error, "policy exception object is preserved"
+    published = runtime.store.get_meta("active")
+    assert published.version == 2 and piece.root_id in published.lineage.source_root_ids, "content commit survives move error"
+    chain_moves = [entry.item_id for entry in runtime.store.chain if entry.event == "move"]
+    assert chain_moves == ["inactive-a", "inactive-b"], "partial policy records physical move order"
+    recorded_moves = engine.last_change.trace["store_moves"]
+    assert [move.item_id for move in recorded_moves] == (
+        ["inactive-a", "inactive-b"] if emit_second else ["inactive-a"]
+    ), "only metered moves enter the request trace"
+    before_retry = tuple(
+        (row["row_type"], row.get("call_kind"), row.get("steps"), row.get("source"), row.get("target"))
+        for row in runtime.rows
+        if row["row_type"] in {"call", "write", "store"}
+    )
+    first_records = engine.drain_records()
+    assert [row["item_id"] for row in first_records if row["record_type"] == "store"] == (
+        ["inactive-a", "inactive-b"] if emit_second else ["inactive-a"]
+    ), "failed request projects each metered move once"
+
+    retry = engine.feed_piece(piece)
+    assert retry.trace["writes"] == (), "retry does not relearn committed content"
+    assert engine.drain_records() == (), "retry does not duplicate projected moves or piece"
+    after_retry = tuple(
+        (row["row_type"], row.get("call_kind"), row.get("steps"), row.get("source"), row.get("target"))
+        for row in runtime.rows
+        if row["row_type"] in {"call", "write", "store"}
+    )
+    assert after_retry == before_retry, "retry adds no call, optimizer step, or store move"
+    assert runtime.store.get_meta("active") == published, "retry preserves published version"
+
+
+def test_tflop_sum_preserves_unknown_empty_and_zero_cases():
+    total = trace_module._sum_tflops
+    assert total([{"row_type": "call", "call_kind": "train", "tflop_est": 1.5}]) == 1.5, "positive call sum"
+    assert total([
+        {"row_type": "call", "call_kind": "train", "tflop_est": 1.5},
+        {"row_type": "call", "call_kind": "hidden", "tflop_est": None},
+    ]) is None, "unknown included call remains unknown"
+    assert total([]) == 0.0, "empty call list sums to zero"
+    assert total([{"row_type": "call", "call_kind": "hidden", "tflop_est": 0.0}]) == 0.0, "measured zero stays zero"
+    assert total([{"row_type": "store", "call_kind": "train", "tflop_est": 9.0}]) == 0.0, "non-call rows do not contribute"
+
+
+def test_unknown_tflop_reaches_sum_from_a_metered_hidden_row(switch_runtime):
+    runtime = switch_runtime
+    runtime.meter.call(
+        "hidden",
+        tokens_in_logical=1,
+        tokens_out=0,
+        wall_ms=0.0,
+        n_forward=1,
+        n_backward=0,
+        tflop_est=None,
+    )
+    (row,) = runtime.observe_calls(1, 2)
+    assert row["call_kind"] == "hidden" and row["tflop_est"] is None, "meter accepts unknown hidden cost"
+    assert trace_module._sum_tflops((row,)) is None, "metered unknown propagates to total"
+
+
+def test_two_part_doc_keeps_same_root_and_part_order(switch_runtime, switch_signature, tmp_path):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=1000.0, tau_g=-1.0, delta=1.0, m=3)
+    engine = _engine(runtime, config)
+    text = f"{CORPUS[0]}\n\n{CORPUS[1]}"
+    piece = SourcePiece(canon.root_id("doc-piece", text), "doc", text, "doc-piece")
+    change = _feed(engine, runtime, piece)
+    judged = tuple(change.trace["judged"])
+    assert [trace.part for trace in judged] == [1, 2], "document part numbers follow source order"
+    assert all(trace.root_id == piece.root_id and trace.piece_id == piece.piece_id for trace in judged), "document parts keep their source identity"
+    records = list(engine.drain_records())
+    flushed = _end_feed(engine, runtime, state=True)
+    assert all(write.kept for write in flushed.trace["writes"]), "end-feed commits both document buffers"
+    records.extend(engine.drain_records())
+    _close_segment(runtime)
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
+    record = next(value for value in parsed if value["record_type"] == "piece")
+    assert [value["part"] for value in record["judged"]] == [1, 2], "record preserves two-part order"
+    check_records(parsed)
+    check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
+
+
+def test_trace_cold_import_does_not_load_backend_or_data_extension():
+    repo = Path(__file__).resolve().parents[3]
+    code = "\n".join(
+        (
+            "import sys",
+            "import fcl.model.switch",
+            "assert not any(name == 'torch' or name.startswith(('transformers', 'peft', 'fcl.runtime.backend', 'fcl.model.data_ext', 'fcl.model.store')) for name in sys.modules), 'switch package eager import'",
+            "import fcl.model.switch.trace",
+            "assert not any(name.startswith(('fcl.runtime.backend', 'fcl.model.data_ext')) for name in sys.modules), 'trace cold import loaded runtime backend or data extension'",
+        )
+    )
+    environment = dict(os.environ)
+    environment.update(
+        PYTHONDONTWRITEBYTECODE="1",
+        OMP_NUM_THREADS="2",
+        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
+    )
+    for name in ("HF_HOME", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"):
+        environment.pop(name, None)
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", code],
+        cwd=repo,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, f"cold import gate failed: {result.stderr}"
+
+
+def test_runtime_ast_and_public_entry_keep_oracle_fields_out():
+    repo = Path(__file__).resolve().parents[3]
+    files = (
+        "fcl/model/switch/trace.py",
+        "fcl/model/switch/question.py",
+        "fcl/model/switch/experience.py",
+        "fcl/model/switch/decision.py",
+    )
+    imports = []
+    for name in files:
+        source = (repo / name).read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imports.extend(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imports.append(node.module or "")
+    assert not any(name.startswith("fcl.model.data_ext") for name in imports), "learner modules have no data extension import"
+    forbidden = {"gold", "oracle", "context_label", "script_id", "world_id", "after"}
+    for method in (trace_module.SwitchEngine.feed_piece, trace_module.SwitchEngine.ask):
+        assert forbidden.isdisjoint(inspect.signature(method).parameters), "public learner entry has no oracle inputs"
