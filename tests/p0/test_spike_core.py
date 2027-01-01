@@ -908,6 +908,24 @@ def test_report_uses_the_prepared_world_sample_when_selection_and_picks_change(
     assert outside in error
 
 
+@pytest.mark.parametrize("damage", ["discarded", "missing-piece"])
+def test_report_rejects_unrelated_picks_that_disagree_with_prepared_world(
+    scored_source, tmp_path, damage,
+):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    pick = next(row for row in part["value"]["picks"] if row["piece_ids"] is not None)
+    if damage == "discarded":
+        pick["discarded"] = 999
+    else:
+        pick["piece_ids"][0] = f"not-in-world-{pick['seed']}"
+    _write_part(path, part)
+
+    with pytest.raises(report.Mismatch) as caught:
+        report.build_files(report.read_results(source))
+    assert f"parts/m0/{name}.json" in str(caught.value)
+
+
 def test_report_handles_missing_prepared_worlds_as_a_mismatch(scored_source, tmp_path, capsys):
     source = tmp_path / "source"
     shutil.copytree(scored_source, source)
@@ -953,17 +971,39 @@ def test_report_rejects_zero_item_result_in_an_empty_unrelated_call(scored_sourc
     assert f"parts/m0/{name}.json" in error
 
 
-def test_report_accepts_empty_calls_and_error_parts(scored_source, tmp_path):
+def test_report_accepts_empty_calls_and_error_parts(scored_source, tmp_path, monkeypatch):
     source, part_path, part = _copied_scored_part(
         scored_source, tmp_path, "long.BS-2.unrelated"
     )
     seed = worlds.world_seeds(True)[0]
+    world_by_seed = {world.seed: world for world in worlds.read_worlds(source)}
+    real_answer = worlds.World.answer_from
+
+    def settled_for_first_world(world, item_id, stmts):
+        if world.seed == seed:
+            return "settled"
+        return real_answer(world, item_id, stmts)
+
+    monkeypatch.setattr(worlds.World, "answer_from", settled_for_first_world)
+    held_by_seed = {
+        world.seed: [(piece.piece_id, world.stmts[piece.piece_id]) for piece in world.pieces]
+        for world in world_by_seed.values()
+    }
+    for pick in part["value"]["picks"]:
+        world = world_by_seed[pick["seed"]]
+        found = reading.pick_unrelated(
+            world.items[pick["item_id"]],
+            held_by_seed[pick["seed"]],
+            lambda stmts, world=world, item_id=pick["item_id"]: world.answer_from(item_id, stmts),
+        )
+        pick.update(
+            piece_ids=None if found.piece_ids is None else list(found.piece_ids),
+            discarded=found.discarded,
+            note=reading.NOT_PICKED if found.piece_ids is None else None,
+        )  # fmt: skip
     for call_row in part["value"]["scored_calls"]:
         if call_row["seed"] == seed:
             _empty_saved_call(call_row)
-    for pick in part["value"]["picks"]:
-        if pick["seed"] == seed:
-            pick.update(piece_ids=None, note=reading.NOT_PICKED)
     _write_part(part_path, part)
     failed_path = source / "parts/m0/long.BS-2.no-evidence.json"
     failed = read(failed_path)
@@ -1369,60 +1409,23 @@ def test_a_child_stays_in_the_process_group_of_the_parent(tmp_path):
     assert (tmp_path / "log").read_text().split() == [str(os.getpgid(0)), str(os.getsid(0))]
 
 
-def selected_items_by_seed(folder, small):
-    selected = {}
-    for world in worlds.read_worlds(folder):
-        by_type = worlds.choose_items(
-            list(world.items.values()), worlds.items_per_type(small), world.seed
-        )
-        selected[world.seed] = [item_id for item_ids in by_type.values() for item_id in item_ids]
-    return selected
-
-
-def unasked_value(run, name, selected):
-    """모델을 부르지 않는 무관한 줄의 합법적인 빈 호출 기록."""
-    _, item, config = records.split_name(name)
-    assert (item, config) == ("BS-2", "unrelated")
-    rendering, lines = "obs", ("unrelated",)
-    value = {
-        "picks": [
-            {
-                "seed": seed, "item_id": item_id, "piece_ids": None, "discarded": 0,
-                "note": reading.NOT_PICKED,
-            }
-            for seed, item_ids in selected.items()
-            for item_id in item_ids
-        ],
-        "selected_items_by_seed": {str(seed): list(item_ids) for seed, item_ids in selected.items()},
-    }  # fmt: skip
-    value["scored_calls"] = [
-        {
-            "seed": seed, "rendering": rendering, "line": line, "mode": mode, "asked": 0,
-            "note": reading.NOTHING_ASKED, "result": None, "hops": {}, "predictions": [],
-        }
-        for seed in run["fixed"]["world seeds"]
-        for line in lines
-        for mode in ("gen", "choice-gen", "choice-pmi")
-    ]  # fmt: skip
-    return value
-
-
 def writes(
     out, run, label, name, outcome="ok", then="", *, value=None, world_hashes=None,
     worlds_source=None,
 ) -> list[str]:
     """part를 하나 쓰고 `then`을 하는 명령."""
     if outcome == "ok" and value is None:
-        value = unasked_value(
-            run,
-            name,
-            selected_items_by_seed(worlds_source or out, run["arguments"]["small"]),
-        )
+        raise AssertionError("a successful fixture needs an actual saved value")
     if world_hashes is None:
-        world_hashes = {
-            str(seed): sha256(f"fixture-world-{seed}".encode()).hexdigest()
-            for seed in run["fixed"]["world seeds"]
-        }
+        if worlds_source is not None:
+            world_hashes = {
+                str(world.seed): world.world_hash for world in worlds.read_worlds(worlds_source)
+            }
+        else:
+            world_hashes = {
+                str(seed): sha256(f"fixture-world-{seed}".encode()).hexdigest()
+                for seed in run["fixed"]["world seeds"]
+            }
     part = records.make_part(
         run, label, name, outcome=outcome, elapsed_s=1.0, weights_origin="pinned-revision",
         value=value if outcome == "ok" else None, world_hashes=world_hashes,
@@ -1462,7 +1465,8 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
     tmp_path, capsys, scored_source,
 ):
     out, names = tmp_path / "out", ["quick.BS-1.first", "long.BS-1.obs", "long.BS-2.no-evidence", "long.BS-2.unrelated"]
-    run = make_run({"m0": names}, rehearsal=False, small=False)
+    saved_unrelated = read(scored_source / "parts/m0/long.BS-2.unrelated.json")
+    run = make_run({"m0": names}, rehearsal=False, small=True)
     run["fixed"]["world seeds"] = worlds.world_seeds(True)
     commands = {
         "quick.BS-1.first": ["sleep", "300"],
@@ -1470,6 +1474,7 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
         "long.BS-2.no-evidence": ["sh", "-c", "exit 3"],
         "long.BS-2.unrelated": writes(
             out, run, "m0", "long.BS-2.unrelated", then="sys.stdout.flush(); os._exit(5)",
+            value=saved_unrelated["value"], world_hashes=saved_unrelated["world_hashes"],
             worlds_source=scored_source,
         ),
     }
@@ -1482,8 +1487,7 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
         "long.BS-1.obs": ("error", None, None),
         "long.BS-2.no-evidence": ("error", None, None),
         "long.BS-2.unrelated": (
-            "ok", "pinned-revision",
-            unasked_value(run, names[3], selected_items_by_seed(scored_source, False)),
+            "ok", "pinned-revision", saved_unrelated["value"],
         ),
     }
     assert parts["long.BS-1.obs"]["reason"] == {"kind": "signal", "signal": 9}
@@ -1496,7 +1500,7 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
     assert rows["quick.BS-1.first"]["parent_saw"]["timed_out"] is True
     assert spike["items"]["BS-2"]["children"] == {"ok": 1, "oom": 0, "error": 1, "timeout": 0}
     assert spike["items"]["quick"]["children"] == {"ok": 0, "oom": 0, "error": 0, "timeout": 1}
-    assert spike["evidence"] is True  # 값을 낸 part 하나가 고정 revision이다
+    assert spike["evidence"] is False  # 줄인 실행은 고정 revision이어도 근거로 치지 않는다
     text = (out / "tables.md").read_text(encoding="utf-8")
     assert "신호 9" in text and "종료 코드 3" in text and "종료 코드 5" in text
     assert "시간 한도 3초" in text
@@ -1508,10 +1512,14 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
 
 def test_out_of_memory_is_a_result(tmp_path, scored_source):
     out, names = tmp_path / "out", ["long.BS-1.obs", "long.BS-2.unrelated"]
+    saved_unrelated = read(scored_source / "parts/m0/long.BS-2.unrelated.json")
     run = make_run({"m0": names})
     commands = {
         names[0]: writes(out, run, "m0", names[0], outcome="oom"),
-        names[1]: writes(out, run, "m0", names[1], worlds_source=scored_source),
+        names[1]: writes(
+            out, run, "m0", names[1], value=saved_unrelated["value"],
+            world_hashes=saved_unrelated["world_hashes"], worlds_source=scored_source,
+        ),
     }
     assert run_all(out, run, commands, worlds_source=scored_source) == 0
     assert read(out / "spike.json")["items"]["BS-1"]["children"]["oom"] == 1

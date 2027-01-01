@@ -101,6 +101,7 @@ def read_parts(
     found = {}
     seeds = None
     selected_items_by_seed = None
+    worlds_by_seed = None
     for file, key in files.items():
         if file not in listed:
             continue
@@ -117,21 +118,30 @@ def read_parts(
                         run = records.read_json(folder / records.RUN_FILE)
                     seeds = _planned_seeds(run)
                 if record["item"] == "BS-2" and record["config"] == reading.UNRELATED:
-                    if selected_items_by_seed is None:
+                    if worlds_by_seed is None:
                         arguments = run.get("arguments") if isinstance(run, Mapping) else None
                         small = arguments.get("small") if isinstance(arguments, Mapping) else None
                         if not isinstance(small, bool):
                             raise Mismatch(f"{records.RUN_FILE}: invalid small flag")
                         per_type = worlds.items_per_type(small)
-                        selected = {}
                         try:
-                            for world in worlds.read_worlds(folder):
+                            loaded_worlds = worlds.read_worlds(folder)
+                            candidate_worlds = {world.seed: world for world in loaded_worlds}
+                            if (
+                                len(candidate_worlds) != len(loaded_worlds)
+                                or set(candidate_worlds) != seeds
+                            ):
+                                raise Mismatch(
+                                    f"{records.WORLDS_FILE}: selected world seeds differ from the plan"
+                                )
+                            selected = {}
+                            for world in loaded_worlds:
                                 chosen = worlds.choose_items(
                                     list(world.items.values()), per_type, world.seed
                                 )
-                                selected[world.seed] = {
+                                selected[world.seed] = [
                                     item_id for item_ids in chosen.values() for item_id in item_ids
-                                }
+                                ]
                         except (
                             OSError, ValueError, FormatError, KeyError, TypeError,
                             worlds.MaterialError,
@@ -140,16 +150,15 @@ def read_parts(
                                 f"{records.WORLDS_FILE}: cannot verify selected items "
                                 f"({type(error).__name__})"
                             ) from None
-                        if set(selected) != seeds:
-                            raise Mismatch(
-                                f"{records.WORLDS_FILE}: selected world seeds differ from the plan"
-                            )
+                        worlds_by_seed = candidate_worlds
                         selected_items_by_seed = selected
+                unrelated = record["item"] == "BS-2" and record["config"] == reading.UNRELATED
                 reading.validate_saved_value(
                     record,
                     f"{records.PARTS}/{'/'.join(file)}",
                     seeds,
-                    selected_items_by_seed=selected_items_by_seed,
+                    selected_items_by_seed=selected_items_by_seed if unrelated else None,
+                    worlds_by_seed=worlds_by_seed if unrelated else None,
                 )
         except reading.SavedValueError as error:
             problems.append(str(error))

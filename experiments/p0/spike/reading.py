@@ -57,11 +57,60 @@ def _call_id(seed: int, rendering: str, line: str, mode: str) -> str:
     return f"{seed}-{rendering}-{line}-{mode}"
 
 
+def _normalize_worlds_by_seed(
+    worlds_by_seed: Mapping[int, materials.World], seeds: Collection[int], part_path: str,
+) -> dict[int, materials.World]:
+    if not isinstance(worlds_by_seed, Mapping):
+        raise SavedValueError(f"{part_path}: prepared worlds are not an object")
+    expected = set(seeds)
+    if not expected:
+        raise SavedValueError(f"{part_path}: no prepared world seeds")
+    found = {}
+    for raw_seed, world in worlds_by_seed.items():
+        if type(raw_seed) is not int:
+            raise SavedValueError(f"{part_path}: invalid prepared world seed {raw_seed!r}")
+        seed = raw_seed
+        if seed not in expected or seed in found:
+            raise SavedValueError(f"{part_path}: unexpected or duplicate prepared world {seed}")
+        if not isinstance(world, materials.World) or world.seed != seed:
+            raise SavedValueError(f"{part_path}: prepared world key does not match seed={seed}")
+        if not isinstance(world.world_hash, str) or not world.world_hash:
+            raise SavedValueError(f"{part_path}: prepared world {seed} has no world hash")
+        found[seed] = world
+    if missing := sorted(expected - set(found)):
+        raise SavedValueError(f"{part_path}: missing prepared worlds for seeds {missing}")
+    return found
+
+
+def _check_prepared_world_hashes(
+    world_hashes: Mapping, worlds_by_seed: Mapping[int, materials.World], outcome: str,
+    part_path: str,
+) -> None:
+    found = set()
+    for raw_seed, world_hash in world_hashes.items():
+        if not isinstance(raw_seed, str) or not raw_seed.isdecimal():
+            raise SavedValueError(f"{part_path}: invalid world hash seed {raw_seed!r}")
+        seed = int(raw_seed)
+        if seed not in worlds_by_seed or seed in found:
+            raise SavedValueError(f"{part_path}: world hash has an unexpected or duplicate seed={seed}")
+        if not isinstance(world_hash, str) or not world_hash:
+            raise SavedValueError(f"{part_path}: missing world hash for seed={seed}")
+        if world_hash != worlds_by_seed[seed].world_hash:
+            raise SavedValueError(f"{part_path}: world hash differs from prepared world for seed={seed}")
+        found.add(seed)
+    if outcome == "ok" and found != set(worlds_by_seed):
+        raise SavedValueError(
+            f"{part_path}: world hashes do not cover the prepared world seeds "
+            f"(missing={sorted(set(worlds_by_seed) - found)})"
+        )
+
+
 def validate_saved_value(
     part: Mapping, part_path: str, seeds: Collection[int], *,
     selected_items_by_seed: Mapping | None = None,
+    worlds_by_seed: Mapping[int, materials.World] | None = None,
 ) -> None:
-    """저장된 BS-1·BS-2 호출의 식별자, 문항, 깊이, 합계를 확인한다. OOM은 일부 호출을 남길 수 있다."""
+    """저장된 BS-1·BS-2 구조와 표본 집합을 확인한다. 준비 세계와 표본을 받으면 BS-2 pick을 재생한다."""
     value = part["value"]
     if not isinstance(value, Mapping):
         raise SavedValueError(f"{part_path}: value is not an object")
@@ -71,6 +120,13 @@ def validate_saved_value(
     calls = value.get("scored_calls")
     if not isinstance(calls, list):
         raise SavedValueError(f"{part_path}: scored_calls is not an array")
+    outcome = part["outcome"]
+    prepared_worlds = (
+        _normalize_worlds_by_seed(worlds_by_seed, seeds, part_path)
+        if worlds_by_seed is not None else None
+    )
+    if prepared_worlds is not None:
+        _check_prepared_world_hashes(world_hashes, prepared_worlds, outcome, part_path)
 
     stage, item, config = part["stage"], part["item"], part["config"]
     if item == "BS-1" and stage in ("quick", "long") and config in bs1_configs(stage, small=False):
@@ -121,7 +177,7 @@ def validate_saved_value(
 
     if item == "BS-1" and "rendering" in value and value["rendering"] != rendering:
         raise SavedValueError(f"{part_path}: value.rendering should be {rendering!r}")
-    if part["outcome"] == "ok":
+    if outcome == "ok":
         expected = {(seed, rendering, line, mode) for seed in seeds for line, mode in pairs}
         if missing := sorted(expected - seen):
             raise SavedValueError(
@@ -132,7 +188,6 @@ def validate_saved_value(
             if not isinstance(world_hash, str) or not world_hash:
                 raise SavedValueError(f"{part_path}: missing world hash for seed={seed}")
 
-    outcome = part["outcome"]
     if item == "BS-1":
         if outcome == "ok":
             totals = {}
@@ -161,13 +216,18 @@ def validate_saved_value(
     if item == "BS-1" and stage == "long" and rendering == RENDERING and outcome == "ok":
         _check_revise_lines(value, mode_groups, seeds, part_path)
     if item == "BS-2" and config == UNRELATED:
+        if prepared_worlds is not None and selected_items_by_seed is None:
+            raise SavedValueError(
+                f"{part_path}: selected_items_by_seed is required with prepared worlds"
+            )
         selected_items = (
             selected_items_by_seed
             if selected_items_by_seed is not None
             else value.get("selected_items_by_seed")
         )
         _check_unrelated_picks(
-            value.get("picks"), calls, seeds, outcome, part_path, selected_items
+            value.get("picks"), calls, seeds, outcome, part_path, selected_items,
+            prepared_worlds, value.get("selected_items_by_seed"),
         )
 
 
@@ -199,7 +259,8 @@ def _check_revise_lines(
 
 def _check_unrelated_picks(
     picks: object, calls: Sequence[Mapping], seeds: Collection[int], outcome: str, part_path: str,
-    selected_items: object,
+    selected_items: object, worlds_by_seed: Mapping[int, materials.World] | None,
+    saved_selected_items: object,
 ) -> None:
     if picks is None and outcome == "oom":
         picks = []
@@ -207,10 +268,27 @@ def _check_unrelated_picks(
         raise SavedValueError(f"{part_path}: picks is not an array")
 
     expected = _normalize_selected_items(selected_items, seeds, part_path)
-    expected_keys = {(seed, item_id) for seed, item_ids in expected.items() for item_id in item_ids}
+    if worlds_by_seed is not None:
+        if set(expected) != set(worlds_by_seed):
+            raise SavedValueError(f"{part_path}: selected items do not match the prepared world seeds")
+        for seed, item_ids in expected.items():
+            try:
+                world_items = worlds_by_seed[seed].items
+                if any(item_id not in world_items for item_id in item_ids):
+                    raise SavedValueError(
+                        f"{part_path}: selected items include an item outside prepared world {seed}"
+                    )
+            except SavedValueError:
+                raise
+            except (AttributeError, KeyError, OSError, TypeError, ValueError, FormatError) as error:
+                raise SavedValueError(
+                    f"{part_path}: cannot read prepared world {seed} ({type(error).__name__})"
+                ) from None
 
+    expected_keys = {(seed, item_id) for seed, item_ids in expected.items() for item_id in item_ids}
     successful: dict[int, set[str]] = {}
     seen = set()
+    held_by_seed = {}
     for index, pick in enumerate(picks):
         context = f"{part_path}: picks[{index}]"
         if not isinstance(pick, Mapping):
@@ -221,6 +299,11 @@ def _check_unrelated_picks(
         if (seed, item_id) in seen:
             raise SavedValueError(f"{context}: duplicate pick for seed={seed}, item_id={item_id}")
         seen.add((seed, item_id))
+        if (seed, item_id) not in expected_keys:
+            raise SavedValueError(
+                f"{context}: unrelated picks differ from the selected item set "
+                f"(unexpected={(seed, item_id)!r})"
+            )
         discarded = pick.get("discarded")
         if type(discarded) is not int or discarded < 0:
             raise SavedValueError(f"{context}: discarded must be a non-negative integer")
@@ -239,6 +322,33 @@ def _check_unrelated_picks(
             raise SavedValueError(f"{context}: invalid successful pick")
         else:
             successful.setdefault(seed, set()).add(item_id)
+        if worlds_by_seed is not None:
+            world = worlds_by_seed[seed]
+            try:
+                item = world.items[item_id]
+                held = held_by_seed.get(seed)
+                if held is None:
+                    held = [
+                        (piece.piece_id, world.stmts[piece.piece_id])
+                        for piece in world.pieces
+                    ]
+                    held_by_seed[seed] = held
+                expected_pick = pick_unrelated(
+                    item, held,
+                    lambda stmts, world=world, item_id=item_id: world.answer_from(item_id, stmts),
+                )
+            except (AttributeError, KeyError, OSError, TypeError, ValueError, FormatError) as error:
+                raise SavedValueError(
+                    f"{context}: cannot replay prepared world pick ({type(error).__name__})"
+                ) from None
+            expected_piece_ids = (
+                None if expected_pick.piece_ids is None else list(expected_pick.piece_ids)
+            )
+            expected_note = NOT_PICKED if expected_piece_ids is None else None
+            if (piece_ids, discarded, note) != (
+                expected_piece_ids, expected_pick.discarded, expected_note
+            ):
+                raise SavedValueError(f"{context}: pick differs from prepared world replay")
 
     if outcome == "ok" and seen != expected_keys:
         missing = sorted(expected_keys - seen)
@@ -247,10 +357,18 @@ def _check_unrelated_picks(
             f"{part_path}: unrelated picks differ from the selected item set "
             f"(missing={missing}, unexpected={unexpected})"
         )
-    if unexpected := sorted(seen - expected_keys):
-        raise SavedValueError(
-            f"{part_path}: unrelated picks contain unselected items {unexpected}"
+
+    if worlds_by_seed is not None and saved_selected_items is not None:
+        saved = _normalize_selected_items(
+            saved_selected_items, seeds, part_path, allow_missing=outcome == "oom"
         )
+        for seed, item_ids in saved.items():
+            if item_ids != expected[seed]:
+                raise SavedValueError(
+                    f"{part_path}: saved selected items differ from the prepared sample for seed={seed}"
+                )
+        if outcome == "ok" and set(saved) != set(expected):
+            raise SavedValueError(f"{part_path}: saved selected items omit a prepared world")
 
     for call in calls:
         seed, mode = call["seed"], call["mode"]
@@ -261,15 +379,15 @@ def _check_unrelated_picks(
 
 
 def _normalize_selected_items(
-    selected_items: object, seeds: Collection[int], part_path: str,
-) -> dict[int, set[str]]:
+    selected_items: object, seeds: Collection[int], part_path: str, *, allow_missing: bool = False,
+) -> dict[int, list[str]]:
     if not isinstance(selected_items, Mapping):
         raise SavedValueError(f"{part_path}: selected_items_by_seed is not an object")
 
     expected_seeds = set(seeds)
     if not expected_seeds:
         raise SavedValueError(f"{part_path}: no selected seeds")
-    found: dict[int, set[str]] = {}
+    found: dict[int, list[str]] = {}
     for raw_seed, raw_item_ids in selected_items.items():
         if type(raw_seed) is int:
             seed = raw_seed
@@ -288,9 +406,10 @@ def _normalize_selected_items(
             or len(item_ids) != len(set(item_ids))
         ):
             raise SavedValueError(f"{part_path}: invalid selected item IDs for seed={seed}")
-        found[seed] = set(item_ids)
+        found[seed] = item_ids
 
-    if missing := sorted(expected_seeds - set(found)):
+    missing = sorted(expected_seeds - set(found))
+    if missing and not allow_missing:
         raise SavedValueError(f"{part_path}: missing selected items for seeds {missing}")
     return found
 

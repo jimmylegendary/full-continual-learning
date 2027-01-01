@@ -14,7 +14,7 @@ import pytest
 from fcl.bench.eval import integrity, main, report, score, wording
 from fcl.cli.commands import _open_costs
 from fcl.contracts import canon, files, ledger, scoring
-from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
+from fcl.contracts.errors import BUDGET_EXCEEDED, LEDGER_MISMATCH, ContractError, FormatError
 from fcl.runtime.recorder import COMPACT_RECORD
 from tests.contract import test_ledger as rows_by_hand
 from tests.p0 import runtime_doubles as doubles
@@ -35,6 +35,7 @@ from tests.p0.test_eval_score import (
     made,
     nothing_made,
     play,
+    promoted_comparison_run,
     relist,
     rows_of,
     save,
@@ -155,6 +156,19 @@ def _compact_failure_run(root, f1, *, scenario, served_w, budget=None, fail_at="
     return harness.run, tokenizer
 
 
+def _rebind_compact_operation_marker(run, original_digest, entry):
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    event_name = "compact-end-feed" if entry["method"] == "end_feed" else "compact-operation"
+    index = next(
+        index for index, event in enumerate(events)
+        if event["event"] == event_name and event["derived_sha256"] == original_digest
+    )
+    marker = {**events[index], "derived_sha256": canon.sha256_hex(canon.json_bytes(entry))}
+    events[index] = marker
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+
+
 @pytest.mark.parametrize(("scenario", "served_w", "budget", "field"), [
     ("mixed", 512, None, "input_limit"),
     ("twice", 8192, None, "failed_twice"),
@@ -199,7 +213,8 @@ def test_compact_report_rejects_a_deleted_input_limit_operation(tmp_path, f1, mo
     del journal[missing]
     path.write_bytes(b"".join(canon.json_bytes(entry) + b"\n" for entry in journal))
     relist(run)
-    scored(run, f1, code=3)
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is False
 
     with pytest.raises(FormatError, match="compact"):
         report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
@@ -248,7 +263,8 @@ def test_compact_report_rejects_completed_raw_output_relabelled_interrupted(
     marker["derived_sha256"] = canon.sha256_hex(canon.json_bytes(entry))
     events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
     relist(run)
-    scored(run, f1, code=3)
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is False
 
     with pytest.raises(FormatError, match="compact"):
         report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
@@ -280,6 +296,7 @@ def test_compact_report_rejects_feed_piece_overflow_relabelled_interrupted(
             for attempt in entry["attempts"]
         )
     )
+    original_digest = canon.sha256_hex(canon.json_bytes(entry))
     attempt = next(
         attempt for attempt in entry["attempts"]
         if attempt["retry_index"] == 1 and attempt["outcome"] == "over_limit"
@@ -288,11 +305,141 @@ def test_compact_report_rejects_feed_piece_overflow_relabelled_interrupted(
     del attempt["raw_tokens"]
     del attempt["trimmed_tokens"]
     path.write_bytes(b"".join(canon.json_bytes(entry) + b"\n" for entry in journal))
+    _rebind_compact_operation_marker(run, original_digest, entry)
     relist(run)
-    scored(run, f1, code=3)
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is False
 
     with pytest.raises(FormatError, match="compact"):
         report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+
+
+def _assert_compact_made_texts_rejected(run, f1, tokenizer):
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is False
+    options = {"oracle_dir": f1 / "oracle", "tokenizer": tokenizer}
+    with pytest.raises(FormatError, match="compact"):
+        report.describe_run(run, **options)
+    with pytest.raises(FormatError, match="compact"):
+        report.build([run], **options)
+
+
+def _budget_compact_failure(tmp_path, f1, monkeypatch, method):
+    from fcl.bench.arms import ctx_compact
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    if method == "feed_piece":
+        monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", 16)
+    return _compact_failure_run(
+        tmp_path / method, f1, scenario="normal", served_w=8192,
+        budget={"tokens_out": 0}, fail_at=method,
+    )
+
+
+def test_compact_report_accepts_an_interruption_before_raw_recording(tmp_path, f1, monkeypatch):
+    from fcl.contracts import registry
+    from fcl.contracts.errors import INTERNAL
+    from tests.p0.test_arm_ctx_compact import RetriedCompactBackend
+
+    generate = RetriedCompactBackend.generate
+
+    def interrupted(self, prompt, *, max_new_tokens, retry_index=0):
+        if prompt.startswith("Write one"):
+            raise ContractError(INTERNAL, "interruption before raw recording")
+        return generate(self, prompt, max_new_tokens=max_new_tokens, retry_index=retry_index)
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    monkeypatch.setattr(RetriedCompactBackend, "generate", interrupted)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / "interrupted-before-raw", f1, scenario="normal", served_w=8192,
+    )
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is True
+    record = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    assert record["compact_activity"]["other_interruptions"] == 1
+    assert record["compact_activity"]["raw_calls"] == 0
+
+
+@pytest.mark.parametrize("method", ["end_feed", "feed_piece"], ids=["end-feed", "feed-piece"])
+def test_compact_report_rejects_an_empty_range_duplicate_before_budget_failure(
+    tmp_path, f1, monkeypatch, method,
+):
+    run, tokenizer = _budget_compact_failure(tmp_path, f1, monkeypatch, method)
+    path = run / "outputs/derived.jsonl"
+    journal = doubles.lines(path)
+    index = next(
+        index for index, entry in enumerate(journal)
+        if entry["kind"] == COMPACT_RECORD and entry["method"] == method
+        and entry["error"] == BUDGET_EXCEEDED
+    )
+    duplicate = dict(journal[index])
+    duplicate["row_stop"] = duplicate["row_start"]
+    journal.insert(index, duplicate)
+    path.write_bytes(b"".join(canon.json_bytes(entry) + b"\n" for entry in journal))
+    relist(run)
+    _assert_compact_made_texts_rejected(run, f1, tokenizer)
+
+
+@pytest.mark.parametrize("method", ["end_feed", "feed_piece"], ids=["end-feed", "feed-piece"])
+def test_compact_report_rejects_budget_outcome_reclassified_as_interrupted(
+    tmp_path, f1, monkeypatch, method,
+):
+    run, tokenizer = _budget_compact_failure(tmp_path, f1, monkeypatch, method)
+    path = run / "outputs/derived.jsonl"
+    journal = doubles.lines(path)
+    entry = next(
+        entry for entry in journal
+        if entry["kind"] == COMPACT_RECORD and entry["method"] == method
+        and entry["error"] == BUDGET_EXCEEDED
+    )
+    original_digest = canon.sha256_hex(canon.json_bytes(entry))
+    attempt = next(attempt for attempt in entry["attempts"] if attempt["outcome"] == "budget")
+    attempt["outcome"] = "interrupted"
+    path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in journal))
+    _rebind_compact_operation_marker(run, original_digest, entry)
+    relist(run)
+    _assert_compact_made_texts_rejected(run, f1, tokenizer)
+
+
+@pytest.mark.parametrize("method", ["end_feed", "feed_piece"], ids=["end-feed", "feed-piece"])
+def test_compact_report_rejects_changed_group_failure_detail_after_two_over_limit_attempts(
+    tmp_path, f1, monkeypatch, method,
+):
+    from fcl.bench.arms import ctx_compact
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    if method == "feed_piece":
+        monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", 16)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / method, f1, scenario="twice", served_w=8192, fail_at=method,
+    )
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    failure = next(
+        event for event in events
+        if event["event"] == "group-failed"
+        and event.get("reason", "").partition(": ")[1]
+        and (
+            event["reason"].partition(": ")[0] == method
+            or event["reason"].partition(": ")[0].endswith(f" ({method})")
+        )
+    )
+    prefix, separator, detail = failure["reason"].partition(": ")
+    assert separator and detail == "compact summary exceeded the token cap twice"
+    failure["reason"] = f"{prefix}: generation interrupted"
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+    _assert_compact_made_texts_rejected(run, f1, tokenizer)
+
+
+@pytest.mark.parametrize("comparison", ("question_text", "stream_order"))
+def test_report_build_rejects_a_promoted_comparison_mismatch(tmp_path, f1, comparison):
+    run = promoted_comparison_run(tmp_path, f1, comparison)
+    with pytest.raises(ContractError) as rejected:
+        report.build([run], oracle_dir=f1 / "oracle")
+    assert rejected.value.code == LEDGER_MISMATCH
 
 
 def table(text, title):

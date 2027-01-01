@@ -67,6 +67,7 @@ from fcl.runtime.recorder import (
 )
 
 SCORE_META_FILE = "score_meta.json"
+SCORE_COMPARISONS_FILE = "score_comparisons.sha256"
 ARM_GROUP = "transformer"  # arm 설정과 요청을 채점기가 다시 만들 수 있는 군
 _ITEM_ID = re.compile(vocab.ITEM_ID_PATTERN)
 _SHA256 = re.compile(vocab.SHA256_PATTERN)
@@ -76,7 +77,9 @@ REQUIRED_OUTPUTS = (
     records.MANIFEST_NAME, records.EVENTS_NAME, METRICS_NAME, TOTALS_NAME,
     scoring.PREDICTIONS_FILE, REASKS_NAME, CALLS_NAME,
 )  # fmt: skip
-AFTER_DONE = (records.DONE_NAME, CARRIED_FILE, scoring.RESULT_FILE, SCORE_META_FILE)
+AFTER_DONE = (
+    records.DONE_NAME, CARRIED_FILE, scoring.RESULT_FILE, SCORE_META_FILE, SCORE_COMPARISONS_FILE,
+)
 
 # 대조 → 기대는 것. `world`(세계 hash가 run의 것이다)와 `carried`(옮긴 기록을 읽었다)는 대조가 아니라
 # 앞서 정해진 사실이다.
@@ -268,7 +271,7 @@ _COMPACT_ATTEMPT = closed_object({
     "outcome": {"enum": ["accepted", "over_limit", "blank", "input_limit", "budget", "interrupted"]},
 }, {"raw_tokens": _NONNEGATIVE, "trimmed_tokens": _NONNEGATIVE, "publication": _PUBLICATION})
 _COMPACT = compile_schema(closed_object({
-    "kind": {"const": COMPACT_RECORD}, "version": {"const": 1}, "tier": _TIER,
+    "kind": {"const": COMPACT_RECORD}, "version": {"enum": [1, 2]}, "tier": _TIER,
     "method": {"enum": ["feed_piece", "end_feed", "retract_source", "replace_source"]},
     "row_start": _NONNEGATIVE, "row_stop": _NONNEGATIVE,
     "source": closed_object({}, {"root_id": _ROOT, "replaces": _ROOT, "text": {"type": "string"}}),
@@ -1210,6 +1213,8 @@ class _CompactReplay:
                 ))
             ):
                 raise FormatError("compact raw output differs from its recorded generation")
+            if outcome == "interrupted":
+                raise FormatError("interrupted compact attempt has a completed raw generation")
             self.used_calls.add(index)
             self.counts["raw_calls"] += 1
             self.counts["retry_attempts" if retry else "first_attempts"] += 1
@@ -1322,6 +1327,10 @@ class _CompactReplay:
                     pending, committed = remaining, summary
         if next(calls, None) is not None:
             raise FormatError("compact operation has an unrecorded generation")
+        if error == BUDGET_EXCEEDED and (
+            not entry["attempts"] or entry["attempts"][-1]["outcome"] != "budget"
+        ):
+            raise FormatError("compact budget stop differs from its attempt outcome")
         if terminal != error:
             raise FormatError("compact attempt outcome differs from the operation error")
         if error is None:
@@ -1354,7 +1363,46 @@ def _compact_stop_reason_matches(entry: Mapping, detail: str) -> bool:
             and [attempt["retry_index"] for attempt in attempts[-2:]] == [0, 1]
             and [attempt["outcome"] for attempt in attempts[-2:]] == ["over_limit", "over_limit"]
         )
-    return True
+    if entry["version"] == 2 and detail == "compact generation was interrupted":
+        return bool(attempts) and attempts[-1]["outcome"] == "interrupted"
+    return False
+
+
+def _check_compact_operation_markers(
+    found: Records, operations: Sequence[Mapping], end_feed_markers: Mapping[int, Mapping],
+) -> dict[int, Mapping]:
+    modern = [entry for entry in operations if entry["version"] == 2]
+    if [entry["version"] for entry in operations] != sorted(
+        entry["version"] for entry in operations
+    ):
+        raise FormatError("legacy compact records must precede modern records")
+    ordinary = [entry for entry in modern if entry["method"] != "end_feed"]
+    markers = found.events_of("compact-operation")
+    if len(markers) != len(ordinary):
+        raise FormatError("compact operation records do not match operation markers")
+    paired = {}
+    for entry, event in zip(ordinary, markers):
+        if (
+            event.get("derived_sha256") != sha256_hex(json_bytes(entry))
+            or event.get("reason") != entry["method"] or event.get("tier") != entry["tier"]
+            or event.get("error_code") != entry["error"]
+            or ("error_code" in event) != (entry["error"] is not None)
+        ):
+            raise FormatError("compact operation marker differs from its record")
+        paired[id(entry)] = event
+    for entry in modern:
+        if entry["method"] != "end_feed":
+            continue
+        event = end_feed_markers.get(id(entry))
+        if event is None or event.get("reason") != entry["method"]:
+            raise FormatError("modern compact end_feed has no marked operation")
+        if (
+            event.get("error_code") != entry["error"]
+            or ("error_code" in event) != (entry["error"] is not None)
+        ):
+            raise FormatError("compact end_feed marker differs from its record")
+        paired[id(entry)] = event
+    return paired
 
 
 def _check_compact_end_feeds(
@@ -1365,6 +1413,7 @@ def _check_compact_end_feeds(
     markers = found.events_of("compact-end-feed")
     marked_start = len(end_feeds)
     marked_state_rows: dict[int, int] = {}
+    end_feed_markers: dict[int, Mapping] = {}
     if markers:
         digests = [sha256_hex(json_bytes(entry)) for entry in end_feeds]
         marker_digests = [event.get("derived_sha256") for event in markers]
@@ -1376,6 +1425,7 @@ def _check_compact_end_feeds(
                 or type(count := event.get("count")) is not int
                 or count not in (0, 1)
                 or (count == 1 and entry["error"] is not None)
+                or (entry["version"] == 2 and event.get("reason") != entry["method"])
                 for event, entry in zip(markers, end_feeds[marked_start:])
             )
         ):
@@ -1384,6 +1434,10 @@ def _check_compact_end_feeds(
             id(entry): event["count"]
             for entry, event in zip(end_feeds[marked_start:], markers)
         }
+        end_feed_markers = {
+            id(entry): event for entry, event in zip(end_feeds[marked_start:], markers)
+        }
+    operation_markers = _check_compact_operation_markers(found, operations, end_feed_markers)
 
     failures = [
         (method, event, detail) for event in found.events
@@ -1396,6 +1450,7 @@ def _check_compact_end_feeds(
     ]
     if len(failures) != len(failed_entries):
         raise FormatError("compact failures do not match operation events")
+    failure_markers = {}
     for entry, (method, event, detail) in zip(failed_entries, failures):
         if (
             entry["method"] != method or entry["tier"] != event.get("tier")
@@ -1403,12 +1458,87 @@ def _check_compact_end_feeds(
             or not _compact_stop_reason_matches(entry, detail)
         ):
             raise FormatError("compact outcome differs from its stop reason")
-    budget_events = found.events_of("budget-exceeded")
+        failure_markers[id(entry)] = event
+    event_positions = {id(event): position for position, event in enumerate(found.events)}
+    modern = [entry for entry in operations if entry["version"] == 2]
+    modern_positions = [event_positions[id(operation_markers[id(entry)])] for entry in modern]
+    if any(left >= right for left, right in zip(modern_positions, modern_positions[1:])):
+        raise FormatError("modern compact operation markers are out of order")
+    first_modern = modern_positions[0] if modern_positions else len(found.events)
+    if any(
+        event_positions[id(failure_markers[id(entry)])] >= first_modern
+        for entry in failed_entries if entry["version"] == 1
+    ):
+        raise FormatError("legacy compact failure markers extend past the legacy prefix")
+    if any(
+        event_positions[id(failure_markers[id(entry)])]
+        >= event_positions[id(end_feed_markers[id(entry)])]
+        for entry in failed_entries
+        if entry["version"] == 1 and entry["method"] == "end_feed"
+        and id(entry) in end_feed_markers
+    ):
+        raise FormatError("legacy compact failure markers follow their closure marker")
+    if any(
+        event_positions[id(end_feed_markers[id(entry)])] >= first_modern
+        for entry in end_feeds
+        if entry["version"] == 1 and id(entry) in end_feed_markers
+    ):
+        raise FormatError("legacy compact closure markers extend past the legacy prefix")
+    tagged_budget_events = {
+        position for position, event in enumerate(found.events)
+        if event.get("event") == "budget-exceeded"
+        and ("segment" in event or "count" in event)
+    }
+    if any(
+        found.events[position].get("segment") != "feed"
+        or type(found.events[position].get("count")) is not int
+        or not isinstance(found.events[position].get("tier"), str)
+        for position in tagged_budget_events
+    ):
+        raise FormatError("a compact budget marker has invalid row coordinates")
+    last_budget_event = -1
     for entry in operations:
-        if entry["error"] == BUDGET_EXCEEDED and not any(
-            event.get("tier") in (None, entry["tier"]) for event in budget_events
-        ):
-            raise FormatError("compact budget stop has no matching budget excess")
+        if entry["version"] != 1 or entry["error"] != BUDGET_EXCEEDED:
+            continue
+        if entry["method"] != "end_feed" or id(entry) not in end_feed_markers:
+            raise FormatError("legacy compact budget stop has no operation marker")
+        boundary = event_positions[id(end_feed_markers[id(entry)])]
+        candidates = [
+            position for position, event in enumerate(found.events)
+            if last_budget_event < position < boundary and position < first_modern
+            and position not in tagged_budget_events
+            and event.get("event") == "budget-exceeded"
+            and event.get("tier") in (None, entry["tier"])
+        ]
+        if len(candidates) != 1:
+            raise FormatError("compact budget stop has no distinct preceding budget excess")
+        last_budget_event = candidates[0]
+
+    previous_modern = -1
+    consumed_modern_budget: set[int] = set()
+    for entry in modern:
+        boundary = event_positions[id(operation_markers[id(entry)])]
+        if entry["error"] == BUDGET_EXCEEDED:
+            candidates = [
+                position for position, event in enumerate(found.events)
+                if previous_modern < position < boundary and last_budget_event < position
+                and position in tagged_budget_events
+                and event.get("event") == "budget-exceeded"
+                and event.get("tier") == entry["tier"]
+                and event.get("segment") == "feed"
+                and event.get("count") == entry["row_stop"]
+            ]
+            if len(candidates) != 1:
+                raise FormatError("compact budget stop has no distinct preceding budget excess")
+            last_budget_event = candidates[0]
+            consumed_modern_budget.add(candidates[0])
+        elif entry["error"] is not None:
+            failure_position = event_positions[id(failure_markers[id(entry)])]
+            if not previous_modern < failure_position < boundary:
+                raise FormatError("compact failure event is outside its operation marker range")
+        previous_modern = boundary
+    if consumed_modern_budget != tagged_budget_events:
+        raise FormatError("compact budget markers do not match modern budget stops")
 
     state_positions = {
         index: row for index, row in enumerate(rows)

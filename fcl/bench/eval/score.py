@@ -7,8 +7,8 @@
 **판정하지 않는다.** 결과 상태는 늘 NOT RUN, 등급은 0이다. run을 근거로 쓸 수 있는지는
 `score_meta.json`의 `evidence_eligible`과 그것을 막은 조건의 이름(`evidence_blockers`)에 있다.
 
-`score_meta.json`은 `result.json`에 자리가 없는 사실이다. 시각을 넣지 않으므로 다시 채점하면 두 파일이
-같은 bytes다.
+`score_meta.json`은 `result.json`에 자리가 없는 사실이다. 비교값은 별도 proof 파일에서 run manifest와
+`DONE`에 묶는다. 시각을 넣지 않으므로 다시 채점하면 result와 metadata의 bytes가 재현된다.
 
 **묶음.** 두 파일은 `DONE` 뒤에 생겨 그 목록에 없다. 그래서 채점한 때의 run manifest와 `DONE`의 sha256을
 `score_meta.json`에 적고, 두 파일을 읽어 값을 싣는 쪽은 `check_scored`로 지금의 것과 견준다. 장부의 줄은
@@ -78,6 +78,9 @@ BLOCKERS = (
     "invalid_reasons", "ledger_match", "weights_origin", "code_dirty", "code_source",
     "done_status", "interim", "stream_match", "question_match", "diagnostic_arm",
 )  # fmt: skip
+_COMPARISON_FIELDS = (
+    "stream_match", "stream_difference", "question_match", "question_difference",
+)
 
 _SCORE_META = compile_schema(
     closed_object(
@@ -215,6 +218,72 @@ def _verified_evidence_blockers(
     return [name for name in BLOCKERS if not holds[name]]
 
 
+def _comparison_sha256(run: Run, done_sha256: str | None, meta: Mapping) -> str:
+    """Bind score-time comparisons to this run manifest and its checked end mark."""
+    return sha256_hex(json_bytes({
+        "manifest_sha256": run.manifest_sha256,
+        "done_sha256": done_sha256,
+        **{name: meta[name] for name in _COMPARISON_FIELDS},
+    }))
+
+
+def _comparison_sha256_bytes(run: Run, done_sha256: str | None, meta: Mapping) -> bytes:
+    return f"{_comparison_sha256(run, done_sha256, meta)}\n".encode("ascii")
+
+
+def _read_comparison_proof(run: Run) -> bytes | None:
+    path = run.path / integrity.SCORE_COMPARISONS_FILE
+    try:
+        places.check_regular(path)
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except (FormatError, OSError):
+        raise ContractError(
+            LEDGER_MISMATCH,
+            f"report: the run changed after it was scored ({integrity.SCORE_COMPARISONS_FILE})",
+        ) from None
+
+
+def write_comparison_proof(path: Path, run: Run, meta: Mapping) -> None:
+    """Write the plaintext digest that binds comparisons to the manifest and score-time DONE."""
+    path.write_bytes(_comparison_sha256_bytes(run, meta["done_sha256"], meta))
+
+
+def _legacy_comparisons_need_world(meta: Mapping) -> bool:
+    """An unanchored legacy result cannot retain evidence eligibility without a world."""
+    return meta["evidence_eligible"] is True
+
+
+def _hide_unverified_legacy_comparisons(
+    run: Run, result: Mapping, meta: Mapping, done: Mapping | None,
+) -> dict:
+    """Keep a legacy ineligible score readable while removing its unverified claims."""
+    found = {**meta, **dict.fromkeys(_COMPARISON_FIELDS)}
+    if "question_activity" in found:
+        found["question_activity"] = None
+    found["evidence_blockers"] = _verified_evidence_blockers(run, result, found, done)
+    found["evidence_eligible"] = not found["evidence_blockers"]
+    return found
+
+
+def _check_comparisons_against_world(
+    run: Run, result: Mapping, meta: Mapping, *, oracle_dir: str | os.PathLike,
+    tokenizer: str | os.PathLike | None, seal_file: str | os.PathLike | None,
+    expected_seal: str | None,
+) -> None:
+    """Recompute the comparison evidence with the supplied world and run records."""
+    verified = evaluate(
+        run.path, oracle_dir, result["mode"], interim=meta["interim"],
+        seal_file=seal_file, expected_seal=expected_seal, tokenizer=tokenizer,
+    )
+    compared = (*_COMPARISON_FIELDS, "evidence_blockers", "evidence_eligible")
+    if any(meta[name] != verified.meta[name] for name in compared):
+        raise ContractError(
+            LEDGER_MISMATCH, "report: score metadata does not match the verified world",
+        )
+
+
 def _scoring_metadata_matches(
     run: Run, result: Mapping, meta: Mapping, done: Mapping | None,
 ) -> bool:
@@ -258,8 +327,17 @@ def check_scored(run: Run) -> tuple[dict, dict]:
     return result, meta
 
 
-def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
-    """채점 파일과 함께 그 hash가 맞은 DONE의 레코드를 돌려준다."""
+def check_scored_with_done(
+    run: Run, *, oracle_dir: str | os.PathLike | None = None,
+    tokenizer: str | os.PathLike | None = None,
+    seal_file: str | os.PathLike | None = None, expected_seal: str | None = None,
+) -> tuple[dict, dict, dict | None]:
+    """채점 파일과 함께 그 hash가 맞은 DONE의 레코드를 돌려준다.
+
+    world를 주지 않으면 sidecar proof를 현재 manifest·DONE·비교 metadata에 대조한다. proof가 없는 과거
+    결과는 자격이 없어야 비교값을 unknown으로 낮춰 돌려준다. world를 주면 sealed 접근을 검증하고
+    stream·question 비교와 근거 자격을 run 기록에서 다시 계산한다.
+    """
     try:
         data = (run.path / scoring.RESULT_FILE).read_bytes()
         meta_data = (run.path / SCORE_META_FILE).read_bytes()
@@ -309,6 +387,13 @@ def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
         raise ContractError(LEDGER_MISMATCH, carried_changed)
     if not _scoring_metadata_matches(run, result, meta, done):
         raise ContractError(LEDGER_MISMATCH, "report: score metadata does not match the verified score")
+    proof = _read_comparison_proof(run)
+    if proof is not None and proof != _comparison_sha256_bytes(run, mark.sha256, meta):
+        raise ContractError(LEDGER_MISMATCH, f"{changed} ({integrity.SCORE_COMPARISONS_FILE})")
+    if proof is None and oracle_dir is None and _legacy_comparisons_need_world(meta):
+        raise ContractError(LEDGER_MISMATCH, "report: score comparisons are not bound to the verified score")
+    if proof is None and oracle_dir is None:
+        meta = _hide_unverified_legacy_comparisons(run, result, meta, done)
     _check_question_activity(run, result, meta)
     if valid:
         try:
@@ -317,6 +402,11 @@ def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
             raise ContractError(LEDGER_MISMATCH, changed) from None
     if mismatched_done:
         raise MissingDoneHash(LEDGER_MISMATCH, done_changed)
+    if oracle_dir is not None:
+        _check_comparisons_against_world(
+            run, result, meta, oracle_dir=oracle_dir, tokenizer=tokenizer,
+            seal_file=seal_file, expected_seal=expected_seal,
+        )
     return result, meta, done
 
 
@@ -826,7 +916,7 @@ def evaluate(
     meta = {
         "schema_version": SCORE_META_SCHEMA_VERSION,
         "run_id": run.run_id,
-        "result_sha256": sha256_hex(json_bytes(result) + b"\n"),
+        "result_sha256": None,
         "manifest_sha256": run.manifest_sha256,
         "done_sha256": found.done_sha256,
         "tiers_not_run": not_run if is_world else None,
@@ -853,6 +943,7 @@ def evaluate(
     }
     if integrity.is_bm25_arm(run.arm):
         meta["question_activity"] = question_activity
+    meta["result_sha256"] = sha256_hex(json_bytes(result) + b"\n")
     check_record(meta, _SCORE_META, "score meta")
     return Outcome(run, result, meta, carried)
 
@@ -904,13 +995,17 @@ def _interim_paths(options: argparse.Namespace, environ: Mapping[str, str]) -> t
 def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if options.interim != (options.out is not None):
         raise FormatError("--interim and --out come together")
+    comparison_path = None
     if options.interim:
         paths = _interim_paths(options, environ)
     else:
         run_dir = check_under_results(options.run_dir, environ)
         paths = run_dir / scoring.RESULT_FILE, run_dir / SCORE_META_FILE
+        comparison_path = run_dir / integrity.SCORE_COMPARISONS_FILE
     for path in paths:
         places.check_regular(path)
+    if comparison_path is not None:
+        places.check_regular(comparison_path)
     outcome = evaluate(
         options.run_dir, options.oracle_dir, options.mode, interim=options.interim,
         seal_file=options.seal_file, expected_seal=options.expected_seal,
@@ -920,6 +1015,8 @@ def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
         paths[0].parent.mkdir(parents=True, exist_ok=True)
     scoring.write_result(paths[0], outcome.result)
     write_meta(paths[1], outcome.meta)
+    if comparison_path is not None:
+        write_comparison_proof(comparison_path, outcome.run, outcome.meta)
     print(f"{outcome.run.run_id}: {paths[0].name}과 {paths[1].name}을 썼다 (판정 전)")
     for reason in outcome.result["invalid_reasons"]:
         print(f"  INVALID: {reason}")

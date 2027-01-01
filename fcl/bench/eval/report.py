@@ -186,11 +186,16 @@ def describe_run(
 ) -> dict:
     """검증한 점수 메타와 run 비용을 보고한다. 없는 값은 None이다."""
     run = integrity.open_run(run_dir)
-    result, meta, done = score.check_scored_with_done(run)
+    if run.is_diagnostic and (oracle_dir is None or tokenizer is None):
+        raise FormatError("report: a diagnostic run requires --oracle-dir and --tokenizer")
+    if integrity.is_compact_arm(run.arm) and (oracle_dir is None or tokenizer is None):
+        raise FormatError("report: a compact run requires --oracle-dir and --tokenizer")
+    result, meta, done = score.check_scored_with_done(
+        run, oracle_dir=oracle_dir, tokenizer=tokenizer, seal_file=seal_file,
+        expected_seal=expected_seal,
+    )
     diagnostic = {}
     if run.is_diagnostic:
-        if oracle_dir is None:
-            raise FormatError("report: a diagnostic run requires --oracle-dir and --tokenizer")
         world = score._open_world(run, oracle_dir, seal_file, expected_seal)
         verified = score.verify_diagnostic(run, world, tokenizer)
         diagnostic["diagnostic"] = {
@@ -203,8 +208,6 @@ def describe_run(
         }
     compact = {}
     if integrity.is_compact_arm(run.arm):
-        if oracle_dir is None or tokenizer is None:
-            raise FormatError("report: a compact run requires --oracle-dir and --tokenizer")
         integrity.check_done_files(run, done)
         world = score._open_world(run, oracle_dir, seal_file, expected_seal)
         model = run.manifest["model"]

@@ -28,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from fcl.cli import commands, eval_cmd, output, transport
+from fcl.bench.eval import integrity
 from fcl.contracts import errors, files, ledger
 from fcl.contracts.canon import hash_obj, json_bytes, sha256_file
 from fcl.contracts.seal import derive_sealed_seed
@@ -737,11 +738,14 @@ def test_runs_that_were_not_touched_are_skipped_without_a_runtime_or_the_scorer(
 
 @pytest.mark.parametrize("value", [False, None])
 @pytest.mark.parametrize("name", ["stream_match", "question_match"])
-def test_a_run_that_did_not_get_the_world_as_it_is_ends_the_command_in_error(
-    first, again, closed, bench, f1, name, value
+def test_a_score_meta_only_comparison_edit_with_stale_proof_is_refused(
+    first, again, closed, bench, f1, name, value, monkeypatch
 ):
-    """장부의 줄이 OK여도 투입이나 질문이 세계의 것과 다르면(또는 견주지 못했으면) 온전하지 않다."""
-    path = again / first.folder("base").name / "score_meta.json"
+    """score_meta만 바꾸고 비교 proof를 유지하면 값은 신뢰하지 않고 보고서를 만들지 않는다."""
+    run = again / first.folder("base").name
+    path = run / "score_meta.json"
+    proof = run / integrity.SCORE_COMPARISONS_FILE
+    proof_before = proof.read_bytes()
     meta = read(path)
     meta[name] = value
     meta["evidence_eligible"] = False
@@ -751,9 +755,16 @@ def test_a_run_that_did_not_get_the_world_as_it_is_ends_the_command_in_error(
     if value is False and name == "question_match":
         meta["question_difference"] = {"kind": "answer", "item_id": "F1-q2", "tier": "in"}
     path.write_text(json.dumps(meta))
+    book = again / "ledger.tsv"
+    before, kept = book.read_bytes(), doubles.tree(run)
+    calls = watch_scorer(monkeypatch)
     data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
     (row,) = data["runs"]
-    assert (row["did"], row["ledger"], row[name]) == ("skipped", "OK", value)
+    assert (row["run_id"], row["did"], row["ledger"]) == (run.name, "refused", "OK")
+    assert row[name] is None and row["reason"].startswith("LEDGER_MISMATCH")
+    assert calls == [] and data["out_dir"] is None
+    assert book.read_bytes() == before and doubles.tree(run) == kept
+    assert proof.read_bytes() == proof_before
 
 
 def runtimes(bench: Bench) -> list[int]:

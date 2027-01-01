@@ -271,7 +271,7 @@ def edit_json(path, **places):
 
 def relist(run):
     """DONE의 목록을 지금의 파일에 맞춘다: 심은 고장이 파일의 hash로는 드러나지 않게 한다."""
-    after = {"DONE", "carried.jsonl", "result.json", "score_meta.json"}
+    after = set(integrity.AFTER_DONE)
     outputs, _ = records.hash_outputs(run)
     edit_json(run / "DONE", outputs={k: v for k, v in outputs.items() if k not in after})
 
@@ -304,6 +304,68 @@ def refused(run, world, mode="gen", extra=(), oracle=None):
     argv = ["score", "--run-dir", str(run), "--oracle-dir", str(oracle or world / "oracle")]
     assert main.main([*argv, "--mode", mode, *extra]) == 2
     assert (doubles.tree(run), doubles.tree(world)) == before
+
+
+def promoted_comparison_run(tmp_path, f1, comparison):
+    """실제 비교 실패를 만든 뒤 score meta만 근거 자격 있음으로 고친 run."""
+    if comparison == "question_text":
+        harness = Harness(tmp_path, f1, arm="ctx-full", rendering="doc", mode="gen")
+        item_id = "F1-q2"
+        original = harness.questions[item_id].question
+        changed = f"{original} Please check the wording carefully."
+        opener = harness.arguments["open_backend"]
+        opener.answers = {**opener.answers, changed: opener.answers[original]}
+        already_changed = False
+
+        def altered_question(client, asked_item):
+            nonlocal already_changed
+            if asked_item == item_id and not already_changed:
+                already_changed = True
+                return harness.ask(client, asked_item, question=changed)
+            return harness.ask(client, asked_item)
+
+        run = harness.play(ask=altered_question)
+        match_field, difference_field = "question_match", "question_difference"
+    elif comparison == "stream_order":
+        harness = Harness(tmp_path, f1, arm="base", rendering="obs", mode="gen")
+
+        def swapped_near_input(client, tier):
+            if tier != "near":
+                return harness.feed(client, tier)
+            place = harness.tiers.index(tier)
+            start = harness.cuts[harness.tiers[place - 1]]["pieces"] if place else 0
+            end = harness.cuts["near"]["pieces"]
+            pieces = list(harness.stream[start:end])
+            assert len(pieces) >= 3
+            pieces[1], pieces[2] = pieces[2], pieces[1]
+            return harness.feed(client, tier, pieces=pieces)
+
+        run = harness.play(feed=swapped_near_input)
+        match_field, difference_field = "stream_match", "stream_difference"
+    else:
+        raise AssertionError(f"unknown comparison variant: {comparison}")
+
+    _, original_meta = scored(run, f1, mode="gen")
+    assert original_meta[match_field] is False
+    assert original_meta[difference_field] is not None
+    assert original_meta["evidence_eligible"] is False
+    assert original_meta["evidence_blockers"] == [match_field]
+
+    edit_json(
+        run / score.SCORE_META_FILE,
+        **{
+            match_field: True,
+            difference_field: None,
+            "evidence_eligible": True,
+            "evidence_blockers": [],
+        },
+    )
+    return run
+
+
+def make_legacy_scored_files(run):
+    """Remove the sidecar proof as if these scoring files predated that file."""
+    (run / integrity.SCORE_COMPARISONS_FILE).unlink()
 
 
 # --- (1) 채점 --------------------------------------------------------------------------------
@@ -360,12 +422,17 @@ def test_scoring_again_writes_the_same_bytes_and_leaves_the_run(tmp_path, f1, go
     before = doubles.tree(run)
     scored(run, f1)
     first = doubles.tree(run)
-    assert set(first) - set(before) == {"result.json", "score_meta.json"}
+    assert set(first) - set(before) == {
+        "result.json", "score_meta.json", integrity.SCORE_COMPARISONS_FILE,
+    }
     assert {name: first[name] for name in before} == before
     scored(run, f1)
     assert doubles.tree(run) == first
     meta = json.loads(first["score_meta.json"])
     assert meta["result_sha256"] == canon.sha256_hex(first["result.json"])
+    proof = first[integrity.SCORE_COMPARISONS_FILE]
+    assert len(proof) == 65 and proof.endswith(b"\n")
+    assert all(character in "0123456789abcdef" for character in proof[:-1].decode("ascii"))
 
 
 def test_the_end_record_and_its_hash_come_from_one_read(tmp_path, f1, good, monkeypatch):
@@ -467,6 +534,7 @@ def test_a_comparison_that_breaks_says_so(tmp_path, f1, good, monkeypatch, capsy
     run = copy_run(good, tmp_path)
     capsys.readouterr()
     whole, facts = scored(run, f1)
+    proof_before = (run / integrity.SCORE_COMPARISONS_FILE).read_bytes()
     assert capsys.readouterr().err == ""
 
     def failing(*given):
@@ -480,9 +548,11 @@ def test_a_comparison_that_breaks_says_so(tmp_path, f1, good, monkeypatch, capsy
         f"fcl-eval: {name} was not compared (RuntimeError)" for name in broken
     ]
     assert result == whole
-    assert meta == {
+    assert (run / integrity.SCORE_COMPARISONS_FILE).read_bytes() != proof_before
+    expected_meta = {
         **facts, **dict.fromkeys(broken), "evidence_eligible": False, "evidence_blockers": list(broken),
-    }  # fmt: skip
+    }
+    assert meta == expected_meta
 
 
 def test_a_run_that_sealed_no_readout_mode_is_invalid(tmp_path, f1):
@@ -1638,6 +1708,78 @@ def test_the_commands_run_from_a_clean_copy_with_a_tiny_model(tmp_path, f1):
     assert done.returncode == 0, done.stderr
     assert "무작위 초기화 모델, 근거 아님" in (tmp_path / "report/report.md").read_text()
     assert not [name for _, _, names in os.walk(code) for name in names if name.endswith(".pyc")]
+
+
+@pytest.mark.parametrize("comparison", ["question_text", "stream_order"])
+def test_a_real_comparison_failure_cannot_gain_evidence_by_editing_meta(
+    tmp_path, f1, comparison,
+):
+    run = promoted_comparison_run(tmp_path, f1, comparison)
+
+    with pytest.raises(ContractError) as rejected:
+        score.check_scored_with_done(integrity.open_run(run))
+
+    assert rejected.value.code == LEDGER_MISMATCH
+
+
+def test_a_changed_comparison_proof_is_refused(tmp_path, f1, good):
+    run = copy_run(good, tmp_path)
+    scored(run, f1)
+    proof = run / integrity.SCORE_COMPARISONS_FILE
+    original = proof.read_bytes()
+    first = b"0" if original[:1] != b"0" else b"1"
+    proof.write_bytes(first + original[1:])
+    before = doubles.tree(run)
+
+    with pytest.raises(ContractError) as rejected:
+        score.check_scored_with_done(integrity.open_run(run))
+
+    assert rejected.value.code == LEDGER_MISMATCH
+    assert doubles.tree(run) == before
+
+
+def test_a_legacy_true_comparison_needs_the_verified_world(tmp_path, f1, good):
+    run = copy_run(good, tmp_path)
+    _, meta = scored(run, f1)
+    assert meta["stream_match"] is True and meta["question_match"] is True
+    assert meta["evidence_eligible"] is True
+    make_legacy_scored_files(run)
+
+    with pytest.raises(ContractError) as unverified:
+        score.check_scored_with_done(integrity.open_run(run))
+    assert unverified.value.code == LEDGER_MISMATCH
+
+    record = json.loads(report.build([run], oracle_dir=f1 / "oracle")[report.REPORT_JSON])
+    assert record["runs"][0]["evidence_eligible"] is True
+
+
+def test_an_ineligible_legacy_comparison_is_returned_as_unknown(tmp_path, f1):
+    run = play(tmp_path, f1, origin="random-init")
+    _, original = scored(run, f1)
+    assert original["stream_match"] is True and original["question_match"] is True
+    assert original["evidence_eligible"] is False
+    make_legacy_scored_files(run)
+    before = doubles.tree(run)
+
+    _, meta, done = score.check_scored_with_done(integrity.open_run(run))
+
+    assert not (run / integrity.SCORE_COMPARISONS_FILE).exists()
+    assert done["status"] == "OK"
+    assert meta["stream_match"] is None and meta["stream_difference"] is None
+    assert meta["question_match"] is None and meta["question_difference"] is None
+    assert meta["evidence_eligible"] is False
+    assert meta["evidence_blockers"] == ["weights_origin", "stream_match", "question_match"]
+    assert doubles.tree(run) == before
+
+
+def test_a_legacy_meta_promotion_is_rejected_against_the_world(tmp_path, f1):
+    run = promoted_comparison_run(tmp_path, f1, "question_text")
+    make_legacy_scored_files(run)
+
+    with pytest.raises(ContractError) as rejected:
+        report.build([run], oracle_dir=f1 / "oracle")
+
+    assert rejected.value.code == LEDGER_MISMATCH
 
 
 def test_an_existing_diagnostic_score_cannot_gain_evidence_by_editing_meta(

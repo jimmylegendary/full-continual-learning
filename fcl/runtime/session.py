@@ -543,9 +543,7 @@ class Session:
             ),
             write_row=self.recorder.row,
             write_raw=self.recorder.raw,
-            on_exceeded=lambda items: self.recorder.event(
-                "budget-exceeded", reason=", ".join(items)
-            ),
+            on_exceeded=self._budget_exceeded,
             rows=resumed.rows if resumed else (),
         )
         self._open_prep()
@@ -965,7 +963,12 @@ class Session:
         if error.code == BUDGET_EXCEEDED or self.meter.exceeded:
             return
         where = method if method == self._op else f"{self._op} ({method})"
-        reason = f"{where}: {public_error_reason(error.message)}"[:240]
+        interrupted = (
+            self._compact_attempts
+            and self._compact_attempts[-1].get("outcome") == "interrupted"
+        )
+        detail = "compact generation was interrupted" if interrupted else public_error_reason(error.message)
+        reason = f"{where}: {detail}"[:240]
         with suppress(OSError):
             self._event("group-failed", error_code=error.code, reason=reason)
 
@@ -1001,7 +1004,10 @@ class Session:
             if failure is not None:
                 if feeds and _code(failure) == BUDGET_EXCEEDED:
                     self._spoil(f"the group call {method} in {self._op} was cut by the budget")
-                elif method != "ask" and isinstance(failure, ContractError):
+                elif (
+                    method != "ask" and isinstance(failure, ContractError)
+                    and self._compact_attempts is None
+                ):
                     self._group_failed(method, failure)
                 raise failure
 
@@ -1019,21 +1025,35 @@ class Session:
 
         def write(error: str | None) -> None:
             record = {
-                "kind": COMPACT_RECORD, "version": 1, "method": method, "tier": self.tier,
+                "kind": COMPACT_RECORD, "version": 2, "method": method, "tier": self.tier,
                 "source": origin, "row_start": before, "row_stop": len(self.meter.rows),
                 "error": error, "attempts": attempts,
             }
             if method == "end_feed":
+                marker = {
+                    "derived_sha256": sha256_hex(json_bytes(record)), "reason": method,
+                    "count": int(error is None and self._segment is not None),
+                }
+                if error is not None:
+                    marker["error_code"] = error
                 self._event(
-                    "compact-end-feed", derived_sha256=sha256_hex(json_bytes(record)),
-                    count=int(error is None and self._segment is not None),
+                    "compact-end-feed", **marker,
                 )
+            else:
+                marker = {
+                    "derived_sha256": sha256_hex(json_bytes(record)), "reason": method,
+                }
+                if error is not None:
+                    marker["error_code"] = error
+                self._event("compact-operation", **marker)
             self.recorder.append_optional(DERIVED_NAME, record)
 
         self._compact_attempts = attempts
         try:
             yield
         except Exception as error:
+            if isinstance(error, ContractError):
+                self._group_failed(method, error)
             with suppress(ContractError, OSError):
                 write(_code(error))
             raise
@@ -1816,3 +1836,9 @@ class Session:
 
     def _event(self, name: str, **fields) -> None:
         self.recorder.event(name, tier=self.tier, **fields)
+
+    def _budget_exceeded(self, items: Sequence[str]) -> None:
+        fields = {"reason": ", ".join(items)}
+        if self._compact_attempts is not None:
+            fields.update(tier=self.tier, segment=self._segment, count=len(self.meter.rows))
+        self.recorder.event("budget-exceeded", **fields)

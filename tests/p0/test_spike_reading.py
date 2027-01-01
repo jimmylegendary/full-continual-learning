@@ -1068,7 +1068,71 @@ def test_partial_unrelated_oom_keeps_picks_without_requiring_missing_calls(small
         "value": value, "world_hashes": {str(first.seed): first.world_hash},
     }  # fmt: skip
     assert {pick["seed"] for pick in value["picks"]} == {world.seed for world in small}
-    reading.validate_saved_value(part, "long.BS-2.unrelated.json", [world.seed for world in small])
+    reading.validate_saved_value(
+        part,
+        "long.BS-2.unrelated.json",
+        [world.seed for world in small],
+        selected_items_by_seed={
+            world.seed: [item.item_id for item in world.chosen()] for world in small
+        },
+        worlds_by_seed={world.seed: world for world in small},
+    )
+
+
+def test_a_normal_failed_pick_is_preserved_against_its_world(small, monkeypatch):
+    real_answer = worlds.World.answer_from
+    seed = small[0].seed
+
+    def settled_for_first_world(world, item_id, stmts):
+        if world.seed == seed:
+            return "settled"
+        return real_answer(world, item_id, stmts)
+
+    monkeypatch.setattr(worlds.World, "answer_from", settled_for_first_world)
+    value, _ = measure(small, "long.BS-2.unrelated")
+    assert all(pick["piece_ids"] is None for pick in value["picks"] if pick["seed"] == seed)
+    part = {
+        "stage": "long", "item": "BS-2", "config": "unrelated", "outcome": "ok",
+        "value": value,
+        "world_hashes": {str(world.seed): world.world_hash for world in small},
+    }  # fmt: skip
+    reading.validate_saved_value(
+        part,
+        "long.BS-2.unrelated.json",
+        [world.seed for world in small],
+        selected_items_by_seed={
+            world.seed: [item.item_id for item in world.chosen()] for world in small
+        },
+        worlds_by_seed={world.seed: world for world in small},
+    )
+
+
+@pytest.mark.parametrize("damage", ["discarded", "missing-piece"])
+def test_successful_unrelated_pick_matches_its_actual_world(small, damage):
+    value, _ = measure(small, "long.BS-2.unrelated")
+    pick = next(row for row in value["picks"] if row["piece_ids"] is not None)
+    if damage == "discarded":
+        pick["discarded"] = 999
+    else:
+        pick["piece_ids"][0] = f"not-in-world-{pick['seed']}"
+    part = {
+        "stage": "long", "item": "BS-2", "config": "unrelated", "outcome": "ok",
+        "value": value,
+        "world_hashes": {str(world.seed): world.world_hash for world in small},
+    }  # fmt: skip
+
+    selected_items_by_seed = {
+        world.seed: [item.item_id for item in world.chosen()]
+        for world in small
+    }
+    with pytest.raises(reading.SavedValueError):
+        reading.validate_saved_value(
+            part,
+            "long.BS-2.unrelated.json",
+            [world.seed for world in small],
+            selected_items_by_seed=selected_items_by_seed,
+            worlds_by_seed={world.seed: world for world in small},
+        )
 
 
 def test_successful_unrelated_sample_cannot_disappear_with_empty_call_views(small):
@@ -1085,7 +1149,15 @@ def test_successful_unrelated_sample_cannot_disappear_with_empty_call_views(smal
     }  # fmt: skip
 
     with pytest.raises(reading.SavedValueError):
-        reading.validate_saved_value(part, "long.BS-2.unrelated.json", [world.seed for world in small])
+        reading.validate_saved_value(
+            part,
+            "long.BS-2.unrelated.json",
+            [world.seed for world in small],
+            selected_items_by_seed={
+                world.seed: [item.item_id for item in world.chosen()] for world in small
+            },
+            worlds_by_seed={world.seed: world for world in small},
+        )
 
 
 def test_successful_unrelated_rejects_a_failed_pick_outside_the_sample(small):
