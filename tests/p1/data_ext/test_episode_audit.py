@@ -352,6 +352,74 @@ def test_rehashed_public_multi_sentence_statement_is_detected_with_prefix_or_suf
     assert not result.passed
 
 
+@pytest.mark.parametrize(
+    "surface, variant, prefix, lf_count, double_first_space",
+    [
+        ("question", 3, "Please answer. ", 2, True),
+        ("question", 0, "Please answer. ", 3, False),
+        ("statement", None, "Please answer. ", 3, False),
+        ("question", 0, "Please answer\n", 0, False),
+        ("question", 0, "Please answer\n", 3, False),
+    ],
+    ids=["r-edge-variant-3", "r-edge-variant-0", "statement", "prefix-lf", "mixed-lf"],
+)
+def test_rehashed_dev_surface_with_internal_lfs_is_detected(
+    sample, inputs, counter, tmp_path, surface, variant, prefix, lf_count, double_first_space,
+):
+    train, dev = bank("train"), bank("dev")
+
+    def replace(row):
+        if surface == "statement":
+            template = dev.statement_templates()[0]
+            fields = {
+                field
+                for _, field, _, _ in Formatter().parse(template)
+                if field is not None
+            }
+            body = template.format(**{field: "Tamera" for field in fields})
+            if lf_count:
+                body, replaced = re.subn(r"(?<=[A-Za-z]) +(?=[A-Za-z])", "\n", body, count=lf_count)
+                assert replaced == lf_count
+            text = prefix + body
+            row["pieces"][0]["text"] = text
+            return
+
+        original = None
+        slots = None
+        for question in row["questions"]:
+            if question["subtype"] != "r-edge":
+                continue
+            slots = next(
+                (found for template in train.question_templates()
+                 if (found := _template_slots(template, question["text"])) is not None),
+                None,
+            )
+            if slots is not None and "person" in slots:
+                original = question
+                break
+        assert original is not None and slots is not None
+        rendered = render_question("r-edge", "person", slots, dev, variant)
+        assert rendered.variants == (variant,)
+        body = rendered.text
+        if double_first_space:
+            body = body.replace(" ", "  ", 1)
+        if lf_count:
+            body, replaced = re.subn(r"(?<=[A-Za-z]) +(?=[A-Za-z])", "\n", body, count=lf_count)
+            assert replaced == lf_count
+        else:
+            assert "\n" not in body
+        text = prefix + body
+        original["text"] = text
+        original["question_id"] = make_question_id(row["world_id"], text)
+
+    path = _edit_stream(sample, tmp_path / "tampered", replace, counter)
+    result = audit.audit_episode_splits(path, *inputs, counter)
+    checks = {check.name: check for check in result.checks}
+    check_name = "question-hashes" if surface == "question" else "statement-hashes"
+    band_statuses = tuple(checks[f"{band}/{check_name}"].status for band in ("dev-A", "dev-B"))
+    assert (result.passed, band_statuses) == (False, (FAIL, FAIL))
+
+
 @pytest.mark.parametrize("surface", ["question", "statement"])
 def test_unmatched_multi_sentence_text_does_not_create_public_template_hash(
     sample, inputs, counter, tmp_path, surface,

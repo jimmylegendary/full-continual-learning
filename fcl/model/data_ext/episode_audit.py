@@ -248,6 +248,7 @@ def _surface_templates(
     public_fixed_words: set[str], *, mask_unmatched_unknowns: bool = False,
 ) -> set[str]:
     shapes = set()
+    max_match_tokens = max(1, max((len(expected) for _, expected in matchers), default=1))
     max_span = max(
         2,
         max(
@@ -257,7 +258,7 @@ def _surface_templates(
         ),
     )
 
-    def matching_templates(tokens: tuple[str, ...]) -> set[str]:
+    def matching_templates(tokens: Sequence[str]) -> set[str]:
         return {
             template
             for template, expected in matchers
@@ -286,6 +287,36 @@ def _surface_templates(
         normalized = _DATED.sub("", normalized)
         return _EPISODE_HEADER.sub("", normalized).strip()
 
+    def split_sentences(text: str) -> list[str]:
+        segments = []
+        for raw_segment in _SENTENCE_END.split(text):
+            segment = clean_candidate(raw_segment)
+            if segment:
+                segments.append(segment)
+        return segments
+
+    def add_spans(segments: Sequence[str], max_width: int) -> None:
+        candidates = [(segment, split_text.normalize(segment)) for segment in segments]
+        for start, (segment, tokens) in enumerate(candidates):
+            matched = matching_templates(tokens)
+            if matched:
+                shapes.update(matched)
+            else:
+                add_unmatched(segment)
+            if not tokens or len(tokens) >= max_match_tokens:
+                continue
+            candidate_tokens = list(tokens)
+            for end in range(start + 1, min(len(candidates), start + max_width)):
+                segment_tokens = candidates[end][1]
+                if not segment_tokens:
+                    continue
+                candidate_tokens.extend(segment_tokens)
+                if len(candidate_tokens) > max_match_tokens:
+                    break
+                matched = matching_templates(candidate_tokens)
+                if matched:
+                    shapes.update(matched)
+
     for text in texts:
         prepared = clean_candidate(text)
         if not prepared:
@@ -295,25 +326,12 @@ def _surface_templates(
             shapes.update(whole_match)
             continue
 
-        sentences = []
-        for raw_sentence in _SENTENCE_END.split(text):
-            sentence = clean_candidate(raw_sentence)
-            if sentence:
-                sentences.append(sentence)
-
-        for sentence in sentences:
-            singleton = matching_templates(split_text.normalize(sentence))
-            if singleton:
-                shapes.update(singleton)
-            else:
-                add_unmatched(sentence)
-
-        for start in range(len(sentences)):
-            for width in range(2, min(max_span, len(sentences) - start) + 1):
-                span = " ".join(sentences[start:start + width])
-                matched = matching_templates(split_text.normalize(span))
-                if matched:
-                    shapes.update(matched)
+        prepared_segments = split_sentences(prepared)
+        add_spans(prepared_segments, max_span)
+        raw_segments = split_sentences(text)
+        if raw_segments != prepared_segments:
+            raw_max_span = len(raw_segments) if "\n" in text else max_span
+            add_spans(raw_segments, raw_max_span)
     return shapes
 
 
