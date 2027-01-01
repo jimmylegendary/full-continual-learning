@@ -217,6 +217,10 @@ class _ReplayItem:
     parent_version: int | None = None
 
 
+class _ObservedTieredStore(TieredStore):
+    _requires_store_authority = True
+
+
 class SchemaStore:
     """Serialized lifecycle entry point over a private tiered payload store."""
 
@@ -226,8 +230,14 @@ class SchemaStore:
         self._current_sleep_index = SleepIndex(0)
         self._revoked_roots: frozenset[str] = frozenset()
         self._chain: tuple[ChainEntry, ...] = ()
-        self._tiers = TieredStore(archive_dir, policy)
+        self._tiers = _ObservedTieredStore(archive_dir, policy)
         _TIER_AUTHORITIES[self._tiers] = object()
+
+    def __copy__(self) -> SchemaStore:
+        raise FormatError("SchemaStore cannot be copied")
+
+    def __deepcopy__(self, memo: dict[int, object]) -> SchemaStore:
+        raise FormatError("SchemaStore cannot be copied")
 
     @classmethod
     def _from_validated(
@@ -1047,13 +1057,13 @@ def verify_chain(
             and entry.before_source_root_ids == state.source_root_ids
         )
 
-    def descends_from_root(item_id: str, root_id: str) -> bool:
+    def descends_from_roots(item_id: str, root_ids: set[str]) -> bool:
         cursor: str | None = item_id
         while cursor is not None:
             state = replay.get(cursor)
             if state is None:
                 return False
-            if root_id in state.source_root_ids:
+            if not root_ids.isdisjoint(state.source_root_ids):
                 return True
             cursor = state.parent_item_id
         return False
@@ -1243,7 +1253,7 @@ def verify_chain(
                     or entry.after_marks != (state.marks[0], state.marks[1], True)
                 ):
                     fail("revoke does not mark an eligible item")
-                if not descends_from_root(item_id, entry.root_id):
+                if not descends_from_roots(item_id, {entry.root_id}):
                     fail("revoke target does not descend from its claimed source root")
                 if (
                     entry.after_version != state.version
@@ -1255,7 +1265,7 @@ def verify_chain(
                     fail("revoke changes content, usage, roots, or layer")
                 state.marks = entry.after_marks
             elif entry.event == "use":
-                if set(state.source_root_ids) & replayed_roots:
+                if replayed_roots and descends_from_roots(item_id, replayed_roots):
                     fail("use references a revoked source root")
                 if (
                     state.marks[2]

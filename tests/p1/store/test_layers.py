@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import copy
 import math
 import os
 import stat
@@ -80,6 +81,15 @@ def _item(
 @pytest.fixture
 def store(tmp_path):
     return TieredStore(tmp_path / "archive", StorePolicy(k_res=1, archive_after_idle=5))
+
+
+@pytest.mark.parametrize("copier", (copy.copy, copy.deepcopy), ids=("copy", "deepcopy"))
+def test_tiered_store_cannot_be_copied(store, copier):
+    with pytest.raises(FormatError) as raised:
+        copier(store)
+
+    assert raised.value.code == BAD_REQUEST
+    assert raised.value.message == "TieredStore cannot be copied"
 
 
 def _bad_request(match=""):

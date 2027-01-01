@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
@@ -15,7 +16,7 @@ from torch import nn
 import fcl.model.store as store_api
 from fcl.contracts import canon
 from fcl.contracts.clock import SegmentClock
-from fcl.contracts.errors import BUDGET_EXCEEDED, CLOCK_MISMATCH, ContractError, FormatError
+from fcl.contracts.errors import BAD_REQUEST, BUDGET_EXCEEDED, CLOCK_MISMATCH, ContractError, FormatError
 from fcl.contracts.meter import MeterRecorder
 from fcl.model.contracts import placement
 from fcl.model.contracts.clocks import SleepIndex
@@ -34,6 +35,8 @@ from fcl.model.store import (
     StorePolicy,
     extract_signature,
     handle_store_action,
+    load_store,
+    save_store,
     verify_chain,
 )
 from fcl.model.store.tiers import TieredStore, deserialize_branch_bytes
@@ -394,6 +397,111 @@ def _rehash_chain(entries: tuple[ChainEntry, ...], replacements: dict[str, tuple
         rebuilt.append(candidate)
         previous = digest
     return tuple(rebuilt)
+
+
+def _rootless_child_store(tmp_path: Path) -> SchemaStore:
+    original = _store(tmp_path / "source", k_res=10)
+    original.add_item(_item("parent", root=ROOT_A), step=0, apply_ld7=False)
+    original.consolidate("parent", SleepIndex(1), SleepIndex(1), step=1)
+    original.spawn_child(
+        "parent", child_id="child", matrices=(Matrix("projection", 4, 3),), init_seed=23,
+        step=2, first_write=None, apply_ld7=False,
+    )
+
+    child_meta = original.get_meta("child")
+    child = _rebuild_item(child_meta, original.load_branch_copy("child"), ())
+    chain = _rehash_chain(
+        original.chain,
+        {"child": (child_meta.content_sha256, child.content_sha256)},
+    )
+    rootless = SchemaStore._from_validated(
+        tmp_path / "rootless-archive",
+        original.policy,
+        items=(
+            SchemaItem.from_meta(original.get_meta("parent"), original.load_branch_copy("parent")),
+            child,
+        ),
+        current_step=original.current_step,
+        current_sleep_index=original.current_sleep_index,
+        revoked_roots=original.revoked_roots,
+        chain=chain,
+    )
+    assert rootless.get_meta("child").lineage.source_root_ids == ()
+    rootless.record_assimilation_use("child", step=3)
+    revoked, _moves = rootless.revoke_source(ROOT_A, step=3)
+    assert revoked == ("child", "parent")
+    rootless.verify_chain()
+    return rootless
+
+
+def _move_root_revocation_before_use(chain: tuple[ChainEntry, ...]) -> tuple[ChainEntry, ...]:
+    reordered = list(chain)
+    use_index = next(index for index, entry in enumerate(reordered) if entry.event == "use")
+    root_index = next(index for index, entry in enumerate(reordered) if entry.event == "revoke_root")
+    use, root = reordered[use_index], reordered[root_index]
+    assert use.item_id == "child"
+    assert use.step == root.step == 3
+    assert use_index + 1 == root_index
+    reordered[use_index] = replace(root, seq=use.seq)
+    reordered[root_index] = replace(use, seq=root.seq)
+    return _rehash_chain(tuple(reordered), {})
+
+
+@pytest.mark.parametrize(
+    ("target", "message"),
+    (("store", "SchemaStore cannot be copied"), ("tiers", "TieredStore cannot be copied")),
+)
+@pytest.mark.parametrize("copier", (copy.copy, copy.deepcopy), ids=("copy", "deepcopy"))
+def test_store_handles_reject_shallow_and_deep_copy(tmp_path, target, message, copier):
+    store = _store(tmp_path)
+    value = store if target == "store" else store._tiers
+
+    with pytest.raises(FormatError) as caught:
+        copier(value)
+
+    assert caught.value.code == BAD_REQUEST
+    assert caught.value.message == message
+
+
+def test_unregistered_backing_tier_requires_managing_store(tmp_path):
+    store = _store(tmp_path)
+    unregistered = type(store._tiers)(tmp_path / "unregistered", store.policy)
+    operations = (
+        lambda: unregistered.apply_policy(0),
+        lambda: TieredStore.apply_policy(unregistered, 0),
+    )
+
+    for operation in operations:
+        with pytest.raises(FormatError) as caught:
+            operation()
+        assert caught.value.code == BAD_REQUEST
+        assert caught.value.message == "tier operation requires a managing SchemaStore"
+
+
+@pytest.mark.parametrize("entrypoint", ("verify_chain", "load_store"))
+def test_use_after_root_revocation_rejects_rootless_child(tmp_path, entrypoint):
+    store = _rootless_child_store(tmp_path)
+    invalid_chain = _move_root_revocation_before_use(store.chain)
+
+    if entrypoint == "verify_chain":
+        store._chain = invalid_chain
+        with pytest.raises(FormatError) as caught:
+            store.verify_chain()
+    else:
+        manifest_path = save_store(store, tmp_path / "snapshot")
+        manifest = canon.parse_json(manifest_path.read_bytes())
+        manifest["chain"] = [
+            {**entry.hash_payload(), "entry_sha256": entry.entry_sha256}
+            for entry in invalid_chain
+        ]
+        manifest["chain_length"] = len(invalid_chain)
+        manifest["chain_head_sha256"] = invalid_chain[-1].entry_sha256
+        manifest_path.write_bytes(canon.json_bytes(manifest))
+        with pytest.raises(FormatError) as caught:
+            load_store(tmp_path / "snapshot", archive_dir=tmp_path / "loaded-archive")
+
+    assert caught.value.code == BAD_REQUEST
+    assert caught.value.message == "invalid transition chain: use references a revoked source root"
 
 
 def test_commit_isolates_other_layers_and_near_opposite_ema_rolls_back(tmp_path):

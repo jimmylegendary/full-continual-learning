@@ -303,7 +303,10 @@ _TIER_AUTHORITIES: WeakKeyDictionary[TieredStore, object] = WeakKeyDictionary()
 
 def _check_tier_authority(tier: TieredStore, authority: object | None) -> None:
     required = _TIER_AUTHORITIES.get(tier)
-    if required is not None and authority is not required:
+    if required is None:
+        if type(tier)._requires_store_authority:
+            raise FormatError("tier operation requires a managing SchemaStore")
+    elif authority is not required:
         raise FormatError("tier operation requires store authority")
 
 
@@ -322,6 +325,8 @@ def _check_lifecycle_transition(
 
 class TieredStore:
     """Own schema metadata and one live payload per item."""
+
+    _requires_store_authority = False
 
     def __init__(self, archive_dir: str | Path, policy: StorePolicy) -> None:
         if type(policy) is not StorePolicy:
@@ -346,6 +351,12 @@ class TieredStore:
         self._transaction_frame: _TierTransaction | None = None
         with _archive_directory(self.archive_dir, create=True):
             pass
+
+    def __copy__(self) -> TieredStore:
+        raise FormatError("TieredStore cannot be copied")
+
+    def __deepcopy__(self, memo: dict[int, object]) -> TieredStore:
+        raise FormatError("TieredStore cannot be copied")
 
     @contextmanager
     def _transaction(self, *, _authority: object | None = None) -> Iterator[None]:
