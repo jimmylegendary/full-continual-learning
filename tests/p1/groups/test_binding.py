@@ -79,9 +79,16 @@ def tables(hope=True, melete=True) -> dict:
     return {"adapters": adapters, "arms": arms, "planned": planned}
 
 
-def test_the_registry_is_closed_now():
-    assert accepted(registry_state) == "closed"
+def test_the_registry_is_hope_only_now():
+    assert accepted(registry_state) == "hope-only"
+    assert accepted(registry_state, **tables(melete=False)) == "hope-only"
     assert accepted(registry_state, **tables(hope=False, melete=False)) == "closed"
+
+
+def test_only_hope_can_be_open_without_melete():
+    assert accepted(registry_state, **tables(hope=True, melete=False)) == "hope-only"
+    with refused(LEDGER_MISMATCH, "hope", "melete"):
+        registry_state(**tables(hope=False, melete=True))
 
 
 def test_the_registry_with_the_two_groups_is_open():
@@ -115,7 +122,6 @@ MIXED = {
     "only the arm, still planned": (
         _changed("arms", "melete", "mel-full", value=None, **SHUT), "melete",
     ),
-    "only hope": (tables(melete=False), "hope", "melete"),
     "only melete": (tables(hope=False), "hope", "melete"),
     "another class": (_changed("adapters", "melete", value=HOPE), "melete"),
     "another class of hope": (_changed("adapters", "hope", value=HOPE + "2"), "hope"),
@@ -156,8 +162,9 @@ def test_a_closed_group_requires_the_same_planned_phase_as_its_arm():
 def test_the_paths_lead_to_the_two_adapters():
     assert ADAPTER_PATHS == {"hope": HOPE, "melete": MELETE}
     assert ARM_OF_GROUP == {"hope": "hope-nosleep", "melete": "mel-full"}
-    table = {**registry.GROUP_ADAPTERS, **ADAPTER_PATHS}
-    assert registry.load_group_adapter("hope", table) is HopeAdapter
+    assert registry.group_adapter_path("hope") == HOPE
+    assert registry.load_group_adapter("hope") is HopeAdapter
+    table = {**registry.GROUP_ADAPTERS, "melete": MELETE}
     assert registry.load_group_adapter("melete", table) is MeleteAdapter
 
 
@@ -215,7 +222,6 @@ def runs(tiny_dir, tmp_path_factory):  # noqa: F811
     """arm → 끝난 run의 폴더. 등록표는 도는 동안만 바꾼다."""
     found = {}
     with pytest.MonkeyPatch.context() as patch:
-        patch.setitem(registry.ARMS["hope"], "hope-nosleep", None)
         patch.setitem(registry.ARMS["melete"], "mel-full", None)
         for arm, (adapter, group) in SUBJECTS.items():
             root = tmp_path_factory.mktemp(f"binding-{arm}")
@@ -463,7 +469,8 @@ def _block(text, head) -> str:
 
 def test_the_plain_text():
     text = render()
-    assert "등록표는 닫혀 있다" in text and "등록표는 열려 있다" not in text
+    assert "지금 등록표는 HOPE 군의 hope-nosleep을 열었다. hope와 Melete 군은 P1부터다." in text
+    assert "등록표는 열려 있다" not in text and "등록표는 닫혀 있다" not in text
     missed = {
         "mel-full": "fast_branch, writes, judge, rollback, store, sleep, ask_back",
     }
@@ -477,9 +484,13 @@ def test_the_plain_text():
             assert "등록표: P1부터\n" in block
             assert "planned_definition_sha256" in block and " definition_sha256" in block
             assert f"빈 자리에 아직 없는 것: {missed[arm]}" in block
-        elif group == "hope":
-            # 정의는 있고 빈 자리는 아니다
+        elif arm == "hope":
             assert "등록표: P1부터\n" in block
+            assert "planned_definition_sha256" not in block
+            assert "model_records.jsonl의 arm 줄" in block and " definition_sha256" in block
+            assert "빈 자리에 아직 없는 것" not in block
+        elif arm == "hope-nosleep":
+            assert "등록표: 지금 쓸 수 있다\n" in block
             assert "planned_definition_sha256" not in block
             assert "model_records.jsonl의 arm 줄" in block and " definition_sha256" in block
             assert "빈 자리에 아직 없는 것" not in block
@@ -487,25 +498,31 @@ def test_the_plain_text():
             assert "등록표: 지금 쓸 수 있다\n" in block
             assert "없다" in block and "arm의 이름" in block
             assert "빈 자리에 아직 없는 것" not in block
-    opening = _block(text, "등록표를 열 때")
-    for words in (f'"hope": "{HOPE}"', f'"melete": "{MELETE}"', '"hope-nosleep": None',
-                  '"mel-full": None', "PLANNED_GROUPS"):  # fmt: skip
+    opening = _block(text, "등록표를 바꿀 것")
+    for words in (
+        f'"hope": "{HOPE}"',
+        '"hope-nosleep": None',
+        "PLANNED_GROUPS",
+        "Melete 군은 P1에 예정되어",
+    ):
         assert words in opening
     assert '"hope": None' not in opening
+    assert f'"melete": "{MELETE}"' not in opening
+    assert '"mel-full": None' not in opening
     assert text.endswith("\n") and not text.endswith("\n\n")
     assert "|" not in text and "<" not in text
 
 
 def test_the_plain_text_tells_an_open_registry(monkeypatch):
-    for group, arm, path in (("hope", "hope-nosleep", HOPE), ("melete", "mel-full", MELETE)):
-        monkeypatch.setitem(registry.GROUP_ADAPTERS, group, path)
-        monkeypatch.setitem(registry.ARMS[group], arm, None)
-        monkeypatch.delitem(registry.PLANNED_GROUPS, group)
+    monkeypatch.setitem(registry.GROUP_ADAPTERS, "melete", MELETE)
+    monkeypatch.setitem(registry.ARMS["melete"], "mel-full", None)
+    monkeypatch.delitem(registry.PLANNED_GROUPS, "melete")
     text = render()
     assert "등록표는 열려 있다" in text and "등록표는 닫혀 있다" not in text
-    for row in ("1. base\n", "2. ctx-full\n", "4. hope-nosleep\n", "5. mel-full\n"):
+    for row in ("1. base\n", "2. ctx-full\n", "4. hope-nosleep\n"):
         assert "P1부터" not in _block(text, row)
     assert "P1부터" in _block(text, "3. hope\n")
+    assert "P1부터" not in _block(text, "5. mel-full\n")
     hope_nosleep = _block(text, "4. hope-nosleep\n")
     assert "등록표: 지금 쓸 수 있다" in hope_nosleep
     assert "placeholder.json" not in hope_nosleep

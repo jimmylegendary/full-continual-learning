@@ -34,6 +34,7 @@ from fcl.cli.commands import RANDOM_INIT_REVISION  # noqa: E402
 from fcl.contracts import files, ledger, scoring, vocab  # noqa: E402
 from fcl.contracts.canon import parse_json, root_id  # noqa: E402
 from fcl.contracts.errors import (  # noqa: E402
+    ARM_NOT_AVAILABLE,
     FEED_NOT_CLOSED,
     GROUP_NOT_AVAILABLE,
     REVISION_MISMATCH,
@@ -54,7 +55,10 @@ REDUCED = {"arms": ARMS, "tiers": ("in", "over2"), "renderings": ("obs",)}
 CONTEXT_ARM = "ctx-full"
 OVER_LIMIT = "over2"  # ctx-full이 답하지 못하는 칸
 CODE_SOURCES = ("git", "bootstrap")
-LATER_GROUPS = ("hope", "melete")
+LATER_GROUPS = (
+    ("hope", "hope", ARM_NOT_AVAILABLE),
+    ("melete", "mel-full", GROUP_NOT_AVAILABLE),
+)
 
 # 돌기로 한 명령. 세계를 받은 실행은 세계를 만드는 둘을 돌지 않는다
 WORLD_MAKERS = ("world-seeds", "world-generate")
@@ -556,11 +560,12 @@ def _sealed_model(facts):
 
 @condition("①", "later-groups-refused")
 def _later_groups(facts):
-    """hope와 melete의 세션은 P1부터라는 오류로 거부되고 아무것도 생기지 않는다."""
+    """hope/hope와 melete/mel-full이 각각 올바른 등록표 오류로 거부되고 아무것도 생기지 않는다."""
     lines = facts.done("later-groups")["output"]
-    told = {group: line["error"] for group, line in zip(LATER_GROUPS, lines, strict=True)}
+    told = {group: line["error"] for (group, _, _), line in zip(LATER_GROUPS, lines, strict=True)}
     good = all(
-        line["expected"] is True and line["error"]["code"] == GROUP_NOT_AVAILABLE for line in lines
+        line["expected"] is True and line["error"]["code"] == expected
+        for (_, _, expected), line in zip(LATER_GROUPS, lines, strict=True)
     )
     left = [name for name in ("runs", "state") if records.may_exist(facts.out / "later" / name)]
     return good and not left, {"errors": told, "created": left}

@@ -48,7 +48,6 @@ from fcl.contracts import files, vocab  # noqa: E402
 from fcl.contracts.canon import parse_json  # noqa: E402
 from fcl.contracts.errors import (  # noqa: E402
     FEED_NOT_CLOSED,
-    GROUP_NOT_AVAILABLE,
     REVISION_MISMATCH,
     ContractError,
     FormatError,
@@ -274,12 +273,12 @@ class Gate:
                      "--tokenizer", self.tokenizer, "--out", self / judging.AUDIT_FILE)  # fmt: skip
 
     def later_groups(self) -> None:
-        """① hope와 melete의 거부."""
+        """① hope의 arm과 Melete 군의 거부."""
         later = self / "later"
         self.script("later-groups", [
-            _refused(GROUP_NOT_AVAILABLE, "session", "start", "--group", group, *self.opening("ctx-full"),
+            _refused(code, "session", "start", "--group", group, *self.opening(arm),
                      "--state", later / "state" / group, "--runs-dir", later / "runs")
-            for group in judging.LATER_GROUPS
+            for group, arm, code in judging.LATER_GROUPS
         ])  # fmt: skip
 
     def opening(self, arm: str) -> tuple:

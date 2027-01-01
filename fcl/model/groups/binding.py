@@ -3,7 +3,7 @@
 arm의 이름은 세 곳에 있다: 정의(`fcl.model.contracts.arms`), 등록표(`fcl.contracts.registry`), run마다의
 manifest. run manifest에는 설정의 hash 하나만 있고 정의의 hash는 그 안에 덮여 있어 글자로 보이지 않는다.
 
-- `registry_state`: 등록표에서 두 군이 함께 닫혀 있는가, 함께 열려 있는가. 반만 연 것은 거부한다.
+- `registry_state`: 등록표에서 두 군이 함께 닫혀 있는가, HOPE만 열려 있는가, 함께 열려 있는가.
 - `identify_run`: run 폴더 하나가 무엇인가. `bench`는 시험대의 arm, `placeholder`는 빈 자리, `defined`는
   정의된 arm의 진짜 어댑터의 것이다.
 - `check_not_placeholder`: 빈 자리의 run을 군의 결과로 쓰지 못하게 한다.
@@ -11,12 +11,12 @@ manifest. run manifest에는 설정의 hash 하나만 있고 정의의 hash는 �
 run 폴더를 읽기만 한다. run manifest가 봉인한 것과 같은지, run이 온전히 끝났는지는 보지 않는다: 시험대의
 채점(`fcl.bench.eval`)의 몫이다.
 
-    python -m fcl.model.groups.binding
+python -m fcl.model.groups.binding
 
-은 이어짐과 등록표를 열 때 넣을 것을 평문으로 낸다.
+은 이어짐, 등록표의 현재 상태와 바꿀 내용을 평문으로 낸다.
 
-가정: P1을 P1a와 P1b로 나눈다(D-77의 추천안 (c)). 등록표를 열 때 두 군에서 arm을 하나씩 여는 것이
-여기에 기댄다.
+가정: P1을 P1a와 P1b로 나눈다(D-77의 추천안 (c)). 등록표에서 연 군마다 arm 하나만 열며, HOPE를 먼저
+열고 Melete는 뒤에 연다. 등록표는 닫힘, HOPE만 열림, 두 군 열림을 허용하고, 그 밖의 상태는 거부한다.
 """
 
 from __future__ import annotations
@@ -78,16 +78,22 @@ def registry_state(
     arms: Mapping[str, Mapping[str, str | None]] = registry.ARMS,
     planned: Mapping[str, str] = registry.PLANNED_GROUPS,
 ) -> str:
-    """두 군이 모두 닫혀 있으면 "closed", 모두 열려 있으면 "open". 섞인 것은 LEDGER_MISMATCH."""
+    """두 군의 등록 조합을 반환한다. HOPE만 연 상태는 "hope-only"다."""
     states = {group: _group_state(group, adapters, arms, planned) for group in ARM_OF_GROUP}
     if broken := [group for group, state in states.items() if state is None]:
         raise _mismatch(
             f"registry: {', '.join(broken)}: the adapter, the arms and the planned groups disagree"
         )
-    if len(set(states.values())) > 1:
+    pair = (states["hope"], states["melete"])
+    allowed = {
+        ("closed", "closed"): "closed",
+        ("open", "closed"): "hope-only",
+        ("open", "open"): "open",
+    }
+    if pair not in allowed:
         shown = ", ".join(f"{group} is {state}" for group, state in states.items())
-        raise _mismatch(f"registry: the two groups open together, but {shown}")
-    return states["hope"]
+        raise _mismatch(f"registry: only HOPE may be open alone, but {shown}")
+    return allowed[pair]
 
 
 # --- 정의 -----------------------------------------------------------------------------
@@ -208,11 +214,12 @@ def check_not_placeholder(run_dir: str | Path) -> RunArm:
 
 _STATE_WORDS = {
     "closed": "지금 등록표는 닫혀 있다: 두 군의 어댑터와 arm을 쓸 수 없다.",
+    "hope-only": "지금 등록표는 HOPE 군의 hope-nosleep을 열었다. hope와 Melete 군은 P1부터다.",
     "open": "지금 등록표는 열려 있다: 두 군의 이름으로 도는 것은 아래의 어댑터다.",
 }
 _DECIDED = (
-    "두 군은 함께 연다. 하나만 열었거나, 어댑터와 arm과 예정의 표가 서로 맞지 않으면 거부한다. 군의 다른 "
-    "arm이 열려 있어도 거부한다.",
+    "닫힘, HOPE만 열림, 두 군 열림을 허용한다. Melete만 열리거나 어댑터와 arm과 예정의 표가 서로 맞지 "
+    "않으면 거부한다. 각 열린 군에서는 지정 arm 하나만 허용한다.",
     f"run의 종류는 run 폴더의 파일로 정한다. {ARM_OF_GROUP['melete']}에 {MARKER_FILE}만 있으면 빈 자리"
     f"(placeholder), {RECORDS_FILE}만 있으면 정의된 arm(defined)이다. 시험대의 arm(bench)은 두 파일이 없다. "
     "자격 없는 arm에 표지가 있거나 두 파일이 함께 있거나 "
@@ -245,8 +252,8 @@ def render() -> str:
         _STATE_WORDS[registry_state()],
         "hope-nosleep은 빠른 가지에 쓰고 답한다. mel-full은 빈 자리다. hope는 Sleep이 갖춰진 뒤에 연다.",
         "",
-        "기댄 가정: P1을 P1a와 P1b로 나눈다(D-77의 추천안 (c)). 등록표를 열 때 두 군에서 arm을 하나씩 여는 "
-        "것이 여기에 기댄다.",
+        "기댄 가정: P1을 P1a와 P1b로 나눈다(D-77의 추천안 (c)). 등록표에서 연 군마다 arm 하나만 열며, "
+        "HOPE를 먼저 열고 Melete는 뒤에 연다. 허용 상태는 닫힘, HOPE만 열림, 두 군 열림이다.",
         "",
         "문서에 없어 이 코드가 정한 것",
         *(f"  {number}. {item}" for number, item in enumerate(_DECIDED, 1)),
@@ -267,12 +274,13 @@ def render() -> str:
             lines.append("   빈 자리에 아직 없는 것: " + ", ".join(missing(arm.name)))
     lines += [
         "",
-        "등록표를 열 때 바꿀 것(fcl/contracts/registry.py)",
-        "  1. GROUP_ADAPTERS에 넣을 두 줄",
-        *(f'     "{group}": "{path}"' for group, path in ADAPTER_PATHS.items()),
-        "  2. ARMS에서 쓸 수 있게 할 두 arm",
-        *(f'     {group}의 "{arm}": None' for group, arm in ARM_OF_GROUP.items()),
-        f"  3. PLANNED_GROUPS에서 뺄 두 군: {', '.join(ARM_OF_GROUP)}",
+        "등록표를 바꿀 것(fcl/contracts/registry.py)",
+        "  1. GROUP_ADAPTERS에 넣을 HOPE 군의 줄",
+        f'     "hope": "{ADAPTER_PATHS["hope"]}"',
+        "  2. ARMS에서 쓸 수 있게 할 HOPE arm",
+        '     hope의 "hope-nosleep": None',
+        "  3. PLANNED_GROUPS에서 뺄 군: hope",
+        "     Melete 군은 P1에 예정되어 있으며 T07b에서 다룬다.",
     ]
     return "\n".join(lines) + "\n"
 

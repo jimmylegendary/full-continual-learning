@@ -244,7 +244,6 @@ def melete_placeholder(code, model, tmp_path_factory):
     """두 군을 연 사본의 mel-full 빈 자리 run과 그 세계."""
     root = tmp_path_factory.mktemp("cf-open")
     shutil.copytree(code, root / "code")
-    uj1.open_registry(root / "code", uj1.HOPE_OPEN)
     uj1.open_registry(root / "code", uj1.MELETE_OPEN)
     found = uj1.run_script(root / "code", model, root / "out", "--arms", "mel-full")
     assert found.exit_code == 0, found.stderr
@@ -804,6 +803,11 @@ def test_every_command_of_the_procedure_can_be_read():
     modules = [words[2] for _, words in commands if words[0].endswith("/python")]
     assert modules == ["fcl.model.groups.binding", "fcl.model.data_ext", "experiments.p1.uj1.run_uj1",
                        "experiments.p1.uj1.ceiling_floor"]  # fmt: skip
+    [e2e] = [words for _, words in commands if words[:3] == [
+        ".venv/bin/python", "-m", "experiments.p1.uj1.run_uj1",
+    ]]
+    place = e2e.index("--arms")
+    assert e2e[place + 1] == "base,ctx-full,hope,mel-full"
     for _, words in commands:
         assert not [word for word in words if "$" in word or "<" in word], words
 
@@ -827,17 +831,31 @@ def test_the_options_of_the_procedure_are_those_of_the_commands():
 
 def test_the_procedure_says_what_it_must():
     text = README.read_text(encoding="utf-8")
-    heads = ["준비", "명령의 차례", "확인할 칸", "저장소에 넣는 것과 넣지 않는 것", "말할 수 있는 것과 없는 것"]
+    heads = ["준비", "명령의 차례", "HOPE 무작위 초기화 CPU rehearsal", "확인할 칸",
+             "저장소에 넣는 것과 넣지 않는 것", "말할 수 있는 것과 없는 것"]
     assert re.findall(r"^## (.*)$", text, re.MULTILINE) == heads
     for said in (
         "실제 가중치에서는 `--model-dir`과 `--base`를 함께 바꾼다",
         "빈 자리(`mel-full`)의 원장 줄을 저장소의 원장에 붙이지 않는다",
-        "`hope`는 `ARM_NOT_AVAILABLE`로 NOT RUN이고 `mel-full`은 PLACEHOLDER다",
-        "예상 종료 코드: 4 (등록표를 열어도 hope는 NOT RUN)",
+        "기본 등록표는 hope-only다",
+        "`hope`는 `ARM_NOT_AVAILABLE`, `mel-full`은 `GROUP_NOT_AVAILABLE`로 NOT RUN이다",
+        "both-open 표에서는 `mel-full`이 PLACEHOLDER다",
+        "E2E. 예상 종료 코드: 4 (hope와 mel-full은 NOT RUN)",
         "이 절차에 적힌 종료 코드로 끝난 실행의 폴더만 보고에 쓴다.",
         "`evidence_blockers`", "`random-init`이면 근거가 아니다", "걸리는 시간은 정하지 않았다",
+        "`model_records.jsonl`", "`check_against_ledger`",
     ):  # fmt: skip
         assert said in text, said
+
+
+def test_the_hope_rehearsal_text_lists_both_runs():
+    text = README.read_text(encoding="utf-8")
+    [block] = re.findall(r"```text\n(.*?)```", text, re.DOTALL)
+    assert "tests.p0.tiny_model --out \"$MODEL\" --seed 0 --world-names" in block
+    assert "--out \"$OUT_SINGLE\" --arms hope-nosleep" in block
+    assert "--out \"$OUT_DEFAULT\"" in block
+    assert "hope-nosleep만 실행. 예상 종료 코드: 0" in block
+    assert "기본 5-arm. 예상 종료 코드: 4" in block
 
 
 def test_the_procedure_can_be_public():

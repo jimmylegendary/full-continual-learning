@@ -25,6 +25,7 @@ from fcl.contracts.errors import (
     GROUP_NOT_AVAILABLE,
     ContractError,
 )
+from fcl.model.groups.hope import HopeAdapter
 from fcl.contracts.ledger import answer_requests
 from fcl.contracts.prompt import ANSWER_CUE, PROMPT_TEMPLATE_SHA256
 from fcl.runtime.backend.loader import open_backend
@@ -198,14 +199,34 @@ def test_closed_arms_are_refused(tmp_path, arm):
 
 
 @pytest.mark.parametrize(
-    ("group", "arm"),
-    [("hope", "hope"), ("hope", "hope-nosleep"), ("melete", "mel-full")],
+    ("group", "arm", "code"),
+    [
+        ("hope", "hope", ARM_NOT_AVAILABLE),
+        ("melete", "mel-full", GROUP_NOT_AVAILABLE),
+    ],
 )  # fmt: skip
-def test_the_groups_of_p1_are_refused(tmp_path, group, arm):
+def test_unavailable_group_and_arm_are_refused(tmp_path, group, arm, code):
     with running(open_backend=Opener(), groups=registry.GROUP_ADAPTERS) as client:
         response = client.send("session_start", start_payload(tmp_path, group=group, arm=arm))
-    assert response.error.code == GROUP_NOT_AVAILABLE and "P1부터" in response.error.message
+    assert response.error.code == code and "P1부터" in response.error.message
     assert not (tmp_path / "runs").exists()
+
+
+def test_the_registered_hope_arm_starts_and_can_reopen_feed(tmp_path):
+    opener = Opener()
+    assert registry.load_group_adapter("hope") is HopeAdapter
+    with running(open_backend=opener, groups=registry.GROUP_ADAPTERS) as client:
+        payload = start_payload(
+            tmp_path,
+            group="hope",
+            arm="hope-nosleep",
+            seeds={"world_seed": None},
+        )
+        started = client.ok("session_start", payload)
+        assert started["capabilities"] == ["reopen_feed"]
+        client.ok("shutdown")
+    assert len(opener.backends) == 1
+    assert client.exit_code == 0
 
 
 def test_the_two_arms_differ_only_in_the_settings_and_the_context(tmp_path):

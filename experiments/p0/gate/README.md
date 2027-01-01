@@ -113,7 +113,7 @@ echo "exit $?"
 | 단계 | 통과 조건 |
 |---|---|
 | 시작 | `fcl models check`가 성공한다. 고정 revision의 모델이다(리허설이면 무작위 초기화). 범위가 전체이거나 줄인 것이다. 코드가 커밋된 그대로이고 출처가 git이나 bootstrap이다. 세계를 만들었으면 seed를 정한 명령과 만든 명령이 0으로 끝났다. 세계가 dev이고, 감사가 0으로 끝났고, 감사한 뒤로 바뀌지 않았다 |
-| ① | 능력, W, arm 설정의 hash, state digest가 보인다. 모든 run에 봉인된 모델과 코드가 시작 때 확인한 것과 같다. 세션의 세계를 자른 tokenizer가 모델의 것이다. hope와 melete는 거부되고 아무것도 생기지 않는다 |
+| ① | 능력, W, arm 설정의 hash, state digest가 보인다. 모든 run에 봉인된 모델과 코드가 시작 때 확인한 것과 같다. 세션의 세계를 자른 tokenizer가 모델의 것이다. hope/hope는 `ARM_NOT_AVAILABLE`, melete/mel-full은 `GROUP_NOT_AVAILABLE`로 거부되고 아무것도 생기지 않는다 |
 | ② | 조각마다의 root ID, 순서, 시각이 넣은 차례로 남고 `stream_match`가 참이다 |
 | ③ | 투입을 닫기 전의 과제가 거부된다. 칸마다 유효한 문항 전부에 답이 하나씩 있다(관측은 28, 47, 66). 직접 답한 것과 옮긴 것이 겹치지 않는다. `question_match`가 참이다. ctx-full의 over2는 모두 불가이고 호출이 0이며, 그 밖에는 불가가 없고 직접 답한 칸마다 호출이 있다 |
 | ④ | run마다 장부의 줄이 OK이고 `ledger_match`가 참이며 INVALID 사유가 없다. 결과 상태는 NOT RUN, 등급은 0이다. run마다 온전히 닫혔다(아래). `evidence_eligible`이 참이고(리허설이면 거짓이고 막은 것이 가중치의 출처뿐이다. 참도 거짓도 아닌 값은 FAIL이다) 채점 파일이 지금의 그 run을 채점한 것이다. 보고서에 모든 run의 행이 칸마다 있고 상태와 등급이 채점의 것이며, 리허설의 표시는 리허설이면 모든 행에 있고 아니면 어디에도 없다. hash 사슬이 이어지고 줄마다 arm, 렌더링, 세 파일의 hash가 그 run의 것이다. `fcl ledger show`의 수가 장부를 더한 것이다 |

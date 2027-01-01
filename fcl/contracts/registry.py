@@ -22,9 +22,10 @@ from fcl.contracts.errors import ContractError, FormatError
 
 GROUP_ADAPTERS: Mapping[str, str] = {
     "transformer": "fcl.bench.arms.adapter:TransformerAdapter",
+    "hope": "fcl.model.groups.hope:HopeAdapter",
 }
 # 이름은 정해졌지만 구현이 아직 없는 군과 그것이 들어오는 phase
-PLANNED_GROUPS: Mapping[str, str] = {"hope": "P1", "melete": "P1"}
+PLANNED_GROUPS: Mapping[str, str] = {"melete": "P1"}
 
 
 def group_adapter_path(group: str, table: Mapping[str, str] = GROUP_ADAPTERS) -> str:
@@ -83,7 +84,7 @@ ARMS: Mapping[str, Mapping[str, str | None]] = {
     },
     "hope": {
         "hope": "P1",
-        "hope-nosleep": "P1",
+        "hope-nosleep": None,
     },
     "melete": {
         "mel-full": "P1",
