@@ -218,12 +218,15 @@ def test_common_writer_checks_cumulative_question_references(tmp_path, stage):
     extra = "What changed after the earlier observation?"
     extra_id = extension.make_question_id(ref.world_id, extra)
     contents = _contents(ref)
-    contents.update(dict.fromkeys(extension.CUE_FILES, b""))
     contents[extension.QUESTIONS] = extension.build_question_registry(ref.world_id, (*_pair().texts, extra))
     contents["oracle/cue_hard_items.jsonl"] = [{
         "kind": "v-rule", "question_id": extra_id, "gold": "sank", "subtype": "v-rule",
         "revision_stmt": "rev-1", "piece_id": "piece", "eval_after_piece_id": "piece",
         "final_valid": True,
+    }]
+    contents[extension.CUE_ROUTES] = [{
+        "piece_id": "piece", "boundary": "open", "route_hit": False,
+        "route_roles_out_hit": False, "recent_hit": False, "extracted_count": 0,
     }]
     if stage == "dev-repeat+thin-path":
         script_id = "s-0123456789abcdef"
@@ -309,6 +312,201 @@ def cli_stages(generated, counter, tmp_path_factory):
     cue = tmp_path_factory.mktemp("cli-cue") / "input"
     cue_hard.build_cue_hard(base, counter, cue)
     return base, cue
+
+
+def _copy_cue_stage(cue, tmp_path):
+    source = shutil.copytree(cue, tmp_path / "cue-input")
+    folders = list((source / "ext").iterdir())
+    assert len(folders) == 1
+    ext_dir = folders[0]
+    record = _manifest(ext_dir)
+    return source, ext_dir, record, extension.BaseRef(**record["base"])
+
+
+def _drop_cue_reference(ext_dir):
+    record = _manifest(ext_dir)
+    record["cue_world"] = None
+    _json(ext_dir / "manifest.json", record)
+
+
+def _reference_free_cue_copy(cue, tmp_path, remaining):
+    source, ext_dir, _, base_ref = _copy_cue_stage(cue, tmp_path)
+    items = _rows(ext_dir / extension.CUE_ITEMS)
+    routes = _rows(ext_dir / extension.CUE_ROUTES)
+    changes = {extension.CUE_ITEMS: items, extension.CUE_ROUTES: routes}
+    if remaining == "items":
+        changes[extension.CUE_ROUTES] = []
+    else:
+        question_ids = {row["question_id"] for row in items if row["kind"] == "v-rule"}
+        changes[extension.CUE_ITEMS] = []
+        changes[extension.QUESTIONS] = [
+            row for row in _rows(ext_dir / extension.QUESTIONS)
+            if row["question_id"] not in question_ids
+        ]
+    _rewrite(ext_dir, changes)
+    _drop_cue_reference(ext_dir)
+    shutil.rmtree(source / "cue-worlds")
+    return source, ext_dir, base_ref
+
+
+def _forge_route_piece(routes, items, piece_id):
+    anchors = {
+        anchor
+        for row in items if row["kind"] == "v-rule"
+        for anchor in (row["piece_id"], row["eval_after_piece_id"])
+    }
+    route = next((row for row in routes if row["piece_id"] not in anchors), routes[0])
+    previous = route["piece_id"]
+    route["piece_id"] = piece_id
+    for row in items:
+        if row["kind"] == "v-rule":
+            if row["piece_id"] == previous:
+                row["piece_id"] = piece_id
+            if row["eval_after_piece_id"] == previous:
+                row["eval_after_piece_id"] = piece_id
+    return routes, items
+
+
+@pytest.mark.parametrize("remaining", ["items", "routes"])
+def test_extension_writer_rejects_cue_rows_without_a_cue_reference(remaining, tmp_path):
+    ref = _ref()
+    contents = _contents(ref)
+    contents[extension.CUE_ITEMS] = (
+        [{"kind": "base", "item_id": "item"}] if remaining == "items" else []
+    )
+    contents[extension.CUE_ROUTES] = (
+        [{
+            "piece_id": "piece", "boundary": "none", "route_hit": False,
+            "route_roles_out_hit": False, "recent_hit": False, "extracted_count": 0,
+        }]
+        if remaining == "routes" else []
+    )
+    dest = tmp_path / "extension"
+    with pytest.raises(FormatError):
+        extension.write_extension(
+            dest, part="dev-repeat", column="dev-A", base=ref, cue_world=None,
+            rules={}, files_map=contents, allowed_files=extension.BASE_FILES | extension.CUE_FILES,
+        )
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("target", ["route-piece", "base-item"], ids=["forged-route-piece", "unknown-base-item"])
+def test_formation_scripts_rejects_cue_rows_outside_the_cue_world(
+    cli_stages, counter, tmp_path, target,
+):
+    base, cue = cli_stages
+    source, ext_dir, _, _ = _copy_cue_stage(cue, tmp_path)
+    if target == "route-piece":
+        rows = _rows(ext_dir / extension.CUE_ROUTES)
+        items = _rows(ext_dir / extension.CUE_ITEMS)
+        assert rows
+        rows, items = _forge_route_piece(rows, items, "unlisted-observation")
+        _rewrite(ext_dir, {extension.CUE_ROUTES: rows, extension.CUE_ITEMS: items})
+    else:
+        rows = _rows(ext_dir / extension.CUE_ITEMS)
+        assert any(row["kind"] == "base" for row in rows)
+        row = next(row for row in rows if row["kind"] == "base")
+        row["item_id"] = "unlisted-item"
+        _rewrite(ext_dir, {extension.CUE_ITEMS: rows})
+
+    out = tmp_path / "formation-output"
+    with pytest.raises(FormatError):
+        formation_scripts.build_formation_scripts(base, source, counter, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("remaining", ["items", "routes"])
+def test_read_extension_rejects_cue_rows_without_a_cue_reference(
+    cli_stages, remaining, tmp_path,
+):
+    _, cue = cli_stages
+    _, ext_dir, base_ref = _reference_free_cue_copy(cue, tmp_path, remaining)
+
+    with pytest.raises(FormatError):
+        extension.read_extension(
+            ext_dir, base=base_ref, allowed_files=extension.BASE_FILES | extension.CUE_FILES,
+        )
+
+
+@pytest.mark.parametrize("remaining", ["items", "routes"])
+def test_formation_scripts_rejects_cue_rows_without_a_cue_reference(
+    cli_stages, counter, remaining, tmp_path,
+):
+    base, cue = cli_stages
+    source, _, _ = _reference_free_cue_copy(cue, tmp_path, remaining)
+
+    out = tmp_path / "formation-output"
+    with pytest.raises(FormatError):
+        formation_scripts.build_formation_scripts(base, source, counter, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("mutation", ["duplicate", "empty"], ids=["duplicate-route-id", "missing-routes"])
+def test_read_extension_rejects_duplicate_or_missing_route_ids(cli_stages, mutation, tmp_path):
+    _, cue = cli_stages
+    _, ext_dir, _, base_ref = _copy_cue_stage(cue, tmp_path)
+    routes = _rows(ext_dir / extension.CUE_ROUTES)
+    assert routes
+    if mutation == "duplicate":
+        routes.append(dict(routes[0]))
+    else:
+        routes = []
+    _rewrite(ext_dir, {extension.CUE_ROUTES: routes})
+
+    with pytest.raises(FormatError):
+        extension.read_extension(
+            ext_dir, base=base_ref, allowed_files=extension.BASE_FILES | extension.CUE_FILES,
+        )
+
+
+@pytest.mark.parametrize("mutation", ["piece_id", "eval_after_piece_id", "mismatched-pair"])
+def test_read_extension_rejects_v_rule_anchor_outside_route_rows(cli_stages, mutation, tmp_path):
+    _, cue = cli_stages
+    _, ext_dir, _, base_ref = _copy_cue_stage(cue, tmp_path)
+    items = _rows(ext_dir / extension.CUE_ITEMS)
+    row = next(row for row in items if row["kind"] == "v-rule")
+    if mutation == "mismatched-pair":
+        route_ids = [entry["piece_id"] for entry in _rows(ext_dir / extension.CUE_ROUTES)]
+        row["eval_after_piece_id"] = next(piece_id for piece_id in route_ids if piece_id != row["piece_id"])
+    else:
+        row[mutation] = "unlisted-anchor"
+    _rewrite(ext_dir, {extension.CUE_ITEMS: items})
+
+    with pytest.raises(FormatError):
+        extension.read_extension(
+            ext_dir, base=base_ref, allowed_files=extension.BASE_FILES | extension.CUE_FILES,
+        )
+
+
+@pytest.mark.parametrize("mutation", ["forged", "missing-id", "reordered"])
+def test_open_cue_world_rejects_route_list_that_differs_from_marker(
+    cli_stages, counter, mutation, tmp_path,
+):
+    _, cue = cli_stages
+    source, ext_dir, _, base_ref = _copy_cue_stage(cue, tmp_path)
+    routes = _rows(ext_dir / extension.CUE_ROUTES)
+    items = _rows(ext_dir / extension.CUE_ITEMS)
+    assert len(routes) > 1
+    if mutation == "forged":
+        routes, items = _forge_route_piece(routes, items, "unlisted-observation")
+    elif mutation == "missing-id":
+        anchors = {
+            anchor
+            for row in items if row["kind"] == "v-rule"
+            for anchor in (row["piece_id"], row["eval_after_piece_id"])
+        }
+        index = next(index for index, row in enumerate(routes) if row["piece_id"] not in anchors)
+        routes.pop(index)
+    else:
+        routes.reverse()
+    _rewrite(ext_dir, {extension.CUE_ROUTES: routes, extension.CUE_ITEMS: items})
+    manifest = extension.read_extension(
+        ext_dir, base=base_ref, allowed_files=extension.BASE_FILES | extension.CUE_FILES,
+    )
+    cue_dir = source / "cue-worlds" / manifest.cue_world.world_id
+
+    with pytest.raises(FormatError):
+        cue_hard.open_cue_world(cue_dir, manifest=manifest, counter=counter, ext_dir=ext_dir)
 
 
 @pytest.mark.parametrize(("command", "overlap"), [

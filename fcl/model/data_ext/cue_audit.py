@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from fcl.bench.audit import split_text
-from fcl.bench.audit.report import FAIL, NOT_RUN, Check
+from fcl.bench.audit.report import FAIL, NOT_RUN, PASS, REPORT, Check
+from fcl.bench.audit.shortcuts import SHORTCUTS
 from fcl.bench.audit.worlds import audit_world
 from fcl.bench.data import render, replay
 from fcl.bench.data.banks import TemplateBank, bank
@@ -16,6 +17,7 @@ from fcl.bench.data.tokens import TokenCounter
 from fcl.contracts import canon, files, vocab
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from fcl.model.data_ext import worlds
+from fcl.model.data_ext import report as data_report
 from fcl.model.data_ext.extension import BaseRef, _CUE_MARKER, _plain_path, make_question_id
 
 if TYPE_CHECKING:
@@ -26,11 +28,39 @@ ITEMS = "oracle/cue_hard_items.jsonl"
 ROUTES = "oracle/cue_hard_routes.jsonl"
 _CUT_FINDINGS = frozenset(f"obs/{tier}: one more piece still fits" for tier in vocab.TIERS)
 _WORD = re.compile(r"[A-Za-z]+")
+_REPORTED_CHECKS = frozenset({
+    "L3", "L3-whole-domain", "settled-before-first-valid-cell",
+    *data_report._REPORTED_CHECKS, *(set(SHORTCUTS) - {"question-color"}),
+})
 
 
 @dataclass(frozen=True)
 class CueAudit:
     checks: tuple[Check, ...]
+
+
+def _validate_audit_checks(checks: Sequence[Check]) -> None:
+    """Require the complete, uniquely named audit with its one allowed cut failure."""
+    by_name: dict[str, Check] = {}
+    for check in checks:
+        if not isinstance(check, Check) or type(check.name) is not str or not check.name:
+            raise FormatError("cue world audit rejected: a check has an invalid record or name")
+        if check.name in by_name:
+            raise FormatError(f"cue world audit rejected: duplicate check {check.name}")
+        by_name[check.name] = check
+
+    expected = set(data_report._world_audit_requirements(checks)) | set(SHORTCUTS)
+    missing = sorted(expected - by_name.keys())
+    if missing:
+        raise FormatError(f"cue world audit rejected: missing required checks {missing}")
+
+    for name in expected - {"cuts"}:
+        check = by_name[name]
+        status = REPORT if name in _REPORTED_CHECKS else PASS
+        if check.status != status:
+            raise FormatError(
+                f"cue world audit rejected: {name} has status {check.status!r}, expected {status}"
+            )
 
 
 def audit_cue_world(base_ref: BaseRef, cue_dir, selection: CueSelection, counter: TokenCounter) -> CueAudit:
@@ -41,6 +71,7 @@ def audit_cue_world(base_ref: BaseRef, cue_dir, selection: CueSelection, counter
     _plain_path(root / files.WORLD_MANIFEST_NAME)
     worlds._refuse_sealed(root)
     audit = audit_world(root, counter)
+    _validate_audit_checks(audit.checks)
     failed = [check for check in audit.checks if check.status == FAIL]
     required = [check.name for check in audit.checks if check.status == NOT_RUN and check.required]
     cut_only = (

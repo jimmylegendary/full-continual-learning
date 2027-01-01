@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fcl.bench.audit import split_text
-from fcl.bench.audit.report import FAIL, NOT_RUN, Check, zero
+from fcl.bench.audit.report import FAIL, NOT_RUN, PASS, REPORT, Check, zero
 from fcl.bench.audit.splits import SEALED, audit_splits
 from fcl.bench.data import writer
 from fcl.bench.data.banks import bank
@@ -74,6 +74,21 @@ _VALUE_WORDS = {
     )
     for token in split_text.normalize(word)
 }
+_BAND_SURFACE_CHECKS = (
+    "names", "new-names", "verb-stems", "verb-inflections", "question-hashes",
+    "statement-hashes",
+)
+_BAND_GRAM_CHECKS = (
+    "train-Q/train-D", "train-Q/dev-D", "dev-Q/train-D", "dev-Q/dev-D",
+)
+_REQUIRED_PASS_CHECKS = frozenset({
+    "contract", "generator-version", "seeds", "F3-in-train", "L4", "L5", "L10",
+    "bank/question-hashes", "bank/statement-hashes", "bank/all-hashes",
+    *(f"{band}/{name}" for band in ("dev-A", "dev-B")
+      for name in (*_BAND_SURFACE_CHECKS, *_BAND_GRAM_CHECKS)),
+})
+_REQUIRED_REPORT_CHECKS = frozenset({"L5-first-token", "L10-context-overlap"})
+_REQUIRED_CHECKS = _REQUIRED_PASS_CHECKS | _REQUIRED_REPORT_CHECKS | {SEALED}
 
 
 @dataclass(frozen=True)
@@ -82,7 +97,14 @@ class SplitAudit:
 
     @property
     def passed(self) -> bool:
-        """The executed public checks all passed."""
+        """Required checks pass. Reports and the sealed-materials result are accounted for."""
+        by_name = {check.name: check for check in self.checks}
+        if len(by_name) != len(self.checks) or not _REQUIRED_CHECKS <= by_name.keys():
+            return False
+        if any(by_name[name].status != PASS for name in _REQUIRED_PASS_CHECKS):
+            return False
+        if any(by_name[name].status != REPORT for name in _REQUIRED_REPORT_CHECKS):
+            return False
         return all(
             check.status != FAIL and (check.status != NOT_RUN or check.name == SEALED)
             for check in self.checks
@@ -226,6 +248,14 @@ def _surface_templates(
     public_fixed_words: set[str], *, mask_unmatched_unknowns: bool = False,
 ) -> set[str]:
     shapes = set()
+    max_span = max(
+        2,
+        max(
+            (sum(bool(sentence.strip()) for sentence in _SENTENCE_END.split(template))
+             for template, _ in matchers),
+            default=1,
+        ),
+    )
 
     def matching_templates(tokens: tuple[str, ...]) -> set[str]:
         return {
@@ -251,25 +281,39 @@ def _surface_templates(
                 for token in tokens
             ))
 
-    for text in texts:
+    def clean_candidate(text: str) -> str:
         normalized = re.sub(r"\s+", " ", text).strip()
         normalized = _DATED.sub("", normalized)
-        normalized = _EPISODE_HEADER.sub("", normalized).strip()
-        if not normalized:
+        return _EPISODE_HEADER.sub("", normalized).strip()
+
+    for text in texts:
+        prepared = clean_candidate(text)
+        if not prepared:
             continue
-        whole_match = matching_templates(split_text.normalize(normalized))
+        whole_match = matching_templates(split_text.normalize(prepared))
         if whole_match:
             shapes.update(whole_match)
             continue
-        for sentence in _SENTENCE_END.split(normalized):
-            sentence = _DATED.sub("", sentence.strip())
-            if not sentence or _EPISODE_HEADER.fullmatch(sentence):
-                continue
-            matched = matching_templates(split_text.normalize(sentence))
-            if matched:
-                shapes.update(matched)
+
+        sentences = []
+        for raw_sentence in _SENTENCE_END.split(text):
+            sentence = clean_candidate(raw_sentence)
+            if sentence:
+                sentences.append(sentence)
+
+        for sentence in sentences:
+            singleton = matching_templates(split_text.normalize(sentence))
+            if singleton:
+                shapes.update(singleton)
             else:
                 add_unmatched(sentence)
+
+        for start in range(len(sentences)):
+            for width in range(2, min(max_span, len(sentences) - start) + 1):
+                span = " ".join(sentences[start:start + width])
+                matched = matching_templates(split_text.normalize(span))
+                if matched:
+                    shapes.update(matched)
     return shapes
 
 

@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
+from fcl.bench.data import replay
 from fcl.bench.data.tokens import TOKENIZER_FILE, TokenCounter
 from fcl.contracts import canon, files, vocab
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
@@ -344,7 +345,62 @@ def _read_rows(name: str, data: bytes) -> Iterable[dict]:
         yield _checked_row(name, canon.parse_json(line), seq, schema)
 
 
-def _check_rows(world_id: str, contents: Mapping[str, bytes]) -> None:
+def _check_script_rows(rows: Sequence[dict], learner_rows: Sequence[dict]) -> None:
+    """Check paired steps and evaluator events in one persisted formation script."""
+    header = rows[0]
+    step_pairs = [(row["after"], row["piece_id"]) for row in rows if row["kind"] == "step"]
+    learner_pairs = [(row["seq"], row["piece_id"]) for row in learner_rows]
+    if not step_pairs:
+        raise FormatError("an oracle script must contain at least one step")
+    if step_pairs != learner_pairs:
+        raise FormatError("oracle steps differ from the paired learner stream")
+
+    latest_step = 0
+    for row in rows[1:]:
+        if row["kind"] == "step":
+            latest_step = row["after"]
+            continue
+        if row["kind"] not in ("question", "reply"):
+            continue
+        if latest_step == 0 or row["after"] != latest_step:
+            raise FormatError("script events must follow the latest observation step")
+        if row["kind"] != "question":
+            continue
+        try:
+            replay.question_forms(row["subtype"], row["slots"], row["value_domain"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise FormatError("a script question has no supported evaluator form") from error
+        if row["gold"] == vocab.HOLD_ANSWER and (
+            header["script"] != "ask" or row["stage"] == "followup"
+        ):
+            raise FormatError("a held answer is allowed only before or after an ask reply")
+
+
+def _check_rows(
+    world_id: str, contents: Mapping[str, bytes], *, cue_world: BaseRef | None = None,
+) -> None:
+    cue_item_data = contents.get(CUE_ITEMS, b"")
+    cue_route_data = contents.get(CUE_ROUTES, b"")
+    if cue_world is None:
+        if cue_item_data or cue_route_data:
+            raise FormatError("cue rows require a cue-world reference")
+        cue_items, cue_routes = [], []
+    else:
+        cue_items = list(_read_rows(CUE_ITEMS, cue_item_data))
+        cue_routes = list(_read_rows(CUE_ROUTES, cue_route_data))
+        if not cue_routes:
+            raise FormatError("a cue-world reference requires routes")
+        route_ids = [row["piece_id"] for row in cue_routes]
+        if len(set(route_ids)) != len(route_ids):
+            raise FormatError("cue route piece IDs must be unique")
+        route_id_set = set(route_ids)
+        for row in cue_items:
+            if row["kind"] == "v-rule" and (
+                row["piece_id"] != row["eval_after_piece_id"]
+                or row["piece_id"] not in route_id_set
+            ):
+                raise FormatError("v-rule anchors must be the same listed cue route")
+
     questions = {}
     previous = ""
     for row in _read_rows(QUESTIONS, contents[QUESTIONS]):
@@ -370,10 +426,7 @@ def _check_rows(world_id: str, contents: Mapping[str, bytes]) -> None:
             if rows[0]["script_id"] != script_id:
                 raise FormatError("an oracle script header ID differs from its path stem")
             learner_rows = learner_scripts[script_id]
-            step_pairs = [(row["after"], row["piece_id"]) for row in rows if row["kind"] == "step"]
-            learner_pairs = [(row["seq"], row["piece_id"]) for row in learner_rows]
-            if step_pairs != learner_pairs:
-                raise FormatError("oracle steps differ from the paired learner stream")
+            _check_script_rows(rows, learner_rows)
             answer_checks.extend(
                 (row["gold"], row["question_id"]) for row in rows if row["kind"] == "question"
             )
@@ -385,9 +438,11 @@ def _check_rows(world_id: str, contents: Mapping[str, bytes]) -> None:
                     raise FormatError("a question pair must have three distinct questions")
                 answer_checks.extend((row["gold"], question_id) for question_id in ids)
         elif name == CUE_ITEMS:
-            for row in _read_rows(name, data):
+            for row in cue_items:
                 if row["kind"] == "v-rule":
                     answer_checks.append((row["gold"], row["question_id"]))
+        elif name == CUE_ROUTES:
+            continue
         elif name == NAME_SPANS:
             for row in _read_rows(name, data):
                 starts = [span["start"] for span in row["spans"]]
@@ -429,7 +484,7 @@ def write_extension(
     )
     record = asdict(manifest)
     _manifest_from(record, allowed_files)
-    _check_rows(base.world_id, contents)
+    _check_rows(base.world_id, contents, cue_world=cue_world)
     folder.mkdir(parents=True)
     for name, data in sorted(contents.items()):
         path = folder / name
@@ -439,8 +494,10 @@ def write_extension(
     return manifest
 
 
-def read_extension(folder, *, base: BaseRef, allowed_files: Iterable[str]) -> ExtensionManifest:
-    """Read the extension with its independently verified base reference."""
+def _read_extension_snapshot(
+    folder, *, base: BaseRef, allowed_files: Iterable[str],
+) -> tuple[ExtensionManifest, dict[str, bytes]]:
+    """Read a verified extension manifest and the exact bytes it authenticates."""
     root = _plain_path(folder)
     manifest_path = _plain_path(root / _MANIFEST)
     try:
@@ -460,7 +517,13 @@ def read_extension(folder, *, base: BaseRef, allowed_files: Iterable[str]) -> Ex
     for name, data in contents.items():
         if hashlib.sha256(data).hexdigest() != manifest.files[name]:
             raise ContractError(LEDGER_MISMATCH, f"the SHA-256 differs for {name}")
-    _check_rows(base.world_id, contents)
+    _check_rows(base.world_id, contents, cue_world=manifest.cue_world)
+    return manifest, contents
+
+
+def read_extension(folder, *, base: BaseRef, allowed_files: Iterable[str]) -> ExtensionManifest:
+    """Read the extension with its independently verified base reference."""
+    manifest, _ = _read_extension_snapshot(folder, base=base, allowed_files=allowed_files)
     return manifest
 
 

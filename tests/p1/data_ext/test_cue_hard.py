@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from fcl.bench.audit.report import FAIL, not_run, zero
+from fcl.bench.audit.report import FAIL, NOT_RUN, PASS, REPORT, not_run, zero
+from fcl.bench.audit.shortcuts import SHORTCUTS
 from fcl.bench.audit.worlds import audit_world
 from fcl.bench.data import assemble, render, replay, writer
 from fcl.bench.data.banks import bank
@@ -19,8 +20,8 @@ from fcl.bench.data.cuts import Cut
 from fcl.bench.data.hooks import PieceDraft
 from fcl.bench.data.splits import load_split
 from fcl.contracts import canon, files, vocab
-from fcl.contracts.errors import ContractError, FormatError
-from fcl.model.data_ext import cue_audit, cue_hard, worlds
+from fcl.contracts.errors import BAD_REQUEST, ContractError, FormatError
+from fcl.model.data_ext import cue_audit, cue_hard, report as data_report, worlds
 from fcl.model.data_ext.extension import (
     BASE_FILES,
     CUE_FILES,
@@ -265,7 +266,7 @@ def _json(path, record):
     path.write_bytes(canon.json_bytes(record) + b"\n")
 
 
-def _cue_extension(folder, base):
+def _cue_extension(folder, base, cue_world):
     text = "Which clue was recorded first?"
     question_id = make_question_id(base.world_id, text)
     base_row = {"kind": "base", "item_id": "base-item"}
@@ -278,7 +279,7 @@ def _cue_extension(folder, base):
         "route_roles_out_hit": False, "recent_hit": False, "extracted_count": 0,
     }
     write_extension(
-        folder, part="dev-repeat", column=base.seed_range, base=base, cue_world=None, rules={},
+        folder, part="dev-repeat", column=base.seed_range, base=base, cue_world=cue_world, rules={},
         files_map={
             QUESTIONS: build_question_registry(base.world_id, [text]), QUESTION_PAIRS: (),
             NEIGHBOURS: (), NAME_SPANS: (), cue_audit.ITEMS: (base_row, rule_row),
@@ -301,7 +302,7 @@ def _rehash_extension(folder, updates):
 @pytest.mark.parametrize("damage", ["base-unknown", "base-question-id", "rule-unknown", "route-question-id"])
 def test_rehashed_cue_oracle_rows_are_closed(generated, tmp_path, damage):
     folder = tmp_path / "extension"
-    _, question_text = _cue_extension(folder, generated.original.base)
+    _, question_text = _cue_extension(folder, generated.original.base, generated.manifest.cue_world)
     items = [canon.parse_json(line) for line in (folder / cue_audit.ITEMS).read_bytes().splitlines()]
     routes = [canon.parse_json(line) for line in (folder / cue_audit.ROUTES).read_bytes().splitlines()]
     if damage == "base-unknown":
@@ -324,7 +325,7 @@ def test_rehashed_cue_oracle_rows_are_closed(generated, tmp_path, damage):
 @pytest.mark.parametrize("form", ["froze", "freeze"])
 def test_rehashed_cue_question_rejects_gold_and_outcome_form_leak(generated, tmp_path, form):
     folder = tmp_path / "extension"
-    old_question_id, old_text = _cue_extension(folder, generated.original.base)
+    old_question_id, old_text = _cue_extension(folder, generated.original.base, generated.manifest.cue_world)
     items = [canon.parse_json(line) for line in (folder / cue_audit.ITEMS).read_bytes().splitlines()]
     leaked_text = f"{old_text} {form.upper()}."
     new_question_id = make_question_id(generated.original.base.world_id, leaked_text)
@@ -338,7 +339,7 @@ def test_rehashed_cue_question_rejects_gold_and_outcome_form_leak(generated, tmp
 
 def test_rehashed_cue_question_answer_substrings_are_not_word_matches(generated, tmp_path):
     folder = tmp_path / "extension"
-    old_question_id, old_text = _cue_extension(folder, generated.original.base)
+    old_question_id, old_text = _cue_extension(folder, generated.original.base, generated.manifest.cue_world)
     items = [canon.parse_json(line) for line in (folder / cue_audit.ITEMS).read_bytes().splitlines()]
     safe_text = f"{old_text} The note used the word defroze."
     new_question_id = make_question_id(generated.original.base.world_id, safe_text)
@@ -516,6 +517,101 @@ def clean_audit(generated, counter):
     result = audit_world(generated.cue, counter)
     assert [check.name for check in result.checks if check.status == FAIL] == ["cuts"]
     return result
+
+
+def _run_cue_audit_entrypoint(entrypoint, generated, counter, out, monkeypatch):
+    if entrypoint == "direct":
+        return cue_audit.audit_cue_world(
+            generated.manifest.base, generated.cue, generated.selection, counter,
+        )
+    monkeypatch.setattr(cue_hard, "load_verified_base", lambda *args: generated.world)
+    return cue_hard.build_cue_hard(generated.input, counter, out)
+
+
+@pytest.mark.parametrize("entrypoint", ["direct", "build"])
+def test_clean_cue_audit_has_a_complete_unique_cut_exception(
+    generated, clean_audit, counter, tmp_path, monkeypatch, entrypoint,
+):
+    names = [check.name for check in clean_audit.checks]
+    required = set(data_report._world_audit_requirements(clean_audit.checks))
+    by_name = {check.name: check for check in clean_audit.checks}
+    cuts = [check for check in clean_audit.checks if check.name == "cuts"]
+    reported = {
+        "L3", "L3-whole-domain", "settled-before-first-valid-cell",
+        *data_report._REPORTED_CHECKS, *SHORTCUTS[1:],
+    }
+    assert set(data_report._WORLD_BASE_CHECKS) <= set(names)
+    assert required | set(SHORTCUTS) <= set(names)
+    assert len(names) == len(set(names))
+    assert len(cuts) == 1 and cuts[0].status == FAIL
+    assert cuts[0].value == len(cuts[0].findings) > 0
+    assert all(finding in cue_audit._CUT_FINDINGS for finding in cuts[0].findings)
+    assert all(check.status != FAIL for check in clean_audit.checks if check.name != "cuts")
+    assert all(by_name[name].status == REPORT for name in reported)
+    assert all(by_name[name].status == PASS for name in required - reported - {"cuts"})
+    assert by_name["question-color"].status == PASS
+    assert not any(check.status == NOT_RUN and check.required for check in clean_audit.checks)
+    out = tmp_path / "out"
+    result = _run_cue_audit_entrypoint(entrypoint, generated, counter, out, monkeypatch)
+    if entrypoint == "direct":
+        assert result.checks == clean_audit.checks
+    else:
+        assert len(result) == 1
+        assert out.is_dir()
+
+
+@pytest.mark.parametrize("entrypoint", ["direct", "build"])
+@pytest.mark.parametrize("missing", [
+    "contract", "V0-36", "L4", "cuts", "evidence-density", "cuts-only",
+], ids=["contract", "exposure", "L4", "cuts-omitted", "report-check", "cuts-only"])
+def test_cue_audit_rejects_missing_expected_check(
+    generated, clean_audit, counter, tmp_path, monkeypatch, entrypoint, missing,
+):
+    required = set(data_report._world_audit_requirements(clean_audit.checks))
+    if missing == "cuts-only":
+        checks = (next(check for check in clean_audit.checks if check.name == "cuts"),)
+    else:
+        assert missing in required
+        checks = tuple(check for check in clean_audit.checks if check.name != missing)
+    monkeypatch.setattr(cue_audit, "audit_world", lambda *args: replace(clean_audit, checks=checks))
+    out = tmp_path / "out" if entrypoint == "build" else None
+    with pytest.raises(FormatError) as raised:
+        _run_cue_audit_entrypoint(entrypoint, generated, counter, out, monkeypatch)
+    if out is not None:
+        assert not out.exists()
+    assert raised.value.code == BAD_REQUEST
+
+
+@pytest.mark.parametrize("entrypoint", ["direct", "build"])
+def test_cue_audit_rejects_duplicate_check_name(
+    generated, clean_audit, counter, tmp_path, monkeypatch, entrypoint,
+):
+    duplicate = next(check for check in clean_audit.checks if check.name == "L4")
+    checks = (*clean_audit.checks, duplicate)
+    monkeypatch.setattr(cue_audit, "audit_world", lambda *args: replace(clean_audit, checks=checks))
+    out = tmp_path / "out" if entrypoint == "build" else None
+    with pytest.raises(FormatError) as raised:
+        _run_cue_audit_entrypoint(entrypoint, generated, counter, out, monkeypatch)
+    if out is not None:
+        assert not out.exists()
+    assert raised.value.code == BAD_REQUEST
+
+
+@pytest.mark.parametrize("entrypoint", ["direct", "build"])
+def test_cue_audit_rejects_not_run_expected_check_without_required_flag(
+    generated, clean_audit, counter, tmp_path, monkeypatch, entrypoint,
+):
+    checks = tuple(
+        not_run(check.name, "unexpectedly not run") if check.name == "L4" else check
+        for check in clean_audit.checks
+    )
+    monkeypatch.setattr(cue_audit, "audit_world", lambda *args: replace(clean_audit, checks=checks))
+    out = tmp_path / "out" if entrypoint == "build" else None
+    with pytest.raises(FormatError) as raised:
+        _run_cue_audit_entrypoint(entrypoint, generated, counter, out, monkeypatch)
+    if out is not None:
+        assert not out.exists()
+    assert raised.value.code == BAD_REQUEST
 
 
 @pytest.mark.parametrize("damage", ["over-limit", "L4", "required-not-run"])

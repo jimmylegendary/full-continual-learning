@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import re
 import shutil
+from dataclasses import replace
 from string import Formatter
 
 import pytest
 
 from fcl.bench.audit import split_text
 from fcl.bench.audit.measures import new_names
-from fcl.bench.audit.report import FAIL, NOT_RUN, PASS
+from fcl.bench.audit.report import FAIL, NOT_RUN, PASS, REPORT
 from fcl.bench.audit.splits import SEALED, _load
 from fcl.bench.data.banks import bank
 from fcl.bench.data.render import render_question
@@ -219,6 +220,199 @@ def test_rehashed_dev_question_with_whitespace_keeps_its_slots_and_gold(
     for band in ("dev-A", "dev-B"):
         check = checks[f"{band}/question-hashes"]
         assert check.status == FAIL, "actual episode uses a whitespace-variant dev question"
+
+
+@pytest.mark.parametrize(
+    "decoration", ["doubled-space", "prefix", "suffix"],
+    ids=["doubled-first-space", "sentence-prefix", "sentence-suffix"],
+)
+def test_rehashed_two_sentence_dev_question_is_detected_with_prefix_or_suffix(
+    sample, inputs, counter, tmp_path, decoration,
+):
+    train, dev = bank("train"), bank("dev")
+    rows = [
+        canon.parse_json(line)
+        for line in (sample / ol1.EPISODES_FILE).read_bytes().splitlines()
+    ]
+    source = None
+    for record_index, row in enumerate(rows):
+        for question in row["questions"]:
+            if question["subtype"] != "r-edge":
+                continue
+            slots = next(
+                (found for template in train.question_templates()
+                 if (found := _template_slots(template, question["text"])) is not None),
+                None,
+            )
+            if slots is not None and "person" in slots:
+                source = record_index, dict(question), slots
+                break
+        if source is not None:
+            break
+    assert source is not None, "the seed-zero stream must include an r-edge person question"
+    record_index, original, slots = source
+    rendered = render_question("r-edge", "person", slots, dev, 3)
+    assert rendered.variants == (3,)
+    sentences = [
+        part for part in re.split(r"(?<=[.?!])\s+|\n", rendered.text.strip()) if part
+    ]
+    assert len(sentences) == 2
+    question_text = rendered.text.replace(" ", "  ", 1)
+    if decoration == "prefix":
+        question_text = "Please answer. " + question_text
+    elif decoration == "suffix":
+        question_text += " Please answer."
+    assert "  " in question_text
+    assert slots["person"] in question_text
+
+    def replace(row):
+        target = next(q for q in row["questions"] if q["question_id"] == original["question_id"])
+        target["text"] = question_text
+        target["question_id"] = make_question_id(row["world_id"], question_text)
+
+    path = _edit_stream(sample, tmp_path / "tampered", replace, counter, record_index)
+    rewritten = [
+        canon.parse_json(line)
+        for line in (path / ol1.EPISODES_FILE).read_bytes().splitlines()
+    ][record_index]
+    actual = next(q for q in rewritten["questions"] if q["text"] == question_text)
+    assert actual["question_id"] == make_question_id(rewritten["world_id"], question_text)
+    assert actual["question_id"] != original["question_id"]
+    for field in ("gold", "evidence_pieces", "superseded_pieces"):
+        assert actual[field] == original[field]
+    assert rewritten["episode_id"] == rows[record_index]["episode_id"]
+
+    manifest = canon.parse_json((path / ol1.MANIFEST_FILE).read_bytes())
+    episode_path = path / ol1.EPISODES_FILE
+    assert manifest["files"][ol1.EPISODES_FILE] == canon.sha256_file(episode_path)
+    all_rows = [canon.parse_json(line) for line in episode_path.read_bytes().splitlines()]
+    question_tokens = sum(
+        counter.count(f'{question["text"]}\nAnswer: {question["gold"]}\n')
+        for row in all_rows for question in row["questions"]
+    )
+    assert manifest["tokens"]["questions"] == question_tokens
+    assert manifest["tokens"]["total"] == manifest["tokens"]["pieces"] + question_tokens
+    total = manifest["tokens"]["total"]
+    assert manifest["estimated_worlds_for_50m"] == (
+        (ol1.TOKEN_BUDGET * manifest["count"] + total - 1) // total if total else None
+    )
+
+    result = audit.audit_episode_splits(path, *inputs, counter)
+    checks = {check.name: check for check in result.checks}
+    for band in ("dev-A", "dev-B"):
+        assert checks[f"{band}/question-hashes"].status == FAIL
+    assert not result.passed
+
+
+@pytest.mark.parametrize("decoration", ["prefix", "suffix"], ids=["sentence-prefix", "sentence-suffix"])
+def test_rehashed_public_multi_sentence_statement_is_detected_with_prefix_or_suffix(
+    sample, inputs, counter, tmp_path, decoration,
+):
+    dev = bank("dev")
+    values = {
+        field: "Tamera"
+        for template in dev.statement_templates()
+        for _, field, _, _ in Formatter().parse(template)
+        if field is not None
+    }
+    rendered = []
+    for template in dev.statement_templates():
+        try:
+            text = template.format(**values)
+        except KeyError:
+            continue
+        sentences = [part for part in re.split(r"(?<=[.?!])\s+|\n", text.strip()) if part]
+        if len(sentences) == 1 and text.endswith((".", "?", "!")):
+            rendered.append(text)
+        if rendered:
+            break
+    assert rendered, "the public bank must provide a renderable statement sentence"
+    public_statement = rendered[0]
+    split_at = public_statement.index(" ")
+    multi_sentence = (
+        public_statement[:split_at] + ". " + public_statement[split_at + 1:]
+    )
+    assert split_text.normalize(multi_sentence) == split_text.normalize(public_statement)
+    assert len([
+        part for part in re.split(r"(?<=[.?!])\s+|\n", multi_sentence.strip()) if part
+    ]) == 2
+    if decoration == "prefix":
+        statement = "Please answer. " + multi_sentence + " Thank you."
+    else:
+        statement = "Thank you. " + multi_sentence + " Please answer."
+
+    def replace(row):
+        row["pieces"][0]["text"] = statement
+
+    path = _edit_stream(sample, tmp_path / "tampered", replace, counter)
+    result = audit.audit_episode_splits(path, *inputs, counter)
+    checks = {check.name: check for check in result.checks}
+    for band in ("dev-A", "dev-B"):
+        assert checks[f"{band}/statement-hashes"].status == FAIL
+    assert not result.passed
+
+
+@pytest.mark.parametrize("surface", ["question", "statement"])
+def test_unmatched_multi_sentence_text_does_not_create_public_template_hash(
+    sample, inputs, counter, tmp_path, surface,
+):
+    text = "Zorvel. Quentil. Nefru."
+
+    def replace(row):
+        if surface == "question":
+            _question(row, text)
+        else:
+            row["pieces"][0]["text"] = text
+
+    path = _edit_stream(sample, tmp_path / "tampered", replace, counter)
+    result = audit.audit_episode_splits(path, *inputs, counter)
+    checks = {check.name: check for check in result.checks}
+    assert result.passed
+    for band in ("dev-A", "dev-B"):
+        assert checks[f"{band}/question-hashes"].status == PASS
+        assert checks[f"{band}/statement-hashes"].status == PASS
+
+
+def test_split_audit_requires_nonempty_checks():
+    assert not audit.SplitAudit(()).passed
+
+
+def test_split_audit_rejects_a_missing_public_core_or_band_check(sample, inputs, counter):
+    result = audit.audit_episode_splits(sample, *inputs, counter)
+    assert result.passed
+    required = {
+        "contract", "generator-version", "seeds", "F3-in-train", "L4", "L5", "L10",
+        "bank/question-hashes", "bank/statement-hashes", "bank/all-hashes",
+        "L5-first-token", "L10-context-overlap", SEALED,
+    }
+    per_band = (
+        "names", "new-names", "verb-stems", "verb-inflections", "question-hashes",
+        "statement-hashes", "train-Q/train-D", "train-Q/dev-D", "dev-Q/train-D", "dev-Q/dev-D",
+    )
+    required.update(f"{band}/{name}" for band in ("dev-A", "dev-B") for name in per_band)
+    assert required <= {check.name for check in result.checks}
+    for missing in sorted(required):
+        incomplete = audit.SplitAudit(tuple(
+            check for check in result.checks if check.name != missing
+        ))
+        assert not incomplete.passed, f"missing required check {missing} must not pass"
+
+
+def test_split_audit_requires_pass_for_required_checks_and_keeps_report_semantics(
+    sample, inputs, counter,
+):
+    result = audit.audit_episode_splits(sample, *inputs, counter)
+    checks = {check.name: check for check in result.checks}
+    assert result.passed
+    assert checks["L5-first-token"].status == REPORT
+    assert checks["L10-context-overlap"].status == REPORT
+    assert checks[SEALED].status == NOT_RUN
+
+    changed = tuple(
+        replace(check, status=REPORT) if check.name == "contract" else check
+        for check in result.checks
+    )
+    assert not audit.SplitAudit(changed).passed
 
 
 @pytest.mark.parametrize(

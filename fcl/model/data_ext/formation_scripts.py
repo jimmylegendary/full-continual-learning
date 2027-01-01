@@ -19,12 +19,13 @@ from fcl.bench.data.banks import TemplateBank, bank
 from fcl.bench.data.cuts import Query
 from fcl.bench.data.tokens import TokenCounter
 from fcl.contracts import canon, files, matching, vocab
-from fcl.contracts.errors import ContractError, FormatError
+from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from fcl.model.data_ext import worlds
-from fcl.model.data_ext.cue_hard import _world_folders, open_cue_world
+from fcl.model.data_ext.cue_hard import _check_base_item_ids, _world_folders, open_cue_world
 from fcl.model.data_ext.ext_base import load_verified_base
 from fcl.model.data_ext.extension import (
     BASE_FILES,
+    CUE_ITEMS,
     CUE_FILES,
     FORMATION_M,
     QUESTIONS,
@@ -32,6 +33,7 @@ from fcl.model.data_ext.extension import (
     ExtensionManifest,
     _check_oracle,
     _plain_path,
+    _read_extension_snapshot,
     _read_rows,
     build_question_registry,
     check_base_world,
@@ -505,13 +507,22 @@ def _stage_extension(
     world_id = manifest.base.world_id
     base = load_verified_base(base_dir, manifest.base, counter, stage / "base" / world_id)
     publish = stage / "publish"
+    verified_manifest, contents = _read_extension_snapshot(
+        ext_dir, base=manifest.base, allowed_files=BASE_FILES | CUE_FILES,
+    )
+    if verified_manifest != manifest:
+        raise ContractError(LEDGER_MISMATCH, "the input extension differs from its verified manifest")
     if cue_dir is not None:
-        open_cue_world(cue_dir, manifest=manifest, counter=counter)
+        open_cue_world(cue_dir, manifest=manifest, counter=counter, ext_dir=ext_dir)
+        _check_base_item_ids(
+            list(_read_rows(CUE_ITEMS, contents[CUE_ITEMS])),
+            (item.record.item_id for item in base.items),
+            source="base",
+        )
         copied = publish / "cue-worlds" / world_id
         shutil.copytree(cue_dir, copied)
         worlds.check_same(cue_dir, copied)
 
-    contents = {name: (ext_dir / name).read_bytes() for name in BASE_FILES | CUE_FILES}
     texts = [row["text"] for row in _read_rows(QUESTIONS, contents[QUESTIONS])]
     allowed = set(BASE_FILES | CUE_FILES)
     for script in formation_scripts(base):

@@ -23,7 +23,7 @@ from fcl.bench.data.identify import evidence_pieces
 from fcl.bench.data.tokens import TokenCounter
 from fcl.contracts import canon, files, vocab
 from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
-from fcl.model.data_ext import cue_audit, worlds
+from fcl.model.data_ext import cue_audit, extension, worlds
 from fcl.model.data_ext.ext_base import load_verified_base
 from fcl.model.data_ext.extension import (
     BASE_FILES,
@@ -33,6 +33,7 @@ from fcl.model.data_ext.extension import (
     ExtensionManifest,
     _CUE_MARKER,
     _plain_path,
+    _read_extension_snapshot,
     _read_rows,
     build_question_registry,
     check_base_world,
@@ -341,7 +342,16 @@ def _check_oracle_contexts(world: AuditWorld) -> None:
             raise ContractError(LEDGER_MISMATCH, "cue world oracle context differs from the observations")
 
 
-def open_cue_world(folder, *, manifest: ExtensionManifest, counter: TokenCounter) -> BaseRef:
+def _check_base_item_ids(rows, expected_ids, *, source: str) -> None:
+    actual = [row["item_id"] for row in rows if row["kind"] == "base"]
+    expected = set(expected_ids)
+    if not set(actual) <= expected:
+        raise FormatError(f"cue base item IDs differ from {source} items")
+
+
+def open_cue_world(
+    folder, *, manifest: ExtensionManifest, counter: TokenCounter, ext_dir=None,
+) -> BaseRef:
     """Verify a derived world's provenance and recalculate its text-dependent fields."""
     base, cue = manifest.base, manifest.cue_world
     if cue is None or cue == base or replace(cue, world_sha256=base.world_sha256) != base:
@@ -371,6 +381,17 @@ def open_cue_world(folder, *, manifest: ExtensionManifest, counter: TokenCounter
             or label["boundary"] not in _BOUNDARIES for label in selected
         ):
             raise ContractError(LEDGER_MISMATCH, "cue world labels differ from the marker")
+        if ext_dir is not None:
+            ext_manifest, contents = _read_extension_snapshot(
+                ext_dir, base=manifest.base, allowed_files=manifest.files,
+            )
+            if ext_manifest != manifest:
+                raise ContractError(LEDGER_MISMATCH, "the cue extension differs from its verified manifest")
+            routes = list(_read_rows(extension.CUE_ROUTES, contents[extension.CUE_ROUTES]))
+            if [row["piece_id"] for row in routes] != marker["pieces"]:
+                raise FormatError("cue route piece IDs differ from the cue marker")
+            cue_items = list(_read_rows(extension.CUE_ITEMS, contents[extension.CUE_ITEMS]))
+            _check_base_item_ids(cue_items, (item.item_id for item in world.items), source="derived")
         names = {name for kind in ("place", "person", "thing") for name in world.names[kind]}
         selected_ids = set(marker["pieces"])
         if any(labels.proper_nouns(piece.text, names) for piece in world.streams["obs"].pieces
@@ -425,25 +446,39 @@ def _stage_extension(base_dir, ext_dir, manifest, counter, stage, share) -> Exte
         variant = rebuild_cue_world(world, selection, counter, base_sha256=manifest.base.world_sha256)
         cue_dir = stage / "publish" / "cue-worlds" / world_id
         digest = writer.write_world(variant, counter, cue_dir)
-        cue = open_cue_world(cue_dir, manifest=replace(
-            manifest, cue_world=replace(manifest.base, world_sha256=digest),
-        ), counter=counter)
+        cue = replace(manifest.base, world_sha256=digest)
         cue_audit.audit_cue_world(manifest.base, cue_dir, selection, counter)
         _, thing = _fresh_entities(world, counter)
         items, added = cue_audit.cue_items(world, selection, thing=thing)
         routes = cue_audit.cue_routes(variant, selection)
 
-    contents = {name: (ext_dir / name).read_bytes() for name in BASE_FILES}
+    original_manifest, contents = _read_extension_snapshot(
+        ext_dir, base=manifest.base, allowed_files=BASE_FILES,
+    )
+    if original_manifest != manifest:
+        raise ContractError(LEDGER_MISMATCH, "the input extension differs from its verified manifest")
     questions = [row["text"] for row in _read_rows(QUESTIONS, contents[QUESTIONS])]
     contents.update({
         QUESTIONS: build_question_registry(world_id, [*questions, *added]),
         cue_audit.ITEMS: items, cue_audit.ROUTES: routes,
     })
-    return write_extension(
+    staged_manifest = write_extension(
         stage / "publish" / "ext" / world_id, part=manifest.part, column=manifest.column,
         base=manifest.base, cue_world=cue, rules={**manifest.rules, "cue_hard": RULE},
         files_map=contents, allowed_files=BASE_FILES | CUE_FILES,
     )
+    if cue is not None:
+        staged_ext_dir = stage / "publish" / "ext" / world_id
+        staged_manifest, staged_contents = _read_extension_snapshot(
+            staged_ext_dir, base=manifest.base, allowed_files=BASE_FILES | CUE_FILES,
+        )
+        open_cue_world(cue_dir, manifest=staged_manifest, counter=counter, ext_dir=staged_ext_dir)
+        _check_base_item_ids(
+            list(_read_rows(extension.CUE_ITEMS, staged_contents[extension.CUE_ITEMS])),
+            (item.record.item_id for item in world.items),
+            source="base",
+        )
+    return staged_manifest
 
 
 def build_cue_hard(input_dir, counter: TokenCounter, out, *, share: float = 0.2) -> tuple[ExtensionManifest, ...]:

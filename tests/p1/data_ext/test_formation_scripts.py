@@ -313,44 +313,80 @@ def _jsonl(data):
     return [canon.parse_json(line) for line in data.splitlines()]
 
 
-def _script_extension(folder, base):
+def _script_extension(folder, base, script=None):
     script_id = "s-0123456789abcdef"
     question_text = "Which outcome is being recalled?"
     question_id = make_question_id(base.world_id, question_text)
     learner_path = f"learner/scripts/{script_id}.jsonl"
     oracle_path = f"oracle/scripts/{script_id}.jsonl"
-    learner = ({"seq": 1, "piece_id": "p-1", "kind": "obs", "text": "[Day 1] Mera hall."},)
-    oracle = (
-        {
-            "kind": "header", "script_id": script_id, "script": "return", "known": ["A"],
-            "fresh": ["B"], "m": 3, "both_below_m": False, "followup_candidate_count": 1,
-            "excluded_followup_ids": [],
-        },
-        {
-            "kind": "step", "after": 1, "piece_id": "p-1", "context": "A", "opens_buffer": False,
-            "context_case": "form", "schema_case": "form", "boundary": "open",
-        },
-        {
-            "kind": "reply", "after": 1, "context": "B", "answer": "No, none of those. I mean Pold hall.",
-            "told_stmt": None, "observed_count": 0, "reached_m": False,
-        },
-        {
-            "kind": "question", "after": 1, "question_id": question_id, "context": "B", "gold": "froze",
-            "subtype": "r-inst", "value_domain": "outcome",
-            "slots": {"place": "Pold", "person": "Peln", "verb": "kerm", "thing": "frulk"},
-            "stage": "followup",
-        },
-    )
+    if script is None:
+        learner = ({"seq": 1, "piece_id": "p-1", "kind": "obs", "text": "[Day 1] Mera hall."},)
+        oracle = (
+            {
+                "kind": "header", "script_id": script_id, "script": "return", "known": ["A"],
+                "fresh": ["B"], "m": 3, "both_below_m": False, "followup_candidate_count": 1,
+                "excluded_followup_ids": [],
+            },
+            {
+                "kind": "step", "after": 1, "piece_id": "p-1", "context": "A", "opens_buffer": False,
+                "context_case": "form", "schema_case": "form", "boundary": "open",
+            },
+            {
+                "kind": "reply", "after": 1, "context": "B", "answer": "No, none of those. I mean Pold hall.",
+                "told_stmt": None, "observed_count": 0, "reached_m": False,
+            },
+            {
+                "kind": "question", "after": 1, "question_id": question_id, "context": "B", "gold": "froze",
+                "subtype": "r-inst", "value_domain": "outcome",
+                "slots": {"place": "Pold", "person": "Peln", "verb": "kerm", "thing": "frulk"},
+                "stage": "followup",
+            },
+        )
+        question_texts = [question_text]
+    else:
+        old_to_new = {
+            old_id: make_question_id(base.world_id, text)
+            for old_id, text in script.question_texts.items()
+        }
+        question_texts = list(script.question_texts.values())
+        learner = script.learner
+        oracle_rows = []
+        for original in script.oracle:
+            row = dict(original)
+            if row["kind"] == "header":
+                row["script_id"] = script_id
+            elif row["kind"] == "question":
+                row["question_id"] = old_to_new[row["question_id"]]
+            oracle_rows.append(row)
+        oracle = tuple(oracle_rows)
+        question_id = next(row["question_id"] for row in oracle if row["kind"] == "question")
+        question_text = dict(zip(old_to_new.values(), question_texts, strict=True))[question_id]
     write_extension(
         folder, part="dev-repeat+thin-path", column=base.seed_range, base=base, cue_world=None, rules={},
         files_map={
-            QUESTIONS: build_question_registry(base.world_id, [question_text]),
+            QUESTIONS: build_question_registry(base.world_id, question_texts),
             QUESTION_PAIRS: (), NEIGHBOURS: (), NAME_SPANS: (),
             cue_audit.ITEMS: (), cue_audit.ROUTES: (), learner_path: learner, oracle_path: oracle,
         },
         allowed_files=BASE_FILES | CUE_FILES | {learner_path, oracle_path},
     )
     return folder, script_id, question_id, learner_path, oracle_path
+
+
+def _extension_contents(folder):
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in folder.rglob("*") if path.is_file() and path.name != "manifest.json"
+    }
+
+
+def _consume_extension(folder, base, allowed_files, consumer, out):
+    if consumer == "reader":
+        return read_extension(folder, base=base, allowed_files=allowed_files)
+    return write_extension(
+        out, part="dev-repeat+thin-path", column=base.seed_range, base=base,
+        cue_world=None, rules={}, files_map=_extension_contents(folder), allowed_files=allowed_files,
+    )
 
 
 def _rehash_extension(folder, updates):
@@ -425,6 +461,122 @@ def test_rehashed_oracle_script_path_and_step_pairs_match(verified_inputs, tmp_p
         )
 
 
+@pytest.mark.parametrize("consumer", ["reader", "writer"])
+def test_rehashed_added_followup_must_be_evaluable_as_question_form(verified_inputs, tmp_path, consumer):
+    _, _, verified = verified_inputs
+    folder, _, _, learner_path, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    original = next(row for row in oracle if row["kind"] == "question")
+    text = "Which role was discussed?"
+    question_id = make_question_id(verified.base.world_id, text)
+    assert question_id != original["question_id"]
+    added = {
+        **original, "question_id": question_id, "gold": "keeper", "subtype": "r-inst",
+        "value_domain": "role", "slots": {},
+    }
+    oracle[0]["followup_candidate_count"] = 2
+    oracle.append(added)
+    _rehash_extension(folder, {
+        oracle_path: oracle,
+        QUESTIONS: build_question_registry(
+            verified.base.world_id, ["Which outcome is being recalled?", text],
+        ),
+    })
+    registry = _jsonl((folder / QUESTIONS).read_bytes())
+    manifest = canon.parse_json((folder / "manifest.json").read_bytes())
+    assert oracle[0]["followup_candidate_count"] == 2
+    assert [row["question_id"] for row in registry] == sorted(row["question_id"] for row in registry)
+    assert {row["question_id"] for row in registry} == {original["question_id"], question_id}
+    assert all(
+        manifest["files"][name] == hashlib.sha256((folder / name).read_bytes()).hexdigest()
+        for name in (oracle_path, QUESTIONS)
+    )
+    out = tmp_path / "published"
+    with pytest.raises(FormatError):
+        _consume_extension(
+            folder, verified.base,
+            BASE_FILES | CUE_FILES | {learner_path, oracle_path}, consumer, out,
+        )
+    if consumer == "writer":
+        assert not out.exists()
+
+
+@pytest.mark.parametrize("consumer", ["reader", "writer"])
+@pytest.mark.parametrize("slots", [
+    {"place": "Pold"},
+    {"place": "Pold", "person": "Peln", "thing": "frulk"},
+], ids=["missing-slot", "extra-slot"])
+def test_rehashed_script_supported_form_rejects_missing_or_extra_slots(
+    verified_inputs, tmp_path, consumer, slots,
+):
+    _, _, verified = verified_inputs
+    folder, _, _, learner_path, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    question = next(row for row in oracle if row["kind"] == "question")
+    question.update(subtype="r-bind", value_domain="role", slots=slots, gold="keeper")
+    _rehash_extension(folder, {oracle_path: oracle})
+    out = tmp_path / "published"
+    with pytest.raises(FormatError):
+        _consume_extension(
+            folder, verified.base,
+            BASE_FILES | CUE_FILES | {learner_path, oracle_path}, consumer, out,
+        )
+    if consumer == "writer":
+        assert not out.exists()
+
+
+@pytest.mark.parametrize("damage", [
+    "question-too-late", "reply-too-late", "question-before-step", "reply-before-step",
+    "event-after-is-stale",
+])
+@pytest.mark.parametrize("consumer", ["reader", "writer"])
+def test_rehashed_script_questions_and_replies_follow_step_order(verified_inputs, tmp_path, damage, consumer):
+    _, _, verified = verified_inputs
+    folder, _, _, learner_path, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    header, step, reply, question = oracle
+    learner = _jsonl((folder / learner_path).read_bytes())
+    if damage == "question-too-late":
+        question["after"] = 2
+    elif damage == "reply-too-late":
+        reply["after"] = 2
+    elif damage == "question-before-step":
+        oracle = [header, question, step, reply]
+    elif damage == "reply-before-step":
+        oracle = [header, reply, step, question]
+    else:
+        second_step = {
+            **step, "after": 2, "piece_id": "p-2", "context": "B",
+        }
+        learner.append({"seq": 2, "piece_id": "p-2", "kind": "obs", "text": "[Day 2] Pold hall."})
+        oracle = [header, step, second_step, reply, {**question, "after": 2}]
+    _rehash_extension(folder, {learner_path: learner, oracle_path: oracle})
+    out = tmp_path / "published"
+    with pytest.raises(FormatError):
+        _consume_extension(
+            folder, verified.base,
+            BASE_FILES | CUE_FILES | {learner_path, oracle_path}, consumer, out,
+        )
+    if consumer == "writer":
+        assert not out.exists()
+
+
+@pytest.mark.parametrize("consumer", ["reader", "writer"])
+def test_rehashed_script_requires_at_least_one_paired_step(verified_inputs, tmp_path, consumer):
+    _, _, verified = verified_inputs
+    folder, _, _, learner_path, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = [row for row in _jsonl((folder / oracle_path).read_bytes()) if row["kind"] != "step"]
+    _rehash_extension(folder, {learner_path: b"", oracle_path: oracle})
+    out = tmp_path / "published"
+    with pytest.raises(FormatError):
+        _consume_extension(
+            folder, verified.base,
+            BASE_FILES | CUE_FILES | {learner_path, oracle_path}, consumer, out,
+        )
+    if consumer == "writer":
+        assert not out.exists()
+
+
 def test_rehashed_script_header_excluded_followups_are_not_question_references(verified_inputs, tmp_path):
     _, _, verified = verified_inputs
     folder, _, _, _, oracle_path = _script_extension(tmp_path / "extension", verified.base)
@@ -457,19 +609,67 @@ def test_rehashed_script_question_rejects_gold_and_outcome_form_leak(verified_in
 
 def test_rehashed_script_skips_answer_scan_for_hold_gold(verified_inputs, tmp_path):
     _, _, verified = verified_inputs
-    folder, _, _, _, oracle_path = _script_extension(tmp_path / "extension", verified.base)
-    oracle = _jsonl((folder / oracle_path).read_bytes())
-    _replaced_script_question(
-        folder, verified.base, oracle_path, oracle,
-        f"Which outcome was mentioned as {vocab.HOLD_ANSWER}, including FREEZE, before it was known?",
-        gold=vocab.HOLD_ANSWER,
+    ask = _script(_world(_RETURN), "ask")
+    folder, _, _, learner_path, oracle_path = _script_extension(
+        tmp_path / "extension", verified.base, ask,
     )
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    (before,) = [row for row in oracle if row["kind"] == "question" and row["stage"] == "before_reply"]
+    original_id = before["question_id"]
+    lifecycle = [row for row in oracle if row["kind"] == "question" and row["question_id"] == original_id]
+    assert [row["stage"] for row in lifecycle] == ["before_reply", "after_reply", "followup"]
+    text = f"Which outcome was mentioned as {vocab.HOLD_ANSWER} before it was known?"
+    held_id = make_question_id(verified.base.world_id, text)
+    assert held_id != original_id
+    for row in lifecycle:
+        row["question_id"] = held_id
+        if row["stage"] in ("before_reply", "after_reply"):
+            row["gold"] = vocab.HOLD_ANSWER
+    registry_texts = [
+        text if row["question_id"] == original_id else row["text"]
+        for row in _jsonl((folder / QUESTIONS).read_bytes())
+    ]
+    _rehash_extension(folder, {
+        oracle_path: oracle,
+        QUESTIONS: build_question_registry(verified.base.world_id, registry_texts),
+    })
+    assert [row["question_id"] for row in lifecycle] == [held_id, held_id, held_id]
+    assert lifecycle[-1]["gold"] != vocab.HOLD_ANSWER
     read_extension(
         folder, base=verified.base,
-        allowed_files=BASE_FILES | CUE_FILES | {
-            "learner/scripts/s-0123456789abcdef.jsonl", oracle_path,
-        },
+        allowed_files=BASE_FILES | CUE_FILES | {learner_path, oracle_path},
     )
+
+
+def test_rehashed_ask_rejects_hold_on_followup(verified_inputs, tmp_path):
+    _, _, verified = verified_inputs
+    ask = _script(_world(_RETURN), "ask")
+    folder, _, _, learner_path, oracle_path = _script_extension(
+        tmp_path / "extension", verified.base, ask,
+    )
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    followup = next(row for row in oracle if row["kind"] == "question" and row["stage"] == "followup")
+    followup["gold"] = vocab.HOLD_ANSWER
+    _rehash_extension(folder, {oracle_path: oracle})
+    with pytest.raises(FormatError):
+        read_extension(
+            folder, base=verified.base,
+            allowed_files=BASE_FILES | CUE_FILES | {learner_path, oracle_path},
+        )
+
+
+def test_rehashed_non_ask_script_rejects_hold_gold(verified_inputs, tmp_path):
+    _, _, verified = verified_inputs
+    folder, _, _, learner_path, oracle_path = _script_extension(tmp_path / "extension", verified.base)
+    oracle = _jsonl((folder / oracle_path).read_bytes())
+    question = next(row for row in oracle if row["kind"] == "question")
+    question["gold"] = vocab.HOLD_ANSWER
+    _rehash_extension(folder, {oracle_path: oracle})
+    with pytest.raises(FormatError):
+        read_extension(
+            folder, base=verified.base,
+            allowed_files=BASE_FILES | CUE_FILES | {learner_path, oracle_path},
+        )
 
 
 @pytest.mark.parametrize("damage", ["empty", "non-string-kind"])
