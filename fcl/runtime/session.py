@@ -122,8 +122,9 @@ LEDGER_MISMATCH이고 세션은 그 요청 바로 앞의 모습 그대로 이어
 sha256으로 견준다: 저장할 때마다 기억하고, 이은 세션은 `events.jsonl`의 `save`와 `suspend`에서 다시 만든다.
 run 이름이 같은 다른 실행의 저장본이 이것으로 갈린다.
 
-**철회와 교체.** source ledger에 줄을 덧붙이고, 남은 조각을 차례대로 어댑터에 주어 state를 다시
-만든다. 같은 칸의 투입 구간에서 하며 과제 뒤에는 그 투입을 다시 연다. 새 입력이 아니므로 구간의
+**철회와 교체.** 남을 조각을 차례대로 어댑터에 주어 state를 다시 만든다. 어댑터가 끝나고 만든 글의
+검사를 마치면 source ledger에 줄을 덧붙인다. 같은 칸의 투입 구간에서 하며 과제 뒤에는 그 투입을
+다시 연다. 새 입력이 아니므로 구간의
 `n_inputs`에 들지 않고 `rebuild` 이벤트로 남는다. 다시 만든 크기는 순번 없는 state 행으로 장부에
 실리고, state_bytes 상한을 넘으면 그 자리에서 BUDGET_EXCEEDED로 멈춘다. 투입의 끝(end_feed)과 투입
 구간에서 한 복원의 크기도 같은 꼴의 행이다.
@@ -702,8 +703,8 @@ class Session:
                 self.store.release()
 
     def _settle(self) -> dict | None:
-        """중단 이벤트에 실을 것. 마지막 저장본이 지금 state의 것이 아니거나, 그 뒤로 Sleep이나 store의
-        이동이 있었으면 저장한다.
+        """중단 이벤트에 실을 것. 마지막 저장본이 지금 state의 것이 아니거나, 그 뒤에 군 기록이
+        늘었거나 Sleep이나 store의 이동이 있었으면 저장한다.
 
         원천 장부나 그 저장본이 상태 폴더에 그대로 있지 않으면 까닭을 남기고 None이다: 중단해도
         다음 프로세스가 이을 수 없다.
@@ -904,7 +905,9 @@ class Session:
             try:
                 return self._heard(call)
             except ContractError as error:
-                self._group_failed(method, error)
+                # Store lookups also serve as preflight for moves and leave no event.
+                if method != "store":
+                    self._group_failed(method, error)
                 raise
 
     def _group_failed(self, method: str, error: ContractError) -> None:
