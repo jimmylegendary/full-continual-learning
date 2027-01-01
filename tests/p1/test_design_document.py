@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+import fcl.model.contracts.arms as arms_contract
+import fcl.model.contracts.records as records_contract
 from fcl.model.contracts.records import RECORDS_FILE
 from fcl.model.contracts.terms import CONFUSIONS, LEFT_OUT, TERMS
 from fcl.model.groups.placeholder import MARKER_FILE
@@ -220,11 +222,24 @@ REPLACED_SENTENCES: list[tuple[str, str]] = [
 ]
 
 
-def _section(document: str, number: str) -> str:
-    """Return the numbered level-three section, stopping at the next heading."""
-    heading = re.search(rf"(?m)^### {re.escape(number)}\s[^\n]*", document)
+def _fixed_sentence(prefix: str) -> str:
+    matches = [
+        sentence for _, sentence in FIXED_SENTENCES if sentence.startswith(prefix)
+    ]
+    assert len(matches) == 1, f"fixed sentence prefix {prefix!r} matched {len(matches)}"
+    return matches[0]
+
+
+def _section(document: str, number: str, heading_level: int = 3) -> str:
+    """Return a numbered section up to the next heading at this level or above."""
+    marker = "#" * heading_level
+    heading = re.search(
+        rf"(?m)^{re.escape(marker)} {re.escape(number)}\s[^\n]*", document
+    )
     assert heading is not None, f"section {number} is missing"
-    following = re.search(r"(?m)^#{1,3} \S", document[heading.end() :])
+    following = re.search(
+        rf"(?m)^#{{1,{heading_level}}} \S", document[heading.end() :]
+    )
     end = heading.end() + following.start() if following else len(document)
     return document[heading.start() : end]
 
@@ -282,6 +297,10 @@ def test_the_terms_table_matches_the_contract_in_order():
     assert rows == expected
 
 
+def test_the_terms_section_heading_is_exact():
+    assert _section(DOCUMENT_TEXT, "1.7").splitlines()[0] == "### 1.7 용어와 혼동 금지"
+
+
 def test_the_confusions_table_matches_the_contract_in_order():
     tables = _tables(_section(DOCUMENT_TEXT, "1.7"))
     assert len(tables) == 2
@@ -309,6 +328,67 @@ def test_the_run_tree_names_match_the_two_contract_constants():
         if "모델 쪽 군의 기록" in line or "군의 자리가 비어 있다는 표지" in line
     )
     assert filenames == (RECORDS_FILE, MARKER_FILE)
+    for prefix in (
+        "모델 쪽 군의 기록: arm의 정의",
+        "군의 자리가 비어 있다는 표지.",
+    ):
+        assert _fixed_sentence(prefix) in figure
+
+    record_sentences = tuple(
+        _fixed_sentence(prefix)
+        for prefix in (
+            "`model_records.jsonl`의 줄과 칸은",
+            "두 모듈을 `python -m`으로 부르면",
+            "합계는 언제나",
+        )
+    )
+    record_bullets = [
+        line
+        for line in section.splitlines()
+        if line.startswith("- ")
+        and all(sentence in line for sentence in record_sentences)
+    ]
+    assert len(record_bullets) == 1, (
+        "7.9 must keep all three records sentences in one bullet"
+    )
+
+
+@pytest.mark.parametrize(
+    ("section_number", "heading_level", "sentence_prefix"),
+    [
+        ("2.2", 3, "시험마다 값을 어느 파일의 어느 칸에서 읽는지"),
+        ("2.2", 3, "아홉 모두 NOT RUN이다."),
+        ("6.4", 3, "지금 정의한 arm의 정의와 설정의 칸"),
+        ("8.3", 3, "| `hope-nosleep`(통과 조건에 들지 않는다) |"),
+        ("13.", 2, "| 2027-01-01 |"),
+    ],
+    ids=[
+        "section-2.2-l0-contract-location",
+        "section-2.2-l0-not-run-notice",
+        "section-6.4-arm-contract-notice",
+        "section-8.3-hope-nosleep-row",
+        "section-13-2027-01-01-change-row",
+    ],
+)
+def test_selected_fixed_sentences_are_in_their_sections(
+    section_number: str, heading_level: int, sentence_prefix: str
+):
+    section = _section(DOCUMENT_TEXT, section_number, heading_level)
+    sentence = _fixed_sentence(sentence_prefix)
+    target = section.splitlines() if sentence.startswith("|") else section
+    assert sentence in target, (
+        f"fixed sentence is missing from section {section_number}"
+    )
+
+
+def test_the_midpoint_intro_names_the_four_gate_arms():
+    section = _section(DOCUMENT_TEXT, "8.3")
+    arm_line = next(
+        line for line in section.splitlines() if line.startswith("- **arm.**")
+    )
+    assert all(
+        f"`{arm}`" in arm_line for arm in ("base", "ctx-full", "hope", "mel-full")
+    )
 
 
 @pytest.mark.parametrize(
@@ -321,3 +401,11 @@ def test_the_fixed_sentences_appear_once(document: str, sentence: str):
 def test_the_replaced_sentences_are_absent():
     for document, sentence in REPLACED_SENTENCES:
         assert sentence not in document
+
+
+def test_arms_render_does_not_repeat_missing_hope_nosleep_claim():
+    assert "그 표 (가)에 hope-nosleep의 행이 없다" not in arms_contract.render()
+
+
+def test_records_render_does_not_repeat_missing_model_records_claim():
+    assert "7.9절의 run 폴더에는 이 파일이 없고" not in records_contract.render()

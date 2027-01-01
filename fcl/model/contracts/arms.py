@@ -510,9 +510,9 @@ _DIFFERENCES = (
     f"[τ_B]가 두 가지로 쓰인다. {_D21} 4.6절의 「같은 쓰기 예산의 절제」에서는 쓰기 수의 허용오차이고, "
     "같은 절의 「같은 노출」에서는 학습 파라미터 수의 차이를 견주는 허용오차다. 여기서는 쓰기 수의 "
     "것으로만 쓴다.",
-    f"{_D21} 8.3절은 P1a의 arm을 넷으로 적고 그 표 (가)에 hope-nosleep의 행이 없다. 같은 문서 9.1절의 작업 "
-    "표는 P1a의 작업 P1-T08이 hope-nosleep도 함께 만든다고 적는다. 여기서는 hope-nosleep도 정의했다. steps는 "
-    "표 (가)의 hope의 행에서 Sleep의 단계 10을 뺀 것이다.",
+    f"{_D21} 8.3절의 표 (가)에 hope-nosleep의 행이 반영됐다. P1a의 통과 조건은 base, ctx-full, "
+    "hope, mel-full에 적용한다. 같은 문서 9.1절의 작업 P1-T08이 만드는 hope-nosleep도 여기서 정의했다. "
+    "steps는 표 (가)의 hope-nosleep 행과 같다.",
 )
 _LIMITS = (
     "정의의 hash는 붙이는 자리를 덮지 않는다. 빠른 가지의 자리는 전 층의 FFN down-projection이다.",
