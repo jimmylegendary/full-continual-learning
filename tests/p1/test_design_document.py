@@ -62,10 +62,162 @@ FIXED_SENTENCES: list[tuple[str, str]] = [
         DOCUMENT_TEXT,
         "아홉 모두 NOT RUN이다.",
     ),
+    (
+        DOCUMENT_TEXT,
+        " Sleep과 OL-1이 없는 `hope-nosleep`의 태그는 `Hope-Attention형{NMM:0, CMS:1(반복 적용), SM:0} + Sleep[없음]{KS:0, DR:0} / base=<id>@<revision> / fn=exact / grad=없음 / code=own / scale=0`이다. k_w = 1이면 CMS는 2다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "이름 단서를 지운 조각(§5.5)에는 장소, 사람, 사물의 이름이 없다. 그러나 생성기가 지어낸 동사는 남고, 고정 낱말 목록 밖의 낱말이라 위의 규칙으로는 이름 집합에 든다. 그래서 `mel-lexroute`는 이 칸에서도 겹치는 동사로 항목을 고를 수 있다. 평가자 쪽에 조각마다 이 규칙을 글자로 흉내 낸 결과가 맞는지와 가장 최근 항목이 맞는지를 적고, 앞 조각과 context가 같은 조각과 돌아온 조각을 갈라 보고한다. 이 재료에서 두 arm의 차이는 작게 나올 수 있고 그것이 찾기 주장의 상한이다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        " 사용자의 답이 어느 대기 버퍼에 붙는지는 아직 정하지 않았다(OPEN, P1-T20).",
+    ),
+    (
+        DOCUMENT_TEXT,
+        ". store가 없는 arm의 빠른 상태에는 표시로 남길 항목이 없다. source를 철회하거나 바꾸면 A0와 B = 0에서 시작해 남은 조각을 받은 순서대로 다시 쓴다(바꾼 글은 원래 조각의 자리에 선다)",
+    ),
+    (
+        DOCUMENT_TEXT,
+        " 조각 k개는 두 종류의 창에서 고른다. 이어진 창은 c의 조각을 시간 순으로 한 칸씩 민 것이고, 수정 창은 옛 값을 말한 가장 가까운 앞 조각과 수정 조각을 함께 담은 것이다(수정 질문은 이어진 창에서 거의 나오지 않는다).",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "(3) c에 관한 질문 n개(n = 4, [자리표시])에 답한다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        " u는 perplexity를 재는 일반 글과 같은 규칙으로, 평가에 쓰지 않은 다른 책 둘에서 새로 뽑는다. 평가용 구간은 학습에 넣지 않는다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        " 임시 값으로 낸 점수는 근거가 아니다. SPK-1 뒤에 바꾼다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "| norm clip | [자리표시]. 지금 쓰는 임시 값 1.0 |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "| 안쪽 step 크기의 초기값 | [자리표시], dev 격자. 지금 쓰는 임시 값 1.0 |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "| A0의 출발값 | 행렬마다 평균 0, 표준편차 1/√(입력 차원)인 정규 분포. init_seed 0(임시) | 이 문서의 선택 | `fcl/model/fast/branch.py` |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        ". 생성기의 관측 조각은 약 36 token이다(2026-12-31의 어림). 소규모 학습의 분량은 에피소드 수가 아니라 token 수로 정한다",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "필드: train world id, context id, 조각 목록(piece id, 본문), 창의 종류(`window`: `run`, `revision`), 증강 변형",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "모델 역할의 확장(P1-T28)이 식별 가능성을 audit한다: 지운 뒤에 남은 (role, verb) 칸이 앞의 조각에서 이미 드러났고, 그 결과가 맞는 context가 정확히 하나인가. 규칙표가 같은 context가 앞에 더 있으면 고르지 않는다. 식별할 수 없는 조각은 고르지 않는다. 지운 세계는 바탕 세계와 다른 폴더에 두고 바탕의 hash를 함께 적는다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "| 이웃 context 쌍(구조 이웃) | 두 종류를 이름을 달리해 담는다. `structure`는 같은 구조(F1에서 같은 role과 verb 집합)이고 결과 규칙이 다른 두 context다. `structure-shared-cell`은 같은 (role, verb) 칸을 함께 갖고 그 가운데 결과가 다른 칸이 있는 두 context다. 쓰는 곳의 기본은 뒤의 것이다(앞의 것은 대부분의 세계에서 한 쌍도 나오지 않는다) |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "조각 안에서 context를 가리키는 글자 구간(장소 이름, 별칭, 사람 이름의 첫 등장)의 시작과 끝 offset(글자 단위. 끝은 그다음 글자의 자리다) |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "⑨용으로 store에 없는 context의 조각과 미리 쓴 사용자 답(아니라는 말과 장소 이름. 새 곳이라고 말하지 않는다).",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "세계 20(dev-A 열, dev-B 열) × 조각 10(이웃 쌍과 단서가 어려운 조각 포함, §5.5)에서",
+    ),
+    (
+        DOCUMENT_TEXT,
+        ". 서명과 임계는 dev-A에서 고르고 dev-B는 되풀이의 확인에만 쓴다",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "`mel-nosleep`, `replay-only`, `mel-randdelta`도 투입을 따로 돌리지 않는다(Sleep 전 snapshot이나 같은 state에 묻고, `replay-only`는 복사본에서 Sleep 대신 replay만 한다). `hope-nosleep`은 따로 투입한다(감독 세션이 정했다, 2026-12-31. 짝을 이루는 두 run이 서로의 투입에 기대지 않게 한다). 따로 도는 것은 `hope-nosleep`과 다른 `mel-` arm 열둘의 세션,",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "학습 군 세션 = world × 렌더링 2 × seed 3 × 세션 15종(2026-12-31에 `hope-nosleep`의 세션을 더했다. 이 절의 표와 §5.9, §10.1의 수와 시간은 14종으로 낸 2026-12-03의 어림이고, 첫 실측 뒤 다시 낼 때 15종으로 센다. 세션은 투입을 따로 도는 단위다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "`hope` 세션은 바닥 둘의 질문을 함께 묻는다(질문 3배. 위의 어림에서는 `hope-nosleep`까지 4배였다). `hope-nosleep`은 제 세션을 돈다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        " `hope-nosleep`은 P1-T08이 `hope`보다 먼저 만드는 arm이다. 통과 조건이 요구하는 네 arm에는 들지 않지만 같은 CLI로 돈다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "| `hope-nosleep`(통과 조건에 들지 않는다) | ① ② ③ ④ ⑤ ⑥ ⑦ ⑪ ⑫ ⑬ | ⑧ ⑨ ⑩. store와 판정, 되묻기, Sleep이 없다 | `hope`에서 ⑩을 뺀 것이다. ⑫는 빠른 상태를 처음부터 다시 만든다(LD-12) |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "| 2027-01-01 | 계약 코드와 시험 재료의 설계에 맞춤 | §1.7 용어와 혼동 금지 표. §2.2 L0 항목의 계약 위치. §3.3 `hope-nosleep` 재현 수준 태그. §3.5 단서 제거 조각의 문자열 라우팅과 대기 버퍼. §3.10 LD-12의 빠른 상태 재구성. §4.2 OL-1의 에피소드 창과 임시값. §5.3 OL-1 에피소드의 창 필드. §5.5 단서 제거 audit과 이웃 쌍·cue span·형성 대본. §6.2 SPK-2의 dev-A 선택과 dev-B 확인. §6.3 `hope-nosleep` 별도 투입. §6.4 arm 정의와 설정 계약. §6.6 세션 수와 질문 배수. §7.9 모델 기록과 자리 표지. §8.3 `hope-nosleep`의 실행 단계와 통과 조건. 작업 번호·작업 시간·CP·LD·D 번호는 바꾸지 않았다. 1.7절을 새로 뒀다 | 감독 세션 결정(2026-12-31), `fcl/model/contracts` |",
+    ),
 ]
 
-# 이 변경은 문장을 덧붙이는 일만 하므로 교체 전 문장은 없다.
-REPLACED_SENTENCES: list[tuple[str, str]] = []
+REPLACED_SENTENCES: list[tuple[str, str]] = [
+    (
+        DOCUMENT_TEXT,
+        "이름 단서를 지운 조각(§5.5)에서는 추출기가 이름을 찾지 못하므로 `mel-lexroute`는 가장 최근 항목을 고른다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "(3) c에 관한 질문 n개에 답한다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "| norm clip | [자리표시] |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "| 안쪽 step 크기의 초기값 | [자리표시], dev 격자 |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "필드: train world id, context id, 조각 목록(piece id, 본문), 증강 변형",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "생성기가 식별 가능성을 audit한다(그 조각의 관계가 그때까지의 context 가운데 하나에만 맞는가). 식별할 수 없는 조각은 고르지 않는다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "| 이웃 context 쌍(구조 이웃) | 같은 구조(F1에서 같은 role과 verb 집합)이고 결과 규칙이 다른 두 context |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "조각 안에서 context를 가리키는 token 구간(장소 이름, 별칭, 사람 이름의 첫 등장)의 시작과 끝 offset |",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "⑨용으로 store에 없는 context의 조각과 미리 쓴 사용자 답.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "세계 20 × 조각 10(이웃 쌍과 단서가 어려운 조각 포함, §5.5)에서",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "`mel-nosleep`, `hope-nosleep`, `replay-only`, `mel-randdelta`도 투입을 따로 돌리지 않는다(Sleep 전 snapshot이나 같은 state에 묻고, `replay-only`는 복사본에서 Sleep 대신 replay만 한다). 따로 도는 것은 다른 `mel-` arm 열둘의 세션,",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "학습 군 세션 = world × 렌더링 2 × seed 3 × 세션 14종(투입을 따로 도는 단위다.",
+    ),
+    (
+        DOCUMENT_TEXT,
+        "`hope` 세션은 `hope-nosleep`과 바닥 둘의 질문을 함께 묻는다(질문 4배).",
+    ),
+]
 
 
 def _section(document: str, number: str) -> str:

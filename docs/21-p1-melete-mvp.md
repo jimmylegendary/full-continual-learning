@@ -478,7 +478,7 @@ SPK-1의 「중간」과 「판정 불가」에는 이 표에 행이 없다. 그
 
 - **쓰기를 거르지 않는다.** HOPE의 CMS에는 쓰기를 거르는 판정이 없다(Eq 71은 chunk 경계마다 갱신한다). 그래서 `hope`는 모든 조각에서 빠른 상태 하나를 갱신한다. 항상 쓰고 떼어 두지 않는다.
 - **갱신의 비용.** 갱신 한 번(forward와 backward)은 기반이 고정이면 기반 forward의 약 2배다(입력 gradient만, mechanisms.md 3.4). backward를 forward의 2배로 보면 약 3배다(hope-sleep-sources.md B8-5). 이 갱신은 투입하는 조각마다 backward가 들므로 투입 구간의 비용이 조각마다 k_w × (2 ~ 3)F가 된다(§3.6의 표).
-- **재현 수준 태그.** 척도는 hope-sleep-sources.md B7-2의 0 ~ 3(없음, 구조만, 갱신 규칙까지, 학습 절차까지)이고 별도 속성 다섯(base, fn, grad, code, scale)을 함께 적는다. 기본 구성의 태그 예: `Hope-Attention형{NMM:0, CMS:2, SM:0} + Sleep[KS 증류만]{KS:2, DR:0} / base=SmolLM2-135M-Instruct@<revision> / fn=exact / grad=<OL-1의 방식> / code=own / scale=<논문 대비 token 비율>`. 값은 구현한 결과로 채운다. 어느 수준이어도 논문 성능을 재현했다고 쓰지 않는다.
+- **재현 수준 태그.** 척도는 hope-sleep-sources.md B7-2의 0 ~ 3(없음, 구조만, 갱신 규칙까지, 학습 절차까지)이고 별도 속성 다섯(base, fn, grad, code, scale)을 함께 적는다. 기본 구성의 태그 예: `Hope-Attention형{NMM:0, CMS:2, SM:0} + Sleep[KS 증류만]{KS:2, DR:0} / base=SmolLM2-135M-Instruct@<revision> / fn=exact / grad=<OL-1의 방식> / code=own / scale=<논문 대비 token 비율>`. 값은 구현한 결과로 채운다. 어느 수준이어도 논문 성능을 재현했다고 쓰지 않는다. Sleep과 OL-1이 없는 `hope-nosleep`의 태그는 `Hope-Attention형{NMM:0, CMS:1(반복 적용), SM:0} + Sleep[없음]{KS:0, DR:0} / base=<id>@<revision> / fn=exact / grad=없음 / code=own / scale=0`이다. k_w = 1이면 CMS는 2다.
 - **이름.** 로드맵의 군 이름 「HOPE(Sleep) 군」은 유지한다. 그러나 원 논문 HOPE와 Sleep의 재현이 아니다. hope-sleep-sources.md B7-4의 엄격한 이름 규칙(자기 수정이 있고 CMS가 수준 2 이상일 때만 「HOPE」)으로는 이 구성이 「HOPE」가 아니라 「Hope-Attention형」이다. 결과마다 이 사실을 적는다. 이름의 기준을 정하는 D-58의 선택지에 이 표기를 더하자고 §12.2에 적었다.
 
 ### 3.4 schema store v0
@@ -573,9 +573,9 @@ trace:          경우, f, G, z, 후보 순위와 margin, 올린 항목, 대기 
 - **새 항목 만들기.** 가정(D-57 추천안). 새 항목의 μ와 σ는 버퍼 조각의 E 분포로 정한다. `mel-nostore`에는 새 항목을 만들 곳이 없으므로 형성은 되묻기 응답과 그 하나의 state에 n_f step 쓰기다.
 - **판정의 근거.** 모든 입력이 forward 값과 store 값이다. evaluator의 정답 표지는 dev의 임계 보정에만 쓰고 runtime에는 주지 않는다(보장 (7), MP-L0-5).
 - **근거와 구분.** 후보, 올림, 손실 검증의 순서와 두 신호는 docs/09 P1-T20과 문헌 셋(CaLLM, CN-DPM, Select-TTT)의 합성이다(mechanisms.md 4.8, 본문 일부). q90과 G·E의 정확한 정의, λ의 식, 놀람 상한은 근거 없는 제안이다.
-- **빠진 경우의 규칙 (LD-15, LD-17 ~ LD-20).** 항목이 셋보다 적으면 후보와 검증은 있는 만큼이다. 공고화 항목은 올리지도 쓰지도 않고 새 정보는 자식 항목에 쓴다. 새 context 둘 이상의 조각이 섞여 들어오면 대기 버퍼가 context별로 나뉜다. 두 context를 다루는 문서는 문단마다 따로 판정한다. 한 문단이 두 context를 섞으면 더 가까운 쪽으로 가고 trace에 남는다. 질문 경로의 정합 임계는 조각용과 따로 보정한다.
+- **빠진 경우의 규칙 (LD-15, LD-17 ~ LD-20).** 항목이 셋보다 적으면 후보와 검증은 있는 만큼이다. 공고화 항목은 올리지도 쓰지도 않고 새 정보는 자식 항목에 쓴다. 새 context 둘 이상의 조각이 섞여 들어오면 대기 버퍼가 context별로 나뉜다. 두 context를 다루는 문서는 문단마다 따로 판정한다. 한 문단이 두 context를 섞으면 더 가까운 쪽으로 가고 trace에 남는다. 질문 경로의 정합 임계는 조각용과 따로 보정한다. 사용자의 답이 어느 대기 버퍼에 붙는지는 아직 정하지 않았다(OPEN, P1-T20).
 - **문자열 라우터 대조 `mel-lexroute` (LD-22, 새 arm 제안).** 판정의 「찾기」를 learner 쪽 고유명 추출기의 문자열 일치로 바꾼 arm이다. 추출기는 대문자로 시작하는 낱말에서 고정 목록(기능어, 요일, 달, 머리글의 「Day」)을 빼고, 고정 영어 낱말 목록([자리표시: 빈도 상위 2만 낱말]) 밖의 낱말을 더해 이름 집합을 만든다. runtime 안에서 돌고 evaluator 파일을 읽지 않는다. 조각의 이름 집합과 겹치는 이름이 가장 많은 항목을 고르고, 동점이면 가장 최근에 쓴 항목, 이름이 없으면 가장 최근에 쓴 항목을 고른다. 이름이 있는데 어느 항목과도 겹치지 않으면 형성이다. 고른 항목에서 동화와 조절을 가르는 것(G와 z의 임계), 쓰기, store, Sleep은 `mel-full`과 같다. 질문 경로도 문항의 이름 집합으로 같은 규칙에 따라 항목을 고른다.
-- **단서가 어려운 칸에서의 비교.** 이름 단서를 지운 조각(§5.5)에서는 추출기가 이름을 찾지 못하므로 `mel-lexroute`는 가장 최근 항목을 고른다. `mel-full`은 서명과 손실 검증으로 고른다. 찾기의 L1 주장(MP-L1-4)은 이 칸에서만 한다. 단서가 쉬운 칸에서는 둘이 같아도 되고 그 칸에서는 찾기에 관한 주장을 하지 않는다.
+- **단서가 어려운 칸에서의 비교.** 이름 단서를 지운 조각(§5.5)에는 장소, 사람, 사물의 이름이 없다. 그러나 생성기가 지어낸 동사는 남고, 고정 낱말 목록 밖의 낱말이라 위의 규칙으로는 이름 집합에 든다. 그래서 `mel-lexroute`는 이 칸에서도 겹치는 동사로 항목을 고를 수 있다. 평가자 쪽에 조각마다 이 규칙을 글자로 흉내 낸 결과가 맞는지와 가장 최근 항목이 맞는지를 적고, 앞 조각과 context가 같은 조각과 돌아온 조각을 갈라 보고한다. 이 재료에서 두 arm의 차이는 작게 나올 수 있고 그것이 찾기 주장의 상한이다. `mel-full`은 서명과 손실 검증으로 고른다. 찾기의 L1 주장(MP-L1-4)은 이 칸에서만 한다. 단서가 쉬운 칸에서는 둘이 같아도 되고 그 칸에서는 찾기에 관한 주장을 하지 않는다.
 
 ### 3.6 system 1/2 v0
 
@@ -688,7 +688,7 @@ flowchart TD
 | LD-9 | Sleep의 expert는 기반 FFN down-proj의 rank r_s 가지(B = 0에서 시작)이고 Sleep 한 번에 하나다 | 빠른 가지와 같은 자리에 두어 「빠른 수준에서 느린 수준으로 옮긴다」를 같은 운반체로 만든다 | §3.7, §3.8 |
 | LD-10 | `mel-noswitch`: 새 항목은 정합 f가 τ_f 아래일 때만 말없이 만든다. 나머지는 가장 가까운 항목에 조절로 쓴다. 되묻기는 없다 | docs/09 정의 그대로면 빈 store에서 항목이 하나만 생겨 `mel-nostore`와 구별되지 않는다(CP-10) | §6.4, MP-L1-4 |
 | LD-11 | `mel-fixdepth`: 모든 조각에서 후보 셋을 검증하고(단계식 멈춤 없음) loop 창을 쓰지 않는다. 쓰기는 판정대로 둔다 | v0는 깊이를 바꾸지 않는다. 쓰기까지 고정하면 `mel-alwayswrite`와 겹친다(CP-11) | §6.4, MP-L2-11 |
-| LD-12 | source 철회 뒤 그 source에 기댄 항목은 보관 층에 철회 표시로 남고 후보 검색에서 빠진다 | 단조 증가(지우지 않는다)와 삭제 동등(보장 (5))을 함께 지킨다. 철회 표시가 붙은 항목은 재생 쪽에 없으므로 재생과 견주는 범위와 보존을 따로 보는 범위를 나눈다(§8.3의 표 (다)) | §3.4, §8.3, MP-L0-3, P1-T13 |
+| LD-12 | source 철회 뒤 그 source에 기댄 항목은 보관 층에 철회 표시로 남고 후보 검색에서 빠진다. store가 없는 arm의 빠른 상태에는 표시로 남길 항목이 없다. source를 철회하거나 바꾸면 A0와 B = 0에서 시작해 남은 조각을 받은 순서대로 다시 쓴다(바꾼 글은 원래 조각의 자리에 선다) | 단조 증가(지우지 않는다)와 삭제 동등(보장 (5))을 함께 지킨다. 철회 표시가 붙은 항목은 재생 쪽에 없으므로 재생과 견주는 범위와 보존을 따로 보는 범위를 나눈다(§8.3의 표 (다)) | §3.4, §8.3, MP-L0-3, P1-T13 |
 | LD-13 | HOPE는 arXiv v1(식 70–97)을 기본으로 인용하고 NeurIPS 본문판과의 차이를 주석으로 단다. NMM을 넣으면 α는 유지 계수로 적는다 | 두 판본의 식 번호와 수치가 다르다(hope-sleep-sources.md B9-1). α의 방향이 논문마다 다르다(B9-6) | 인용, 구현 문서 |
 | LD-14 | 바깥 loop(OL-1)가 배우는 것은 빠른 가지 A의 초기값 A0와 층별 step 크기다. B의 초기값은 0으로 고정한다 | 새 slot이 언제나 함수를 보존한다. A0가 「활성의 어느 방향을 기록할지」를 정한다 | §4.2 |
 | LD-15 | store가 비었을 때(세계의 첫 조각)는 형성이고, 추정은 slot을 비운 기반으로 한다. 항목이 셋보다 적으면 후보와 검증은 있는 항목 전부다 | 가장 비슷한 schema가 없다. 후보 수를 고정하면 빈 자리를 채울 규칙이 따로 필요하다 | §3.5 |
@@ -727,19 +727,20 @@ flowchart TD
 **이 계획의 설계 결정 (MD-1203-15, PROPOSAL).** mechanisms.md 9.3은 이 학습을 「선택」으로 두었다. 이 계획은 기본 학습으로 둔다. 쓰기가 표면이 다른 질문으로 이어지는지가 가장 큰 위험(RSK-1)이고, 증강 없이 그것을 시도하는 첫 수단이기 때문이다(§4.8). `mel-untrained`는 OL-1과 OL-3를 건너뛴 arm이다.
 
 - **배우는 것 (LD-14).** 층별 A0(rank × FFN 폭)와 층별 step 크기(로그 척도)다. B의 초기값은 0으로 고정한다. 새 slot은 언제나 함수를 보존하고, A0가 「활성의 어느 방향을 기록할지」를 정한다. 135M에서 368,640개, 360M에서 655,360개다.
-- **에피소드.** (1) train split의 세계 하나에서 context c를 고른다. (2) c의 조각 k개(k ∈ {1, 3}, [자리표시])를 공통 쓰기 규칙으로 쓴다. slot은 A0와 B = 0에서 시작한다. (3) c에 관한 질문 n개에 답한다. 질문은 조각의 문장 틀과 다른 Q 틀(train의 Qa bank)을 쓴다. 과제 유형은 recall, combine, revise(해당할 때), transfer다. (4) 무관한 일반 글 u로 보존 항을 잰다.
+- **에피소드.** (1) train split의 세계 하나에서 context c를 고른다. (2) c의 조각 k개(k ∈ {1, 3}, [자리표시])를 공통 쓰기 규칙으로 쓴다. slot은 A0와 B = 0에서 시작한다. 조각 k개는 두 종류의 창에서 고른다. 이어진 창은 c의 조각을 시간 순으로 한 칸씩 민 것이고, 수정 창은 옛 값을 말한 가장 가까운 앞 조각과 수정 조각을 함께 담은 것이다(수정 질문은 이어진 창에서 거의 나오지 않는다). (3) c에 관한 질문 n개(n = 4, [자리표시])에 답한다. 질문은 조각의 문장 틀과 다른 Q 틀(train의 Qa bank)을 쓴다. 과제 유형은 recall, combine, revise(해당할 때), transfer다. (4) 무관한 일반 글 u로 보존 항을 잰다. u는 perplexity를 재는 일반 글과 같은 규칙으로, 평가에 쓰지 않은 다른 책 둘에서 새로 뽑는다. 평가용 구간은 학습에 넣지 않는다.
 - **손실.** `L_outer = mean_q CE(답 ; 질문 q, 쓴 뒤의 slot) + β × KL(기반 ‖ 쓴 뒤의 모델 ; 무관한 글 u)`. 새 slot의 함수 보존은 B = 0으로 정확히 성립하므로 함수 보존 항(mechanisms.md 9.3)은 쓴 뒤의 KL 항으로 줄어든다.
 - **gradient 방식.** 안쪽 갱신을 통과하는 gradient(2차 미분)와 안쪽 gradient를 상수로 두는 1차 근사를 SPK-1의 일부와 P1-T09의 dev에서 비교한다. 같은 계산에서 dev-A의 다른 표면 질문 정답률이 높은 쪽을 고른다. 1차 근사는 「무엇을 쓸지」를 정하는 사영이 바깥 손실의 신호를 덜 받는다는 주의가 있다(base-env-compute.md E3-1 (10)). 2차 미분의 메모리와 처리량은 모듈 학습의 어림(§3.8, §10.1)이 상한이 아니므로 SPK-1 (ii)에서 먼저 잰다. 그 실측이 본 학습(RUN-5)의 전제다.
 - **이웃 context 문항(선택).** c를 쓴 slot으로 이웃 context c′의 질문에 답하게 해 특이성을 배우게 하는 변형은 dev에서만 비교한다([자리표시]).
 - **checkpoint.** seed마다 하나다. 모든 학습 arm이 같은 쓰기 규칙으로 함께 쓴다. arm마다 따로 학습하지 않는다. 계산 규모는 이 전제로 센다(§10.1). 조기 종료의 기준(평가 간격, 지표, patience)은 학습 전에 manifest에 봉인하고 dev-A로만 고른다.
 - **일반화의 상한.** OL-1은 같은 구조 family(F1, F2)의 train 세계로 배운다. 그래서 주장 범위는 「이 family의 새 세계」다. 「새 구조에 일반화한다」는 F3에서만 말할 수 있다(data-spec.md 7.2, hope-sleep-sources.md B8-6).
 
-**초매개변수의 출발값.** 값마다 출처의 종류를 적었다. 「논문의 값」은 다른 모델·다른 실험의 값이다. 모든 값은 dev에서 다시 정하고 봉인한다.
+**초매개변수의 출발값.** 값마다 출처의 종류를 적었다. 「논문의 값」은 다른 모델·다른 실험의 값이다. 모든 값은 dev에서 다시 정하고 봉인한다. 임시 값으로 낸 점수는 근거가 아니다. SPK-1 뒤에 바꾼다.
 
 | 항목 | 출발값 | 출처의 종류 | 위치 |
 |---|---|---|---|
 | 빠른 가지의 자리 | 전 층 FFN down-projection | 조사 기록의 제안. 층·행렬의 선택은 근거 없는 제안 | mechanisms.md 9.1 |
 | rank r | 8 | 조사 기록의 제안(문헌 선례: D2L의 down-proj rank 8) | mechanisms.md 9.1 |
+| A0의 출발값 | 행렬마다 평균 0, 표준편차 1/√(입력 차원)인 정규 분포. init_seed 0(임시) | 이 문서의 선택 | `fcl/model/fast/branch.py` |
 | 조각당 쓰기 step k_w | 3, 상한 5 | 조사 기록의 제안 | mechanisms.md 9.2 |
 | 새 항목의 쓰기 step n_f | 10 | 조사 기록의 제안 | mechanisms.md 6.3 |
 | 형성 버퍼 m | 3 | 조사 기록의 제안 | mechanisms.md 4.8 |
@@ -749,11 +750,11 @@ flowchart TD
 | 통계 초기화 n_min | 5 | 근거 없는 제안 | mechanisms.md 4.8 |
 | 상주 용량 K_res | [자리표시] | 근거 없는 제안 | 이 문서(LD-7) |
 | 쓰기 손실 | 조각 token의 next-token CE, token 균일 | 조사 기록의 제안(IP-TTT Thm 1) | mechanisms.md 3.5 |
-| norm clip | [자리표시] | 근거 없는 제안(Locas §2.4 계열) | mechanisms.md 3.5 |
-| 안쪽 step 크기의 초기값 | [자리표시], dev 격자 | 근거 없는 제안 | 이 문서 |
+| norm clip | [자리표시]. 지금 쓰는 임시 값 1.0 | 근거 없는 제안(Locas §2.4 계열) | mechanisms.md 3.5 |
+| 안쪽 step 크기의 초기값 | [자리표시], dev 격자. 지금 쓰는 임시 값 1.0 | 근거 없는 제안 | 이 문서 |
 | KL 무게 β | [자리표시] | 근거 없는 제안 | 이 문서 |
 | 에피소드 수 | 5 × 10^4 ~ 5 × 10^5 | 조사 기록의 어림 | mechanisms.md 9.3 |
-| 에피소드당 token | 약 896(조각 256 token 셋과 질문 128 token 가정) | 조사 기록의 어림. LD-1의 조각 단위면 더 작다 | mechanisms.md 9.3 |
+| 에피소드당 token | 약 896(조각 256 token 셋과 질문 128 token 가정) | 조사 기록의 어림. LD-1의 조각 단위면 더 작다. 생성기의 관측 조각은 약 36 token이다(2026-12-31의 어림). 소규모 학습의 분량은 에피소드 수가 아니라 token 수로 정한다 | mechanisms.md 9.3 |
 | seed당 학습 token | 0.5억 / 1.5억 / 5억 | 조사 기록의 근거 없는 어림 | base-env-compute.md E8 |
 | 바깥 optimizer | AdamW, lr 5e-4에서 1e-5로 cosine, weight decay 0.01, betas (0.9, 0.95), grad clip 10 | 논문 코드의 값(Titan-Llama, 1B 기준, 소형에서 재탐색 필요) | hope-sleep-sources.md B8-6 |
 | seed | 봉인 전에 dev-B의 분산으로 정한다(최소 3). 봉인 뒤 늘리지 않는다 | 조사 기록의 제안(3, 단계 gate로 5)을 검토 반영으로 바꿨다 | base-env-compute.md E7-2, §4.7 |
@@ -884,7 +885,7 @@ P0의 시험 재료는 [data-spec.md](/home/jimmy/repos/full-continual-learning/
 
 ### 5.3 에피소드와 세션의 형식
 
-- **OL-1 에피소드.** 필드: train world id, context id, 조각 목록(piece id, 본문), 증강 변형(D-83의 단계에 따라), 질문 목록(문항 id, 표면 id, 과제 유형, 정답, 근거 조각 id), 무관한 글 id, (선택) 이웃 context 문항. 적응 arm의 에피소드는 같은 world·context·조각·질문을 그 arm의 방식(context에 넣기, 검색)으로 렌더링한다(§4.10).
+- **OL-1 에피소드.** 필드: train world id, context id, 조각 목록(piece id, 본문), 창의 종류(`window`: `run`, `revision`), 증강 변형(D-83의 단계에 따라), 질문 목록(문항 id, 표면 id, 과제 유형, 정답, 근거 조각 id), 무관한 글 id, (선택) 이웃 context 문항. 적응 arm의 에피소드는 같은 world·context·조각·질문을 그 arm의 방식(context에 넣기, 검색)으로 렌더링한다(§4.10).
 - **TR-1B 세션.** data-spec.md 6.1의 인터페이스(begin_world, feed(session), end_feed, ask, fork_probe)를 쓴다. HOPE(Sleep) 군과 Melete 군은 조각을 하나씩 online으로 소비한다. 과제는 end_feed 뒤에만 열린다. 과제 때 D는 context에 없다(LD-4).
 - **snapshot.** 전체 시간선을 가장 큰 칸까지 한 번 읽고, 칸 경계마다 state를 복사해 Sleep(해당 arm)과 그 칸의 과제를 돈다(data-spec.md 8.3, 12.3). 인과적 처리이므로 snapshot의 결과는 그 칸의 D만 읽은 결과와 같다.
 - **UJ1 대본 세션.** context 둘 셋과 A → B → A 재방문, store에 없는 context(⑨), evaluator가 미리 쓴 사용자 답(가정(D-60 추천안 (a)))을 담는다. 답 문장은 oracle을 드러내지 않는다.
@@ -907,16 +908,16 @@ P0의 시험 재료는 [data-spec.md](/home/jimmy/repos/full-continual-learning/
 
 | 재료 | 정의 | 누가 보나 | 쓰는 곳 |
 |---|---|---|---|
-| 단서가 어려운 칸 | F1 세계에서 context의 첫 조각이 아닌 조각의 [자리표시: 0.2]를 골라 이름 단서를 지운다. 머리글에서 장소 이름을 빼고(「[Day n]」만 남김), 사람은 role 낱말(직책)로 부르고, 사물 이름은 일반 명사로 바꾼다. 관계와 결과만 남는다. 생성기가 식별 가능성을 audit한다(그 조각의 관계가 그때까지의 context 가운데 하나에만 맞는가). 식별할 수 없는 조각은 고르지 않는다. 연속 조각(바로 앞과 같은 context)과 복귀 조각(앞서 떠난 context로 돌아옴)을 stream의 자연 비율로 고른다. 문항은 정식 이름을 쓴다 | 조각은 learner가 본다. 「단서가 어려움」 표지와 audit 결과는 evaluator만 | MP-L1-4의 주 칸, MP-L2-7의 층, SPK-2 |
+| 단서가 어려운 칸 | F1 세계에서 context의 첫 조각이 아닌 조각의 [자리표시: 0.2]를 골라 이름 단서를 지운다. 머리글에서 장소 이름을 빼고(「[Day n]」만 남김), 사람은 role 낱말(직책)로 부르고, 사물 이름은 일반 명사로 바꾼다. 관계와 결과만 남는다. 모델 역할의 확장(P1-T28)이 식별 가능성을 audit한다: 지운 뒤에 남은 (role, verb) 칸이 앞의 조각에서 이미 드러났고, 그 결과가 맞는 context가 정확히 하나인가. 규칙표가 같은 context가 앞에 더 있으면 고르지 않는다. 식별할 수 없는 조각은 고르지 않는다. 지운 세계는 바탕 세계와 다른 폴더에 두고 바탕의 hash를 함께 적는다. 연속 조각(바로 앞과 같은 context)과 복귀 조각(앞서 떠난 context로 돌아옴)을 stream의 자연 비율로 고른다. 문항은 정식 이름을 쓴다 | 조각은 learner가 본다. 「단서가 어려움」 표지와 audit 결과는 evaluator만 | MP-L1-4의 주 칸, MP-L2-7의 층, SPK-2 |
 | context 단위 정답 표지 | §5.4의 규칙 | evaluator만 | 판정 채점과 임계 보정(LD-21) |
 | 고유명 점검 자료 | dev 조각마다 생성기가 아는 이름(장소, 사람, 사물)의 목록 | evaluator만 | learner 쪽 추출기의 재현율과 정밀도를 dev에서 보고한다(`mel-lexroute`가 약한 대조가 아닌지 확인) |
-| 이웃 context 쌍(구조 이웃) | 같은 구조(F1에서 같은 role과 verb 집합)이고 결과 규칙이 다른 두 context | evaluator | 판정의 이웃 층(MP-L2-7), 틀린 항목 끼우기의 이웃 항목(MP-L1-1), 간섭 쌍(§5.6) |
+| 이웃 context 쌍(구조 이웃) | 두 종류를 이름을 달리해 담는다. `structure`는 같은 구조(F1에서 같은 role과 verb 집합)이고 결과 규칙이 다른 두 context다. `structure-shared-cell`은 같은 (role, verb) 칸을 함께 갖고 그 가운데 결과가 다른 칸이 있는 두 context다. 쓰는 곳의 기본은 뒤의 것이다(앞의 것은 대부분의 세계에서 한 쌍도 나오지 않는다) | evaluator | 판정의 이웃 층(MP-L2-7), 틀린 항목 끼우기의 이웃 항목(MP-L1-1), 간섭 쌍(§5.6) |
 | 이웃 context 쌍(개체 이웃) | 같은 규칙표(iso context)이고 개체가 다른 두 context | evaluator | 같은 규칙표를 다시 쓰는 경우. context 단위 표지로는 새 context의 첫 조각이 형성이고 schema 단위 표지로는 조절이다(data-spec.md 6.2). 두 표지의 차이, MP-L3-6, MP-L3-2 |
 | 같은·다른 표면 질문 쌍 | 같은 근거와 같은 정답에 대해 (i) 조각의 문장 틀과 같은 틀의 질문 (ii) 다른 Q 틀의 질문 (iii) 구조 추론이 필요한 질문 | learner는 질문만 본다. 쌍 표지는 evaluator | 쓰기 일반화의 세 층(SPK-1, MP-L2-6). (i)은 의도적으로 문장 틀이 겹치므로 진단 부분집합으로만 쓰고 헤드라인과 틀 누수 점검(data-spec.md 7.3)에서 뺀다 |
 | 짝지은 world | 같은 split, 같은 family의 world 둘을 짝짓는 목록 | evaluator | 바닥 (ii)(LD-23, MP-L2-10) |
-| 형성 대본 | ⑨용으로 store에 없는 context의 조각과 미리 쓴 사용자 답. 새 context 둘의 조각이 섞여 들어오는 대본을 포함한다 | evaluator가 쓴다 | MP-L1-7, UJ1 ⑨(D-60), LD-18의 시험 |
+| 형성 대본 | ⑨용으로 store에 없는 context의 조각과 미리 쓴 사용자 답(아니라는 말과 장소 이름. 새 곳이라고 말하지 않는다). 새 context 둘의 조각이 섞여 들어오는 대본을 포함한다 | evaluator가 쓴다 | MP-L1-7, UJ1 ⑨(D-60), LD-18의 시험 |
 | OL-1과 적응 arm의 에피소드 | §5.3의 형식으로 train split에서 만든다 | 학습 프로세스 | §4.2, §4.10 |
-| cue span 표지(진단) | 조각 안에서 context를 가리키는 token 구간(장소 이름, 별칭, 사람 이름의 첫 등장)의 시작과 끝 offset | evaluator만. dev의 진단 조건에서만 learner에 준다(상한 측정). runtime 경로와 SPK-2의 전환안에는 쓰지 않는다(LD-22) | SPK-2의 진단 조건, 판정 분석의 층화 |
+| cue span 표지(진단) | 조각 안에서 context를 가리키는 글자 구간(장소 이름, 별칭, 사람 이름의 첫 등장)의 시작과 끝 offset(글자 단위. 끝은 그다음 글자의 자리다) | evaluator만. dev의 진단 조건에서만 learner에 준다(상한 측정). runtime 경로와 SPK-2의 전환안에는 쓰지 않는다(LD-22) | SPK-2의 진단 조건, 판정 분석의 층화 |
 
 - **별칭 칸과의 관계.** data-spec.md 4.3의 cue-hard 칸(별칭 비율 0.3)은 장소 이름만 별칭으로 바꾸고 사람 이름을 남긴다. 그래서 문자열 라우터가 사람 이름으로 풀 수 있어 위의 칸을 대신하지 못한다. 별칭 칸은 「단서가 중간인 칸」으로 형식 E에서만 보고한다.
 - **F1만 쓰는 이유.** F2의 관계(보고선, badge)는 사람 이름 없이 문장이 성립하지 않는다.
@@ -1001,7 +1002,7 @@ P0의 시험 재료는 [data-spec.md](/home/jimmy/repos/full-continual-learning/
 | spike | 위험한 가정 | 절차 | 장치 | 시간 | 성공의 형식 | 반증의 형식 | 반증됐을 때의 전환 |
 |---|---|---|---|---|---|---|---|
 | SPK-1 쓰기 일반화 | RSK-1: 몇 step의 쓰기가 표면이 다른 질문으로 이어진다 | 기반 후보(135M, 360M)에 down-proj 전 층 가지 r ∈ {4, 8, 16}과 위치 변형(매 5층 r = 16, 7행렬 r = 8)을 붙인다. 장난감 세계(nonce 개체 200 × 사실 4종, 조건 A·B 규칙)의 조각을 k ∈ {1, 3, 10} step 쓴다. 증강 (가) 없음 (나) 문장 순서 섞기 (다) 학습용 틀 변형. 쓰기 (i) 학습 없음 (ii) OL-1 소규모(1차와 2차 미분. 2차 미분의 메모리와 처리량을 실측한다. 본 학습 RUN-5의 전제다). 질문은 같은 표면, 다른 표면, 2-hop 결합, 정정. 비교는 `base`, `ctx-full`. 덧붙여 활성 지지 집합에 한정한 갱신을 같은 bytes로 비교 | GPU 인스턴스 | 약 6시간 + OL-1 소규모와 gradient 비교, 메모리·처리량 실측 약 3 ~ 6시간 | 다른 표면 질문에서 `ρ = (acc_쓰기 − acc_base) / (acc_ctxfull − acc_base)` ≥ [자리표시: 0.5]이고 일반 글 perplexity 변화 ≤ [자리표시: +1%]. 넘은 증강 단계를 기록. 판정에 쓰는 정확한 규칙은 [criteria.md](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/criteria.md)에 등록했다(표 아래 「SPK-1의 사전 등록」) | 모든 단계에서 k ≤ 10이고 ρ < [자리표시: 0.25] | (가)에서 넘으면 증강 없음. (나)·(다)에서만 넘으면 그 단계와 문구 상한(D-83). 모두 반증이면 360M, 대안(활성 희소 갱신, KV prefix), 기반 상향(1.7B, 비용의 문제)의 순서로 사용자 결정. 증강 없이도 같으면 세계가 쉬우므로 어려운 세계로 재시험(등록에서는 진단 실행으로 둔다. criteria.md 6절). 쓰기 3 step이 조각 forward의 5배를 넘고 닫힌형 쓰기가 이득의 80% 이상이면 닫힌형으로 전환(mechanisms.md 9.5). 주: 앞 조건(3 step이 조각 forward의 5배를 넘는가)에 이 문서의 두 어림이 다르게 답한다. 첫째, 쓰기 step 하나가 forward와 backward이므로 §3.6의 c_w = 2 ~ 3으로는 3 step = 조각 forward의 6 ~ 9배라 참이다. 둘째, §10.1의 시간 매개변수(2026-12-03 어림(노트북 기준), 낮게 / 기준 / 높게: t_l = 10 / 20 / 35ms, t_tok = 1/6000 / 1/3000 / 1/1500초, t_w = 25 / 60 / 150ms)로는 256 token 조각에서 `t_fwd(n) = t_l + n × t_tok`, `3 step ÷ forward = 3 × (t_fwd(256) + t_w) ÷ t_fwd(256)`이다. t_fwd(256) = 52.7 / 105.3 / 205.7ms이므로 4.4 / 4.7 / 5.2배로 5배 근처다(같은 식으로 128 token이면 5.4 / 5.9 / 6.7배). 두 어림은 서로 다르고 둘 다 근거 없는 어림이다. 이 조건이 참인지는 첫 실측(P1a-N2의 쓰기 step 비용)이 정한다 |
-| SPK-2 판정 분리도 | RSK-2: 규칙 신호가 이웃 context와 이름 없는 조각을 가른다 | 세계 20 × 조각 10(이웃 쌍과 단서가 어려운 조각 포함, §5.5)에서 서명 넷(평균 은닉, 중심화 평균 은닉, 활성 지지 집합의 Jaccard, cue span 위치는 진단 조건)을 비교한다. 손실 검증은 SPK-1이 만든 항목 8개로 한다. 같은 조각에서 learner 쪽 고유명 추출기의 문자열 라우팅(`mel-lexroute`의 규칙)과 추출기의 재현율을 함께 잰다 | CPU 서버(forward만) | 약 4시간 | 이웃 쌍 AUROC(손실 검증 포함) ≥ [자리표시: 0.8], 판정 macro-F1 ≥ [자리표시: 0.7], 단서가 어려운 조각에서 맞는 항목을 고른 비율이 문자열 라우팅보다 [자리표시] 이상 높다 | 이웃 쌍 AUROC가 [자리표시: 0.55] 근처이거나, 단서가 어려운 조각에서 문자열 라우팅과 같다 | cosine 임계를 빼고 손실 검증만 쓰거나, learner 쪽 고유명 추출기의 이름 집합을 key에 더한다(LD-22. cue span 표지는 evaluator 전용이라 쓰지 않는다). 그래도 미달이면 판정의 한계를 명시하고 `mel-oracle` 중심으로 보고하며 MP-L1-4의 찾기 주장을 하지 않는다 |
+| SPK-2 판정 분리도 | RSK-2: 규칙 신호가 이웃 context와 이름 없는 조각을 가른다 | 세계 20(dev-A 열, dev-B 열) × 조각 10(이웃 쌍과 단서가 어려운 조각 포함, §5.5)에서 서명 넷(평균 은닉, 중심화 평균 은닉, 활성 지지 집합의 Jaccard, cue span 위치는 진단 조건)을 비교한다. 손실 검증은 SPK-1이 만든 항목 8개로 한다. 같은 조각에서 learner 쪽 고유명 추출기의 문자열 라우팅(`mel-lexroute`의 규칙)과 추출기의 재현율을 함께 잰다. 서명과 임계는 dev-A에서 고르고 dev-B는 되풀이의 확인에만 쓴다 | CPU 서버(forward만) | 약 4시간 | 이웃 쌍 AUROC(손실 검증 포함) ≥ [자리표시: 0.8], 판정 macro-F1 ≥ [자리표시: 0.7], 단서가 어려운 조각에서 맞는 항목을 고른 비율이 문자열 라우팅보다 [자리표시] 이상 높다 | 이웃 쌍 AUROC가 [자리표시: 0.55] 근처이거나, 단서가 어려운 조각에서 문자열 라우팅과 같다 | cosine 임계를 빼고 손실 검증만 쓰거나, learner 쪽 고유명 추출기의 이름 집합을 key에 더한다(LD-22. cue span 표지는 evaluator 전용이라 쓰지 않는다). 그래도 미달이면 판정의 한계를 명시하고 `mel-oracle` 중심으로 보고하며 MP-L1-4의 찾기 주장을 하지 않는다 |
 | SPK-3 떼어 저장의 이득 | RSK-3: 분리 저장이 한 변화량에 누적하는 것보다 낫고 항목끼리 섞이지 않는다 | SPK-1의 context별 가지 8개로 (i) 맞는 가지 (ii) 한 가지에 순차 누적 (iii) 틀린 가지 (iv) 합산 K = 2, 4, 8 (v) 변화량의 코사인 행렬 (vi) rank를 가지 8개의 총 파라미터에 맞춘 한 가지에 순차 누적(`mel-nostore-cap`의 축소판)을 잰다 | GPU 인스턴스 또는 CPU 서버 | 약 5시간 | 맞는 가지 − 누적 ≥ [자리표시: 15pp]이고 맞는 가지 − 용량을 맞춘 누적 ≥ [자리표시], 합산의 하락이 재현된다 | 누적이나 용량을 맞춘 누적이 맞는 가지와 같다 | 누적이 분리의 [자리표시: 90%] 이상이면 store 이득을 주장하지 않고 쓰기 압력(context 수를 늘리고 rank를 줄임)을 올려 재시험. 용량을 맞춘 누적만 분리와 같으면 이득을 총 용량의 것으로 적고 떼어 저장의 주장을 하지 않는다. 변화량 코사인 > [자리표시: 0.3]이나 합성 붕괴면 활성 희소 갱신을 시험 |
 | SPK-4 loop 무해성 | RSK-4: 학습 없는 감쇠 loop 창이 해롭지 않다 | TFL의 block-mode 감쇠 loop를 기반 후보에 적용한다. 창 크기 {2, 3, 4, 6}, 위치 전체, 반복 2, 감쇠 계수 격자. 일반 글 perplexity, HellaSwag·ARC 부분집합, SPK-1 질문으로 잰다. (탐색, D-84) 학습 없는 층별 조기 출구의 KL과 정답률을 동화 조각에서 잰다 | CPU 서버 또는 GPU 인스턴스(추론만) | 약 3시간 + 탐색 약 1시간 | perplexity 악화 ≤ [자리표시: +1%]인 창이 있다 | 모든 창에서 악화 | loop 창을 형성 경로에서 뺀다. 계산 순서는 검증과 쓰기 step으로만 만든다(§3.6). OL-3를 하지 않는다 |
 | SPK-5 더할 정보 신호 | RSK-5: 설명 이득과 잔여 놀람이 동화와 조절을 가르고, 놀람 상한과 형성 응답 틀이 쓸 만하다 | SPK-1의 항목 위에 중복 조각, 새 사실 조각, 정정 조각, 다른 context 조각을 흘려 G·E·z 분포, 동화/조절 AUROC, 놀람 상한 유무의 혼동 행렬, 형성 응답의 이웃 표지 top-1·top-3을 잰다 | CPU 서버 | 약 4시간 | 동화/조절 AUROC ≥ [자리표시: 0.8]이고 놀람 상한이 혼동 행렬을 개선 | AUROC가 [자리표시: 0.5] 근처 | 놀람 상한이 개선하지 못하면 뺀다. AUROC가 낮으면 판정을 정합 신호만으로 단순화한 새 candidate를 두고 MP-L1-4의 해석 상한을 적는다 |
@@ -1056,7 +1057,7 @@ P0의 시험 재료는 [data-spec.md](/home/jimmy/repos/full-continual-learning/
 | EXP-13 탐색 묶음 | 용량, 정합 임계의 스윕, F3에서의 형성, 구조가 같은 context에서의 추정 | mel-full | dev(MP-L3-6은 sealed의 일부도) | 정답률 대 context 수, 곡선, 형성 비율, 가장 비슷한 항목에 근거한 추정의 적중률 | 형식 E | MP-L3-3 ~ MP-L3-6 |
 | EXP-14 바닥과 누수 | 학습한 군과 적응 arm이 정보 D 없이 얼마나 푸는가 | mel-full, hope, ctx-full-adapt, rag-adapt | dev(봉인 전 헤드라인 거르기)와 sealed | 바닥 (i)·(ii)의 정답률, 학습된 checkpoint의 누수 점검 | 형식 E. dev에서 바닥이 높은 칸은 봉인 전에 헤드라인에서 뺀다 | MP-L2-10 |
 
-- **같은 세션에서 읽기.** EXP-2 ~ EXP-10과 EXP-14는 RUN-8의 sealed 세션을 공유한다. 개입(EXP-2), 복사본 질문(EXP-8), 바닥(EXP-14)은 그 세션의 state에 질문을 더하는 것이다. `mel-nosleep`, `hope-nosleep`, `replay-only`, `mel-randdelta`도 투입을 따로 돌리지 않는다(Sleep 전 snapshot이나 같은 state에 묻고, `replay-only`는 복사본에서 Sleep 대신 replay만 한다). 따로 도는 것은 다른 `mel-` arm 열둘의 세션, 형성 대본 세션(EXP-6의 일부), 반사실 stream(EXP-3의 일부), 강제 동화 가지(EXP-5), 적응 arm(EXP-10), TR-1A(EXP-11), B2 stream(EXP-12)이다.
+- **같은 세션에서 읽기.** EXP-2 ~ EXP-10과 EXP-14는 RUN-8의 sealed 세션을 공유한다. 개입(EXP-2), 복사본 질문(EXP-8), 바닥(EXP-14)은 그 세션의 state에 질문을 더하는 것이다. `mel-nosleep`, `replay-only`, `mel-randdelta`도 투입을 따로 돌리지 않는다(Sleep 전 snapshot이나 같은 state에 묻고, `replay-only`는 복사본에서 Sleep 대신 replay만 한다). `hope-nosleep`은 따로 투입한다(감독 세션이 정했다, 2026-12-31. 짝을 이루는 두 run이 서로의 투입에 기대지 않게 한다). 따로 도는 것은 `hope-nosleep`과 다른 `mel-` arm 열둘의 세션, 형성 대본 세션(EXP-6의 일부), 반사실 stream(EXP-3의 일부), 강제 동화 가지(EXP-5), 적응 arm(EXP-10), TR-1A(EXP-11), B2 stream(EXP-12)이다.
 
 ### 6.4 arm 표
 
@@ -1107,7 +1108,7 @@ P0의 시험 재료는 [data-spec.md](/home/jimmy/repos/full-continual-learning/
 
 이 절의 결론: 아래 값과 실행 묶음 표, [p1-exec-matrix.tsv](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/p1-exec-matrix.tsv)는 2026-12-03 어림(노트북 기준)이다. 2026-12-23의 장비 변경 전에 낸 것이라 「장치」 칸의 노트북 GPU와 host는 지금의 GPU 인스턴스와 CPU 서버로 옮겨 읽고 시간 값은 첫 실측(P1a-N2) 뒤 다시 낸다. 그날의 어림으로 노트북 점유의 기준은 약 254시간이고 그 가운데 sealed 평가(RUN-8 ~ RUN-11, RUN-14, RUN-15)가 약 136시간이다. 검토 반영 전의 판(약 140시간)보다 는 것은 새 arm과 개입의 질문 배수, 같은 노출의 적응 arm, OL-1 2차 미분 처리량의 보정 때문이다(ESTIMATE, NOT RUN).
 
-- **세션 수.** 학습 군 세션 = world × 렌더링 2 × seed 3 × 세션 14종(투입을 따로 도는 단위다. §8.4의 종료 gate가 도는 「학습 군 arm 열넷」과는 다른 묶음이다). `hope` 세션은 `hope-nosleep`과 바닥 둘의 질문을 함께 묻는다(질문 4배). `mel-full` 세션은 `mel-nosleep`, `replay-only`(Sleep 하나 더), `mel-randdelta`, 끼우기 넷, 뺌, Sleep 뒤 올림 강제와 안 올림, 유지 복사본, 바닥 둘의 질문을 함께 묻는다(정규 경로 질문 7배, 강제 올림 질문 7배). 나머지 열둘은 각자 세션을 돈다(`mel-nostore`, `mel-nostore-cap`, `mel-noswitch`, `mel-alwayswrite`, `mel-fixdepth`, `mel-untrained`, `mel-randjudge`, `mel-lexroute`, `mel-revalloc`, `mel-randalloc`, `mel-oracle`, `mel-noask`). 부가 stream(반사실 셋, 강제 동화 가지, 형성 대본)은 따로 센다(RUN-15). 학습하지 않은 Transformer arm은 greedy라 seed 1이고, 적응 arm은 seed마다 adapter가 달라 seed 수만큼 돈다. TR-1A run = world × 칸 3 × 방법 6 × seed 3이고 30 epoch까지 한 번 학습하며 네 번 평가한다.
+- **세션 수.** 학습 군 세션 = world × 렌더링 2 × seed 3 × 세션 15종(2026-12-31에 `hope-nosleep`의 세션을 더했다. 이 절의 표와 §5.9, §10.1의 수와 시간은 14종으로 낸 2026-12-03의 어림이고, 첫 실측 뒤 다시 낼 때 15종으로 센다. 세션은 투입을 따로 도는 단위다. §8.4의 종료 gate가 도는 「학습 군 arm 열넷」과는 다른 묶음이다). `hope` 세션은 바닥 둘의 질문을 함께 묻는다(질문 3배. 위의 어림에서는 `hope-nosleep`까지 4배였다). `hope-nosleep`은 제 세션을 돈다. `mel-full` 세션은 `mel-nosleep`, `replay-only`(Sleep 하나 더), `mel-randdelta`, 끼우기 넷, 뺌, Sleep 뒤 올림 강제와 안 올림, 유지 복사본, 바닥 둘의 질문을 함께 묻는다(정규 경로 질문 7배, 강제 올림 질문 7배). 나머지 열둘은 각자 세션을 돈다(`mel-nostore`, `mel-nostore-cap`, `mel-noswitch`, `mel-alwayswrite`, `mel-fixdepth`, `mel-untrained`, `mel-randjudge`, `mel-lexroute`, `mel-revalloc`, `mel-randalloc`, `mel-oracle`, `mel-noask`). 부가 stream(반사실 셋, 강제 동화 가지, 형성 대본)은 따로 센다(RUN-15). 학습하지 않은 Transformer arm은 greedy라 seed 1이고, 적응 arm은 seed마다 adapter가 달라 seed 수만큼 돈다. TR-1A run = world × 칸 3 × 방법 6 × seed 3이고 30 epoch까지 한 번 학습하며 네 번 평가한다.
 - **seed의 가정.** seed는 최소값 3으로 셌다. dev-B의 분산이 더 많은 seed를 요구하면 RUN-5, RUN-8, RUN-10, RUN-13 ~ RUN-15가 seed 수에 비례해 는다.
 - **token.** 학습 군 세션 하나는 렌더링마다 전체 시간선(over2까지 16,384 token)을 한 번 읽는다. Melete의 투입 계산은 조각당 평균 약 10.5F, `hope`는 6F다(§3.6).
 - **시간의 식.** §10.1에 있다.
@@ -1283,7 +1284,7 @@ UJ1의 단계 ① ~ ⑬은 [09-roadmap.md](/home/jimmy/repos/full-continual-lear
 
 이 절의 결론: 세 군의 E2E, 세 기제 v0, 내리기와 올리기, 되묻기, Sleep 한 번, source 삭제의 최소형, 같은 기반 TR-1B 비교로 UJ1 ① ~ ⑬을 먼저 끝까지 통과시킨다(arm마다 도는 단계는 아래 표 (가)). 그 뒤에 나머지를 더한다. 이 중간 점검이 사용자 규칙의 「P1은 MVP」에 해당하는 가장 얇은 경로이고 P1의 첫 구간(P1a)의 종료 gate로 둔다(PROPOSAL). P1a 1단계 착수는 USER 2026-12-23 승인이다(§1.1). P1을 MVP 구간 P1a와 증명 구간 P1b로 나눠 각각 종료 gate로 닫는 D-77의 선택지 (c)는 진행 중인 추천안(PROPOSAL)이고, 이 승인을 (c)의 확정으로 읽지 않는다. (c)가 채택되지 않아도 작업과 순서는 같다(D-77).
 
-- **arm.** `base`, `ctx-full`(Transformer 군), `hope`, `mel-full`. OL-1은 소규모 seed 1이다(RUN-3).
+- **arm.** `base`, `ctx-full`(Transformer 군), `hope`, `mel-full`. OL-1은 소규모 seed 1이다(RUN-3). `hope-nosleep`은 P1-T08이 `hope`보다 먼저 만드는 arm이다. 통과 조건이 요구하는 네 arm에는 들지 않지만 같은 CLI로 돈다.
 - **작업.** P1-T01 ~ T03, P1-T04(세 시점 모두, §9.1), P1-T05(SPK-6. 종료 gate가 요구하는 것은 빠른 가지의 함수 보존이다), P1-T06, P1-T07, P1-T08, P1-T09(소규모), P1-T10(두 몫 모두. 빠른 상태 몫은 T08 뒤, store 몫은 T19 뒤), P1-T11(`fcl diff`의 최소 작업), P1-T12(네 arm의 dev 표와 L0 보고의 최소 작업), P1-T13(source 삭제의 최소형), P1-T17, P1-T18, P1-T19, P1-T20, P1-T21(장부만), P1-T22(`mel-full`만), P1-T23(dev, in·near), P1-T27, P1-T28(dev 반복용 몫과 가장 얇은 경로용 몫, §5.5), P1-T29.
 - **세 최소 작업이 필요한 이유.** ③은 `fcl diff`(P1-T11), ⑫는 source 철회와 재구성(P1-T13), ⑬은 네 arm의 dev 표와 L0 보고(P1-T12)가 있어야 돈다.
 - **arm마다 도는 단계 (PROPOSAL).** 네 arm이 UJ1 ① ~ ⑬을 모두 도는 것은 아니다. 군에 없는 기제의 단계는 요구하지 않는다. 아래 표 (가)는 §3.2와 §3.3의 구성, §8.1의 단계, §8.4가 적은 Transformer 군의 단계에서 끌어냈다.
@@ -1295,6 +1296,7 @@ UJ1의 단계 ① ~ ⑬은 [09-roadmap.md](/home/jimmy/repos/full-continual-lear
 | `base` | ① ② ④ ⑥ ⑦ ⑪ ⑬ | ③ ⑤ ⑧ ⑨ ⑩ ⑫. 쓰기, store, 되묻기, Sleep이 없다. 정보 수정·삭제 뒤의 재평가는 UJ0 층 S 회귀(§8.5)가 덮는다 | ④는 답과 장부만 남긴다(판정 trace가 없다). ⑪은 군 어댑터의 state를 저장·복원한다 |
 | `ctx-full` | ① ② ④ ⑥ ⑦ ⑪ ⑬ | `base`와 같다 | `base`와 같다. ②는 정보 D를 context에 더하는 투입이다 |
 | `hope` | ① ② ③ ④ ⑤ ⑥ ⑦ ⑩ ⑪ ⑫ ⑬ | ⑧ ⑨. store와 판정, 되묻기가 없다 | ②와 ⑤는 판정 없이 모든 조각에 쓴다(조절의 구분과 되돌림이 없다). ③은 층별 변화량, 시계, 쓰기 수, probe 응답만 보인다. ④의 trace에는 경우, 신호값, 올린 항목이 없다. ⑩은 빠른 상태를 증류하고 비운다. ⑫는 표 (다)에서 빠른 상태와 출력만 견준다 |
+| `hope-nosleep`(통과 조건에 들지 않는다) | ① ② ③ ④ ⑤ ⑥ ⑦ ⑪ ⑫ ⑬ | ⑧ ⑨ ⑩. store와 판정, 되묻기, Sleep이 없다 | `hope`에서 ⑩을 뺀 것이다. ⑫는 빠른 상태를 처음부터 다시 만든다(LD-12) |
 | `mel-full` | ① ~ ⑬ 전부 | 없음 | §8.1의 표 그대로다 |
 
 표 (나) MP-L0 검사마다의 대상 arm. §2.2의 「관련 arm」에서 P1a에 있는 것만 P1a의 대상이다.
@@ -1668,3 +1670,4 @@ RUN-4              = 2 world × Σ_{base, ctx-full, hope, mel-full} UJ1
 | 2026-12-23 | 남은 기록의 정리와 넘길 가지가 없을 때의 경로 | §1.1의 진행안 항목 서술과 「1단계」의 뜻, §6.2의 가중치 다운로드·5배 주·SPK-1 사전 등록 요약, §1.2·§2.5·§4.8·§5·§8.3·§9.1의 서술을 지금의 등록과 나눔에 맞췄다. SPK-1의 dev 세계 반복에 쓰는 묶음의 재료(§5.5)와 SPK-1이 넘길 칸 없이 끝났을 때의 경로(§6.2, PROPOSAL)를 더했고 작업 번호·작업 시간·CP·LD·D 번호는 바꾸지 않았다 | [criteria.md](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/criteria.md), [toy_world_spec.md](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/toy_world_spec.md), [data-spec.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/data-spec.md). 감독 세션의 정리, PROPOSAL |
 | 2026-12-23 | SPK-1 사전 등록의 세 번째 수리에 맞춤 | 실행 전에 고친 SPK-1 사전 등록(발산의 범위, 셈의 방법, 증강과 갱신 횟수, 단계 2의 시작 조건, 넘길 칸이 없는 경우)과 이 문서의 요약이 다른 말을 하지 않게 §2.5, §4.8, §5.5, §6.2, §9.1을 맞췄다. §6.2의 경로에는 OL-1 측정이 없을 때의 기본값과 두 후보가 아닌 기반의 새 등록(PROPOSAL)을 더했다. 작업 번호·작업 시간·CP·LD·D 번호는 바꾸지 않았다 | [criteria.md](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/criteria.md), [toy_world_spec.md](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/toy_world_spec.md). 감독 세션의 정리, PROPOSAL |
 | 2026-12-23 | SPK-1 전체를 읽는 규칙과 원문 기록의 자리 | 실행 전에 고친 SPK-1 사전 등록에 §5.5와 §6.2를 맞췄다: rank·자리 칸의 시작 조건을 보는 때, 「판정 불가(base·ctx)」로 적고 돌리지 않는 칸, dev 되풀이의 대상과 이름 없는 바닥의 식, 다른 기반에서만 성공했을 때의 L1·L2. §1.1에 USER 2026-12-08과 2026-12-23의 원문이 있는 파일을 적었다. 작업 번호·작업 시간·CP·LD·D 번호는 바꾸지 않았다 | [criteria.md](/home/jimmy/repos/full-continual-learning/experiments/p1/spk1/criteria.md), [2026-12-08-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-08-discussion.md), [2026-12-23-discussion.md](/home/jimmy/repos/full-continual-learning/sources/sync/2026-12-23-discussion.md). 감독 세션의 정리, PROPOSAL |
+| 2027-01-01 | 계약 코드와 시험 재료의 설계에 맞춤 | §1.7 용어와 혼동 금지 표. §2.2 L0 항목의 계약 위치. §3.3 `hope-nosleep` 재현 수준 태그. §3.5 단서 제거 조각의 문자열 라우팅과 대기 버퍼. §3.10 LD-12의 빠른 상태 재구성. §4.2 OL-1의 에피소드 창과 임시값. §5.3 OL-1 에피소드의 창 필드. §5.5 단서 제거 audit과 이웃 쌍·cue span·형성 대본. §6.2 SPK-2의 dev-A 선택과 dev-B 확인. §6.3 `hope-nosleep` 별도 투입. §6.4 arm 정의와 설정 계약. §6.6 세션 수와 질문 배수. §7.9 모델 기록과 자리 표지. §8.3 `hope-nosleep`의 실행 단계와 통과 조건. 작업 번호·작업 시간·CP·LD·D 번호는 바꾸지 않았다. 1.7절을 새로 뒀다 | 감독 세션 결정(2026-12-31), `fcl/model/contracts` |
