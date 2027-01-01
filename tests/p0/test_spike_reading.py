@@ -1059,6 +1059,18 @@ def test_an_item_without_unrelated_pieces_is_left_out_and_counted(small, monkeyp
     assert (total["worlds_in_mean"], total["worlds_without_score"]) == (1, 1)
 
 
+def test_partial_unrelated_oom_keeps_picks_without_requiring_missing_calls(small):
+    value, _ = measure(small, "long.BS-2.unrelated")
+    value["scored_calls"] = value["scored_calls"][:1]
+    first = small[0]
+    part = {
+        "stage": "long", "item": "BS-2", "config": "unrelated", "outcome": "oom",
+        "value": value, "world_hashes": {str(first.seed): first.world_hash},
+    }  # fmt: skip
+    assert {pick["seed"] for pick in value["picks"]} == {world.seed for world in small}
+    reading.validate_saved_value(part, "long.BS-2.unrelated.json", [world.seed for world in small])
+
+
 def test_nothing_asked_is_not_sent_to_the_scorer(small, monkeypatch):
     def never(*args, **kwargs):
         raise AssertionError("aggregate was called")

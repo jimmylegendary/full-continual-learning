@@ -102,8 +102,11 @@ def validate_saved_value(part: Mapping, part_path: str, seeds: Collection[int]) 
                 raise SavedValueError(f"{context}: missing world hash for seed={seed}")
             if result["world_hash"] != world_hash:
                 raise SavedValueError(f"{context}: result.world_hash differs from part world hash")
-        elif item == "BS-2" and config == UNRELATED and call.get("note") != NOTHING_ASKED:
-            raise SavedValueError(f"{context}: an empty unrelated call needs note={NOTHING_ASKED!r}")
+        elif item == "BS-2" and config == UNRELATED:
+            if call.get("note") != NOTHING_ASKED:
+                raise SavedValueError(f"{context}: an empty unrelated call needs note={NOTHING_ASKED!r}")
+            if call.get("predictions") != []:
+                raise SavedValueError(f"{context}: an empty unrelated call must have empty predictions")
         if rendered != rendering:
             raise SavedValueError(f"{context}: expected rendering={rendering!r} for this part")
         key = (seed, rendered, line, mode)
@@ -151,6 +154,83 @@ def validate_saved_value(part: Mapping, part_path: str, seeds: Collection[int]) 
     for (seed, group), found in mode_groups.items():
         description = f"line={group!r}" if item == "BS-1" else f"{config} modes"
         _check_same_asked_items(found, f"{part_path}: seed={seed} {description}")
+
+    if item == "BS-1" and stage == "long" and rendering == RENDERING and outcome == "ok":
+        _check_revise_lines(value, mode_groups, seeds, part_path)
+    if item == "BS-2" and config == UNRELATED:
+        _check_unrelated_picks(value.get("picks"), calls, seeds, outcome, part_path)
+
+
+def _check_revise_lines(
+    value: Mapping, mode_groups: Mapping[tuple[int, str], Sequence[Mapping]],
+    seeds: Collection[int], part_path: str,
+) -> None:
+    def revise_ids(call: Mapping) -> set[str]:
+        return {row["item_id"] for row in call["result"]["items"] if row["type"] == "revise"}
+
+    revise_count = 0
+    for seed in sorted(seeds):
+        main = mode_groups[seed, EVIDENCE]
+        side = mode_groups[seed, EVIDENCE_MIN]
+        expected = revise_ids(main[0])
+        if any(revise_ids(call) != expected for call in main[1:]) or any(
+            set(call["hops"]) != expected or revise_ids(call) != expected for call in side
+        ):
+            raise SavedValueError(
+                f"{part_path}: seed={seed} evidence-min must ask exactly the evidence revise items"
+            )
+        revise_count += len(expected)
+    if not 0 <= value["revise_without_old_text"] <= value["revise_same_text"] <= revise_count:
+        raise SavedValueError(
+            f"{part_path}: expected 0 <= revise_without_old_text <= revise_same_text <= "
+            f"evidence revise count ({revise_count})"
+        )
+
+
+def _check_unrelated_picks(
+    picks: object, calls: Sequence[Mapping], seeds: Collection[int], outcome: str, part_path: str,
+) -> None:
+    if picks is None and outcome == "oom":
+        picks = []
+    if not isinstance(picks, list):
+        raise SavedValueError(f"{part_path}: picks is not an array")
+
+    successful: dict[int, set[str]] = {}
+    seen = set()
+    for index, pick in enumerate(picks):
+        context = f"{part_path}: picks[{index}]"
+        if not isinstance(pick, Mapping):
+            raise SavedValueError(f"{context}: pick is not an object")
+        seed, item_id = pick.get("seed"), pick.get("item_id")
+        if type(seed) is not int or seed not in seeds or not isinstance(item_id, str) or not item_id:
+            raise SavedValueError(f"{context}: invalid seed or item_id")
+        if (seed, item_id) in seen:
+            raise SavedValueError(f"{context}: duplicate pick for seed={seed}, item_id={item_id}")
+        seen.add((seed, item_id))
+        discarded = pick.get("discarded")
+        if type(discarded) is not int or discarded < 0:
+            raise SavedValueError(f"{context}: discarded must be a non-negative integer")
+        if "piece_ids" not in pick:
+            raise SavedValueError(f"{context}: missing piece_ids")
+        piece_ids, note = pick["piece_ids"], pick.get("note")
+        if piece_ids is None:
+            if note != NOT_PICKED:
+                raise SavedValueError(f"{context}: a failed pick needs note={NOT_PICKED!r}")
+        elif (
+            not isinstance(piece_ids, list) or not piece_ids
+            or any(not isinstance(piece_id, str) or not piece_id for piece_id in piece_ids)
+            or note is not None
+        ):
+            raise SavedValueError(f"{context}: invalid successful pick")
+        else:
+            successful.setdefault(seed, set()).add(item_id)
+
+    for call in calls:
+        seed, mode = call["seed"], call["mode"]
+        if set(call["hops"]) != successful.get(seed, set()):
+            raise SavedValueError(
+                f"{part_path}: seed={seed} mode={mode!r} unrelated calls must match successful picks"
+            )
 
 
 def _check_same_asked_items(calls: Sequence[Mapping], context: str) -> None:

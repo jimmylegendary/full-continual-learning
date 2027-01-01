@@ -101,10 +101,6 @@ class Refusal(Exception):
     """잴 수 없는 입력."""
 
 
-def _json(path: Path) -> Any:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
 def _lines(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").split("\n") if line]
 
@@ -282,32 +278,30 @@ def extract_world_features(folder: Path) -> list[dict[str, Any]]:
     for path in (cuts_path, questions_path, *streams.values()):
         if path.is_symlink() or path.resolve() != path or not path.is_file():
             raise Refusal(f"{folder.name}/learner/{path.name} must be a file without symlinks")
-    cuts = _json(cuts_path)
-    if not isinstance(cuts, Mapping):
-        raise Refusal(f"{folder.name}/learner/cuts.json must be an object")
-    questions = {
-        q["item_id"]: q
-        for q in _lines(questions_path)
-    }
+    try:
+        cuts = files.read_cuts(cuts_path)
+    except FormatError as error:
+        raise Refusal(f"{folder.name}/learner/cuts.json: {error}") from None
+    questions = {}
+    for question in _lines(questions_path):
+        item_id = question["item_id"]
+        if item_id in questions:
+            raise Refusal(f"{folder.name}: duplicate question item_id {item_id!r}")
+        questions[item_id] = question
     rows: list[dict[str, Any]] = []
     for rendering in RENDERINGS:
-        rendering_cuts = cuts.get(rendering)
-        if not isinstance(rendering_cuts, Mapping):
-            raise Refusal(f"{folder.name}: cuts branch for {rendering} must be an object")
         stream = _lines(streams[rendering])
         index = StreamIndex([piece["text"] for piece in stream], rendering)
         alone_min = _DOC_ALONE_MIN if rendering == "doc" else _OBS_ALONE_MIN
         for tier in TIERS:
             cell = f"{rendering}/{tier}"
-            cut = rendering_cuts.get(tier)
-            if not isinstance(cut, Mapping):
-                raise Refusal(f"{folder.name}: cuts branch for {cell} must be an object")
-            item_ids = cut.get("item_ids")
-            if not isinstance(item_ids, list) or not item_ids:
-                raise Refusal(f"{folder.name}: {cell} has empty or invalid item_ids")
-            if any(not isinstance(item_id, str) or not item_id for item_id in item_ids):
-                raise Refusal(f"{folder.name}: {cell} item_ids must be nonempty strings")
-            count = int(cut["pieces"])
+            cut = cuts[rendering][tier]
+            item_ids = cut["item_ids"]
+            if not item_ids:
+                raise Refusal(f"{folder.name}: {cell} has empty item_ids")
+            if missing := sorted(set(item_ids) - questions.keys()):
+                raise Refusal(f"{folder.name}: {cell} item_ids missing from questions: {missing}")
+            count = cut["pieces"]
             shown_words, shown_places, totals, first_piece = index.cell_summary(count)
             known_stream_people = frozenset(
                 word for word in shown_words

@@ -377,6 +377,39 @@ def test_the_same_question_is_not_asked_twice(monkeypatch):
     assert set(asked_) == people
 
 
+@pytest.mark.parametrize(("draw", "near"), [(0.25, True), (0.75, False)], ids=["near", "far"])
+def test_answerable_premises_offer_the_drawn_name_kind(draw, near, monkeypatch):
+    builder = object.__new__(_Builder)
+    candidate = reader(*SARN).check(under("Torvi", "t-premise"))
+    offered = []
+
+    def named(slot, query, rng, want_near):
+        offered.append(want_near)
+        return candidate
+
+    builder._asked = set()
+    builder.dropped = Counter()
+    monkeypatch.setattr(builder, "_pool", lambda subtype, band: [candidate])
+    monkeypatch.setattr(builder, "_cost", lambda slot, checked: 0)
+    monkeypatch.setattr(builder, "_named", named)
+    monkeypatch.setattr(builder, "_options", lambda checked, rng: ((), False))
+    monkeypatch.setattr(builder, "_remember", lambda checked: None)
+    slot = ItemSlot(0, "transfer", "F2", "t-premise")
+    builder._choose(slot, SimpleNamespace(random=lambda: draw))
+
+    assert offered == [near]
+
+
+def test_premise_near_bases_exclude_the_superior():
+    builder = object.__new__(_Builder)
+    builder.reader = reader(*SARN)
+    assert "Sunel" in builder._near_bases(0, "Dexil", random.Random(0))
+
+    bases = builder._near_bases(0, "Sunel", random.Random(0))
+    assert "Dexil" in bases
+    assert "Sunel" not in bases
+
+
 # --- 문장을 옮기는 규칙 --------------------------------------------------------------------
 
 
@@ -861,6 +894,54 @@ def test_the_same_seed_makes_the_same_world(edition, counter, tmp_path):  # noqa
     (name,) = [name for name in edition if name.startswith("train")]
     again = write_folder(tmp_path, "train", int(name.split("-")[1]), counter)
     assert files.world_hash(again.path) == files.world_hash(edition[name].path)
+
+
+@pytest.mark.parametrize(
+    ("split", "seed", "expected_hash"),
+    [
+        ("dev", 1000000, "cfedb8b324b5ad35236d7df4c1fa6d7ca5ab022e96356dc20a53d007e9741917"),
+        ("dev", 1000001, "3830217c4134921c42aa3a533574baaf2422abdd0b9dbe01bfb9ad2b3cc7d44e"),
+        ("train", 0, "c6ead28a992b4a9df44afcf4f199b8095c5125783d47b272ac59d30a29ba60e1"),
+    ],
+    ids=["dev-1000000", "dev-1000001", "train-0"],
+)
+def test_world_1_2_keeps_its_published_bytes(split, seed, expected_hash, counter, tmp_path):  # noqa: F811
+    out = tmp_path / "world"
+    writer.generate(load_split(split), seed, counter, out)
+    manifest = files.read_world_manifest(out)
+    assert manifest["generator_version"] == "fcl-world-1.2"
+    assert manifest["world_sha256"] == expected_hash
+    assert files.world_hash(out) == expected_hash
+
+
+def test_answerable_and_unknown_premises_both_use_near_names(worlds, counter, tmp_path):  # noqa: F811
+    samples = {
+        "dev": [worlds[seed] for seed in range(1000000, 1000005)],
+        "train": [write_folder(tmp_path, "train", seed, counter) for seed in range(4)],
+    }
+    for split, folders in samples.items():
+        total, near = Counter(), Counter()
+        for folder in folders:
+            known = {
+                stmt["slots"][slot]
+                for stmt in told_in(folder)
+                for slot, spec in vocab.STATEMENT_KINDS[stmt["kind"]].slots.items()
+                if spec.type == "person" and stmt["slots"][slot] is not None
+            }
+            for item in folder.items:
+                if item.subtype not in ("t-premise", "t-override", "u1-near", "u1-far"):
+                    continue
+                slots = _slots(folder, item)
+                person, superior = slots["person"], slots["superior"]
+                assert edit_distance(person, superior) > 2, (split, item.item_id, person, superior)
+                near[item.answerable] += any(1 <= edit_distance(person, name) <= 2 for name in known)
+                total[item.answerable] += 1
+
+        for answerable in (True, False):
+            assert total[answerable] > 0
+            assert 0.25 <= near[answerable] / total[answerable] <= 0.75, (
+                split, answerable, near[answerable], total[answerable],
+            )
 
 
 @pytest.mark.parametrize(("split", "seed"), [("train", 0), ("dev", 1000000)])

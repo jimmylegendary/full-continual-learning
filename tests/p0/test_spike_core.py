@@ -644,6 +644,43 @@ def test_report_rejects_bs1_pairs_that_do_not_match_asked_calls(scored_source, t
     assert f"parts/m0/{name}.json" in error
 
 
+def test_report_rejects_swapped_evidence_lines_with_matching_run_ids(scored_source, tmp_path, capsys):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[1]
+    swapped = {reading.EVIDENCE: reading.EVIDENCE_MIN, reading.EVIDENCE_MIN: reading.EVIDENCE}
+    for row in part["value"]["scored_calls"]:
+        if row["seed"] == seed:
+            row["line"] = swapped[row["line"]]
+            row["result"]["run_id"] = f"{seed}-obs-{row['line']}-{row['mode']}"
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json: seed={seed}" in error
+    assert "evidence-min must ask exactly the evidence revise items" in error
+
+
+@pytest.mark.parametrize("change", ["reversed", "over-count"])
+def test_report_rejects_inconsistent_revise_totals(scored_source, tmp_path, capsys, change):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    value = part["value"]
+    revise_count = sum(
+        item["type"] == "revise"
+        for row in value["scored_calls"] if row["line"] == "evidence" and row["mode"] == "gen"
+        for item in row["result"]["items"]
+    )
+    if change == "reversed":
+        value.update(revise_without_old_text=2, revise_same_text=1)
+    else:
+        value.update(revise_without_old_text=0, revise_same_text=revise_count + 1)
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+    assert f"revise_same_text <= evidence revise count ({revise_count})" in error
+
+
 @pytest.mark.parametrize("outcome", ["ok", "oom"])
 def test_report_rejects_bs1_modes_with_different_same_sized_item_sets(
     scored_source, tmp_path, capsys, outcome
@@ -819,6 +856,46 @@ def test_report_rejects_mixed_empty_unrelated_modes(scored_source, tmp_path, cap
     assert f"parts/m0/{name}.json" in error
 
 
+@pytest.mark.parametrize("outcome", ["ok", "oom"])
+def test_report_rejects_empty_calls_for_successful_unrelated_picks(scored_source, tmp_path, capsys, outcome):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[1]
+    value = part["value"]
+    assert any(pick["seed"] == seed and pick["piece_ids"] for pick in value["picks"])
+    for row in value["scored_calls"]:
+        if row["seed"] == seed:
+            _empty_saved_call(row)
+    if outcome == "oom":
+        part.update(outcome="oom", reason={"kind": "exception", "name": "OutOfMemoryError", "text": "full"})
+        value["scored_calls"] = [row for row in value["scored_calls"] if row["seed"] == seed]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json: seed={seed}" in error
+    assert "unrelated calls must match successful picks" in error
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [("omitted", "picks is not an array"), ("null", "picks is not an array"), ("duplicate", "duplicate pick")],
+)
+def test_report_rejects_malformed_unrelated_picks(scored_source, tmp_path, capsys, change, expected):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    value = part["value"]
+    if change == "omitted":
+        del value["picks"]
+    elif change == "null":
+        value["picks"] = None
+    else:
+        value["picks"].append(value["picks"][0])
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error and expected in error
+
+
 def test_report_rejects_an_invalid_empty_unrelated_note(scored_source, tmp_path, capsys):
     name = "long.BS-2.unrelated"
     source, path, part = _copied_scored_part(scored_source, tmp_path, name)
@@ -874,7 +951,7 @@ def test_report_accepts_empty_calls_and_error_parts(scored_source, tmp_path):
     failed["value"] = None
     failed_path.write_text(json.dumps(failed, ensure_ascii=False) + "\n", encoding="utf-8")
     out = tmp_path / "report-output"
-    assert parent.finish(source, out) == 1
+    assert call("report", "--from", source, "--out", out) == 1
     assert (out / "tables.md").is_file()
 
 

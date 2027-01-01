@@ -20,7 +20,7 @@ import pytest
 from fcl.bench.audit import __main__ as command
 from fcl.bench.audit import limits, report, splits
 from fcl.bench.audit.exposure import check_exposure
-from fcl.bench.audit.grounds import History, answer_ground, nearest_names
+from fcl.bench.audit.grounds import History, NoGround, answer_ground, check_unsaid, nearest_names
 from fcl.bench.audit.load import load_world
 from fcl.bench.audit.measures import (
     check_cuts,
@@ -33,7 +33,7 @@ from fcl.bench.audit.oracle_min import Excerpts, _owners
 from fcl.bench.audit.validity import _bad_minimal
 from fcl.bench.audit.worlds import audit_world
 from fcl.bench.data.banks import bank
-from fcl.bench.data.basis import ITEM_BASIS_FILE, read_item_basis
+from fcl.bench.data.basis import ITEM_BASIS_FILE, ItemBasis, read_item_basis
 from fcl.bench.data.latent import make_statement
 from fcl.bench.data.names import KINDS, NameProvider, NameSupplyError, edit_distance
 from fcl.bench.data.replay import question_forms
@@ -427,6 +427,33 @@ def test_the_count_of_items_settled_before_their_first_valid_cell(worlds, counte
 
 
 # --- 감사가 따로 짠 근거 계산(손으로 센 문장 열) ----------------------------------------------
+
+
+def test_unsaid_u2_refuses_a_role_in_the_visited_place():
+    slots = {"place": "Ormic", "person": "Torvane"}
+    query_slots = {**slots, "verb": "blenk", "thing": "sorrit"}
+    basis = ItemBasis("0" * 12, "u2", query_slots, "outcome", {})
+    home = make_statement("s1", "BIND", "c1", place="Vell", person="Torvane", role="keeper")
+    visit = make_statement("s2", "NEUTRAL", "c2", **slots)
+    check_unsaid(basis, History([home, visit]))
+
+    binding = make_statement("s3", "BIND", "c2", **slots, role="courier")
+    with pytest.raises(NoGround, match="Torvane has a role in Ormic"):
+        check_unsaid(basis, History([home, visit, binding]))
+
+
+def test_unsaid_f2_refuses_a_directly_shown_badge():
+    basis = ItemBasis("0" * 12, "u3", {"person": "Vorrel"}, "color", {})
+    mention = make_statement("s1", "NEUTRAL", "c1", place="Sarn", person="Vorrel")
+    check_unsaid(basis, History([mention]))
+
+    badge = make_statement(
+        "s2", "DERIVED", "c1", place="Sarn", person="Vorrel", color="ochre", site="gate"
+    )
+    history = History([mention, badge])
+    assert not history.line("Vorrel")
+    with pytest.raises(NoGround, match="the badge of Vorrel is told"):
+        check_unsaid(basis, history)
 
 
 def _house() -> list[dict]:
