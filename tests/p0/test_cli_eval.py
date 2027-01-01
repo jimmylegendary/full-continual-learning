@@ -35,6 +35,7 @@ from fcl.runtime.config import RunConfig
 from tests.contract.test_seal import BODY, BODY_SHA256
 from tests.p0 import clean_tree, runtime_doubles as doubles
 from tests.p0.test_arm_ctx_compact import compact_tiny_dir
+from tests.p0.test_oracle_ctx import dev as diagnostic_dev
 from tests.p0.test_cli_journey import (  # fixture도 함께 가져온다
     ASKED, DOUBLE, PLACE, TINY, Bench, Cli, bench, cli, closed, f1, lines, marked, places_in,
     refused, rewrite_manifest, sealed_world, usage_error, wait_until, with_mark, worlds,
@@ -1196,6 +1197,102 @@ def test_a_request_without_a_checkpoint_keeps_its_name():
     assert [found["checkpoint_sha256"] for found in given] == ["3" * 64, "4" * 64]
 
 
+def test_oracle_parameter_values_are_part_of_identity():
+    world = {"generator_version": "g1", "world_sha256": "1" * 64, "split_id": "dev",
+             "seal_manifest_sha256": None, "reference_tokenizer_sha256": "2" * 64}  # fmt: skip
+    config = {
+        "world": world, "rendering": "doc", "readout_mode": "gen",
+        "tiers": [{"tier": "in", "pieces": 1}],
+    }  # fmt: skip
+    seeds = dict.fromkeys(("init_seed", "order_seed", "sample_seed"))
+    job = {
+        "group": "transformer", "arm": "oracle-ctx+k", "base": "local:org/model",
+        "seeds": {**seeds, "world_seed": 7, "harness_seed": 0}, "budget": {"calls": 100},
+        "device": "cpu", "dtype": "float32", "served_w": 2048,
+    }  # fmt: skip
+    projection = "a" * 64
+    variants = [
+        {**config, "flags": {"--oracle-k": value}, "diagnostic_input_sha256": projection}
+        for value in ("4", "16")
+    ]
+    names = [hash_obj(eval_cmd._request(job, value, "c" * 40)) for value in variants]
+    assert len(set(names)) == len(names)
+
+
+def test_oracle_fill_values_are_part_of_identity():
+    config = {
+        "world": {"generator_version": "g1", "world_sha256": "1" * 64, "split_id": "dev",
+                  "seal_manifest_sha256": None, "reference_tokenizer_sha256": "2" * 64},
+        "rendering": "obs", "readout_mode": "gen", "tiers": [{"tier": "in", "pieces": 1}],
+        "diagnostic_input_sha256": "a" * 64,
+    }  # fmt: skip
+    job = {
+        "group": "transformer", "arm": "oracle-ctx-fill", "base": "local:org/model",
+        "seeds": {**dict.fromkeys(("init_seed", "order_seed", "sample_seed")), "world_seed": 7,
+                  "harness_seed": 0},
+        "budget": {"calls": 100}, "device": "cpu", "dtype": "float32", "served_w": 2048,
+    }  # fmt: skip
+    names = [
+        hash_obj(eval_cmd._request(job, {**config, "flags": {"--oracle-fill-tokens": value}}, "c" * 40))
+        for value in ("512", "1024")
+    ]
+    assert len(set(names)) == len(names)
+
+
+def test_oracle_projection_hash_is_part_of_identity():
+    config = {
+        "world": {"generator_version": "g1", "world_sha256": "1" * 64, "split_id": "dev",
+                  "seal_manifest_sha256": None, "reference_tokenizer_sha256": "2" * 64},
+        "rendering": "obs", "readout_mode": "gen", "tiers": [{"tier": "in", "pieces": 1}],
+        "flags": {"--oracle-k": "4"},
+    }  # fmt: skip
+    job = {
+        "group": "transformer", "arm": "oracle-ctx+k", "base": "local:org/model",
+        "seeds": {**dict.fromkeys(("init_seed", "order_seed", "sample_seed")), "world_seed": 7,
+                  "harness_seed": 0},
+        "budget": {"calls": 100}, "device": "cpu", "dtype": "float32", "served_w": 2048,
+    }  # fmt: skip
+    first = eval_cmd._request(job, {**config, "diagnostic_input_sha256": "a" * 64}, "c" * 40)
+    changed = eval_cmd._request(job, {**config, "diagnostic_input_sha256": "b" * 64}, "c" * 40)
+    assert hash_obj(first) != hash_obj(changed)
+    assert "diagnostic_input" not in first
+
+
+def test_oracle_export_uses_the_model_tokenizer_and_private_staging(closed, diagnostic_dev):
+    world, counter, tokenizer = diagnostic_dev
+    results = closed.root / "results"
+    environ = {**closed.environ, "FCL_RESULTS_DIR": str(results)}
+    opened = eval_cmd.worlds.World(world.path)
+    diagnostic = eval_cmd._export_diagnostic(
+        opened, (), "obs", ("over2",), "oracle-ctx", None, tokenizer, counter.sha256, 0,
+        commands.Context(closed.link, environ, ()),
+    )
+    assert (diagnostic.world_sha256, diagnostic.rendering, diagnostic.arm) == (
+        opened.sha256, "obs", "oracle-ctx",
+    )
+    assert diagnostic.tokenizer_sha256 == counter.sha256
+    assert not results.exists()
+
+
+def test_unconstructible_oracle_variant_is_reported_without_a_runtime(closed, diagnostic_dev):
+    world, counter, tokenizer = diagnostic_dev
+    shutil.copyfile(tokenizer, closed.root / "model/tokenizer.json")
+    tier = next(
+        tier for tier, cut in world.cuts["doc"].items()
+        if cut["item_ids"] and cut["pieces"] < max(eval_cmd.oracle_input.K_VALUES)
+    )
+    data = closed.run(*wanted(
+        closed, world.path, "--arms", "oracle-ctx+k", "--oracle-k", "64", "--rendering", "doc",
+        "--volume", tier, "--tokenizer", tokenizer,
+    ), code=1)
+    assert data["runs"] == [] and data["out_dir"] is None
+    (failure,) = data["start_failures"]
+    assert failure["arm"] == "oracle-ctx+k"
+    assert failure["variant"] == {"flag": "--oracle-k", "value": "64"}
+    assert failure["reason"] == "NOT RUN"
+    assert failure["tiers"] == [{"tier": tier, "reasons": ["too-few-distractors"]}]
+
+
 @pytest.mark.parametrize("kind", ["folder", "link", "nothing", "answers"])
 def test_a_checkpoint_that_is_no_regular_file_is_refused(closed, f1, kind):
     """묶음도 runtime과 같은 파일만 받고, 아무것도 띄우기 앞에 거부한다."""
@@ -1223,7 +1320,7 @@ def test_groups_of_a_later_phase_are_refused(closed, f1, group):
     refused(closed, *wanted(closed, f1, "--group", group), code=errors.GROUP_NOT_AVAILABLE, says="P1부터")
 
 
-@pytest.mark.parametrize("arms", ["rag", "base,ctx-compact", "oracle-ctx"])
+@pytest.mark.parametrize("arms", ["np0", "base,np0"])
 def test_arms_of_the_next_phase_are_refused(closed, f1, arms):
     found = wanted(closed, f1, "--arms", arms)
     refused(closed, *found, code=errors.ARM_NOT_AVAILABLE, says="P0-2부터")
@@ -1249,6 +1346,28 @@ def test_the_layer_and_the_bases_of_a_later_phase_are_refused(closed, f1):
 ])  # fmt: skip
 def test_names_that_are_not_known_or_not_whole_are_refused(closed, f1, extra, says):
     refused(closed, *wanted(closed, f1, *extra), says=says)
+
+
+@pytest.mark.parametrize(("extra", "says"), [
+    (("--arms", "oracle-ctx+k"), "--oracle-k is required"),
+    (("--arms", "base", "--oracle-k", "4"), "only with oracle-ctx+k"),
+    (("--arms", "oracle-ctx+k", "--oracle-k", "4,4"), "--oracle-k"),
+    (("--arms", "oracle-ctx+k", "--oracle-k", "8"), "--oracle-k"),
+    (("--arms", "oracle-ctx-fill", "--oracle-fill-tokens", "512,512"), "--oracle-fill-tokens"),
+    (("--arms", "oracle-ctx-fill", "--oracle-k", "4"), "only with oracle-ctx+k"),
+])
+def test_oracle_variant_lists_are_validated_before_runtime(closed, f1, extra, says):
+    refused(closed, *wanted(closed, f1, *extra), says=says)
+
+
+def test_an_oracle_variant_option_cannot_be_repeated(capsys):
+    given = (
+        "eval", "--suite", "tr1b", "--layer", "S", "--worlds", "dev", "--world-dir", "w",
+        "--arms", "oracle-ctx+k", "--base", TINY, "--model-dir", "m",
+    )
+    assert "given more than once" in usage_error(
+        [*given, "--oracle-k", "4", "--oracle-k", "16"], capsys
+    )
 
 
 def test_all_five_task_types_are_accepted(closed, f1, monkeypatch):
@@ -1404,6 +1523,24 @@ def test_a_batch_report_stays_out_of_the_runs_it_will_make(closed, f1, monkeypat
     (closed.root / "elsewhere").mkdir()
     (runs / seen[1]).symlink_to(closed.root / "elsewhere")
     refused(closed, *asked, "--out-dir", link / seen[1] / "sub", says="outside the run folder")
+
+
+@pytest.mark.parametrize("suffix", ["", "-2", "-17/sub"], ids=["run", "second", "numbered child"])
+def test_default_report_link_into_a_run_is_refused_before_start(closed, f1, suffix):
+    asked = wanted(closed, f1, "--rendering", "doc", "--volume", "in")
+    own = eval_cmd.StrictParser(prog="fcl eval", description=eval_cmd.HELP)
+    eval_cmd.add_arguments(own)
+    options = own.parse_args(list(map(str, asked[1:])))
+    plan = eval_cmd._plan(
+        options, commands.Context(closed.link, closed.environ, list(map(str, asked[1:])))
+    )
+    target = plan.runs / f"{plan.jobs[0].name}{suffix}"
+    target.mkdir(parents=True)
+    sentinel = target / "report.json"
+    sentinel.write_bytes(b"keep this output")
+    plan.out.symlink_to(target)
+    refused(closed, *asked, says="outside the run folder")
+    assert sentinel.read_bytes() == b"keep this output"
 
 
 def test_a_batch_report_stays_out_of_every_run_folder(first, again, closed, bench, f1):

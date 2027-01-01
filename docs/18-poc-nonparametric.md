@@ -292,6 +292,36 @@ flowchart TB
 - `fcl`의 종료 코드는 0(끝났다), 1(runtime이나 CLI의 오류, 예산을 넘긴 run), 2(인자나 요청의 거부. 대개 바뀐 것이 없다. 아닌 경우는 [22-p0-p1-contract.md](/home/jimmy/repos/full-continual-learning/docs/22-p0-p1-contract.md) §5의 「CLI의 한계」에 있다), 3(INVALID인 run이나 어긋난 기록)이다. `fcl-eval`도 같은 네 값을 쓰고 1은 채점기의 오류다. `fcl eval`은 여러 run의 코드를 3, 1, 2, 0의 차례로 앞의 것 하나로 합친다. 그래서 INVALID인 run이 하나라도 있으면 3이고(예산을 넘긴 run도 닫고 채점하므로 여기에 든다), 그것은 없지만 시작하지 못했거나 끝까지 돌지 못한 run이나 나오지 못한 보고서가 있으면 1이다. `fcl eval`의 2는 아무것도 돌리기 앞의 거부다.
 - 보고서와 중간 채점의 출력은 세계 폴더나 run 폴더의 안에 두지 못한다. 그런 자리를 주면 채점하기 앞에 거부한다(종료 코드 2). 규칙의 전문은 [22-p0-p1-contract.md](/home/jimmy/repos/full-continual-learning/docs/22-p0-p1-contract.md) C4에 있다.
 
+### 2.5 구현 상태와 실행 예
+
+**구현 상태 (2027-01-01).** Transformer 군에서 `base`, `ctx-full`, `ctx-compact`, `rag`, `oracle-ctx`, `oracle-ctx+k`, `oracle-ctx-fill`을 사용할 수 있다. 이번에 더 열린 방식은 뒤의 다섯 arm이다. `np0`, `agent`, `base-agent`, `np1`, `np2`, `insight`, `concept`, `ctx-trunc`, `hope`, `hope-nosleep`, `mel-*`, `replay-only`, 적응 arm과 학습 arm은 닫혀 있다. 등록표와 구현 모듈의 대응은 계약 시험으로 확인한다.
+
+아래 5-arm 명령은 필수 설정을 포함한 예다. 모델과 세계 경로는 실행 환경의 값으로 바꾼다.
+
+```text
+fcl eval --suite tr1b --layer S --worlds dev --world-dir <WORLD_DIR> --base local:<MODEL_ID> --model-dir <MODEL_DIR> --arms base,ctx-full,ctx-compact,rag,oracle-ctx --rendering obs --volume in
+```
+
+동일한 선택을 짧게 적으면 `fcl eval --arms base,ctx-full,ctx-compact,rag,oracle-ctx --rendering obs --volume in`이다. `--oracle-k 4,16,64`는 `oracle-ctx+k`의 값별 run을 만들고, `--oracle-fill-tokens 512,1024,2048,4096,6144,8192`는 `oracle-ctx-fill`의 값별 run을 만든다. 변형 값과 내보낸 진단 입력의 SHA가 run 정체성에 포함된다. 잘못된 값, 중복 값, arm과 맞지 않는 변형은 실행 전에 종료 코드 2로 거부한다. 미리 구성할 수 없는 세계·렌더링·칸 조합은 `NOT RUN`으로 기록하며, 구성한 context와 prompt 및 답 예약이 served W보다 크면 검증된 `unavailable`로 기록한다.
+
+진단 입력은 먼저 별도 채점 명령이 내보낸다. `--oracle-dir`은 세계의 `oracle/` 폴더, `--expected-world`와 `--expected-tokenizer`는 각각 기대 hash를 받는다.
+
+```text
+fcl-eval oracle-export --oracle-dir <WORLD_DIR>/oracle --split dev --expected-world <WORLD_SHA256> --rendering obs --volume in --arm oracle-ctx --tokenizer <TOKENIZER_PATH> --expected-tokenizer <TOKENIZER_SHA256> --out <DIAGNOSTIC_INPUT>
+fcl session start --group transformer --base local:<MODEL_ID> --model-dir <MODEL_DIR> --arm oracle-ctx --world-dir <WORLD_DIR> --rendering obs --volume in --diagnostic-input <DIAGNOSTIC_INPUT> --on-stop close --state <STATE_DIR>
+fcl experience add --state <STATE_DIR> --session-file <WORLD_DIR>/learner/stream.obs.jsonl --cell in
+fcl experience close --state <STATE_DIR>
+fcl task --state <STATE_DIR> --set <WORLD_DIR>/learner/questions.gen.jsonl
+fcl session stop --state <STATE_DIR>
+fcl report --run <RUN_DIR> --tokenizer <TOKENIZER_PATH> --oracle-dir <WORLD_DIR>/oracle
+```
+
+낱 세션에는 `--diagnostic-input`을 한 번 준다. 진단 입력의 경로는 manifest와 flags에 저장되지 않는다. report는 같은 tokenizer와 oracle 폴더로 진단 내용을 다시 만들고 run에 저장된 SHA와 대조한다. 입력이나 정본이 어긋나면 진단 결과를 근거로 인정하지 않는다.
+
+§4.1의 검색기와 arm 표는 원래 설계안이다. 현재 `rag`는 임베딩 없이 어휘 BM25로 상위 8개 조각을 고르고, `fcl-eval rag-recall`은 모델 호출 없이 회수율을 계산한다. `ctx-compact`는 입력을 2,048-token 묶음으로 나누고 누적 요약을 최대 410 token으로 제한한다. 초과하면 한 번 다시 생성하며, 두 번 실패한 시도도 `outputs/derived.jsonl`에 남긴다. 진단 입력 내보내기는 생성 세계의 감사 가능한 `item_basis`가 있어야 한다. 그 근거가 없는 세계는 내보내기 단계에서 거부된다.
+
+소형 무작위 초기화 모델에서 확인하는 범위는 실행 경로와 기록 검사다. 그 확인이 성공해도 정답 품질이나 방식 간 성능의 증거가 되지 않으며 판정은 `NOT RUN`, 등급은 0, `evidence_eligible=false`다. `rehearsal=true`는 실행 연습임을 표시한다. `fcl eval`은 한 run이라도 INVALID이면 종료 코드 3을 낸다. 실제 학습 가중치, GPU, CUDA와 sealed 분할 실행은 `NOT RUN`이다.
+
 ## 3. 시험 재료: 정보 D와 과제 Q
 
 **PROPOSAL.** TR-1B의 재료는 정해진 분량의 정보 D(시간순 조각 d_1 … d_T), D를 알아야 풀리는 마지막 과제 묶음 Q, 채점기다([20-melete-core.md](/home/jimmy/repos/full-continual-learning/docs/20-melete-core.md) §5.2). 이 문서는 D를 **한 생성기가 만드는 지어낸 세계**로 정한다. 같은 세계를 관측 조각과 문서 두 가지로 렌더링하고, 과제 네 종류와 되묻기 문항을 붙이고, 선택지 없는 생성과 결정론 매칭으로 채점한다. 이 선택은 D-56의 추천안을 가정으로 둔 것이다(가정(D-56 추천안), §12.3). 생성 명세의 전문과 실제 예시는 조사 기록 [data-spec.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/data-spec.md)와 [data-examples.md](/home/jimmy/repos/full-continual-learning/research/2026-12-03-p0-p1-plan/data-examples.md)에 있고, 이 절은 그것을 요약한다. 학습이 없으므로 「학습 data」는 없고 기억에 넣는 정보 D와 과제 Q를 나눈다. 정보는 영어로 만든다. 층 S의 모델이 영어 중심이기 때문이다.

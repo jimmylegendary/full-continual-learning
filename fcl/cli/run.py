@@ -6,8 +6,8 @@
 보지 않는다.
 
 **설정의 사본**(`<상태 폴더>.cli/session.json`)에는 run manifest에 없는 것이 있다: 칸마다의 누적 조각 수,
-끝낼 때 하는 일, 유휴 상한. 모델 폴더의 경로는 적지 않는다. run 폴더는 통신 폴더에서 본 상대 경로라, 둘을
-함께 옮기면 그대로 맞는다.
+끝낼 때 하는 일, 유휴 상한. 모델 폴더와 진단 전송 경로는 적지 않는다. 진단 입력은 run manifest의 hash와
+attested copy로 이어받는다. run 폴더는 통신 폴더에서 본 상대 경로라, 둘을 함께 옮기면 그대로 맞는다.
 """
 
 from __future__ import annotations
@@ -116,7 +116,11 @@ class Settings:
 
     def write(self, state: Path) -> None:
         comm = transport.make_comm_dir(state)
-        config = {name: value for name, value in self.config.items() if name != "model_dir"}
+        config = {
+            name: value
+            for name, value in self.config.items()
+            if name not in {"model_dir", "diagnostic_input", "diagnostic_input_sha256"}
+        }
         record = {
             "schema_version": SETTINGS_SCHEMA_VERSION,
             "run_id": self.run_dir.name,

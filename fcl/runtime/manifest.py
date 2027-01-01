@@ -213,7 +213,13 @@ import jsonschema
 
 from fcl.contracts import CONTRACT_VERSION, canon, registry, vocab
 from fcl.contracts.budget import Budget
-from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, DIAGNOSTIC_SEAL, check_selection
+from fcl.contracts.diagnostic import (
+    DIAGNOSTIC_ARMS,
+    DIAGNOSTIC_SEAL,
+    FILL_VALUES,
+    K_VALUES,
+    check_selection,
+)
 from fcl.contracts.errors import ERROR_CODES, INTERNAL, ContractError, FormatError
 from fcl.contracts.protocol import BUDGET_SCHEMA, OPS, STORE_MOVES
 from fcl.runtime.guard import ORACLE_DIR
@@ -300,6 +306,8 @@ FLAG_VALUE_FORMATS = {
     "--served-w": _pattern(r"[1-9][0-9]{0,8}"),
     "--device": _PLACEMENT["device"],
     "--dtype": _PLACEMENT["dtype"],
+    "--oracle-k": {"enum": [str(value) for value in K_VALUES]},
+    "--oracle-fill-tokens": {"enum": [str(value) for value in FILL_VALUES]},
 }
 VALUE_FLAG_ALLOWLIST = tuple(FLAG_VALUE_FORMATS)
 BOOL_FLAG_ALLOWLIST = ("--trace",)

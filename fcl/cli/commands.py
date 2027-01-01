@@ -12,8 +12,10 @@ import contextlib
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -39,6 +41,16 @@ from fcl.cli.transport import (
 from fcl.contracts import files, ledger, registry, scoring, vocab
 from fcl.contracts.budget import Budget
 from fcl.contracts.canon import parse_json, root_id, sha256_hex
+from fcl.contracts.diagnostic import (
+    DIAGNOSTIC_ARMS,
+    DIAGNOSTIC_NAME,
+    MAX_INPUT_BYTES,
+    DiagnosticInput,
+    check_selection,
+    checked_path,
+    decode_input,
+    read_input,
+)
 from fcl.contracts.errors import (
     BAD_REQUEST,
     BUDGET_EXCEEDED,
@@ -52,7 +64,6 @@ from fcl.contracts.errors import (
     ContractError,
     FormatError,
 )
-from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS
 from fcl.contracts.files import Question
 from fcl.contracts.protocol import State
 from fcl.runtime import manifest as records
@@ -60,7 +71,7 @@ from fcl.runtime.guard import ORACLE_DIR
 from fcl.runtime.manifest import ManifestError
 from fcl.runtime.paths import RESULTS_DIR_ENV, check_under_results, runs_dir
 from fcl.runtime.recorder import METRICS_NAME
-from fcl.runtime.source_ledger import SourceLedger
+from fcl.runtime.source_ledger import SOURCE_LEDGER_NAME, SourceLedger
 
 EVAL = (sys.executable, "-P", "-m", "fcl.bench.eval.main")
 IDLE_TIMEOUT = 1800  # 초
@@ -243,6 +254,129 @@ def _read_text(path: Path) -> str:
     return text
 
 
+def _diagnostic_path(path: Path, run_dir: Path, state: Path) -> Path:
+    """진단 전송은 일반 파일이며 run, state, world 폴더 밖에 둔다."""
+    found = checked_path(path, outside=(run_dir, state))
+    for parent in found.parents:
+        if any(
+            os.path.lexists(parent / marker)
+            for marker in (files.WORLD_MANIFEST_NAME, SOURCE_LEDGER_NAME)
+        ):
+            raise FormatError("diagnostic input: the transport must be outside world and state folders")
+    return found
+
+
+def _read_diagnostic_input(
+    path: Path, *, expected_sha256: str | None = None
+) -> tuple[Path, DiagnosticInput]:
+    """Symbolic link를 따르지 않고 일반 파일의 정확한 bytes를 검사한다."""
+    found = checked_path(path)
+    if expected_sha256 is not None:
+        return found, read_input(found, expected_sha256)
+    try:
+        descriptor = os.open(found, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_INPUT_BYTES:
+                raise FormatError("diagnostic input: invalid file type or size")
+            data = stream.read(MAX_INPUT_BYTES + 1)
+    except OSError as error:
+        raise FormatError(f"diagnostic input cannot be read ({type(error).__name__})") from None
+    digest = sha256_hex(data)
+    if len(data) > MAX_INPUT_BYTES:
+        raise FormatError("diagnostic input: invalid file type or size")
+    return found, decode_input(data, digest)
+
+
+def _check_diagnostic_binding(
+    diagnostic: DiagnosticInput,
+    *,
+    arm: str,
+    world_sha256: str | None,
+    split_id: str | None,
+    seal_manifest_sha256: str | None,
+    world_seed: int | None,
+    harness_seed: int,
+    rendering: str | None,
+    tiers: Sequence[tuple[str, int]],
+) -> None:
+    """Bind the validated projection to the exact world, request partition, and variant."""
+    check_selection(arm, diagnostic.k, diagnostic.fill_tokens)
+    asked = {
+        "world_sha256": world_sha256,
+        "split_id": split_id,
+        "seal_manifest_sha256": seal_manifest_sha256,
+        "world_seed": world_seed,
+        "harness_seed": harness_seed,
+        "rendering": rendering,
+        "arm": arm,
+    }
+    if any(getattr(diagnostic, name) != value for name, value in asked.items()):
+        raise FormatError("diagnostic input: the selection does not match the session")
+    if tuple((cell.tier, cell.pieces) for cell in diagnostic.cells.values()) != tuple(tiers):
+        raise FormatError("diagnostic input: the tiers do not match the session")
+    if unready := [cell.tier for cell in diagnostic.cells.values() if cell.status != "ready"]:
+        raise FormatError(f"diagnostic input: NOT RUN for {', '.join(unready)}")
+
+
+def _diagnostic_flags(
+    flags: Mapping[str, str | bool],
+    arm: str,
+    diagnostic: DiagnosticInput | None,
+    *,
+    add_missing: bool = True,
+) -> dict:
+    """Validate selector flags against the input and synthesize them for new runs."""
+    found = dict(flags)
+    if (arm in DIAGNOSTIC_ARMS) != (diagnostic is not None):
+        raise FormatError("a diagnostic arm needs --diagnostic-input, and other arms do not take it")
+    expected = {
+        "--oracle-k": None if diagnostic is None or diagnostic.k is None else str(diagnostic.k),
+        "--oracle-fill-tokens": (
+            None if diagnostic is None or diagnostic.fill_tokens is None else str(diagnostic.fill_tokens)
+        ),
+    }
+    for name, value in expected.items():
+        requested = found.get(name)
+        if value is None and requested is not None:
+            raise FormatError(f"{name} does not match the diagnostic input")
+        if value is not None and requested not in (None, value):
+            raise FormatError(f"{name} does not match the diagnostic input")
+        if value is not None and add_missing:
+            found[name] = value
+    return found
+
+
+def _resume_diagnostic_transport(
+    options: argparse.Namespace,
+    *,
+    manifest: Mapping,
+    run_dir: Path,
+    state: Path,
+    stack: contextlib.ExitStack,
+) -> tuple[Path | None, DiagnosticInput | None]:
+    """Use an explicit matching file or stage the sealed run copy outside protected folders."""
+    seal = manifest["execution"].get("diagnostic_input")
+    given = getattr(options, "diagnostic_input", None)
+    if seal is None:
+        if given is not None:
+            raise FormatError("this run has no diagnostic input")
+        return None, None
+    if given is not None:
+        path = _diagnostic_path(given, run_dir, state)
+        path, diagnostic = _read_diagnostic_input(path, expected_sha256=seal["sha256"])
+    else:
+        source = run_dir / DIAGNOSTIC_NAME
+        _, diagnostic = _read_diagnostic_input(source, expected_sha256=seal["sha256"])
+        temporary = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="fcl-diagnostic-")))
+        path = temporary / "input.json"
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(diagnostic.data)
+        path = _diagnostic_path(path, run_dir, state)
+    return path, diagnostic
+
+
 # --- models -------------------------------------------------------------------------------------
 
 
@@ -299,18 +433,37 @@ def session_start(options: argparse.Namespace, context: Context) -> dict:
     hidden = () if world is None else (world.path, worlds.resolved(world.path))
     if any(path.is_relative_to(folder) for path in (state, run_dir) for folder in hidden):
         raise FormatError("--state and the run folder are outside the world folder")
+    diagnostic_path = getattr(options, "diagnostic_input", None)
+    diagnostic = None
+    if options.arm in DIAGNOSTIC_ARMS:
+        if world is None or diagnostic_path is None:
+            raise FormatError("a diagnostic arm needs --world-dir and --diagnostic-input")
+        diagnostic_path = _diagnostic_path(diagnostic_path, run_dir, state)
+        diagnostic_path, diagnostic = _read_diagnostic_input(diagnostic_path)
+        _check_diagnostic_binding(
+            diagnostic,
+            arm=options.arm,
+            world_sha256=world.sha256,
+            split_id=world.manifest["split"],
+            seal_manifest_sha256=(world.manifest["seal"] or {}).get("manifest_sha256"),
+            world_seed=world.seed,
+            harness_seed=options.harness_seed,
+            rendering=options.rendering,
+            tiers=tuple((cell.tier, cell.pieces) for cell in cells),
+        )
+    elif diagnostic_path is not None:
+        raise FormatError("--diagnostic-input goes with an oracle arm")
+    flags = _diagnostic_flags(_flags(context.argv), options.arm, diagnostic)
     config = {
         "model_dir": _model_dir(options),
         "on_shutdown": options.on_stop,
         "readout_mode": options.mode,
-        "flags": _flags(context.argv),
+        "flags": flags,
         **(world.config(options.rendering, cells) if world else {}),
     }
-    diagnostic_path = getattr(options, "diagnostic_input", None)
-    diagnostic_hash = getattr(options, "diagnostic_input_sha256", None)
-    if diagnostic_path is not None or diagnostic_hash is not None:
-        config["diagnostic_input"] = os.fspath(diagnostic_path) if diagnostic_path else None
-        config["diagnostic_input_sha256"] = diagnostic_hash
+    if diagnostic is not None:
+        config["diagnostic_input"] = os.fspath(diagnostic_path)
+        config["diagnostic_input_sha256"] = diagnostic.sha256
     _check_places(state, run_dir, config["model_dir"])
     payload = {
         "group": options.group,
@@ -433,22 +586,36 @@ def session_resume(options: argparse.Namespace, context: Context) -> dict:
     if kept.run_dir.name != run_dir.name:
         raise FormatError(f"the session of this state folder is another run ({kept.run_dir.name})")
     config = {**kept.config, "model_dir": _model_dir(options)}
+    config.pop("diagnostic_input", None)
+    config.pop("diagnostic_input_sha256", None)
     _check_places(state, run_dir, config["model_dir"])
     if options.on_stop is not None:
         config["on_shutdown"] = options.on_stop
     timeout = kept.idle_timeout if options.idle_timeout is None else options.idle_timeout
-    settings = Settings(run_dir, config, timeout)
-    with _opening(link, state, Launch(config, runtime_environ(environ), timeout)) as channel:
+    with contextlib.ExitStack() as stack:
+        diagnostic_path, diagnostic = _resume_diagnostic_transport(
+            options, manifest=manifest, run_dir=run_dir, state=state, stack=stack
+        )
+        if diagnostic is not None:
+            config["diagnostic_input"] = os.fspath(diagnostic_path)
+            config["diagnostic_input_sha256"] = diagnostic.sha256
+        arm = manifest["execution"]["arm"]
+        config["flags"] = _diagnostic_flags(
+            config.get("flags", {}), arm, diagnostic, add_missing=False
+        )
         payload = {**_payload_of(manifest, state, run_dir), **_checkpoint(options)}
-        opened = channel.call("session_start", payload)
-        restored, failure = None, None
-        try:
-            restored = channel.call("restore")
-        except ContractError as error:
-            if error.code != BUDGET_EXCEEDED:
-                raise
-            failure = error  # 복원은 됐다. 열어 두어 session stop으로 닫게 한다
-        settings.write(state)
+        _check_sealed(manifest, payload, config, _sealed_checkpoint(manifest))
+        settings = Settings(run_dir, config, timeout)
+        with _opening(link, state, Launch(config, runtime_environ(environ), timeout)) as channel:
+            opened = channel.call("session_start", payload)
+            restored, failure = None, None
+            try:
+                restored = channel.call("restore")
+            except ContractError as error:
+                if error.code != BUDGET_EXCEEDED:
+                    raise
+                failure = error  # 복원은 됐다. 열어 두어 session stop으로 닫게 한다
+            settings.write(state)
     data = {
         "run_id": opened["run_id"],
         "run_dir": os.fspath(run_dir),
@@ -1029,9 +1196,13 @@ def report(options: argparse.Namespace, context: Context) -> dict:
             places.check_report_files(out)  # 채점 파일을 쓰기 앞에 본다. 폴더는 쓰는 쪽이 만든다
         own = ("--run-dir", run_dir, "--oracle-dir", os.path.abspath(options.oracle_dir))
         diagnostic = manifest["execution"]["arm"] in DIAGNOSTIC_ARMS
+        compact = manifest["execution"]["arm"] == "ctx-compact"
+        needs_tokenizer = diagnostic or compact
         tokenizer = getattr(options, "tokenizer", None)
-        if diagnostic and tokenizer is None:
+        if needs_tokenizer and tokenizer is None:
             tokenizer = context.environ.get("FCL_EVAL_TOKENIZER")
+        if needs_tokenizer and tokenizer is None:
+            raise FormatError("this run needs --tokenizer or FCL_EVAL_TOKENIZER")
         proof = () if tokenizer is None else ("--tokenizer", tokenizer)
         if (seal_file := getattr(options, "seal_file", None)) is not None:
             proof += ("--seal-file", seal_file)
@@ -1044,7 +1215,10 @@ def report(options: argparse.Namespace, context: Context) -> dict:
         more = ("--interim", "--out", result) if interim else ()
         code = _evaluate(("score", *own, "--mode", mode, *proof, *more), context)
         if not interim:
-            diagnostics = ("--oracle-dir", os.path.abspath(options.oracle_dir), *proof) if diagnostic else ()
+            diagnostics = (
+                ("--oracle-dir", os.path.abspath(options.oracle_dir), *proof)
+                if needs_tokenizer else ()
+            )
             code = max(
                 code, _evaluate(("report", "--run-dir", run_dir, "--out-dir", out, *diagnostics), context)
             )

@@ -188,16 +188,19 @@ def test_both_arms_open_with_diff_and_reopen_only(tmp_path, arm):
 
 
 @pytest.mark.parametrize(
-    "arm", ["ctx-compact", "rag", "np0", "agent", "oracle-ctx"]
+    "arm", ["np0", "agent", "base-agent", "ctx-trunc"]
 )  # fmt: skip
-def test_the_arms_of_later_phases_are_refused(tmp_path, arm):
+def test_closed_arms_are_refused(tmp_path, arm):
     with running(adapter=TransformerAdapter, open_backend=Opener()) as client:
         response = client.send("session_start", start_payload(tmp_path, arm=arm))
     assert response.error.code == ARM_NOT_AVAILABLE and "P0-2부터" in response.error.message
     assert not (tmp_path / "runs").exists()
 
 
-@pytest.mark.parametrize(("group", "arm"), [("hope", "hope"), ("melete", "mel-full")])
+@pytest.mark.parametrize(
+    ("group", "arm"),
+    [("hope", "hope"), ("hope", "hope-nosleep"), ("melete", "mel-full")],
+)  # fmt: skip
 def test_the_groups_of_p1_are_refused(tmp_path, group, arm):
     with running(open_backend=Opener(), groups=registry.GROUP_ADAPTERS) as client:
         response = client.send("session_start", start_payload(tmp_path, group=group, arm=arm))

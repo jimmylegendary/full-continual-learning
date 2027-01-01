@@ -13,6 +13,7 @@ from pathlib import Path
 
 from fcl.cli import commands
 from fcl.contracts import vocab
+from fcl.contracts.diagnostic import FILL_VALUES, K_VALUES
 from fcl.contracts.protocol import DTYPES, PIECE_KINDS
 from fcl.runtime.args import StrictParser
 from fcl.runtime.config import ON_SHUTDOWN
@@ -66,7 +67,10 @@ _IDLE = "마지막 명령 뒤 이 시간(초)이 지나면 session stop과 같�
 def _start(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--group", required=True, help="군. 지금은 transformer")
     _model(parser)
-    parser.add_argument("--arm", required=True, help="arm. 지금은 base와 ctx-full")
+    parser.add_argument(
+        "--arm", required=True,
+        help="arm. transformer 군은 base, ctx-full, rag, ctx-compact, oracle-ctx와 그 변형",
+    )
     _checkpoint(parser, "생략하면 없이 연다")
     _state(parser)
     parser.add_argument("--world-dir", type=Path,
@@ -79,6 +83,18 @@ def _start(parser: argparse.ArgumentParser) -> None:
                         help=f"run 폴더를 만들 폴더. 기본값은 {DEFAULT_RUNS_DIR}이고 "
                         f"{RESULTS_DIR_ENV}이 있으면 그 아래의 runs다")  # fmt: skip
     parser.add_argument("--run-id", help="run 폴더의 이름. 생략하면 짓는다")
+    parser.add_argument(
+        "--diagnostic-input", type=Path,
+        help="oracle arm의 정답 분리 진단 입력. bytes hash를 봉인하고 run 안에 복사한다",
+    )
+    parser.add_argument(
+        "--oracle-k", choices=tuple(str(value) for value in K_VALUES),
+        help="oracle-ctx+k 진단 입력의 k. 생략하면 입력에서 읽는다",
+    )
+    parser.add_argument(
+        "--oracle-fill-tokens", choices=tuple(str(value) for value in FILL_VALUES),
+        help="oracle-ctx-fill 진단 입력의 context 길이. 생략하면 입력에서 읽는다",
+    )
     parser.add_argument("--budget-file", type=Path,
                         help=f"상한 {', '.join(vocab.BUDGET_KEYS)}의 JSON. 없는 항목은 상한이 없다")  # fmt: skip
     parser.add_argument("--harness-seed", type=int, default=0, help="기본값 0")
@@ -97,6 +113,10 @@ def _resume(parser: argparse.ArgumentParser) -> None:
                         help="모델 파일이 있는 폴더. 기록에 없으므로 다시 준다")  # fmt: skip
     _checkpoint(parser, "이을 run이 받은 것이면 같은 내용의 파일을 다시 준다")
     parser.add_argument("--base", help="주면 이을 run의 기반과 견주고 다르면 거부한다")
+    parser.add_argument(
+        "--diagnostic-input", type=Path,
+        help="같은 bytes의 진단 입력. 생략하면 run의 봉인 복사본으로 잇는다",
+    )
     parser.add_argument("--on-stop", choices=ON_SHUTDOWN, help=_ON_STOP + "생략하면 앞과 같다")
     parser.add_argument("--idle-timeout", type=positive, help=_IDLE + "생략하면 앞과 같다")
 
@@ -174,6 +194,10 @@ def _report(parser: argparse.ArgumentParser) -> None:
                         help="세계의 정답 폴더. 별도 프로세스인 fcl-eval에만 넘긴다")  # fmt: skip
     parser.add_argument("--out-dir", type=Path,
                         help="보고서를 쓸 폴더(run 폴더 밖). 기본값은 run 폴더 곁의 <run id>.report")  # fmt: skip
+    parser.add_argument(
+        "--tokenizer", type=Path,
+        help="diagnostic 또는 ctx-compact 점수용 tokenizer.json이나 폴더. 생략하면 FCL_EVAL_TOKENIZER",
+    )
 
 
 # --- 명령의 표 ------------------------------------------------------------------------------------
