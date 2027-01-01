@@ -169,6 +169,56 @@ def _rebind_compact_operation_marker(run, original_digest, entry):
     events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
 
 
+def _as_legacy_v1_compact_operation(run, original_entry, *, failure_detail=None):
+    path = run / "outputs/derived.jsonl"
+    journal = doubles.lines(path)
+    entry = next(row for row in journal if row == original_entry)
+    old_digest = canon.sha256_hex(canon.json_bytes(entry))
+    entry["version"] = 1
+    new_digest = canon.sha256_hex(canon.json_bytes(entry))
+    path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in journal))
+
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    if entry["method"] == "end_feed":
+        index = next(
+            index for index, event in enumerate(events)
+            if event["event"] == "compact-end-feed" and event["derived_sha256"] == old_digest
+        )
+        marker = events[index]
+        events[index] = {
+            "at": marker["at"], "event": marker["event"], "tier": marker["tier"],
+            "derived_sha256": new_digest, "count": marker["count"],
+        }
+    else:
+        events = [
+            event for event in events
+            if not (
+                event["event"] == "compact-operation"
+                and event.get("derived_sha256") == old_digest
+            )
+        ]
+    if failure_detail is not None:
+        index = next(
+            index for index, event in enumerate(events)
+            if event.get("event") == "group-failed"
+            and event.get("tier") == entry["tier"]
+            and event.get("error_code") == entry["error"]
+            and integrity._compact_failure_reason(event) is not None
+            and integrity._compact_failure_reason(event)[0] == entry["method"]
+        )
+        prefix, separator, _ = events[index]["reason"].partition(": ")
+        assert separator
+        events[index]["reason"] = f"{prefix}: {failure_detail}"
+    if entry["error"] == BUDGET_EXCEEDED:
+        for event in events:
+            if event["event"] == "budget-exceeded":
+                event.pop("tier", None)
+                event.pop("segment", None)
+                event.pop("count", None)
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+
+
 @pytest.mark.parametrize(("scenario", "served_w", "budget", "field"), [
     ("mixed", 512, None, "input_limit"),
     ("twice", 8192, None, "failed_twice"),
@@ -359,6 +409,261 @@ def test_compact_report_accepts_an_interruption_before_raw_recording(tmp_path, f
     record = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
     assert record["compact_activity"]["other_interruptions"] == 1
     assert record["compact_activity"]["raw_calls"] == 0
+
+
+def test_compact_report_accepts_v1_markerless_feed_piece_budget_with_step_event(
+    tmp_path, f1, monkeypatch,
+):
+    from fcl.bench.arms import ctx_compact
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", 16)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / "legacy-feed-piece-budget", f1, scenario="normal", served_w=8192,
+        budget={"tokens_out": 0}, fail_at="feed_piece",
+    )
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    entry = next(
+        row for row in journal if row["kind"] == COMPACT_RECORD
+        and row["method"] == "feed_piece" and row["error"] == BUDGET_EXCEEDED
+    )
+    assert len(entry["attempts"]) == 1 and entry["attempts"][0]["outcome"] == "budget"
+    _as_legacy_v1_compact_operation(run, entry)
+    budget_events = [
+        event for event in doubles.lines(run / "events.jsonl")
+        if event["event"] == "budget-exceeded"
+    ]
+    assert len(budget_events) == 1 and set(budget_events[0]) == {"at", "event", "reason"}
+    relist(run)
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is True
+
+    record = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    assert record["compact_activity"]["bundles_attempted"] == 1
+    assert record["compact_activity"]["budget_interrupted"] == 1
+    assert record["compact_activity"]["raw_calls"] == 1
+    raw = doubles.lines(run / "outputs/calls.jsonl")
+    assert len(raw) == 1 and isinstance(raw[0].get("text"), str)
+
+
+def test_compact_report_rejects_v1_markerless_feed_piece_budget_before_feed_open(
+    tmp_path, f1, monkeypatch,
+):
+    from fcl.bench.arms import ctx_compact
+    from fcl.contracts import registry
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", 16)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / "legacy-feed-piece-budget-no-event", f1, scenario="normal", served_w=8192,
+        budget={"tokens_out": 0}, fail_at="feed_piece",
+    )
+    entry = next(
+        row for row in doubles.lines(run / "outputs/derived.jsonl")
+        if row["kind"] == COMPACT_RECORD and row["method"] == "feed_piece"
+        and row["error"] == BUDGET_EXCEEDED
+    )
+    _as_legacy_v1_compact_operation(run, entry)
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    budget_event = next(event for event in events if event["event"] == "budget-exceeded")
+    feed_open = next(
+        event for event in events
+        if event.get("event") == "segment-open" and event.get("segment") == "feed"
+        and event.get("tier") == entry["tier"]
+    )
+    assert set(budget_event) == {"at", "event", "reason"}
+    budget_position, open_position = events.index(budget_event), events.index(feed_open)
+    assert open_position < budget_position
+    events.pop(budget_position)
+    events.insert(open_position, budget_event)
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is False
+    with pytest.raises(FormatError, match="legacy compact budget stop has no distinct step budget event"):
+        report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+
+
+def test_compact_report_rejects_v1_feed_piece_budget_event_before_prior_end_feed(
+    tmp_path, f1, monkeypatch,
+):
+    from dataclasses import replace
+
+    from fcl.bench.arms import ctx_compact
+    from fcl.contracts import registry
+    from tests.p0.test_arm_ctx_compact import compact_opener, write_compact_tokenizer
+    from tests.p0.test_eval_score import Harness
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", 16)
+    cuts = files.read_cuts(f1 / files.CUTS_FILE)["doc"]
+    tiers = [tier for tier, cell in cuts.items() if cell["item_ids"]][:2]
+    assert len(tiers) == 2
+    model_dir = tmp_path / "model"
+    model_dir.mkdir()
+    tokenizer = write_compact_tokenizer(model_dir)
+
+    def make_harness(root, budget=None):
+        harness = Harness(
+            root, f1, arm="ctx-compact", tiers=tiers, origin="random-init", budget=budget,
+        )
+        harness.arguments["config"] = replace(
+            harness.arguments["config"], model_dir=str(model_dir),
+        )
+        harness.arguments["open_backend"] = compact_opener("normal")
+        return harness
+
+    baseline = make_harness(tmp_path / "baseline")
+    with doubles.running(**baseline.arguments) as client:
+        client.ok("session_start", baseline.payload)
+        baseline.feed(client, tiers[0])
+        baseline.feed(client, tiers[1])
+        client.ok("shutdown")
+    baseline.write_carried()
+    baseline_run = baseline.run
+    rows = doubles.lines(baseline_run / "metrics.jsonl")
+    row_tiers = {
+        (row["clock_id"], row["segment_seq"]): row["tier"]
+        for row in rows if row["row_type"] == "segment"
+    }
+    first_tier_calls = sum(
+        1 for row in rows
+        if row["row_type"] == "call"
+        and row_tiers[row["clock_id"], row["segment_seq"]] == tiers[0]
+    )
+    later_feed_calls = [
+        row for row in rows if row["row_type"] == "call" and row["segment"] == "feed"
+        and row_tiers[row["clock_id"], row["segment_seq"]] == tiers[1]
+    ]
+    assert later_feed_calls
+
+    harness = make_harness(tmp_path / "budget", {"calls": first_tier_calls})
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, tiers[0])
+        start = harness.cuts[tiers[0]]["pieces"]
+        pieces = harness.stream[start : harness.cuts[tiers[1]]["pieces"]]
+        records = [{
+            "kind": harness.rendering, "text": piece.text, "session": piece.session,
+            "seq": piece.seq, "piece_id": piece.piece_id,
+        } for piece in pieces]
+        failed = client.send("experience_add", {"pieces": records, "reopen": True})
+        assert failed.error is not None and failed.error.code == BUDGET_EXCEEDED
+        client.ok("shutdown")
+    harness.write_carried()
+
+    run = harness.run
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    operations = [row for row in journal if row["kind"] == COMPACT_RECORD]
+    entry = next(
+        row for row in operations
+        if row["method"] == "feed_piece" and row["tier"] == tiers[1]
+        and row["error"] == BUDGET_EXCEEDED
+    )
+    for previous in operations[: operations.index(entry) + 1]:
+        _as_legacy_v1_compact_operation(run, previous)
+    events_path = run / "events.jsonl"
+    events = doubles.lines(events_path)
+    budget_event = next(event for event in events if event["event"] == "budget-exceeded")
+    assert set(budget_event) == {"at", "event", "reason"}
+    previous_end_feed = next(
+        event for event in events
+        if event["event"] == "compact-end-feed" and event["tier"] == tiers[0]
+    )
+    budget_position, end_feed_position = events.index(budget_event), events.index(previous_end_feed)
+    assert end_feed_position < budget_position
+    events.pop(budget_position)
+    events.insert(end_feed_position, budget_event)
+    events_path.write_bytes(b"".join(canon.json_bytes(event) + b"\n" for event in events))
+    relist(run)
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is False
+    with pytest.raises(FormatError, match="legacy compact budget stop has no distinct step budget event"):
+        report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+
+
+@pytest.mark.parametrize("method", ["end_feed", "feed_piece"], ids=["end-feed", "feed-piece"])
+def test_compact_report_accepts_v1_pre_raw_interruption(tmp_path, f1, monkeypatch, method):
+    from fcl.bench.arms import ctx_compact
+    from fcl.contracts import registry
+    from fcl.contracts.errors import INTERNAL
+    from tests.p0.test_arm_ctx_compact import RetriedCompactBackend
+
+    if method == "feed_piece":
+        monkeypatch.setattr(ctx_compact, "CHUNK_TOKENS", 16)
+    generate = RetriedCompactBackend.generate
+
+    def interrupted(self, prompt, *, max_new_tokens, retry_index=0):
+        if prompt.startswith("Write one"):
+            raise ContractError(INTERNAL, "interruption before raw recording")
+        return generate(self, prompt, max_new_tokens=max_new_tokens, retry_index=retry_index)
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    monkeypatch.setattr(RetriedCompactBackend, "generate", interrupted)
+    run, tokenizer = _compact_failure_run(
+        tmp_path / f"legacy-{method}-pre-raw", f1, scenario="normal", served_w=8192,
+        fail_at=method,
+    )
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    entry = next(
+        row for row in journal if row["kind"] == COMPACT_RECORD
+        and row["method"] == method and row["error"] is not None
+    )
+    assert len(entry["attempts"]) == 1 and entry["attempts"][0]["outcome"] == "interrupted"
+    operations = [row for row in journal if row["kind"] == COMPACT_RECORD]
+    for previous in operations[: operations.index(entry) + 1]:
+        _as_legacy_v1_compact_operation(
+            run, previous,
+            failure_detail="interruption before raw recording" if previous == entry else None,
+        )
+    failure = next(
+        event for event in doubles.lines(run / "events.jsonl")
+        if event.get("event") == "group-failed"
+        and integrity._compact_failure_reason(event) is not None
+        and integrity._compact_failure_reason(event)[0] == method
+    )
+    assert failure["reason"].partition(": ")[2] == "interruption before raw recording"
+    relist(run)
+    _, meta = scored(run, f1, code=3)
+    assert meta["ledger_checks"]["made_texts"] is True
+
+    record = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    assert record["compact_activity"]["bundles_attempted"] == 1
+    assert record["compact_activity"]["other_interruptions"] == 1
+    assert record["compact_activity"]["raw_calls"] == 0
+    assert doubles.lines(run / "outputs/calls.jsonl") == []
+
+
+def test_compact_report_accepts_a_v1_prefix_followed_by_v2_operations(tmp_path, f1, monkeypatch):
+    from dataclasses import replace
+
+    from fcl.contracts import registry
+    from tests.p0.test_arm_ctx_compact import compact_opener, write_compact_tokenizer
+    from tests.p0.test_eval_score import Harness
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    tokenizer = write_compact_tokenizer(tmp_path)
+    harness = Harness(tmp_path, f1, arm="ctx-compact", tiers=["in"], origin="random-init")
+    harness.arguments["config"] = replace(harness.arguments["config"], model_dir=str(tmp_path))
+    harness.arguments["open_backend"] = compact_opener("mixed")
+    run = harness.play()
+
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    operations = [row for row in journal if row["kind"] == COMPACT_RECORD]
+    assert len(operations) >= 2
+    for entry in operations[:-1]:
+        _as_legacy_v1_compact_operation(run, entry)
+    relist(run)
+    versions = [
+        row["version"] for row in doubles.lines(run / "outputs/derived.jsonl")
+        if row["kind"] == COMPACT_RECORD
+    ]
+    assert versions[0] == 1 and versions[-1] == 2
+    scored(run, f1)
+    record = report.describe_run(run, oracle_dir=f1 / "oracle", tokenizer=tokenizer)
+    assert record["compact_activity"]["bundles_attempted"] >= 1
 
 
 @pytest.mark.parametrize("method", ["end_feed", "feed_piece"], ids=["end-feed", "feed-piece"])

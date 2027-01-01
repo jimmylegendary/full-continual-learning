@@ -65,12 +65,13 @@ PLANNED = (
 )  # fmt: skip
 
 SCORE_META, CARRIED = "score_meta.json", "carried.jsonl"
+SCORE_COMPARISONS = "score_comparisons.sha256"
 # 닫은 run의 DONE의 목록에 꼭 있어야 하는 것과, DONE 뒤에 생겨 그 목록에 없는 것. 뒤의 것은 채점기의
 # 목록과 같다(그 모듈은 arm의 코드를 부르므로 import하지 않고 시험이 견준다)
 MUST_BE_LISTED = (
     records.MANIFEST_NAME, records.EVENTS_NAME, METRICS_NAME, scoring.PREDICTIONS_FILE,
 )  # fmt: skip
-AFTER_DONE = (records.DONE_NAME, CARRIED, scoring.RESULT_FILE, SCORE_META)
+AFTER_DONE = (records.DONE_NAME, CARRIED, scoring.RESULT_FILE, SCORE_META, SCORE_COMPARISONS)
 
 # 세션을 여닫는 이벤트. 중단 없이 돈 run과 한 번 중단하고 이은 run의 차례
 MARKS = ("start", "suspend", "resume", "end")

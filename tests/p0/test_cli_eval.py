@@ -767,6 +767,179 @@ def test_a_score_meta_only_comparison_edit_with_stale_proof_is_refused(
     assert proof.read_bytes() == proof_before
 
 
+def test_a_legacy_matching_score_without_comparison_sha_keeps_its_weight_blocker(
+    first, again, closed, bench, f1, monkeypatch
+):
+    run = again / first.folder("base", "doc").name
+    proof = run / integrity.SCORE_COMPARISONS_FILE
+    proof.unlink()
+    meta = read(run / "score_meta.json")
+    assert meta["weights_origin"] == "random-init"
+    assert "weights_origin" in meta["evidence_blockers"]
+
+    calls = watch_scorer(monkeypatch)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE))
+    (row,) = data["runs"]
+    assert (row["did"], row["stream_match"], row["question_match"]) == ("skipped", True, True)
+    assert (row["evidence_eligible"], row["rehearsal"]) == (False, True)
+    assert calls == ["report"]
+    assert not proof.exists()
+
+
+def patch_cell_requests(monkeypatch, alter):
+    original = eval_cmd.worlds.cell_requests
+
+    def patched(*args, **options):
+        for op, payload in original(*args, **options):
+            yield alter(op, payload)
+
+    monkeypatch.setattr(eval_cmd.worlds, "cell_requests", patched)
+
+
+def test_a_legacy_ctx_full_doc_question_edit_is_refused_against_the_world(
+    cli, bench, f1, monkeypatch
+):
+    found = cli()
+    found.link = transport.PipeLink()
+    found.environ["PYTHONPATH"] = str(bench.code)
+    runs = found.root / "runs"
+    args = asking(f1, bench.model, "--runs-dir", runs, "--arms", "ctx-full", *DOC)
+    changed = []
+
+    def alter_question(op, payload):
+        if op == "ask" and payload.get("item_id") == "F1-q2" and not changed:
+            body = {**payload, "question": payload["question"] + "."}
+            changed.append(body["question"])
+            return op, body
+        return op, payload
+
+    patch_cell_requests(monkeypatch, alter_question)
+    scored = found.run(*args, code=3)
+    (scored_row,) = scored["runs"]
+    run = runs / scored_row["run_id"]
+    assert changed and scored_row["did"] == "ran"
+    assert scored_row["question_match"] is False
+    meta_path = run / "score_meta.json"
+    meta = read(meta_path)
+    assert meta["question_difference"] is not None
+    meta["question_match"] = True
+    meta["question_difference"] = None
+    meta["evidence_blockers"] = [
+        blocker for blocker in meta["evidence_blockers"] if blocker != "question_match"
+    ]
+    meta["evidence_eligible"] = not meta["evidence_blockers"]
+    assert "weights_origin" in meta["evidence_blockers"]
+    meta_path.write_bytes(json_bytes(meta) + b"\n")
+    (run / integrity.SCORE_COMPARISONS_FILE).unlink(missing_ok=True)
+
+    calls = watch_scorer(monkeypatch)
+    refused = found.run(*args, code=3)
+    (row,) = refused["runs"]
+    assert row["did"] == "refused" and row["reason"].startswith("LEDGER_MISMATCH")
+    assert calls == []
+
+
+def test_a_legacy_base_obs_stream_edit_after_piece_swap_is_refused(
+    cli, bench, f1, monkeypatch
+):
+    found = cli()
+    found.link = transport.PipeLink()
+    found.environ["PYTHONPATH"] = str(bench.code)
+    runs = found.root / "runs"
+    args = asking(
+        f1, bench.model, "--runs-dir", runs, "--arms", "base", "--rendering", "obs",
+        "--volume", "in,near,over2",
+    )
+    swaps = []
+
+    def swap_near(op, payload):
+        if op == "experience_add" and "reopen" not in payload and not swaps:
+            pieces = list(payload["pieces"])
+            assert len(pieces) >= 3
+            pieces[1], pieces[2] = pieces[2], pieces[1]
+            swaps.append(True)
+            return op, {**payload, "pieces": pieces}
+        return op, payload
+
+    patch_cell_requests(monkeypatch, swap_near)
+    scored = found.run(*args, code=3)
+    (scored_row,) = scored["runs"]
+    run = runs / scored_row["run_id"]
+    assert swaps == [True] and scored_row["stream_match"] is False
+    meta_path = run / "score_meta.json"
+    meta = read(meta_path)
+    assert meta["stream_difference"] is not None
+    meta["stream_match"] = True
+    meta["stream_difference"] = None
+    meta["evidence_blockers"] = [
+        blocker for blocker in meta["evidence_blockers"] if blocker != "stream_match"
+    ]
+    meta["evidence_eligible"] = not meta["evidence_blockers"]
+    assert "weights_origin" in meta["evidence_blockers"]
+    meta_path.write_bytes(json_bytes(meta) + b"\n")
+    (run / integrity.SCORE_COMPARISONS_FILE).unlink(missing_ok=True)
+
+    calls = watch_scorer(monkeypatch)
+    refused = found.run(*args, code=3)
+    (row,) = refused["runs"]
+    assert row["did"] == "refused" and row["reason"].startswith("LEDGER_MISMATCH")
+    assert calls == []
+
+
+def test_reuse_note_uses_the_meta_returned_by_the_world_checker(
+    first, again, closed, bench, f1, monkeypatch
+):
+    run = again / first.folder("base", "obs").name
+    saved = read(run / "score_meta.json")
+    assert saved["stream_match"] is True and saved["question_match"] is True
+    (run / integrity.SCORE_COMPARISONS_FILE).unlink()
+    original = eval_cmd.check_scored_with_done
+    checked = []
+
+    def changed_verified(run_record, **proof):
+        checked.append(proof)
+        result, meta, done = original(run_record, **proof)
+        if run_record.run_id == run.name:
+            meta = {**meta, "stream_match": None, "question_match": False}
+        return result, meta, done
+
+    monkeypatch.setattr(eval_cmd, "check_scored_with_done", changed_verified)
+    calls = watch_scorer(monkeypatch)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, "--arms", "base", "--rendering", "obs"),
+                      code=3)  # fmt: skip
+    (row,) = data["runs"]
+    assert (row["did"], row["stream_match"], row["question_match"]) == ("skipped", None, False)
+    assert checked[0]["oracle_dir"] == f1 / "oracle"
+    assert checked[0]["tokenizer"] is None
+    assert checked[0]["seal_file"] is None and checked[0]["expected_seal"] is None
+    assert calls == ["report"]
+
+
+def test_sealed_reuse_checks_comparisons_with_the_given_seal(
+    cli, f1, seal_file, tmp_path, monkeypatch
+):
+    world = sealed_world(f1, tmp_path / "sealed")
+    found = cli()
+    given = ("--seal-file", seal_file, "--expected-seal", BODY_SHA256)
+    args = wanted(found, world, *given, *DOC, "--volume", "in", split="sealed")
+    (started,) = found.run(*args, code=3)["runs"]
+    assert started["ledger"] == "INVALID"
+
+    original = eval_cmd.check_scored_with_done
+    checked = []
+
+    def record_proof(run_record, **proof):
+        checked.append(proof)
+        return original(run_record, **proof)
+
+    monkeypatch.setattr(eval_cmd, "check_scored_with_done", record_proof)
+    (reused,) = found.run(*args, code=3)["runs"]
+    assert reused["did"] == "skipped"
+    assert checked[0]["oracle_dir"] == world / "oracle"
+    assert checked[0]["seal_file"] == seal_file
+    assert checked[0]["expected_seal"] == BODY_SHA256
+
+
 def runtimes(bench: Bench) -> list[int]:
     found = []
     for pid in marked(bench.mark):

@@ -67,7 +67,7 @@ from fcl.bench.eval.score import (
     ScoringFilesFormatError,
     check_ledger_inputs,
     check_ledger_line,
-    check_scored,
+    check_scored_with_done,
     read_meta,
 )
 from fcl.cli import commands, output, parser
@@ -758,9 +758,16 @@ class _Batch:
         did, refusal = "ran" if ran else "scored", None
         run = open_run(folder)
         reuse = line is not None and scored
+        scoring_proof = {
+            "oracle_dir": self.plan.world.path / "oracle",
+            "tokenizer": self.plan.tokenizer,
+            "seal_file": self.plan.seal[1] if self.plan.seal else None,
+            "expected_seal": self.plan.seal[3] if self.plan.seal else None,
+        }
+        prior_result = prior_meta = None
         if reuse:
             try:
-                _, prior_meta = check_scored(run)
+                prior_result, prior_meta, _ = check_scored_with_done(run, **scoring_proof)
             except (ScoringFilesFormatError, MissingDoneHash):
                 check_ledger_inputs(run, line)
                 did = "scored"
@@ -789,7 +796,10 @@ class _Batch:
                 line = self._line(attempt.run_id)
         if line is not None:
             check_ledger_line(run, line, phase=self.plan.phase)
-        record, meta = scoring.read_result(result), read_meta(folder / SCORE_META_FILE)
+        if did == "skipped":
+            record, meta = prior_result, prior_meta
+        else:
+            record, meta = scoring.read_result(result), read_meta(folder / SCORE_META_FILE)
         if line is not None and refusal is None:
             self.reported.append(folder)
         reason = refusal or "; ".join(record["invalid_reasons"]) or None
@@ -867,9 +877,9 @@ def evaluate(options: argparse.Namespace, context: Context) -> dict:
     trouble = None
     if batch.reported:
         folders = [word for folder in batch.reported for word in ("--run-dir", folder)]
-        proof = () if plan.tokenizer is None else (
-            "--oracle-dir", plan.world.path / "oracle", "--tokenizer", plan.tokenizer, *plan.seal,
-        )
+        proof = ("--oracle-dir", plan.world.path / "oracle", *plan.seal)
+        if plan.tokenizer is not None:
+            proof += ("--tokenizer", plan.tokenizer)
         try:
             batch._evaluate("report", *folders, "--out-dir", plan.out, *proof)
         except ContractError as error:

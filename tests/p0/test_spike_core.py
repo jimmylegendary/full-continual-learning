@@ -367,6 +367,34 @@ def scored_source(tmp_path_factory):
     return source
 
 
+@pytest.fixture(scope="module")
+def full_scored_source(tmp_path_factory):
+    """실제 채점 함수로 만든 줄이지 않은 BS-2 part. 모델 subprocess는 띄우지 않는다."""
+    from tests.p0.test_spike_reading import knowing, measure
+
+    root = tmp_path_factory.mktemp("spike-full-scored-part")
+    tokenizer = root / "tokenizer"
+    source = root / "source"
+    tiny_model.build_tiny_tokenizer(
+        tiny_model.world_corpus(), tokenizer, tiny_model.WORLD_VOCAB_SIZE
+    )
+    assert worlds.prepare(tokenizer, source, small=False)
+    selected = worlds.read_worlds(source)
+    name = "long.BS-2.unrelated"
+    run = make_run({"m0": [name]}, rehearsal=False, small=False)
+    records.write_json(source / records.RUN_FILE, run)
+    hashes = {str(world.seed): world.world_hash for world in selected}
+    value = measure(selected, name, knowing(selected))[0]
+    records.write_json(
+        records.part_path(source, "m0", name),
+        records.make_part(
+            run, "m0", name, outcome="ok", elapsed_s=1.0, weights_origin="pinned-revision",
+            dtype="float32", world_hashes=hashes, value=value,
+        ),
+    )
+    return source
+
+
 def test_report_accepts_valid_scored_values(scored_source, tmp_path):
     out = tmp_path / "report-output"
     assert call("report", "--from", scored_source, "--out", out) == 0
@@ -1461,13 +1489,18 @@ def run_all(out, run, commands, timeout_s=60, *, worlds_source=None):
     return parent.finish(out, out)
 
 
+@pytest.mark.parametrize(
+    "small, source_fixture", [(True, "scored_source"), (False, "full_scored_source")],
+    ids=["small", "full"],
+)
 def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
-    tmp_path, capsys, scored_source,
+    tmp_path, capsys, request, small, source_fixture,
 ):
+    source = request.getfixturevalue(source_fixture)
     out, names = tmp_path / "out", ["quick.BS-1.first", "long.BS-1.obs", "long.BS-2.no-evidence", "long.BS-2.unrelated"]
-    saved_unrelated = read(scored_source / "parts/m0/long.BS-2.unrelated.json")
-    run = make_run({"m0": names}, rehearsal=False, small=True)
-    run["fixed"]["world seeds"] = worlds.world_seeds(True)
+    saved_unrelated = read(source / "parts/m0/long.BS-2.unrelated.json")
+    run = make_run({"m0": names}, rehearsal=False, small=small)
+    run["fixed"]["world seeds"] = worlds.world_seeds(small)
     commands = {
         "quick.BS-1.first": ["sleep", "300"],
         "long.BS-1.obs": ["sh", "-c", "kill -9 $$"],
@@ -1475,10 +1508,10 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
         "long.BS-2.unrelated": writes(
             out, run, "m0", "long.BS-2.unrelated", then="sys.stdout.flush(); os._exit(5)",
             value=saved_unrelated["value"], world_hashes=saved_unrelated["world_hashes"],
-            worlds_source=scored_source,
+            worlds_source=source,
         ),
     }
-    assert run_all(out, run, commands, timeout_s=3, worlds_source=scored_source) == 1
+    assert run_all(out, run, commands, timeout_s=3, worlds_source=source) == 1
     assert sorted(tree(out / "parts")) == sorted(["m0", *(f"m0/{name}.json" for name in names)])
     parts = {name: read(out / f"parts/m0/{name}.json") for name in names}
     told = {name: (p["outcome"], p["weights_origin"], p["value"]) for name, p in parts.items()}
@@ -1500,7 +1533,10 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
     assert rows["quick.BS-1.first"]["parent_saw"]["timed_out"] is True
     assert spike["items"]["BS-2"]["children"] == {"ok": 1, "oom": 0, "error": 1, "timeout": 0}
     assert spike["items"]["quick"]["children"] == {"ok": 0, "oom": 0, "error": 0, "timeout": 1}
-    assert spike["evidence"] is False  # 줄인 실행은 고정 revision이어도 근거로 치지 않는다
+    if small:
+        assert spike["evidence"] is False  # 줄인 실행은 고정 revision이어도 근거로 치지 않는다
+    else:
+        assert spike["evidence"] is True
     text = (out / "tables.md").read_text(encoding="utf-8")
     assert "신호 9" in text and "종료 코드 3" in text and "종료 코드 5" in text
     assert "시간 한도 3초" in text

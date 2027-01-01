@@ -1351,7 +1351,34 @@ def _compact_failure_reason(event: Mapping) -> tuple[str, str] | None:
     return None
 
 
-def _compact_stop_reason_matches(entry: Mapping, detail: str) -> bool:
+def _compact_operation_raw_calls(entry: Mapping, rows: Sequence[Mapping]) -> int | None:
+    start, stop = entry["row_start"], entry["row_stop"]
+    if not 0 <= start <= stop <= len(rows):
+        return None
+    return sum(row.get("row_type") == "call" for row in rows[start:stop])
+
+
+def _legacy_budget_event_in_feed(
+    events: Sequence[Mapping], position: int, tier: str,
+) -> bool:
+    opens = [
+        index for index, event in enumerate(events[:position])
+        if event.get("event") == "segment-open" and event.get("segment") == "feed"
+        and event.get("tier") == tier
+    ]
+    if not opens:
+        return False
+    start = opens[-1]
+    return not any(
+        event.get("event") == "segment-close" and event.get("segment") == "feed"
+        and event.get("tier") == tier
+        for event in events[start + 1 : position]
+    )
+
+
+def _compact_stop_reason_matches(
+    entry: Mapping, detail: str, *, raw_calls: int | None = None,
+) -> bool:
     attempts = entry["attempts"]
     if detail == "compact summary exceeds the served context":
         return bool(attempts) and attempts[-1]["outcome"] == "input_limit"
@@ -1365,6 +1392,15 @@ def _compact_stop_reason_matches(entry: Mapping, detail: str) -> bool:
         )
     if entry["version"] == 2 and detail == "compact generation was interrupted":
         return bool(attempts) and attempts[-1]["outcome"] == "interrupted"
+    if entry["version"] == 1:
+        return (
+            entry["method"] in ("end_feed", "feed_piece")
+            and entry["error"] is not None and entry["error"] != BUDGET_EXCEEDED
+            and bool(detail)
+            and len(attempts) == 1 and attempts[0]["retry_index"] == 0
+            and attempts[0]["outcome"] == "interrupted"
+            and raw_calls == 0
+        )
     return False
 
 
@@ -1455,7 +1491,9 @@ def _check_compact_end_feeds(
         if (
             entry["method"] != method or entry["tier"] != event.get("tier")
             or entry["error"] != event.get("error_code")
-            or not _compact_stop_reason_matches(entry, detail)
+            or not _compact_stop_reason_matches(
+                entry, detail, raw_calls=_compact_operation_raw_calls(entry, rows),
+            )
         ):
             raise FormatError("compact outcome differs from its stop reason")
         failure_markers[id(entry)] = event
@@ -1497,20 +1535,53 @@ def _check_compact_end_feeds(
     ):
         raise FormatError("a compact budget marker has invalid row coordinates")
     last_budget_event = -1
-    for entry in operations:
+    for operation_index, entry in enumerate(operations):
         if entry["version"] != 1 or entry["error"] != BUDGET_EXCEEDED:
             continue
-        if entry["method"] != "end_feed" or id(entry) not in end_feed_markers:
+        lower_bound = last_budget_event
+        if entry["method"] == "end_feed" and id(entry) in end_feed_markers:
+            boundary = event_positions[id(end_feed_markers[id(entry)])]
+            legacy_match = lambda event: event.get("tier") in (None, entry["tier"])
+        elif entry["method"] == "feed_piece":
+            attempts = entry["attempts"]
+            if (
+                id(entry) != id(operations[-1])
+                or len(attempts) != 1 or attempts[0]["retry_index"] != 0
+                or attempts[0]["outcome"] != "budget"
+                or _compact_operation_raw_calls(entry, rows) != 1
+            ):
+                raise FormatError("legacy feed_piece budget stop has no single step attempt")
+            prior_markers = [
+                marker for previous in operations[:operation_index]
+                for marker in (
+                    end_feed_markers.get(id(previous)), failure_markers.get(id(previous)),
+                )
+                if marker is not None
+            ]
+            if prior_markers:
+                lower_bound = max(
+                    lower_bound, *(event_positions[id(marker)] for marker in prior_markers),
+                )
+            boundary = first_modern
+            legacy_match = lambda event: (
+                event.get("tier") is None
+                and isinstance(event.get("reason"), str) and bool(event["reason"])
+                and _legacy_budget_event_in_feed(
+                    found.events, event_positions[id(event)], entry["tier"],
+                )
+            )
+        else:
             raise FormatError("legacy compact budget stop has no operation marker")
-        boundary = event_positions[id(end_feed_markers[id(entry)])]
         candidates = [
             position for position, event in enumerate(found.events)
-            if last_budget_event < position < boundary and position < first_modern
+            if lower_bound < position < boundary and position < first_modern
             and position not in tagged_budget_events
             and event.get("event") == "budget-exceeded"
-            and event.get("tier") in (None, entry["tier"])
+            and legacy_match(event)
         ]
         if len(candidates) != 1:
+            if entry["method"] == "feed_piece":
+                raise FormatError("legacy compact budget stop has no distinct step budget event")
             raise FormatError("compact budget stop has no distinct preceding budget excess")
         last_budget_event = candidates[0]
 
