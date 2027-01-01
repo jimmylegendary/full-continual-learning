@@ -1628,3 +1628,244 @@ def test_backing_tier_mutators_need_authority_and_revoked_copy_stays_private(tmp
                 with store.mount_to_slot(attachment, "item"):
                     pytest.fail("forged lifecycle marks mounted")
             using.assert_not_called()
+
+
+def test_policy_meter_reentrant_move_does_not_revisit_archived_candidate(tmp_path):
+    store = _store(tmp_path, k_res=10, archive_after_idle=1)
+    for item_id, root in (("a", ROOT_A), ("b", ROOT_B), ("c", ROOT_C)):
+        store.add_item(_item(item_id, root=root), step=0, apply_ld7=False)
+
+    callback_count = 0
+
+    class _MovingMeter:
+        def store_move(self, **_fields):
+            nonlocal callback_count
+            callback_count += 1
+            if callback_count == 1:
+                store.move_layer("b", "archived", step=1)
+
+    moved = store.apply_policy(1, meter=_MovingMeter())
+
+    assert callback_count == 2
+    assert tuple(event.item_id for event in moved) == ("a", "c")
+    assert {meta.item_id: meta.layer for meta in store.metas()} == {
+        "a": "archived", "b": "archived", "c": "archived",
+    }
+    store.verify_chain()
+    save_store(store, tmp_path / "snapshot")
+    restored = load_store(
+        tmp_path / "snapshot", archive_dir=tmp_path / "restored-archive"
+    )
+    assert {meta.item_id: meta.layer for meta in restored.metas()} == {
+        "a": "archived", "b": "archived", "c": "archived",
+    }
+    restored.verify_chain()
+    assert restored.apply_policy(1) == ()
+    restored.verify_chain()
+    assert store.apply_policy(1) == ()
+    store.verify_chain()
+
+
+def test_policy_meter_reentrant_use_keeps_used_candidate_resident(tmp_path):
+    store = _store(tmp_path, k_res=10, archive_after_idle=1)
+    store.add_item(_item("a", root=ROOT_A), step=0, apply_ld7=False)
+    store.add_item(_item("b", root=ROOT_B), step=0, apply_ld7=False)
+    store.add_item(_item("c", root=ROOT_C), step=0, apply_ld7=False)
+
+    callback_count = 0
+
+    class _UsingMeter:
+        def store_move(self, **_fields):
+            nonlocal callback_count
+            callback_count += 1
+            if callback_count == 1:
+                store.record_assimilation_use("b", step=1)
+
+    moved = store.apply_policy(1, meter=_UsingMeter())
+
+    assert callback_count == 2
+    assert tuple(event.item_id for event in moved) == ("a", "c")
+    assert store.get_meta("a").layer == "archived"
+    assert store.get_meta("b").layer == "resident"
+    assert store.get_meta("c").layer == "archived"
+    assert store.get_meta("b").stats.use_count == 1
+    assert store.get_meta("b").stats.last_used_step == 1
+    store.verify_chain()
+
+
+def test_policy_meter_reentrant_later_step_is_preserved(tmp_path):
+    store = _store(tmp_path, k_res=10, archive_after_idle=1)
+    store.add_item(_item("a", root=ROOT_A), step=0, apply_ld7=False)
+    store.add_item(_item("b", root=ROOT_B), step=0, apply_ld7=False)
+    store.add_item(_item("c", root=ROOT_C), step=0, apply_ld7=False)
+
+    callback_count = 0
+
+    class _AdvancingMeter:
+        def store_move(self, **_fields):
+            nonlocal callback_count
+            callback_count += 1
+            if callback_count == 1:
+                store.record_assimilation_use("b", step=2)
+
+    moved = store.apply_policy(1, meter=_AdvancingMeter())
+
+    assert callback_count == 2
+    assert tuple(event.item_id for event in moved) == ("a", "c")
+    assert store.current_step == 2
+    assert store.get_meta("a").layer == "archived"
+    assert store.get_meta("b").layer == "resident"
+    assert store.get_meta("c").layer == "archived"
+    assert store.get_meta("b").stats.last_used_step == 2
+    move_entries = tuple(entry for entry in store.chain if entry.event == "move")
+    assert tuple((entry.item_id, entry.step) for entry in move_entries) == (("a", 1), ("c", 2))
+    assert store.chain[-1].event == "move" and store.chain[-1].step == 2
+    store.verify_chain()
+
+
+def _reentrant_revoke_store(tmp_path: Path) -> SchemaStore:
+    store = _store(tmp_path, k_res=10, archive_after_idle=100)
+    store.add_item(_item("a", root=ROOT_A), step=0, apply_ld7=False)
+    store.add_item(_item("b", root=ROOT_A, value=2.0), step=0, apply_ld7=False)
+    store.add_item(_item("z", root=ROOT_CONTROL, key=(0.0, 1.0)), step=0, apply_ld7=False)
+    return store
+
+
+def _assert_revoke_callback_state(store: SchemaStore) -> None:
+    assert store.revoked_roots == frozenset((ROOT_A,))
+    assert store.current_step == 1
+    assert all(
+        store.get_meta(item_id).lineage.revoked
+        and store.get_meta(item_id).layer == "archived"
+        for item_id in ("a", "b")
+    )
+    candidate_ids = {item_id for item_id, _fit in store.search_candidates((1.0, 0.0), top_k=3)}
+    assert candidate_ids == {"z"}
+    store.verify_chain()
+
+
+def test_revoke_meter_sees_published_revocation_and_allows_reentrant_use(tmp_path):
+    store = _reentrant_revoke_store(tmp_path)
+    callback_count = 0
+
+    class _UsingMeter:
+        def store_move(self, **_fields):
+            nonlocal callback_count
+            callback_count += 1
+            _assert_revoke_callback_state(store)
+            if callback_count == 1:
+                used = store.record_assimilation_use("z", step=1)
+                assert used.stats.use_count == 1
+                store.verify_chain()
+
+    revoked, moves = store.revoke_source(ROOT_A, step=1, meter=_UsingMeter())
+
+    assert revoked == ("a", "b")
+    assert tuple(event.item_id for event in moves) == ("a", "b")
+    assert callback_count == 2
+    assert store.get_meta("z").stats.use_count == 1
+    assert store.get_meta("z").stats.last_used_step == 1
+    store.verify_chain()
+
+
+@pytest.mark.parametrize("failure_at", (1, 2), ids=("first_move", "second_move"))
+def test_revoke_meter_reentrant_use_is_rolled_back_on_budget_failure(tmp_path, failure_at):
+    store = _reentrant_revoke_store(tmp_path)
+    before = _lifecycle_snapshot(store)
+    injected_error = ContractError(BUDGET_EXCEEDED, "revoke budget reached")
+    callback_count = 0
+
+    class _FailingMeter:
+        def store_move(self, **_fields):
+            nonlocal callback_count
+            callback_count += 1
+            _assert_revoke_callback_state(store)
+            if callback_count == 1:
+                used = store.record_assimilation_use("z", step=1)
+                assert used.stats.use_count == 1
+            store.verify_chain()
+            if callback_count == failure_at:
+                raise injected_error
+
+    with pytest.raises(ContractError) as failure:
+        store.revoke_source(ROOT_A, step=1, meter=_FailingMeter())
+
+    assert failure.value is injected_error
+    assert callback_count == failure_at
+    _assert_lifecycle_snapshot(store, before)
+    store.verify_chain()
+    assert store.current_step == 0
+    assert store.revoked_roots == frozenset()
+    assert store.get_meta("z").stats.use_count == 0
+
+    revoked, moves = store.revoke_source(ROOT_A, step=1)
+    assert revoked == ("a", "b")
+    assert tuple(event.item_id for event in moves) == ("a", "b")
+    assert store.get_meta("z").stats.use_count == 0
+    store.verify_chain()
+
+
+@pytest.mark.parametrize(
+    ("store_kind", "entrypoint"),
+    (
+        ("regular", "install_bound"),
+        ("loaded", "install_bound"),
+        ("regular", "install_unbound"),
+        ("loaded", "install_unbound"),
+        ("regular", "tier_init_bound"),
+        ("loaded", "tier_init_bound"),
+        ("regular", "tier_init_unbound"),
+        ("loaded", "tier_init_unbound"),
+        ("regular", "store_init"),
+        ("loaded", "store_init"),
+    ),
+    ids=(
+        "regular-install_bound",
+        "loaded-install_bound",
+        "regular-install_unbound",
+        "loaded-install_unbound",
+        "regular-tier_init_bound",
+        "loaded-tier_init_bound",
+        "regular-tier_init_unbound",
+        "loaded-tier_init_unbound",
+        "regular-store_init",
+        "loaded-store_init",
+    ),
+)
+def test_owned_store_initializers_and_install_reject_direct_calls(
+    tmp_path, store_kind, entrypoint
+):
+    original = _store(tmp_path / "original", k_res=10)
+    original.add_item(_item("item", root=ROOT_A), step=0, apply_ld7=False)
+    if store_kind == "loaded":
+        save_store(original, tmp_path / "snapshot")
+        store = load_store(
+            tmp_path / "snapshot", archive_dir=tmp_path / "loaded-archive"
+        )
+    else:
+        store = original
+
+    before = _lifecycle_snapshot(store)
+    meta = store.get_meta("item")
+    altered = replace(meta, stats=replace(meta.stats, use_count=1, last_used_step=0))
+    branch = store.load_branch_copy("item")
+    replacement_dir = tmp_path / f"replacement-{store_kind}-{entrypoint}"
+
+    if entrypoint == "install_bound":
+        operation = lambda: store._tiers._install(altered, branch, meta)
+    elif entrypoint == "install_unbound":
+        operation = lambda: TieredStore._install(store._tiers, altered, branch, meta)
+    elif entrypoint == "tier_init_bound":
+        operation = lambda: store._tiers.__init__(replacement_dir, store.policy)
+    elif entrypoint == "tier_init_unbound":
+        operation = lambda: TieredStore.__init__(store._tiers, replacement_dir, store.policy)
+    else:
+        operation = lambda: store.__init__(replacement_dir, store.policy)
+
+    with pytest.raises(FormatError) as failure:
+        operation()
+
+    assert failure.value.code == BAD_REQUEST
+    assert not replacement_dir.exists()
+    _assert_lifecycle_snapshot(store, before)
+    store.verify_chain()

@@ -225,6 +225,8 @@ class SchemaStore:
     """Serialized lifecycle entry point over a private tiered payload store."""
 
     def __init__(self, archive_dir: str | Path, policy: StorePolicy) -> None:
+        if getattr(self, "_initialized", False):
+            raise FormatError("SchemaStore cannot be reinitialized")
         self._lock = RLock()
         self._current_step = 0
         self._current_sleep_index = SleepIndex(0)
@@ -232,6 +234,7 @@ class SchemaStore:
         self._chain: tuple[ChainEntry, ...] = ()
         self._tiers = _ObservedTieredStore(archive_dir, policy)
         _TIER_AUTHORITIES[self._tiers] = object()
+        self._initialized = True
 
     def __copy__(self) -> SchemaStore:
         raise FormatError("SchemaStore cannot be copied")
@@ -853,7 +856,7 @@ class SchemaStore:
                         )
                     else:
                         moved = self._tiers.move_layer(
-                            item_id, "archived", meter=meter,
+                            item_id, "archived", meter=None,
                             _authority=_TIER_AUTHORITIES[self._tiers],
                         )
                         assert moved is not None
@@ -861,6 +864,12 @@ class SchemaStore:
                 for _event, _item_id, _before, _after, entry in planned:
                     self._publish_entry(entry)
                 self._current_step = accepted_step
+                if meter is not None:
+                    for moved in moves:
+                        meter.store_move(
+                            source=moved.source, target=moved.target,
+                            moved_bytes=moved.moved_bytes, wall_ms=moved.wall_ms,
+                        )
             return tuple(pending), tuple(moves)
 
     def search_candidates(
@@ -947,7 +956,7 @@ class SchemaStore:
             meter=meter,
             protect_ids=protected,
             move=lambda item_id, target_layer, *, meter=None: self.move_layer(
-                item_id, target_layer, step=accepted_step, meter=meter
+                item_id, target_layer, step=max(accepted_step, self._current_step), meter=meter
             ),
             _authority=_TIER_AUTHORITIES[self._tiers],
         )

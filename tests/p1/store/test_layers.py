@@ -358,6 +358,43 @@ def test_tiered_store_rejects_string_subclasses(store):
         serialize_branch_bytes({Text.ITEM: (torch.ones(RANK, 4), torch.ones(3, RANK))})
 
 
+def test_tiered_store_reinitialization_preserves_existing_state(tmp_path):
+    archive_dir = tmp_path / "archive"
+    policy = StorePolicy(k_res=2, archive_after_idle=8)
+    store = TieredStore(archive_dir, policy)
+    resident = _item("resident", step=3)
+    lowered = _item("lowered", layer="lowered", step=2, value=2.0)
+    store.register_item(resident)
+    store.register_item(lowered)
+
+    with pytest.raises(FormatError) as raised:
+        TieredStore.__init__(store, tmp_path / "replacement", StorePolicy(1, 9))
+
+    assert raised.value.code == BAD_REQUEST
+    assert store.archive_dir == archive_dir
+    assert store.policy == policy
+    assert not (tmp_path / "replacement").exists()
+    _assert_placement(store, resident=("resident",), lowered=("lowered",))
+    assert store.get_meta("resident") == resident.meta
+    assert store.get_meta("lowered") == lowered.meta
+    _assert_branch_bits(store.load_branch_copy("resident"), resident.branch())
+    _assert_branch_bits(store.load_branch_copy("lowered"), lowered.branch())
+
+
+@pytest.mark.parametrize(
+    "store_type", (TieredStore, store_api.SchemaStore), ids=("tiered", "schema"),
+)
+def test_invalid_archive_path_does_not_create_missing_parent(tmp_path, store_type):
+    missing_parent = tmp_path / "missing_parent"
+    archive_dir = missing_parent / "bad\x00dir"
+
+    with pytest.raises(FormatError) as raised:
+        store_type(archive_dir, StorePolicy(1, 5))
+
+    assert raised.value.code == BAD_REQUEST
+    assert not missing_parent.exists()
+
+
 def test_archive_directory_rejects_links_traversal_and_non_directories(tmp_path):
     policy = StorePolicy(1, 5)
     real = tmp_path / "real"
@@ -670,6 +707,28 @@ def test_policy_demotes_all_overflow_in_lru_and_id_order(store):
     ]
     _assert_placement(store, resident=("z",), lowered=("a", "b", "older"))
     assert meter.store_move.call_count == 3
+
+
+def test_policy_reselects_live_lru_after_move_callback_touches_next_item(tmp_path):
+    store = TieredStore(tmp_path / "archive", StorePolicy(k_res=1, archive_after_idle=20))
+    for item_id in ("a", "b", "c"):
+        store.register_item(_item(item_id))
+    meter = Mock(spec=["store_move"])
+
+    def touch_next(**_event):
+        if meter.store_move.call_count == 1:
+            meta = store.get_meta("b")
+            store.update_meta("b", meta.with_stats_usage(5, meta.stats.use_count + 1))
+
+    meter.store_move.side_effect = touch_next
+    moves = store.apply_policy(5, meter=meter)
+
+    assert [(move.item_id, move.source, move.target) for move in moves] == [
+        ("a", "resident", "lowered"), ("c", "resident", "lowered"),
+    ]
+    assert store.get_meta("b").stats.last_used_step == 5
+    _assert_placement(store, resident=("b",), lowered=("a", "c"))
+    assert meter.store_move.call_count == 2
 
 
 def test_policy_archives_both_source_layers_at_idle_boundaries(store):

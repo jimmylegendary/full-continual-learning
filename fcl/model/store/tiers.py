@@ -329,12 +329,16 @@ class TieredStore:
     _requires_store_authority = False
 
     def __init__(self, archive_dir: str | Path, policy: StorePolicy) -> None:
+        if getattr(self, "_initialized", False):
+            raise FormatError("TieredStore cannot be reinitialized")
         if type(policy) is not StorePolicy:
             raise FormatError("policy must be StorePolicy")
         try:
             raw_path = os.fspath(archive_dir)
             if type(raw_path) is not str:
                 raise TypeError("archive directory must resolve to an exact string")
+            if "\x00" in raw_path:
+                raise FormatError("invalid archive directory")
             path = Path(raw_path)
         except (TypeError, ValueError) as error:
             raise FormatError("invalid archive directory") from error
@@ -351,6 +355,7 @@ class TieredStore:
         self._transaction_frame: _TierTransaction | None = None
         with _archive_directory(self.archive_dir, create=True):
             pass
+        self._initialized = True
 
     def __copy__(self) -> TieredStore:
         raise FormatError("TieredStore cannot be copied")
@@ -500,8 +505,10 @@ class TieredStore:
         raise FormatError("archive destination already exists")
 
     def _install(
-        self, meta: SchemaItemMeta, payload: State | bytes | str, previous: SchemaItemMeta | None
+        self, meta: SchemaItemMeta, payload: State | bytes | str, previous: SchemaItemMeta | None,
+        *, _authority: object | None = None,
     ) -> None:
+        _check_tier_authority(self, _authority)
         item_id = meta.item_id
         if previous is not None and previous.layer != meta.layer:
             tiers = {
@@ -532,7 +539,7 @@ class TieredStore:
             if self.has_item(item.item_id):
                 raise FormatError("schema item is already registered")
             payload, _ = self._prepare_payload(item.meta, item.branch())
-            self._install(item.meta, payload, None)
+            self._install(item.meta, payload, None, _authority=_authority)
 
     def replace_item(self, item: SchemaItem, *, _authority: object | None = None) -> None:
         _check_tier_authority(self, _authority)
@@ -554,7 +561,7 @@ class TieredStore:
                 # A superseded archived version is kept on disk for its history.
                 if previous.layer == "archived" and previous.version == meta.version:
                     self._remove_archive(item.item_id)
-            self._install(meta, payload, previous)
+            self._install(meta, payload, previous, _authority=_authority)
 
     def update_meta(
         self, item_id: str, new_meta: SchemaItemMeta, *, _authority: object | None = None
@@ -621,7 +628,7 @@ class TieredStore:
                     self._remove_archive(item_id)
                 else:
                     self._defer_archive_removal(self.archived_relpath(item_id))
-            self._install(after, payload, meta)
+            self._install(after, payload, meta, _authority=_authority)
             event = StoreMoveEvent(
                 item_id, meta.version, meta.content_sha256, meta.layer, target_layer,
                 moved_bytes, (time.perf_counter() - start) * 1000.0,
@@ -685,24 +692,51 @@ class TieredStore:
                 raise FormatError("protect_ids must be a collection of exact strings")
             protected = frozenset(requested_protect_ids)
             self._last_policy_step = current_step
-            candidates = sorted(
-                (meta for meta in self._metas.values() if meta.item_id not in protected),
-                key=lambda meta: (meta.stats.last_used_step, meta.item_id),
-            )
             events = []
-            for meta in candidates:
-                idle_steps = current_step - meta.stats.last_used_step
-                if meta.layer != "archived" and idle_steps >= self.policy.archive_after_idle:
-                    event = move(meta.item_id, "archived", meter=meter)
-                    assert event is not None
-                    events.append(event)
-            for meta in candidates:
-                if len(self._resident) <= self.policy.k_res:
+            # Track moves per phase so callbacks cannot return an item for another move.
+            processed_idle: set[str] = set()
+            while True:
+                candidates = (
+                    meta for meta in self._metas.values()
+                    if (
+                        meta.item_id not in protected
+                        and meta.item_id not in processed_idle
+                        and meta.layer != "archived"
+                        and current_step - meta.stats.last_used_step >= self.policy.archive_after_idle
+                    )
+                )
+                meta = min(
+                    candidates,
+                    key=lambda candidate: (candidate.stats.last_used_step, candidate.item_id),
+                    default=None,
+                )
+                if meta is None:
                     break
-                if meta.item_id in self._resident:
-                    event = move(meta.item_id, "lowered", meter=meter)
-                    assert event is not None
-                    events.append(event)
+                event = move(meta.item_id, "archived", meter=meter)
+                assert event is not None
+                events.append(event)
+                processed_idle.add(meta.item_id)
+
+            processed_resident: set[str] = set()
+            while len(self._resident) > self.policy.k_res:
+                candidates = (
+                    self._metas[item_id] for item_id in self._resident
+                    if (
+                        item_id not in protected
+                        and item_id not in processed_resident
+                    )
+                )
+                meta = min(
+                    candidates,
+                    key=lambda candidate: (candidate.stats.last_used_step, candidate.item_id),
+                    default=None,
+                )
+                if meta is None:
+                    break
+                event = move(meta.item_id, "lowered", meter=meter)
+                assert event is not None
+                events.append(event)
+                processed_resident.add(meta.item_id)
             return tuple(events)
 
     def apply_policy(
