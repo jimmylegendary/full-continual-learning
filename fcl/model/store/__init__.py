@@ -1,4 +1,4 @@
-"""Public schema item, extraction, and tiered storage API."""
+"""Public schema item, extraction, tiered storage, and lifecycle API."""
 
 from fcl.model.store.extract import count_names, dominant_label, extract_name_tokens, extract_signature
 from fcl.model.store.item import (
@@ -19,12 +19,23 @@ from fcl.model.store.tiers import (
     serialize_branch_bytes,
     to_model_store_record,
 )
+from fcl.model.store.store import (
+    ChainEntry,
+    FirstWriteSpec,
+    GENESIS_SHA256,
+    SchemaStore,
+    verify_chain,
+)
 
 __all__ = (
+    "ChainEntry",
+    "FirstWriteSpec",
+    "GENESIS_SHA256",
     "SchemaItem",
     "SchemaItemMeta",
     "SchemaLineage",
     "SchemaStats",
+    "SchemaStore",
     "SlotLoadRecord",
     "StoreMoveEvent",
     "StorePolicy",
@@ -39,4 +50,5 @@ __all__ = (
     "item_payload_bytes",
     "serialize_branch_bytes",
     "to_model_store_record",
+    "verify_chain",
 )
