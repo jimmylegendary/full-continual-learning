@@ -299,6 +299,29 @@ def test_update_meta_rejects_reversing_lifecycle_marks(store):
         assert store.get_meta("item") == marked
 
 
+def test_replace_item_rejects_reversing_lifecycle_marks(store):
+    item = _item()
+    store.register_item(item)
+    marked = item.with_marks(
+        consolidated_at=SleepIndex(2), revoked=True, replaced_by="next",
+    )
+    store.update_meta(item.item_id, marked.meta)
+    expected_meta = store.get_meta(item.item_id)
+    expected_branch = store.load_branch_copy(item.item_id)
+
+    for reverted in (
+        marked.with_marks(revoked=False),
+        marked.with_marks(consolidated_at=None),
+        marked.with_marks(replaced_by=None),
+        marked.with_marks(replaced_by="other"),
+    ):
+        with _bad_request():
+            store.replace_item(reverted)
+        assert store.get_meta(item.item_id) == expected_meta
+        _assert_placement(store, resident=(item.item_id,))
+        _assert_branch_bits(store.load_branch_copy(item.item_id), expected_branch)
+
+
 def test_tiered_store_is_not_part_of_public_store_api():
     assert "TieredStore" not in store_api.__all__
     assert not hasattr(store_api, "TieredStore")

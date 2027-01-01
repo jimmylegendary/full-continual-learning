@@ -14,7 +14,9 @@ from torch import nn
 
 import fcl.model.store as store_api
 from fcl.contracts import canon
+from fcl.contracts.clock import SegmentClock
 from fcl.contracts.errors import BUDGET_EXCEEDED, CLOCK_MISMATCH, ContractError, FormatError
+from fcl.contracts.meter import MeterRecorder
 from fcl.model.contracts import placement
 from fcl.model.contracts.clocks import SleepIndex
 from fcl.model.fast.attach import Attachment, attach, bit_differences, full_logits
@@ -31,6 +33,7 @@ from fcl.model.store import (
     StoreMoveEvent,
     StorePolicy,
     extract_signature,
+    handle_store_action,
     verify_chain,
 )
 from fcl.model.store.tiers import TieredStore, deserialize_branch_bytes
@@ -87,7 +90,14 @@ def _width_branch(width: int, *, path: str = "projection") -> State:
 
 def _lifecycle_snapshot(store: SchemaStore) -> dict[str, object]:
     metas = store.metas()
-    branches = {meta.item_id: store.load_branch_copy(meta.item_id) for meta in metas}
+    branches = {
+        meta.item_id: (
+            store._load_branch_for_persistence(meta.item_id)
+            if meta.lineage.revoked
+            else store.load_branch_copy(meta.item_id)
+        )
+        for meta in metas
+    }
     candidates = () if not metas else store.search_candidates(metas[0].key, top_k=max(1, len(metas)))
     files = ()
     if store.archive_dir.exists():
@@ -129,8 +139,14 @@ def _assert_lifecycle_snapshot(store: SchemaStore, expected: dict[str, object]) 
     assert candidates == expected["candidates"]
     expected_branches = expected["branches"]
     assert set(expected_branches) == {meta.item_id for meta in metas}
+    metas_by_id = {meta.item_id: meta for meta in metas}
     for item_id, branch in expected_branches.items():
-        _assert_state_bits(store.load_branch_copy(item_id), branch)
+        actual = (
+            store._load_branch_for_persistence(item_id)
+            if metas_by_id[item_id].lineage.revoked
+            else store.load_branch_copy(item_id)
+        )
+        _assert_state_bits(actual, branch)
 
 
 def _support_for(branch: State) -> dict[str, tuple[int, ...]]:
@@ -462,6 +478,58 @@ def test_use_updates_only_usage_and_commit_policy_runs_as_a_separate_transition(
     policy_store.verify_chain()
 
 
+@pytest.mark.parametrize("entrypoint", ("offload", "direct_move"))
+@pytest.mark.parametrize("meter_result", ("return", "budget_error"))
+def test_reentrant_meter_move_keeps_chain_replayable(tmp_path, entrypoint, meter_result):
+    store = _store(tmp_path, k_res=10, archive_after_idle=100)
+    store.add_item(_item("one", root=ROOT_A), step=0, apply_ld7=False)
+    store.add_item(_item("two", root=ROOT_B, key=(0.0, 1.0)), step=0, apply_ld7=False)
+    rows = []
+    observed_chains = []
+    use_results = []
+    injected_error = ContractError(BUDGET_EXCEEDED, "meter budget reached")
+    clock = SegmentClock("reentrant-store")
+    clock.open("feed", "in")
+
+    def emit(row):
+        rows.append(row)
+        observed_chains.append(tuple(entry.event for entry in store.chain))
+        use_results.append(store.record_assimilation_use("two", step=1))
+        if meter_result == "budget_error":
+            raise injected_error
+
+    meter = MeterRecorder(clock, emit)
+
+    def move_one():
+        if entrypoint == "offload":
+            return handle_store_action(store, "offload", "one", meter=meter, step=1)
+        return store.move_layer("one", "lowered", step=1, meter=meter)
+
+    caught = None
+    result = None
+    try:
+        result = move_one()
+    except Exception as error:
+        caught = error
+
+    assert len(rows) == 1
+    assert len(use_results) == 1
+    if meter_result == "budget_error":
+        assert caught is injected_error
+    else:
+        assert caught is None
+    assert observed_chains == [("add", "add", "move")]
+    if entrypoint == "offload" and meter_result == "return":
+        assert result[0][0]["layer"] == "lowered"
+    assert store.get_meta("one").layer == "lowered"
+    used_stats = store.get_meta("two").stats
+    assert used_stats.use_count == 1
+    assert used_stats.last_used_step == 1
+    assert tuple(entry.event for entry in store.chain) == ("add", "add", "move", "use")
+    store.verify_chain()
+    store.save(tmp_path / "snapshot")
+
+
 def test_consolidation_checks_clock_and_rank_one_search_mount_write_gates(tmp_path):
     store = _store(tmp_path)
     store.add_item(_item("rank-one", root=ROOT_A), step=0, apply_ld7=False)
@@ -593,6 +661,41 @@ def test_child_ld7_failure_rolls_back_prior_archive_and_allows_same_id_retry(tmp
     assert store.get_meta("a-stale").layer == "archived"
     assert store.get_meta("parent").lineage.replaced_by == "retry-child"
     assert store.get_meta("parent").layer == "archived"
+    store.verify_chain()
+
+
+def test_child_meter_failure_rolls_back_and_preserves_error_identity(tmp_path):
+    store = _store(tmp_path, k_res=1, archive_after_idle=1)
+    store.add_item(_item("a-stale", root=ROOT_A), step=0, apply_ld7=False)
+    store.add_item(_item("parent", root=ROOT_B), step=0, apply_ld7=False)
+    store.consolidate("parent", SleepIndex(1), SleepIndex(1), step=1)
+    injected_error = ContractError(BUDGET_EXCEEDED, "child move budget reached")
+    meter_calls = []
+
+    class _FailingMeter:
+        def store_move(self, **fields):
+            meter_calls.append(fields)
+            raise injected_error
+
+    before = _lifecycle_snapshot(store)
+    with pytest.raises(ContractError) as failure:
+        store.spawn_child(
+            "parent", child_id="retry-child", matrices=(Matrix("projection", 4, 3),),
+            init_seed=17, step=2, apply_ld7=True, meter=_FailingMeter(),
+        )
+    assert failure.value is injected_error
+    assert len(meter_calls) == 1
+    _assert_lifecycle_snapshot(store, before)
+    assert not store.has_item("retry-child")
+    store.verify_chain()
+    store.save(tmp_path / "snapshot")
+
+    child, moves = store.spawn_child(
+        "parent", child_id="retry-child", matrices=(Matrix("projection", 4, 3),),
+        init_seed=17, step=2, apply_ld7=True,
+    )
+    assert child.item_id == "retry-child"
+    assert tuple(event.item_id for event in moves) == ("a-stale", "parent")
     store.verify_chain()
 
 
@@ -1243,13 +1346,131 @@ def test_validated_snapshot_has_no_public_tier_handle_and_replays_live_mapping(t
     assert restored.verify_chain() is None
 
 
+def test_unbound_base_replace_rejects_live_owned_tier_without_state_change(tmp_path):
+    model = _tiny_model()
+    with attach(model, init_seed=37) as attachment:
+        store = _store(tmp_path / "live")
+        store.add_item(_attachment_item("item", ROOT_A, attachment), step=0, apply_ld7=False)
+        before = _lifecycle_snapshot(store)
+        replacement = SchemaItem.from_meta(
+            store.get_meta("item").with_layer("lowered"), store.load_branch_copy("item")
+        )
+
+        with pytest.raises(FormatError):
+            TieredStore.replace_item(store._tiers, replacement)
+
+        _assert_lifecycle_snapshot(store, before)
+        store.verify_chain()
+
+
+def test_unbound_base_replace_rejects_revoked_original_without_state_change(tmp_path):
+    model = _tiny_model()
+    with attach(model, init_seed=41) as attachment:
+        store = _store(tmp_path / "revoked")
+        original = _attachment_item("item", ROOT_A, attachment)
+        store.add_item(original, step=0, apply_ld7=False)
+        store.revoke_source(ROOT_A, step=1)
+        before = _lifecycle_snapshot(store)
+
+        with pytest.raises(FormatError):
+            TieredStore.replace_item(store._tiers, original.with_layer("archived"))
+
+        _assert_lifecycle_snapshot(store, before)
+        store.verify_chain()
+
+
+def test_unbound_base_mount_rejects_live_eligible_tier_without_logit_changes(tmp_path):
+    model = _tiny_model()
+    with attach(model, init_seed=43) as attachment:
+        store = _store(tmp_path / "live")
+        store.add_item(
+            _attachment_item("item", ROOT_A, attachment, branch=_changed_branch(attachment.state)),
+            step=0, apply_ld7=False,
+        )
+        question = (2, 8, 13, 4)
+        baseline_logits = full_logits(model, question).detach().clone()
+        before = _lifecycle_snapshot(store)
+        with store.mount_to_slot(attachment, "item"):
+            assert bit_differences(full_logits(model, question), baseline_logits) > 0
+        assert bit_differences(full_logits(model, question), baseline_logits) == 0
+
+        with pytest.raises(FormatError):
+            with TieredStore.mount_to_slot(store._tiers, attachment, "item"):
+                assert bit_differences(full_logits(model, question), baseline_logits) == 0
+                pytest.fail("unbound base mount entered the live item's attachment")
+
+        assert bit_differences(full_logits(model, question), baseline_logits) == 0
+        _assert_lifecycle_snapshot(store, before)
+
+
+def test_unbound_base_mount_rejects_revoked_tier_without_logit_changes(tmp_path):
+    model = _tiny_model()
+    with attach(model, init_seed=47) as attachment:
+        store = _store(tmp_path / "revoked")
+        store.add_item(
+            _attachment_item("item", ROOT_A, attachment, branch=_changed_branch(attachment.state)),
+            step=0, apply_ld7=False,
+        )
+        question = (2, 8, 13, 4)
+        baseline_logits = full_logits(model, question).detach().clone()
+        with store.mount_to_slot(attachment, "item"):
+            assert bit_differences(full_logits(model, question), baseline_logits) > 0
+        assert bit_differences(full_logits(model, question), baseline_logits) == 0
+
+        store.revoke_source(ROOT_A, step=1)
+        before = _lifecycle_snapshot(store)
+
+        with pytest.raises(FormatError):
+            with TieredStore.mount_to_slot(store._tiers, attachment, "item"):
+                pytest.fail("unbound base mount entered the revoked item's attachment")
+
+        assert bit_differences(full_logits(model, question), baseline_logits) == 0
+        _assert_lifecycle_snapshot(store, before)
+
+
+@pytest.mark.parametrize("base_method", ("register_item", "update_meta", "move_layer", "apply_policy"))
+def test_unbound_base_mutators_reject_owned_tier_without_state_change(tmp_path, base_method):
+    model = _tiny_model()
+    with attach(model, init_seed=53) as attachment:
+        store = _store(tmp_path, k_res=10, archive_after_idle=1)
+        store.add_item(_attachment_item("item", ROOT_A, attachment), step=0, apply_ld7=False)
+        backing = store._tiers
+        before = _lifecycle_snapshot(store)
+
+        with pytest.raises(FormatError):
+            if base_method == "register_item":
+                TieredStore.register_item(
+                    backing, _attachment_item("rogue", ROOT_B, attachment)
+                )
+            elif base_method == "update_meta":
+                current = store.get_meta("item")
+                TieredStore.update_meta(backing, "item", current.with_stats_usage(1, 1))
+            elif base_method == "move_layer":
+                TieredStore.move_layer(backing, "item", "lowered")
+            else:
+                TieredStore.apply_policy(backing, 1)
+
+        _assert_lifecycle_snapshot(store, before)
+        store.verify_chain()
+
+
 def test_backing_tier_mutators_need_authority_and_revoked_copy_stays_private(tmp_path):
     model = _tiny_model()
     with attach(model, init_seed=29) as attachment:
         store = _store(tmp_path / "primary")
         item = _attachment_item("item", ROOT_A, attachment)
-        store.add_item(item, step=0, apply_ld7=False)
         backing = store._tiers
+        captured_authorities = []
+        original_register = backing.register_item
+
+        def capture_authority(*args, **kwargs):
+            captured_authorities.append(kwargs.get("_authority"))
+            return original_register(*args, **kwargs)
+
+        with patch.object(backing, "register_item", side_effect=capture_authority):
+            store.add_item(item, step=0, apply_ld7=False)
+        assert len(captured_authorities) == 1
+        first_authority = captured_authorities[0]
         original = store.get_meta("item")
         replacement = SchemaItem.from_meta(original, store.load_branch_copy("item"))
         before = _lifecycle_snapshot(store)
@@ -1269,8 +1490,15 @@ def test_backing_tier_mutators_need_authority_and_revoked_copy_stays_private(tmp
                 pytest.fail("direct backing mount bypassed store authority")
         _assert_lifecycle_snapshot(store, before)
 
+        for exposed_value in (*vars(store).values(), *vars(backing).values()):
+            with pytest.raises(FormatError):
+                backing.register_item(
+                    _attachment_item("attribute-probe", ROOT_B, attachment),
+                    _authority=exposed_value,
+                )
+        _assert_lifecycle_snapshot(store, before)
+
         other = _store(tmp_path / "other")
-        first_authority = store._SchemaStore__tier_authority
         with pytest.raises(FormatError):
             other._tiers.register_item(item, _authority=first_authority)
         assert other.item_ids() == ()

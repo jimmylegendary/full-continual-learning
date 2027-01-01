@@ -70,6 +70,8 @@ def _path(value: str | os.PathLike, name: str) -> Path:
         raise FormatError(f"invalid {name}") from error
     if type(raw) is not str:
         raise FormatError(f"{name} must resolve to a plain string path")
+    if "\x00" in raw:
+        raise FormatError(f"{name} cannot contain an embedded null character")
     try:
         result = Path(raw)
     except (TypeError, ValueError) as error:
@@ -102,11 +104,13 @@ def _finite_number(value: Any, what: str, *, allow_none: bool = False) -> int | 
         suffix = " or null" if allow_none else ""
         raise FormatError(f"{what} must be a finite number{suffix}")
     try:
-        finite = math.isfinite(float(value))
+        converted = float(value)
     except OverflowError as error:
         raise FormatError(f"{what} must be finite") from error
-    if not finite:
+    if not math.isfinite(converted):
         raise FormatError(f"{what} must be finite")
+    if type(value) is int and int(converted) != value:
+        raise FormatError(f"{what} cannot be represented exactly as a finite float")
     return value
 
 

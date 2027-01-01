@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence, Set
+from collections.abc import Collection, Iterator, Mapping, Sequence, Set
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from numbers import Real
@@ -34,7 +34,13 @@ from fcl.model.store.item import (
     _key_tensor,
     _support,
 )
-from fcl.model.store.tiers import SlotLoadRecord, StoreMoveEvent, StorePolicy, TieredStore
+from fcl.model.store.tiers import (
+    SlotLoadRecord,
+    StoreMoveEvent,
+    StorePolicy,
+    TieredStore,
+    _TIER_AUTHORITIES,
+)
 
 GENESIS_SHA256 = "0" * 64
 _EVENTS = frozenset(
@@ -211,76 +217,6 @@ class _ReplayItem:
     parent_version: int | None = None
 
 
-class _ObservedTieredStore(TieredStore):
-    """TieredStore whose state-changing entry points require the store authority."""
-
-    def __init__(
-        self,
-        archive_dir: str | Path,
-        policy: StorePolicy,
-        authorize: Callable[[object | None], bool],
-    ) -> None:
-        self._authorize = authorize
-        super().__init__(archive_dir, policy)
-
-    def _require_authority(self, authority: object | None) -> None:
-        if not self._authorize(authority):
-            raise FormatError("the schema store owns tier mutations")
-
-    @contextmanager
-    def _transaction(self, *, _authority: object | None = None) -> Iterator[None]:
-        self._require_authority(_authority)
-        with super()._transaction():
-            yield
-
-    def register_item(self, item: SchemaItem, *, _authority: object | None = None) -> None:
-        self._require_authority(_authority)
-        super().register_item(item)
-
-    def replace_item(self, item: SchemaItem, *, _authority: object | None = None) -> None:
-        self._require_authority(_authority)
-        super().replace_item(item)
-
-    def update_meta(
-        self, item_id: str, new_meta: SchemaItemMeta, *, _authority: object | None = None
-    ) -> None:
-        self._require_authority(_authority)
-        super().update_meta(item_id, new_meta)
-
-    def move_layer(
-        self,
-        item_id: str,
-        target_layer: str,
-        *,
-        meter: Meter | None = None,
-        _authority: object | None = None,
-    ) -> StoreMoveEvent | None:
-        self._require_authority(_authority)
-        return super().move_layer(item_id, target_layer, meter=meter)
-
-    def _apply_policy(
-        self,
-        current_step: int,
-        *,
-        meter: Meter | None,
-        protect_ids: Collection[str],
-        move: Callable[..., StoreMoveEvent | None],
-        _authority: object | None = None,
-    ) -> tuple[StoreMoveEvent, ...]:
-        self._require_authority(_authority)
-        return super()._apply_policy(
-            current_step, meter=meter, protect_ids=protect_ids, move=move
-        )
-
-    @contextmanager
-    def mount_to_slot(
-        self, attachment: Attachment, item_id: str, *, _authority: object | None = None
-    ) -> Iterator[SlotLoadRecord]:
-        self._require_authority(_authority)
-        with super().mount_to_slot(attachment, item_id) as record:
-            yield record
-
-
 class SchemaStore:
     """Serialized lifecycle entry point over a private tiered payload store."""
 
@@ -290,11 +226,8 @@ class SchemaStore:
         self._current_sleep_index = SleepIndex(0)
         self._revoked_roots: frozenset[str] = frozenset()
         self._chain: tuple[ChainEntry, ...] = ()
-        self.__tier_authority = object()
-        authority = self.__tier_authority
-        self._tiers = _ObservedTieredStore(
-            archive_dir, policy, lambda candidate: candidate is authority
-        )
+        self._tiers = TieredStore(archive_dir, policy)
+        _TIER_AUTHORITIES[self._tiers] = object()
 
     @classmethod
     def _from_validated(
@@ -334,7 +267,7 @@ class SchemaStore:
         store = cls(archive_dir, policy)
         with store._transaction():
             for item in snapshot_items:
-                store._tiers.register_item(item, _authority=store.__tier_authority)
+                store._tiers.register_item(item, _authority=_TIER_AUTHORITIES[store._tiers])
             store._current_step = current_step
             store._current_sleep_index = current_sleep_index
             store._revoked_roots = revoked_roots
@@ -484,7 +417,7 @@ class SchemaStore:
                 self._chain, self._current_step, self._current_sleep_index, self._revoked_roots
             )
             try:
-                with self._tiers._transaction(_authority=self.__tier_authority):
+                with self._tiers._transaction(_authority=_TIER_AUTHORITIES[self._tiers]):
                     yield
             except BaseException:
                 self._chain, self._current_step, self._current_sleep_index, self._revoked_roots = previous
@@ -521,7 +454,7 @@ class SchemaStore:
                 raise ContractError(CLOCK_MISMATCH, "consolidation mark is later than the store sleep clock")
             entry = self._prepare_entry("add", item.item_id, None, item.meta, root_id=None, step=accepted_step)
             moves: tuple[StoreMoveEvent, ...] = ()
-            self._tiers.register_item(item, _authority=self.__tier_authority)
+            self._tiers.register_item(item, _authority=_TIER_AUTHORITIES[self._tiers])
             self._current_step = accepted_step
             self._publish_entry(entry)
             if apply_ld7:
@@ -681,7 +614,7 @@ class SchemaStore:
                 "commit", item_id, old, updated.meta, root_id=source_root_id, step=accepted_step
             )
             moves: tuple[StoreMoveEvent, ...] = ()
-            self._tiers.replace_item(updated, _authority=self.__tier_authority)
+            self._tiers.replace_item(updated, _authority=_TIER_AUTHORITIES[self._tiers])
             self._current_step = accepted_step
             self._publish_entry(entry)
             if apply_ld7:
@@ -698,7 +631,7 @@ class SchemaStore:
             accepted_step = self._validated_step(step)
             updated = old.with_stats_usage(accepted_step, old.stats.use_count + 1)
             entry = self._prepare_entry("use", item_id, old, updated, root_id=None, step=accepted_step)
-            self._tiers.update_meta(item_id, updated, _authority=self.__tier_authority)
+            self._tiers.update_meta(item_id, updated, _authority=_TIER_AUTHORITIES[self._tiers])
             self._current_step = accepted_step
             self._publish_entry(entry)
             return self._tiers.get_meta(item_id)
@@ -731,7 +664,7 @@ class SchemaStore:
             entry = self._prepare_entry(
                 "consolidate", item_id, old, updated, root_id=None, step=accepted_step
             )
-            self._tiers.update_meta(item_id, updated, _authority=self.__tier_authority)
+            self._tiers.update_meta(item_id, updated, _authority=_TIER_AUTHORITIES[self._tiers])
             self._current_sleep_index = now
             self._current_step = accepted_step
             self._publish_entry(entry)
@@ -819,8 +752,10 @@ class SchemaStore:
             )
             moves: tuple[StoreMoveEvent, ...] = ()
             with self._transaction():
-                self._tiers.register_item(child, _authority=self.__tier_authority)
-                self._tiers.update_meta(parent_id, parent_after, _authority=self.__tier_authority)
+                self._tiers.register_item(child, _authority=_TIER_AUTHORITIES[self._tiers])
+                self._tiers.update_meta(
+                    parent_id, parent_after, _authority=_TIER_AUTHORITIES[self._tiers]
+                )
                 self._current_step = accepted_step
                 self._publish_entry(spawn_entry)
                 self._publish_entry(replace_entry)
@@ -904,12 +839,12 @@ class SchemaStore:
                     assert item_id is not None and before is not None and after is not None
                     if event == "revoke":
                         self._tiers.update_meta(
-                            item_id, after, _authority=self.__tier_authority
+                            item_id, after, _authority=_TIER_AUTHORITIES[self._tiers]
                         )
                     else:
                         moved = self._tiers.move_layer(
                             item_id, "archived", meter=meter,
-                            _authority=self.__tier_authority,
+                            _authority=_TIER_AUTHORITIES[self._tiers],
                         )
                         assert moved is not None
                         moves.append(moved)
@@ -949,7 +884,7 @@ class SchemaStore:
             with self._lock:
                 self.verify_chain()
                 record = stack.enter_context(self._tiers.mount_to_slot(
-                    attachment, item_id, _authority=self.__tier_authority
+                    attachment, item_id, _authority=_TIER_AUTHORITIES[self._tiers]
                 ))
             yield record
 
@@ -968,15 +903,18 @@ class SchemaStore:
             entry = self._prepare_entry(
                 "move", item_id, before, after, root_id=None, step=accepted_step
             )
-            try:
-                return self._tiers.move_layer(
-                    item_id, target_layer, meter=meter, _authority=self.__tier_authority
-                )
-            finally:
-                after_move = self._tiers.get_meta(item_id)
-                if before.layer != after_move.layer:
-                    self._current_step = accepted_step
-                    self._publish_entry(entry)
+
+            def publish_move() -> None:
+                self._current_step = accepted_step
+                self._publish_entry(entry)
+
+            return self._tiers.move_layer(
+                item_id,
+                target_layer,
+                meter=meter,
+                _authority=_TIER_AUTHORITIES[self._tiers],
+                _on_move=publish_move,
+            )
 
     def _apply_policy_locked(
         self, current_step: int, *, meter: Meter | None = None, protect_ids: Collection[str] = ()
@@ -1001,7 +939,7 @@ class SchemaStore:
             move=lambda item_id, target_layer, *, meter=None: self.move_layer(
                 item_id, target_layer, step=accepted_step, meter=meter
             ),
-            _authority=self.__tier_authority,
+            _authority=_TIER_AUTHORITIES[self._tiers],
         )
 
     def apply_policy(
@@ -1317,6 +1255,8 @@ def verify_chain(
                     fail("revoke changes content, usage, roots, or layer")
                 state.marks = entry.after_marks
             elif entry.event == "use":
+                if set(state.source_root_ids) & replayed_roots:
+                    fail("use references a revoked source root")
                 if (
                     state.marks[2]
                     or state.marks[1] is not None

@@ -6,10 +6,12 @@ import os
 import stat
 import time
 from collections.abc import Callable, Collection, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from threading import RLock
+from weakref import WeakKeyDictionary
 from typing import Any
 from uuid import uuid4
 
@@ -296,6 +298,28 @@ def _archive_filename(meta: SchemaItemMeta) -> str:
     return f"{meta.item_id}.v{meta.version}.safetensors"
 
 
+_TIER_AUTHORITIES: WeakKeyDictionary[TieredStore, object] = WeakKeyDictionary()
+
+
+def _check_tier_authority(tier: TieredStore, authority: object | None) -> None:
+    required = _TIER_AUTHORITIES.get(tier)
+    if required is not None and authority is not required:
+        raise FormatError("tier operation requires store authority")
+
+
+def _check_lifecycle_transition(
+    previous: SchemaItemMeta, following: SchemaItemMeta
+) -> None:
+    old = previous.lineage
+    new = following.lineage
+    if (
+        (old.revoked and not new.revoked)
+        or (old.consolidated_at is not None and new.consolidated_at is None)
+        or (old.replaced_by is not None and new.replaced_by != old.replaced_by)
+    ):
+        raise FormatError("lifecycle marks cannot be reversed")
+
+
 class TieredStore:
     """Own schema metadata and one live payload per item."""
 
@@ -324,8 +348,9 @@ class TieredStore:
             pass
 
     @contextmanager
-    def _transaction(self) -> Iterator[None]:
+    def _transaction(self, *, _authority: object | None = None) -> Iterator[None]:
         """Restore exact tier state and remove only archive files created here on failure."""
+        _check_tier_authority(self, _authority)
         with self._lock:
             if self._transaction_frame is not None:
                 raise RuntimeError("nested tier transactions are not supported")
@@ -486,7 +511,8 @@ class TieredStore:
             _regular_file(directory, filename)
             os.unlink(filename, dir_fd=directory)
 
-    def register_item(self, item: SchemaItem) -> None:
+    def register_item(self, item: SchemaItem, *, _authority: object | None = None) -> None:
+        _check_tier_authority(self, _authority)
         if not isinstance(item, SchemaItem):
             raise FormatError("registration requires a SchemaItem")
         if type(item.item_id) is not str:
@@ -497,7 +523,8 @@ class TieredStore:
             payload, _ = self._prepare_payload(item.meta, item.branch())
             self._install(item.meta, payload, None)
 
-    def replace_item(self, item: SchemaItem) -> None:
+    def replace_item(self, item: SchemaItem, *, _authority: object | None = None) -> None:
+        _check_tier_authority(self, _authority)
         if not isinstance(item, SchemaItem):
             raise FormatError("replacement requires a SchemaItem")
         if type(item.item_id) is not str:
@@ -505,6 +532,7 @@ class TieredStore:
         with self._lock:
             previous = self.get_meta(item.item_id)
             meta = item.meta
+            _check_lifecycle_transition(previous, meta)
             if previous.layer == meta.layer == "archived" and previous.version == meta.version:
                 filename = self.archived_relpath(item.item_id)
                 with _archive_directory(self.archive_dir) as directory:
@@ -517,25 +545,15 @@ class TieredStore:
                     self._remove_archive(item.item_id)
             self._install(meta, payload, previous)
 
-    def update_meta(self, item_id: str, new_meta: SchemaItemMeta) -> None:
+    def update_meta(
+        self, item_id: str, new_meta: SchemaItemMeta, *, _authority: object | None = None
+    ) -> None:
+        _check_tier_authority(self, _authority)
         if type(new_meta) is not SchemaItemMeta:
             raise FormatError("metadata update requires SchemaItemMeta")
         with self._lock:
             meta = self.get_meta(item_id)
-            previous_lineage = meta.lineage
-            next_lineage = new_meta.lineage
-            if (
-                (previous_lineage.revoked and not next_lineage.revoked)
-                or (
-                    previous_lineage.consolidated_at is not None
-                    and next_lineage.consolidated_at is None
-                )
-                or (
-                    previous_lineage.replaced_by is not None
-                    and next_lineage.replaced_by != previous_lineage.replaced_by
-                )
-            ):
-                raise FormatError("lifecycle marks cannot be reversed")
+            _check_lifecycle_transition(meta, new_meta)
             updated = replace(
                 meta,
                 stats=replace(
@@ -567,9 +585,13 @@ class TieredStore:
             return deserialize_branch_bytes(data, expected_meta=meta)
 
     def move_layer(
-        self, item_id: str, target_layer: str, *, meter: Meter | None = None
+        self, item_id: str, target_layer: str, *, meter: Meter | None = None,
+        _authority: object | None = None, _on_move: Callable[[], None] | None = None,
     ) -> StoreMoveEvent | None:
         """Move a payload and charge its destination size. A meter failure leaves it committed."""
+        _check_tier_authority(self, _authority)
+        if _on_move is not None and not callable(_on_move):
+            raise FormatError("_on_move must be callable")
         with self._lock:
             meta = self.get_meta(item_id)
             if type(target_layer) is not str or target_layer not in STORE_LAYERS:
@@ -593,6 +615,8 @@ class TieredStore:
                 item_id, meta.version, meta.content_sha256, meta.layer, target_layer,
                 moved_bytes, (time.perf_counter() - start) * 1000.0,
             )
+            if _on_move is not None:
+                _on_move()
             if meter is not None:
                 meter.store_move(
                     source=event.source, target=event.target,
@@ -600,23 +624,32 @@ class TieredStore:
                 )
             return event
 
-    @contextmanager
-    def mount_to_slot(self, attachment: Attachment, item_id: str) -> Iterator[SlotLoadRecord]:
-        start = time.perf_counter()
-        with self._lock:
-            meta = self.get_meta(item_id)
-            lineage = meta.lineage
-            if (
-                lineage.consolidated_at is not None or lineage.revoked
-                or lineage.replaced_by is not None
-            ):
-                raise FormatError("schema item is ineligible for slot mounting")
-            state = self.load_branch_copy(item_id)
-        try:
-            with attachment.using(state):
-                yield SlotLoadRecord(item_id, meta.version, (time.perf_counter() - start) * 1000.0)
-        finally:
-            del state
+    def mount_to_slot(
+        self, attachment: Attachment, item_id: str, *, _authority: object | None = None
+    ) -> AbstractContextManager[SlotLoadRecord]:
+        _check_tier_authority(self, _authority)
+
+        @contextmanager
+        def mounted() -> Iterator[SlotLoadRecord]:
+            start = time.perf_counter()
+            with self._lock:
+                meta = self.get_meta(item_id)
+                lineage = meta.lineage
+                if (
+                    lineage.consolidated_at is not None or lineage.revoked
+                    or lineage.replaced_by is not None
+                ):
+                    raise FormatError("schema item is ineligible for slot mounting")
+                state = self.load_branch_copy(item_id)
+            try:
+                with attachment.using(state):
+                    yield SlotLoadRecord(
+                        item_id, meta.version, (time.perf_counter() - start) * 1000.0
+                    )
+            finally:
+                del state
+
+        return mounted()
 
     def _apply_policy(
         self,
@@ -625,8 +658,10 @@ class TieredStore:
         meter: Meter | None,
         protect_ids: Collection[str],
         move: Callable[..., StoreMoveEvent | None],
+        _authority: object | None = None,
     ) -> tuple[StoreMoveEvent, ...]:
         """Archive idle items before applying the capacity limit at a nondecreasing step."""
+        _check_tier_authority(self, _authority)
         with self._lock:
             _count("current_step", current_step, self._last_policy_step)
             if any(meta.stats.last_used_step > current_step for meta in self._metas.values()):
@@ -660,10 +695,19 @@ class TieredStore:
             return tuple(events)
 
     def apply_policy(
-        self, current_step: int, *, meter: Meter | None = None, protect_ids: Collection[str] = ()
+        self, current_step: int, *, meter: Meter | None = None,
+        protect_ids: Collection[str] = (), _authority: object | None = None,
     ) -> tuple[StoreMoveEvent, ...]:
+        _check_tier_authority(self, _authority)
+        if _authority is None:
+            return self._apply_policy(
+                current_step, meter=meter, protect_ids=protect_ids, move=self.move_layer,
+            )
+
         return self._apply_policy(
-            current_step, meter=meter, protect_ids=protect_ids, move=self.move_layer
+            current_step, meter=meter, protect_ids=protect_ids,
+            move=partial(self.move_layer, _authority=_authority),
+            _authority=_authority,
         )
 
     def store_bytes_by_layer(self) -> dict[str, int]:

@@ -230,6 +230,20 @@ def _rechain_manifest(manifest: dict) -> None:
     manifest["chain_head_sha256"] = previous
 
 
+def _reorder_use_after_revoke_root(manifest: dict) -> None:
+    chain = manifest["chain"]
+    use_index = next(index for index, entry in enumerate(chain) if entry["event"] == "use")
+    root_index = next(index for index, entry in enumerate(chain) if entry["event"] == "revoke_root")
+    revoke_index = next(index for index, entry in enumerate(chain) if entry["event"] == "revoke")
+    use, revoke_root, revoke = chain[use_index], chain[root_index], chain[revoke_index]
+    assert use["item_id"] == revoke["item_id"] == "alpha"
+    assert use["step"] == revoke_root["step"] == revoke["step"]
+    assert use_index + 1 == root_index and root_index + 1 == revoke_index
+    chain[use_index], chain[root_index] = chain[root_index], chain[use_index]
+    _rechain_manifest(manifest)
+    assert [entry["event"] for entry in chain] == ["add", "revoke_root", "use", "revoke"]
+
+
 def _archive_files(store: SchemaStore) -> dict[str, bytes]:
     return {
         path.relative_to(store.archive_dir).as_posix(): path.read_bytes()
@@ -372,6 +386,40 @@ def test_load_rejects_device_str_subclass(tmp_path):
     assert not archive.exists() and not archive.parent.exists()
 
 
+def test_save_rejects_embedded_nul_path_as_bad_request(tmp_path):
+    store = _simple_store(tmp_path)
+    before = _archive_files(store)
+    target = tmp_path / "snapshot\x00invalid"
+
+    with pytest.raises((FormatError, ValueError)) as caught:
+        save_store(store, target)
+
+    assert type(caught.value) is FormatError
+    assert caught.value.code == BAD_REQUEST
+    assert _archive_files(store) == before
+
+
+@pytest.mark.parametrize("bad_path", ["snapshot", "archive"])
+def test_load_rejects_embedded_nul_path_as_bad_request(tmp_path, bad_path):
+    store = _simple_store(tmp_path)
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    archive_parent = tmp_path / "unused"
+    archive = archive_parent / "runtime"
+    if bad_path == "snapshot":
+        source = Path(f"{folder}\x00invalid")
+    else:
+        source = folder
+        archive = Path(f"{archive}\x00invalid")
+
+    with pytest.raises((FormatError, ValueError)) as caught:
+        load_store(source, archive_dir=archive)
+
+    assert type(caught.value) is FormatError
+    assert caught.value.code == BAD_REQUEST
+    assert not archive_parent.exists()
+
+
 def test_load_parses_replayable_usage_and_source_root_fields(tmp_path):
     store = SchemaStore(tmp_path / "source", StorePolicy(4, 20))
     store.add_item(_item("alpha", root=ROOT_A), step=0, apply_ld7=False)
@@ -453,6 +501,43 @@ def test_load_rejects_rehashed_commit_with_forged_source_root(tmp_path, monkeypa
     _reject_unrestored_snapshot(folder, tmp_path / "unused" / "runtime", monkeypatch)
 
 
+def _store_with_use_then_revoke(tmp_path: Path) -> SchemaStore:
+    store = SchemaStore(tmp_path / "source", StorePolicy(2, 10))
+    store.add_item(_item("alpha", root=ROOT_A, layer="archived"), step=0, apply_ld7=False)
+    store.record_assimilation_use("alpha", step=1)
+    revoked, _moves = store.revoke_source(ROOT_A, step=1)
+    assert revoked == ("alpha",)
+    store.verify_chain()
+    assert [entry.event for entry in store.chain] == ["add", "use", "revoke_root", "revoke"]
+    return store
+
+
+def test_verify_chain_rejects_use_after_revoke_root_before_item_revoke(tmp_path):
+    store = _store_with_use_then_revoke(tmp_path)
+    mutated = canon.parse_json(
+        canon.json_bytes({"chain": [_chain_record(entry) for entry in store.chain]})
+    )
+    _reorder_use_after_revoke_root(mutated)
+    store._chain = tuple(
+        persist._chain_entry(entry, index)
+        for index, entry in enumerate(mutated["chain"], start=1)
+    )
+
+    with pytest.raises(FormatError, match="invalid transition chain"):
+        store.verify_chain()
+
+
+def test_load_rejects_use_after_revoke_root_before_item_revoke(tmp_path, monkeypatch):
+    store = _store_with_use_then_revoke(tmp_path)
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    manifest = _manifest(folder)
+    _reorder_use_after_revoke_root(manifest)
+    _write_manifest(folder, manifest)
+
+    _reject_unrestored_snapshot(folder, tmp_path / "unused" / "runtime", monkeypatch)
+
+
 @pytest.mark.parametrize("direction", ["equal", "inside", "contains", "alias"])
 def test_save_rejects_snapshot_archive_overlap_before_writing(tmp_path, direction):
     archive = tmp_path / "archive"
@@ -497,10 +582,15 @@ def test_snapshot_survives_later_archive_move(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("samples", "expected_mean", "expected_m2"),
-    [((0.0, 1e12), 5e11, 5e23), ((1e23,), 1e23, 0.0)],
+    ("samples", "expected_mean", "expected_m2", "expected_mean_int", "expected_m2_int"),
+    [
+        ((0.0, 1e12), 5e11, 5e23, 500_000_000_000, int(5e23)),
+        ((1e23,), 1e23, 0.0, int(1e23), 0),
+    ],
 )
-def test_large_welford_stats_round_trip_and_next_sample_match(tmp_path, samples, expected_mean, expected_m2):
+def test_large_welford_stats_round_trip_and_next_sample_match(
+    tmp_path, samples, expected_mean, expected_m2, expected_mean_int, expected_m2_int
+):
     store = SchemaStore(tmp_path / "source", StorePolicy(4, 20))
     store.add_item(_item("alpha", root=ROOT_A), step=0, apply_ld7=False)
     for step, surprise in enumerate(samples, start=1):
@@ -522,8 +612,10 @@ def test_large_welford_stats_round_trip_and_next_sample_match(tmp_path, samples,
     written = _first_item(_manifest(folder), "alpha")["stats"]
     assert type(written["surprise_mean"]) is int
     assert written["surprise_mean"] == int(expected.stats.surprise_mean)
+    assert written["surprise_mean"] == expected_mean_int
     assert type(written["surprise_m2"]) is int
     assert written["surprise_m2"] == int(expected.stats.surprise_m2)
+    assert written["surprise_m2"] == expected_m2_int
     restored = load_store(folder, archive_dir=tmp_path / "runtime")
     actual = restored.get_meta("alpha")
     assert actual.stats == expected.stats
@@ -544,6 +636,42 @@ def test_large_welford_stats_round_trip_and_next_sample_match(tmp_path, samples,
     assert restored_after.stats == original_after.stats
     assert restored_after.content_sha256 == original_after.content_sha256
     assert restored.chain == store.chain
+
+
+@pytest.mark.parametrize(
+    ("samples", "field", "valid", "invalid"),
+    [
+        ((1e23,), "surprise_mean", int(1e23), 99999999999999991611393),
+        ((0.0, 1e12), "surprise_m2", int(5e23), 499999999999999991611393),
+        ((2**53,), "surprise_mean", 9007199254740992, 9007199254740993),
+    ],
+)
+def test_load_rejects_inexact_large_welford_integer_before_archive_creation(
+    tmp_path, monkeypatch, samples, field, valid, invalid
+):
+    store = SchemaStore(tmp_path / "source", StorePolicy(4, 20))
+    store.add_item(_item("alpha", root=ROOT_A), step=0, apply_ld7=False)
+    for step, surprise in enumerate(samples, start=1):
+        store.commit_update(
+            "alpha",
+            new_branch=_branch(1.0 + step * 0.5),
+            piece_key=(1.0, 0.0) if step == 1 else (0.0, 1.0),
+            residual_surprise=surprise,
+            piece_names=("Topic",),
+            source_root_id=ROOT_B,
+            step=step,
+            apply_ld7=False,
+        )
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    manifest = _manifest(folder)
+    stats = _first_item(manifest, "alpha")["stats"]
+    assert type(stats[field]) is int and stats[field] == valid
+    assert invalid == valid + 1
+    stats[field] = invalid
+    _write_manifest(folder, manifest)
+
+    _reject_unrestored_snapshot(folder, tmp_path / "unused" / "runtime", monkeypatch)
 
 
 def test_store_rejects_short_support_at_item_boundary():
@@ -771,11 +899,11 @@ def test_archive_install_failure_rolls_back_and_can_retry(tmp_path, monkeypatch)
     save_store(store, folder)
     register = TieredStore.register_item
 
-    def fail_after_an_archive(tiered, item):
+    def fail_after_an_archive(tiered, item, *, _authority=None):
         if item.item_id == "parent":
             assert list(archive.iterdir())
             raise OSError("injected installation failure")
-        register(tiered, item)
+        register(tiered, item, _authority=_authority)
 
     with monkeypatch.context() as attempt:
         attempt.setattr(TieredStore, "register_item", fail_after_an_archive)
