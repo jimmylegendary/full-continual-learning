@@ -1,0 +1,411 @@
+from __future__ import annotations
+
+import hashlib
+import shutil
+import subprocess
+import sys
+from collections import Counter
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from fcl.bench.data import assemble, labels, render, replay
+from fcl.bench.data.banks import bank
+from fcl.bench.data.hooks import PieceDraft
+from fcl.contracts import canon, files, matching, vocab
+from fcl.contracts.errors import BAD_REQUEST, ContractError
+from fcl.model.data_ext import cue_hard, ext_base, formation_scripts as formation
+from fcl.model.data_ext.extension import BASE_FILES, CUE_FILES, QUESTIONS, read_extension
+
+_SEED = 1000001
+_PLACE = {"A": "Mera", "B": "Pold", "C": "Venn", "D": "Torm"}
+_PERSON = {"A": "Tavin", "B": "Peln", "C": "Wenra", "D": "Kerd"}
+_THING = {"A": "crulk", "B": "frulk", "C": "drulk", "D": "brulk"}
+_RETURN = "AAABABB"
+_MIXED = "AAADDDBCBC"
+_AT_THRESHOLD = "AAADDDBBCBC"
+
+
+def _world(order):
+    counts = Counter()
+    obs = []
+    contexts = [{"context": c, "family": "F1", "place": _PLACE[c], "schema": "a" if c in "AD" else c}
+                for c in dict.fromkeys(order)]
+    for index, context in enumerate(order):
+        day = index + 1
+        count = counts[context]
+        place, person, thing = _PLACE[context], _PERSON[context], _THING[context]
+        role = {"place": place, "person": person, "role": "keeper"}
+        inst = {
+            "stmt": f"i-{day}", "kind": "INST", "context": context, "day": day,
+            "slots": {**role, "thing": thing, "verb": "kerm", "outcome": "froze", "restate": False},
+        }
+        bind = {"stmt": f"b-{day}", "kind": "BIND", "context": context, "day": day, "slots": role}
+        statements = (bind, inst) if count == 0 else (inst,)
+        rendered = render.render_piece(statements, family="F1", day=day, bank=bank("dev"),
+                                       variants=(0,) * len(statements))
+        piece = files.Piece("session", day, f"p-{day}", rendered.text)
+        draft = PieceDraft(_SEED, "obs", index, (context,), "F1", day, statements,
+                           count == 0, count > 0 and context != order[index - 1])
+        obs.append(assemble.BuiltPiece(draft, rendered.text, rendered.variants, "obs",
+                                       frozenset(), piece, {}))
+        counts[context] += 1
+    record = {"world_id": "w-hand", "contexts": contexts,
+              "statements": [stmt for piece in obs for stmt in piece.draft.statements]}
+    parts = [[(piece.draft.contexts[0], [stmt["stmt"] for stmt in piece.draft.statements])] for piece in obs]
+    marked = labels.label_pieces(record, "obs", [piece.piece for piece in obs], parts)
+    return SimpleNamespace(
+        split="dev", world_id="w-hand", seed=_SEED, record=record,
+        pieces={"obs": [replace(piece, label=label) for piece, label in zip(obs, marked, strict=True)]},
+    )
+
+
+def _script(world, kind):
+    return next(script for script in formation.formation_scripts(world) if script.header["script"] == kind)
+
+
+def _rows(script, kind):
+    return [row for row in script.oracle if row["kind"] == kind]
+
+
+def _change(script, row, **changes):
+    return replace(script, oracle=tuple({**entry, **changes} if entry is row else entry
+                                        for entry in script.oracle))
+
+
+def test_return_preserves_original_observations_and_answer_boundary():
+    world = _world(_RETURN)
+    script = _script(world, "return")
+    assert script.header["known"] == ["A"]
+    assert script.header["fresh"] == ["B"]
+    assert [row["seq"] for row in script.learner] == list(range(1, 8))
+    assert [row["piece_id"] for row in script.learner] == [piece.piece.piece_id for piece in world.pieces["obs"]]
+    assert [row["text"].encode() for row in script.learner] == [piece.text.encode() for piece in world.pieces["obs"]]
+    (reply,) = _rows(script, "reply")
+    assert (reply["after"], reply["context"], reply["observed_count"]) == (4, "B", 1)
+    assert not reply["reached_m"]
+    assert labels.proper_nouns(reply["answer"], _PLACE.values()) == ["Pold"]
+    formation.validate_script(script, world)
+
+
+@pytest.mark.parametrize(("gap", "present"), [(19, True), (20, False)])
+def test_return_window_is_measured_in_the_base_stream(gap, present):
+    world = _world("AAAB" + "C" * gap + "A")
+    scripts = formation.formation_scripts(world)
+    assert any(script.header["script"] == "return" and script.header["fresh"] == ["B"]
+               for script in scripts) is present
+
+
+@pytest.mark.parametrize(("damage", "message"), [
+    ("swap", "base order"),
+    ("hole", "context prefix"),
+])
+def test_invalid_observation_order_or_prefix_is_refused(damage, message):
+    world = _world(_RETURN)
+    script = _script(world, "return")
+    learner = list(script.learner)
+    if damage == "swap":
+        learner[1], learner[2] = learner[2], learner[1]
+    else:
+        del learner[1]
+    changed = replace(script, learner=tuple({**row, "seq": seq} for seq, row in enumerate(learner, 1)))
+    with pytest.raises(ContractError, match=message):
+        formation.validate_script(changed, world)
+
+
+@pytest.mark.parametrize("damage", ["early", "place"])
+def test_return_refuses_early_or_misdirected_reply(damage):
+    world = _world(_RETURN)
+    script = _script(world, "return")
+    (reply,) = _rows(script, "reply")
+    if damage == "early":
+        changed = _change(script, reply, after=3)
+        message = "reply timing"
+    else:
+        changed = _change(script, reply, answer=reply["answer"].replace("Pold", "Mera"))
+        message = "reply text"
+    with pytest.raises(ContractError, match=message):
+        formation.validate_script(changed, world)
+
+
+@pytest.mark.parametrize(("order", "counts", "pending"), [
+    (_MIXED, [2, 1], True),
+    (_AT_THRESHOLD, [3, 1], False),
+], ids=["both-pending", "at-threshold"])
+def test_mixed_schedules_two_locations_and_counts_at_b_return(order, counts, pending):
+    world = _world(order)
+    script = _script(world, "mixed")
+    assert script.header["known"] == ["A", "D"]
+    assert script.header["fresh"] == ["B", "C"]
+    assert script.header["both_below_m"] is pending
+    assert [(row["after"], row["context"]) for row in _rows(script, "step") if row["opens_buffer"]] == [
+        (7, "B"), (order.index("C") + 1, "C"),
+    ]
+    replies = _rows(script, "reply")
+    assert [(reply["after"], reply["context"]) for reply in replies] == [(7 + counts[0], "B"), (7 + counts[0], "C")]
+    assert [reply["observed_count"] for reply in replies] == counts
+    assert [reply["reached_m"] for reply in replies] == [not pending, False]
+    assert [labels.proper_nouns(reply["answer"], _PLACE.values()) for reply in replies] == [["Pold"], ["Venn"]]
+    formation.validate_script(script, world)
+
+
+@pytest.mark.parametrize("damage", ["early", "context", "place"])
+def test_mixed_refuses_early_or_misdirected_reply(damage):
+    world = _world(_MIXED)
+    script = _script(world, "mixed")
+    first, second = _rows(script, "reply")
+    if damage == "early":
+        changed = _change(script, second, after=7)
+        message = "reply timing"
+    elif damage == "context":
+        changed = _change(script, second, context=first["context"])
+        message = "reply timing"
+    else:
+        changed = _change(script, second, answer=first["answer"])
+        message = "reply text"
+    with pytest.raises(ContractError, match=message):
+        formation.validate_script(changed, world)
+
+
+def test_ask_replays_told_sentence_before_rescoring_the_same_question(monkeypatch):
+    world = _world(_RETURN)
+    states = []
+    answer = formation._answer
+
+    def observe(query, state):
+        value = answer(query, state)
+        states.append((query.subtype, dict(query.slots), set(state.order), value))
+        return value
+
+    monkeypatch.setattr(formation, "_answer", observe)
+    script = _script(world, "ask")
+    assert script.script_id != _script(world, "return").script_id
+    events = [row for row in script.oracle if row.get("after") == 3]
+    assert [row["kind"] for row in events] == ["step", "question", "reply", "question"]
+    _, initial, reply, repeated = events
+    assert (initial["stage"], repeated["stage"]) == ("before_reply", "after_reply")
+    question_id = initial["question_id"]
+    assert repeated["question_id"] == question_id
+    assert initial["gold"] == repeated["gold"] == vocab.HOLD_ANSWER
+    assert "Pold" in script.question_texts[question_id]
+    assert not any("Pold" in row["text"] for row in script.learner[:3])
+    assert reply["observed_count"] == 0 and not reply["reached_m"]
+    first = world.pieces["obs"][3]
+    told = first.draft.statements[0]
+    assert reply["told_stmt"] == told["stmt"]
+    sentence = render.render_statement(told, bank("dev"), first.variants[0], family="F1").text
+    assert reply["answer"].endswith(sentence) and sentence in first.text
+    (observed,) = [row for row in _rows(script, "question")
+                   if row["question_id"] == question_id and row["stage"] == "followup"]
+    assert (observed["after"], observed["gold"]) == (4, "froze")
+    prior = {stmt["stmt"] for piece in world.pieces["obs"][:3] for stmt in piece.draft.statements}
+    resolved = [(ids, gold) for subtype, slots, ids, gold in states
+                if (subtype, slots) == (initial["subtype"], initial["slots"])]
+    assert (prior, vocab.HOLD_ANSWER) in resolved
+    assert (prior | {reply["told_stmt"]}, vocab.HOLD_ANSWER) in resolved
+    formation.validate_script(script, world)
+
+
+@pytest.mark.parametrize("damage", ["gold", "marker", "foreign-name", "foreign-sentence"])
+def test_ask_refuses_the_question_gold_markers_and_foreign_content(damage):
+    world = _world(_RETURN)
+    script = _script(world, "ask")
+    (reply,) = _rows(script, "reply")
+    (_, _, post) = [row for row in _rows(script, "question")
+                    if row["question_id"] == _rows(script, "question")[0]["question_id"]]
+    foreign = world.pieces["obs"][0]
+    statement = render.render_statement(foreign.draft.statements[0], bank("dev"),
+                                        foreign.variants[0], family="F1").text
+    extra = {"gold": vocab.OUTCOMES[post["gold"]], "marker": "new",
+             "foreign-name": "Tavin", "foreign-sentence": statement}[damage]
+    changed = _change(script, reply, answer=f"{reply['answer']} {extra}.")
+    with pytest.raises(ContractError, match="reply text"):
+        formation.validate_script(changed, world)
+
+
+def test_ask_excludes_exposed_followups_and_keeps_original_denominator():
+    world = _world(_RETURN)
+    ordinary = _script(world, "return")
+    script = _script(world, "ask")
+    (reply,) = _rows(script, "reply")
+    candidates = _rows(ordinary, "question")
+    exposed = {row["question_id"] for row in candidates
+               if row["gold"] in matching.find_values(reply["answer"], row["value_domain"])}
+    remaining = {row["question_id"] for row in _rows(script, "question") if row["stage"] == "followup"}
+    assert exposed
+    assert set(script.header["excluded_followup_ids"]) == exposed
+    assert script.header["followup_candidate_count"] == len(candidates) == len(exposed) + len(remaining)
+    assert not exposed & remaining
+    assert set(script.question_texts) == remaining
+    leaked = next(row for row in candidates if row["question_id"] in exposed)
+    changed = replace(script, oracle=(*script.oracle, leaked),
+                      question_texts={**script.question_texts, leaked["question_id"]: ordinary.question_texts[leaked["question_id"]]})
+    with pytest.raises(ContractError, match="question references"):
+        formation.validate_script(changed, world)
+
+
+def test_oracle_labels_are_recalculated_on_the_partial_stream():
+    world = _world("DAAABCABB")
+    script = _script(world, "return")
+    base_labels = {piece.piece.piece_id: piece.label for piece in world.pieces["obs"]}
+    steps = _rows(script, "step")
+    assert all(step["context_case"] == base_labels[step["piece_id"]]["context_case"] for step in steps)
+    first = steps[0]
+    assert first["boundary"] == "open" and base_labels[first["piece_id"]]["boundary"] == "switch"
+    assert first["schema_case"] == "form" and base_labels[first["piece_id"]]["schema_case"] == "accommodate"
+    for field in ("boundary", "schema_case"):
+        with pytest.raises(ContractError, match="partial observation stream"):
+            formation.validate_script(_change(script, first, **{field: base_labels[first["piece_id"]][field]}), world)
+
+
+def test_learner_script_refuses_kind_in_id_or_reply_text_in_obs():
+    world = _world(_RETURN)
+    script = _script(world, "ask")
+    assert len(script.script_id) == 18 and script.script_id.startswith("s-")
+    assert script.learner == _script(world, "return").learner
+    with pytest.raises(ContractError, match="opaque hash"):
+        formation.validate_script(replace(script, script_id=f"ask-{script.script_id}"), world)
+    first, *rest = script.learner
+    (reply,) = _rows(script, "reply")
+    tampered = {**first, "text": f"{first['text']} {reply['answer']}"}
+    with pytest.raises(ContractError, match="observation text differs"):
+        formation.validate_script(replace(script, learner=(tampered, *rest)), world)
+
+
+def test_oracle_rows_refuse_extra_fields():
+    world = _world(_RETURN)
+    script = _script(world, "ask")
+    for kind in ("header", "step", "reply", "question"):
+        row = _rows(script, kind)[0]
+        with pytest.raises(ContractError, match="Additional properties"):
+            formation.validate_script(_change(script, row, extra=True), world)
+
+
+@pytest.fixture(scope="module")
+def verified_inputs(counter, tmp_path_factory):
+    root = tmp_path_factory.mktemp("formation-world")
+    base = root / "base-input"
+    source = root / "cue-input"
+    ext_base.build_ext_base("dev-A", _SEED, counter, base)
+    (verified,) = cue_hard.build_cue_hard(base, counter, source)
+    assert verified.cue_world is not None
+    return base, source, verified
+
+
+def _tree(root):
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def _jsonl(data):
+    return [canon.parse_json(line) for line in data.splitlines()]
+
+
+def test_cumulative_cli_preserves_cue_and_replays_bytes(verified_inputs, tokenizer_folder, tmp_path):
+    base, source, verified = verified_inputs
+    world_id = verified.base.world_id
+    first, second = tmp_path / "first", tmp_path / "second"
+    for out in (first, second):
+        assert formation.main([
+            "--tokenizer", str(tokenizer_folder), "--base", str(base), "--input", str(source), "--out", str(out),
+        ]) == 0
+    assert _tree(first) == _tree(second)
+    cue_dir = Path("cue-worlds") / world_id
+    assert _tree(first / cue_dir) == _tree(source / cue_dir)
+    ext_dir = first / "ext" / world_id
+    tree = _tree(ext_dir)
+    allowed = set(tree) - {"manifest.json"}
+    manifest = read_extension(ext_dir, base=verified.base, allowed_files=allowed)
+    assert (manifest.part, manifest.cue_world) == ("dev-repeat+thin-path", verified.cue_world)
+    assert manifest.rules == {**verified.rules, "formation_scripts": "formation-script-1"}
+    for name in (BASE_FILES | CUE_FILES) - {QUESTIONS}:
+        assert tree[name] == (source / "ext" / world_id / name).read_bytes()
+    source_questions = _jsonl((source / "ext" / world_id / QUESTIONS).read_bytes())
+    registry = _jsonl(tree[QUESTIONS])
+    assert all(row in registry for row in source_questions)
+    assert all(row["question_id"] == "q-" + hashlib.sha256(f"{world_id}:{row['text']}".encode()).hexdigest()[:16]
+               for row in registry)
+    base_obs = {row["piece_id"]: row["text"]
+                for row in _jsonl((base / "base" / world_id / files.STREAM_FILES["obs"]).read_bytes())}
+    learner = {Path(name).stem: _jsonl(tree[name]) for name in allowed if name.startswith("learner/scripts/")}
+    oracle = {Path(name).stem: _jsonl(tree[name]) for name in allowed if name.startswith("oracle/scripts/")}
+    assert learner and learner.keys() == oracle.keys()
+    assert {rows[0]["script"] for rows in oracle.values()} == {"return", "mixed", "ask"}
+    for script_id, rows in learner.items():
+        assert len(script_id) == 18 and script_id.startswith("s-") and int(script_id[2:], 16) >= 0
+        assert all(row.keys() == {"seq", "piece_id", "kind", "text"}
+                   and row["kind"] == "obs" and row["text"] == base_obs[row["piece_id"]] for row in rows)
+        assert oracle[script_id][0]["script_id"] == script_id
+    refs = {row["question_id"] for rows in oracle.values() for row in rows if row["kind"] == "question"}
+    assert {row["question_id"] for row in registry} == refs | {row["question_id"] for row in source_questions}
+
+
+def test_cli_without_cue_reference_never_opens_or_publishes_one(verified_inputs, counter, tmp_path, monkeypatch):
+    base, _, verified = verified_inputs
+    source, out = tmp_path / "input", tmp_path / "output"
+    (without,) = cue_hard.build_cue_hard(base, counter, source, share=0)
+    assert without.cue_world is None
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a cue world was opened without a reference")
+
+    monkeypatch.setattr(formation, "open_cue_world", unexpected)
+    (manifest,) = formation.build_formation_scripts(base, source, counter, out)
+    assert manifest.base == verified.base and manifest.cue_world is None
+    assert not (out / "cue-worlds").exists()
+
+
+def test_cli_rejects_missing_referenced_cue_before_publication(verified_inputs, counter, tmp_path):
+    base, source, _ = verified_inputs
+    copied, out = tmp_path / "input", tmp_path / "output"
+    shutil.copytree(source / "ext", copied / "ext")
+    with pytest.raises(ContractError, match="cue world folders"):
+        formation.build_formation_scripts(base, copied, counter, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("path_case", [
+    "parent-traversal", "source-link", "out-link", "same", "ancestor", "descendant", "exists", "tokenizer",
+])
+def test_cli_refuses_unsafe_paths_without_writes(tmp_path, capsys, path_case):
+    base, source, tokenizer = [tmp_path / name for name in ("base", "source", "tokenizer")]
+    for folder in (base, source, tokenizer):
+        folder.mkdir()
+    out = tmp_path / "output"
+    if path_case == "parent-traversal":
+        out = base / ".." / "output"
+    elif path_case == "source-link":
+        link = tmp_path / "link"
+        link.symlink_to(source, target_is_directory=True)
+        source = link
+    elif path_case == "out-link":
+        out.symlink_to(tmp_path / "absent", target_is_directory=True)
+    elif path_case == "same":
+        out = base
+    elif path_case == "ancestor":
+        out = tmp_path
+    elif path_case == "descendant":
+        out = source / "out"
+    elif path_case == "exists":
+        out.mkdir()
+    else:
+        out = tokenizer / "out"
+    before = set(tmp_path.rglob("*"))
+    with pytest.raises(ContractError) as error:
+        formation.check_cli_paths(out=out, inputs=(base, source), tokenizer=tokenizer)
+    assert error.value.code == BAD_REQUEST
+    assert formation.main(["--base", str(base), "--input", str(source), "--tokenizer", str(tokenizer),
+                           "--out", str(out)]) == 2
+    assert capsys.readouterr().err.startswith("refused: BAD_REQUEST:")
+    assert set(tmp_path.rglob("*")) == before
+
+
+def test_formation_import_does_not_load_weight_libraries():
+    result = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import sys; import fcl.model.data_ext.formation_scripts; "
+         "assert {'torch', 'transformers'}.isdisjoint(sys.modules)"],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
