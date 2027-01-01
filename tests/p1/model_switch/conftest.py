@@ -67,26 +67,32 @@ def switch_model_dir(tmp_path_factory):
     torch.set_num_threads(1)
     try:
         tokenizer = build_tiny_tokenizer(CORPUS, root / "tokenizer", vocab_size=512)
-        yield build_tiny_model(tokenizer, root / "model", seed=MODEL_SEED)
+        model_dir = build_tiny_model(tokenizer, root / "model", seed=MODEL_SEED)
     finally:
         torch.set_num_threads(prior_threads)
+    return model_dir
 
 
 @pytest.fixture
 def switch_runtime(switch_model_dir, tmp_path):
-    metrics, raw = [], []
-    clock = SegmentClock("switch-test")
-    clock.open("feed", "in")
-    context = MeterContext(
-        origin="observed", model_requested=MODEL_ID, model_responded=MODEL_ID, context_limit=SERVED_W,
-    )
-    meter = MeterRecorder(clock, metrics.append, context)
-    backend = open_backend(
-        BackendSpec(MODEL_ID, None, "cpu", "float32", SERVED_W),
-        meter, model_dir=switch_model_dir, raw_sink=raw.append,
-    )
-    store = SchemaStore(tmp_path / "archive", StorePolicy(k_res=10, archive_after_idle=20))
-    return SwitchRuntime(backend, store, meter, clock, metrics, raw)
+    prior_threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    try:
+        metrics, raw = [], []
+        clock = SegmentClock("switch-test")
+        clock.open("feed", "in")
+        context = MeterContext(
+            origin="observed", model_requested=MODEL_ID, model_responded=MODEL_ID, context_limit=SERVED_W,
+        )
+        meter = MeterRecorder(clock, metrics.append, context)
+        backend = open_backend(
+            BackendSpec(MODEL_ID, None, "cpu", "float32", SERVED_W),
+            meter, model_dir=switch_model_dir, raw_sink=raw.append,
+        )
+        store = SchemaStore(tmp_path / "archive", StorePolicy(k_res=10, archive_after_idle=20))
+        yield SwitchRuntime(backend, store, meter, clock, metrics, raw)
+    finally:
+        torch.set_num_threads(prior_threads)
 
 
 @pytest.fixture
