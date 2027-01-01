@@ -1508,9 +1508,20 @@ def wanted(found: Cli, world: Path, *extra, **options) -> tuple:
     return asking(world, found.root / "model", "--runs-dir", found.root / "runs", *arms, *extra, **given)
 
 
-@pytest.mark.parametrize("group", ["hope", "melete"])
-def test_groups_of_a_later_phase_are_refused(closed, f1, group):
-    refused(closed, *wanted(closed, f1, "--group", group), code=errors.GROUP_NOT_AVAILABLE, says="P1부터")
+@pytest.mark.parametrize(
+    ("group", "arm", "code"),
+    [
+        ("hope", "hope", errors.ARM_NOT_AVAILABLE),
+        ("melete", "mel-full", errors.GROUP_NOT_AVAILABLE),
+    ],
+)
+def test_unavailable_group_and_arm_are_refused(closed, f1, group, arm, code):
+    refused(
+        closed,
+        *wanted(closed, f1, "--group", group, "--arms", arm),
+        code=code,
+        says="P1부터",
+    )
 
 
 @pytest.mark.parametrize("arms", ["np0", "base,np0"])

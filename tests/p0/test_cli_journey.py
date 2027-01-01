@@ -429,10 +429,25 @@ def test_the_cli_imports_no_model_role_and_no_torch():
 # --- (9) 띄우기 앞의 거부 -----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("group", "arm"), [("hope", "hope"), ("melete", "mel-full")])
-def test_groups_of_a_later_phase_are_refused(closed, group, arm):
+@pytest.mark.parametrize(
+    ("group", "arm", "code"),
+    [
+        ("hope", "hope", errors.ARM_NOT_AVAILABLE),
+        ("melete", "mel-full", errors.GROUP_NOT_AVAILABLE),
+    ],
+)
+def test_unavailable_group_and_arm_are_refused(closed, group, arm, code):
     found = starting(closed, group=group, arm=arm)
-    refused(closed, *found, code=errors.GROUP_NOT_AVAILABLE, says="P1부터")
+    refused(closed, *found, code=code, says="P1부터")
+
+
+def test_an_arm_from_another_group_is_a_bad_request(closed):
+    refused(
+        closed,
+        *starting(closed, group="hope", arm="base"),
+        code=errors.BAD_REQUEST,
+        says="unknown arm",
+    )
 
 
 # docs/18 §4에서 P0-2에 들어오는 arm. 손으로 옮겼다

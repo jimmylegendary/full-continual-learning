@@ -313,6 +313,51 @@ def test_a_random_init_rehearsal_passes_every_step_and_is_not_the_exit_gate(rehe
     assert {"eval", "session-first", "session-second", "session-without", "session-report"} <= used
 
 
+def test_the_judge_rejects_the_old_error_for_hope(rehearsed, place):
+    """성공한 실제 거부 기록에 옛 비교 코드를 넣은 판정기는 ①에서 FAIL이다."""
+    out = rehearsed[0]
+    script = [json.loads(line) for line in (out / "scripts/later-groups.jsonl").read_text().splitlines()]
+
+    def option(line, name):
+        return line["argv"][line["argv"].index(f"--{name}") + 1]
+
+    assert [(option(line, "group"), option(line, "arm"), line["expect_error"]) for line in script] == [
+        ("hope", "hope", "ARM_NOT_AVAILABLE"),
+        ("melete", "mel-full", "GROUP_NOT_AVAILABLE"),
+    ]
+    command = json.loads((out / "commands/later-groups.json").read_bytes())
+    assert (command["exit_code"], command["processes_left"]) == (0, 0)
+    assert [line["expected"] for line in command["output"]] == [True, True]
+    assert [line["error"]["code"] for line in command["output"]] == [
+        "ARM_NOT_AVAILABLE", "GROUP_NOT_AVAILABLE",
+    ]
+    assert not records.may_exist(out / "later/runs")
+    assert not records.may_exist(out / "later/state")
+
+    judge = place.code / GATE / "gate_judge.py"
+    source = judge.read_text(encoding="utf-8")
+    current = 'line["expected"] is True and line["error"]["code"] == expected'
+    stale = (
+        'line["expected"] is True and line["error"]["code"] == (\n'
+        '            GROUP_NOT_AVAILABLE if expected == ARM_NOT_AVAILABLE else expected\n'
+        "        )"
+    )
+    assert source.count(current) == 1
+    try:
+        judge.write_text(source.replace(current, stale, 1), encoding="utf-8")
+        ended = clean_tree.run(place.code, "python", GATE / "gate_judge.py", out)
+    finally:
+        judge.write_text(source, encoding="utf-8")
+    assert judge.read_text(encoding="utf-8") == source
+    assert ended.returncode == 1, ended.stderr
+    result = json.loads(ended.stdout)
+    assert result["exit_code"] == 1 and result["status"] == "FAIL"
+    assert _failed(result) == {("①", "later-groups-refused")}
+    row = _condition(result["steps"], "later-groups-refused")
+    assert row["evidence"]["values"]["errors"]["hope"]["code"] == "ARM_NOT_AVAILABLE"
+    assert row["evidence"]["values"]["errors"]["melete"]["code"] == "GROUP_NOT_AVAILABLE"
+
+
 def test_the_rehearsal_asks_every_item_of_its_cells_with_a_random_init_model(rehearsed):
     """무작위 초기화 소형 모델: 관측의 in 28과 over2 66 문항. ctx-full의 over2는 모두 불가다."""
     record = rehearsed[2]
@@ -1165,6 +1210,8 @@ CHANGES = [
     ("①", "sealed-model", _manifest(_session, "data", "reference_tokenizer_sha256", value=ANOTHER)),
     ("①", "sealed-model", _manifest(_session, "data", value=lambda data: {
         name: value for name, value in data.items() if name != "reference_tokenizer_sha256"})),
+    ("①", "later-groups-refused", _in(
+        "commands/later-groups.json", _with("output", 0, "error", "code", value="GROUP_NOT_AVAILABLE"))),
     ("①", "later-groups-refused", _in(
         "commands/later-groups.json", _with("output", 1, "error", "code", value="BAD_REQUEST"))),
     ("①", "later-groups-refused", lambda out: (out / "later/runs").mkdir(parents=True)),

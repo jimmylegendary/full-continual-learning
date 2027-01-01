@@ -294,7 +294,7 @@ flowchart TB
 
 ### 2.5 구현 상태와 실행 예
 
-**구현 상태 (2027-01-01).** Transformer 군에서 `base`, `ctx-full`, `ctx-compact`, `rag`, `oracle-ctx`, `oracle-ctx+k`, `oracle-ctx-fill`을 사용할 수 있다. 이번에 더 열린 방식은 뒤의 다섯 arm이다. `np0`, `agent`, `base-agent`, `np1`, `np2`, `insight`, `concept`, `ctx-trunc`, `hope`, `hope-nosleep`, `mel-*`, `replay-only`, 적응 arm과 학습 arm은 닫혀 있다. 등록표와 구현 모듈의 대응은 계약 시험으로 확인한다.
+**구현 상태 (2027-01-02).** Transformer 군에서 `base`, `ctx-full`, `ctx-compact`, `rag`, `oracle-ctx`, `oracle-ctx+k`, `oracle-ctx-fill`을, HOPE 군에서 `hope-nosleep`을 사용할 수 있다. `np0`, `agent`, `base-agent`, `np1`, `np2`, `insight`, `concept`, `ctx-trunc`, `hope`, `mel-*`, `replay-only`, 적응 arm과 학습 arm은 닫혀 있다. 등록표와 구현 모듈의 대응은 계약 시험으로 확인한다.
 
 아래 5-arm 명령은 필수 설정을 포함한 예다. 모델과 세계 경로는 실행 환경의 값으로 바꾼다.
 
