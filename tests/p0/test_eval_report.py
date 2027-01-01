@@ -60,6 +60,38 @@ def reported(tmp_path, *runs, code=0):
     return {run["run_id"]: run for run in record["runs"]}, (out / "report.md").read_text()
 
 
+def test_compact_report_independently_retokenizes_a_sealed_summary(tmp_path, f1, monkeypatch):
+    from dataclasses import replace
+
+    from fcl.contracts import registry
+    from tests.p0.test_arm_ctx_compact import compact_opener, write_compact_tokenizer
+    from tests.p0.test_eval_score import Harness
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    tokenizer = write_compact_tokenizer(tmp_path)
+    harness = Harness(tmp_path, f1, arm="ctx-compact", tiers=["in"], origin="random-init")
+    harness.arguments["config"] = replace(harness.arguments["config"], model_dir=str(tmp_path))
+    harness.arguments["open_backend"] = compact_opener("mixed")
+    run = harness.play()
+    _, meta = scored(run, f1)
+    assert meta["ledger_checks"]["made_texts"] is True
+    options = {"oracle_dir": f1 / "oracle", "tokenizer": tokenizer}
+    record = report.describe_run(run, **options)
+    assert record["compact_activity"]["after_retry_compliance"] == {"numerator": 1, "denominator": 1}
+    assert record["compact_activity"]["raw_calls"] == 2
+
+    path = run / "outputs/derived.jsonl"
+    journal = doubles.lines(path)
+    accepted, = [attempt for entry in journal if entry["kind"] == "compact"
+                 for attempt in entry["attempts"] if attempt["outcome"] == "accepted"]
+    accepted["trimmed_tokens"] += 1
+    path.write_bytes(b"".join(canon.json_bytes(entry) + b"\n" for entry in journal))
+    relist(run)
+    scored(run, f1)
+    with pytest.raises(FormatError, match="output tokens differ after trimming and retokenization"):
+        report.describe_run(run, **options)
+
+
 def table(text, title):
     """제목 아래 표의 행들. 칸의 글의 목록이다."""
     lines = text.split(f"## {title}\n\n")[1].split("\n\n")[0].splitlines()

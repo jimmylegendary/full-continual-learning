@@ -1,11 +1,11 @@
 """transformer 군의 어댑터(`registry.GROUP_ADAPTERS`, docs/22 C5, docs/18 §4·§10.1).
 
-arm(`base`, `ctx-full`)은 같은 코드를 지나고 arm 설정(`manifest.py`)과 context를 만드는 함수
-(`base.py`, `ctx_full.py`)만 다르다.
+arm마다 설정(`manifest.py`)과 context를 만드는 함수가 있다.
 
 **state.** 유효한 조각의 순서 있는 버퍼 하나다. 철회와 교체는 runtime이 남은 조각을 주면 버퍼를 그것으로
-바꾼다. 답하면서 state를 바꾸지 않고, 답하면서 만든 값은 state에 들지 않는다. 그래서 모델이 만든 글을
-저장하는 일이 없다. `ctx-full`은 조각 하나를 빼면 모든 문항의 prompt가 바뀐다. 그래서 「그 조각과
+바꾼다. `ctx-compact`은 이 버퍼와 투입 중 만든 누적 요약을 함께 저장하고 철회나 교체 뒤 요약을 다시
+만든다. 답하면서 state를 바꾸지 않고, 답하면서 만든 값은 state에 들지 않는다.
+`ctx-full`은 조각 하나를 빼면 모든 문항의 prompt가 바뀐다. 그래서 「그 조각과
 무관한 문항의 답은 그대로다」는 보장이 아니라 재서 보고할 값이다.
 
 **답.** 요청의 글은 `carry.request_parts`가 만든다. 입력(chat template 적용 뒤)과 답의 여유(최대 출력
@@ -24,13 +24,14 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from fcl.bench.arms.carry import request_parts
-from fcl.bench.arms import rag
+from fcl.bench.arms import ctx_compact, rag
 from fcl.bench.arms.manifest import arm_module, arm_settings
 from fcl.bench.arms.rag import BM25Index
 from fcl.contracts.adapter import (
     Answer,
     Backend,
     Capabilities,
+    GeneratedText,
     GroupAdapter,
     Meter,
     SessionSpec,
@@ -47,6 +48,7 @@ from fcl.contracts.matching import extract_answer_line, is_hold, needs_retry, no
 from fcl.contracts.prompt import render_retry
 
 PIECES_FILE = "pieces.jsonl"
+COMPACT_FILE = "compact.json"
 
 
 def _amounts(pieces: Sequence[SourcePiece]) -> dict:
@@ -54,7 +56,7 @@ def _amounts(pieces: Sequence[SourcePiece]) -> dict:
 
 
 class TransformerAdapter(GroupAdapter):
-    """정보를 버퍼에 그대로 두는 방식(`base`, `ctx-full`)."""
+    """A transformer session with an arm-specific reading context."""
 
     def capabilities(self) -> Capabilities:
         return Capabilities(diff=True, reopen_feed=True)
@@ -79,6 +81,7 @@ class TransformerAdapter(GroupAdapter):
         self._settings = arm_settings(spec.arm, self._chat_template, **settings)
         self._pieces: list[SourcePiece] = []
         self._index = BM25Index() if self._arm_module is rag else None
+        self._compactor = ctx_compact.Compactor(backend) if self._arm_module is ctx_compact else None
         self._opened: dict[str, SourcePiece] = {}  # diff의 기준: 열거나 복원한 때의 조각
 
     def arm_manifest(self) -> Mapping:
@@ -86,44 +89,62 @@ class TransformerAdapter(GroupAdapter):
 
     # --- state --------------------------------------------------------------------
 
-    def _change(self) -> StateChange:
+    def drain_records(self) -> Sequence[Mapping]:
+        return () if self._compactor is None else self._compactor.drain_records()
+
+    def _change(self, made: tuple[GeneratedText, ...] = ()) -> StateChange:
         size = _amounts(self._pieces)
         index_bytes = 0 if self._index is None else self._index.index_bytes
         index_items = 0 if self._index is None else self._index.index_items
+        compact_bytes, summary_tokens = 0, 0
+        if self._compactor is not None:
+            state = self._compactor.state
+            compact_bytes = sum(
+                len(summary.part.text.encode())
+                for summary in (state.committed, state.temporary) if summary is not None
+            )
+            summary_tokens = state.visible.tokens if state.visible else 0
         return StateChange(
             StateSize(
-                state_bytes=size["bytes"] + index_bytes,
+                state_bytes=size["bytes"] + index_bytes + compact_bytes,
                 index_items=index_items,
                 records=size["pieces"],
-            )
+                summary_tokens=summary_tokens,
+            ),
+            made=made,
         )
 
-    def _replace_live_pieces(self, remaining: Sequence[SourcePiece]) -> None:
+    def _replace_live_pieces(self, remaining: Sequence[SourcePiece]) -> StateChange:
         pieces = list(remaining)
         index = BM25Index(pieces) if self._arm_module is rag else None
+        made = () if self._compactor is None else self._compactor.rebuild(pieces)
         self._pieces, self._index = pieces, index
+        return self._change(made)
 
     def feed_piece(self, piece: SourcePiece) -> StateChange:
+        made = () if self._compactor is None else self._compactor.feed(piece, self._pieces)
         self._pieces.append(piece)
         if self._index is not None:
             self._index.add_piece(piece)
-        return self._change()
+        return self._change(made)
 
     def end_feed(self) -> StateChange:
-        return self._change()
+        made = () if self._compactor is None else self._compactor.end_feed(self._pieces)
+        return self._change(made)
 
     def retract_source(self, root_id: str, remaining: Sequence[SourcePiece]) -> StateChange:
-        self._replace_live_pieces(remaining)
-        return self._change()
+        return self._replace_live_pieces(remaining)
 
     def replace_source(
         self, root_id: str, replacement: SourcePiece, remaining: Sequence[SourcePiece]
     ) -> StateChange:
-        self._replace_live_pieces(remaining)  # 새 조각은 옛 조각의 논리 자리에 들어 있다
-        return self._change()
+        return self._replace_live_pieces(remaining)  # 새 조각은 옛 조각의 논리 자리에 들어 있다
 
     def state_digest(self) -> str:
-        return digest_state({"pieces": self._pieces})
+        state = {"pieces": self._pieces}
+        if self._compactor is not None:
+            state["compact"] = self._compactor.state.record(publication=False)
+        return digest_state(state)
 
     def diff(self) -> Mapping:
         """세션을 열거나 복원한 뒤로 더하고 뺀 조각의 수와 bytes."""
@@ -140,11 +161,17 @@ class TransformerAdapter(GroupAdapter):
             for record in records
         )
         (directory / PIECES_FILE).write_bytes(data)
+        if self._compactor is not None:
+            state = self._compactor.state.record(publication=True)
+            (directory / COMPACT_FILE).write_bytes(json_bytes(state) + b"\n")
 
     def restore(self, directory: Path) -> StateChange:
         data = (directory / PIECES_FILE).read_bytes()
         pieces = [SourcePiece(**parse_json(line)) for line in data.split(b"\n")[:-1]]
         index = BM25Index(pieces) if self._arm_module is rag else None
+        if self._compactor is not None:
+            state = parse_json((directory / COMPACT_FILE).read_bytes())
+            self._compactor.state = ctx_compact.CompactState.read(state)
         self._pieces, self._index = pieces, index
         self._opened = {piece.root_id: piece for piece in self._pieces}
         return self._change()
@@ -179,6 +206,9 @@ class TransformerAdapter(GroupAdapter):
             context = tuple(diagnostic)
         elif self._arm_module is rag:
             context = self._index.select(question.question)
+        elif self._compactor is not None:
+            visible = self._compactor.state.visible
+            context = () if visible is None else (visible.part,)
         parts = request_parts(
             self._arm, self._pieces if context is None else context, question, mode,
             chat_template=self._chat_template,

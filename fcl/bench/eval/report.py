@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 
 from fcl.bench.eval import integrity, oracle_input, places, score, wording
@@ -200,6 +201,23 @@ def describe_run(
             },
             "served_w": run.execution["harness"]["served_context_w"],
         }
+    compact = {}
+    if integrity.is_compact_arm(run.arm):
+        if oracle_dir is None or tokenizer is None:
+            raise FormatError("report: a compact run requires --oracle-dir and --tokenizer")
+        integrity.check_done_files(run, done)
+        world = score._open_world(run, oracle_dir, seal_file, expected_seal)
+        model = run.manifest["model"]
+        plain = oracle_input.load_tokenizer(tokenizer, model["tokenizer_sha256"])
+        prompt = score._RuntimePromptTokenizer(tokenizer, model)
+        template = integrity.arm_template(run)
+        if template is None or template != (model["chat_template_sha256"] is not None):
+            raise FormatError("report: compact prompt settings differ from the sealed model")
+        found = integrity.read_records(run, ended=True)
+        compact["compact_activity"] = _compact_rates(integrity.compact_activity(
+            run, found, world, count_plain=plain.count,
+            count_prompt=partial(prompt.count_prompt, chat_template=template),
+        ))
     wording.check_label(result["status"], result["grade"])
     valid = not result["invalid_reasons"]
     rows = _rows(run, done)
@@ -210,6 +228,7 @@ def describe_run(
     activity = meta.get("question_activity") if is_bm25 else None
     return {
         **diagnostic,
+        **compact,
         "run_id": run.run_id,
         "world_sha256": result["world_hash"],
         "group": execution["group"],
@@ -297,6 +316,54 @@ def _cells(run: Mapping) -> list[tuple[Mapping, str, Mapping]]:
     return [(run, tier, found[tier]) for tier in vocab.TIERS if tier in found]
 
 
+def _compact_rates(counts: dict) -> dict:
+    return {
+        **counts,
+        "first_compliance": {
+            "numerator": counts["first_accepted"], "denominator": counts["first_attempts"],
+        },
+        "after_retry_compliance": {
+            "numerator": counts["accepted_after_retry_policy"], "denominator": counts["bundles_attempted"],
+        },
+    }
+
+
+def _compact_total(runs: Sequence[Mapping]) -> dict:
+    return _compact_rates({
+        name: sum(run["compact_activity"][name] for run in runs)
+        for name in integrity.COMPACT_COUNTS
+    })
+
+
+def _compact_table(runs: Sequence[Mapping]) -> list[str]:
+    compact = [run for run in runs if "compact_activity" in run]
+    if not compact:
+        return []
+    fields = (
+        ("1회차 410 token 이하 / 1회차 raw 호출", "first_compliance"),
+        ("재요약 포함 410 token 이하 / 시도 묶음", "after_retry_compliance"),
+        ("1회차 길이 측정", "first_measured"),
+        ("재요약 호출", "retry_attempts"),
+        ("재요약 상한 준수", "retry_accepted"),
+        ("게시한 요약", "published"),
+        ("두 번 초과", "failed_twice"),
+        ("빈 출력", "blank_outputs"),
+        ("입력 한도 초과", "input_limit"),
+        ("예산 중단", "budget_interrupted"),
+        ("기타 중단", "other_interruptions"),
+        ("요약 raw 호출", "raw_calls"),
+    )
+    activity = [(run["run_id"], _mark(run), run["compact_activity"]) for run in compact]
+    activity.append(("전체", "", _compact_total(compact)))
+    rows = []
+    for name, mark, values in activity:
+        for label, key in fields:
+            value = values[key]
+            displayed = f"{value['numerator']} / {value['denominator']}" if isinstance(value, Mapping) else value
+            rows.append((name, mark, label, displayed))
+    return _table("누적 요약 상한 준수", ["항목", "측정"], rows)
+
+
 def render_markdown(runs: Sequence[Mapping]) -> str:
     grade = min(run["grade"] for run in runs)
     segment_columns = [name for name, _ in _SEGMENT_FIELDS]
@@ -380,6 +447,7 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
             "기존 비용에 남긴다. `unavailable`은 첫 요청에서 길이 근거가 확인된 불가 수다.",
             "",
         ]
+    lines += _compact_table(runs)
     for diagnostic, prefix in ((False, ""), (True, "진단 ")):
         group = [cell for cell in cells if ("diagnostic" in cell[0]) == diagnostic]
         if not group:
@@ -445,7 +513,11 @@ def build(
     if len({run["run_id"] for run in runs}) != len(runs):
         raise FormatError("report: two run folders have the same run_id")
     text = render_markdown(runs)
-    data = json_bytes({"schema_version": REPORT_SCHEMA_VERSION, "runs": _filled(runs)})
+    record = {"schema_version": REPORT_SCHEMA_VERSION, "runs": _filled(runs)}
+    compact = [run for run in runs if "compact_activity" in run]
+    if compact:
+        record["compact_activity"] = _compact_total(compact)
+    data = json_bytes(record)
     for written in (text, data.decode()):
         wording.check_text(written, min(run["grade"] for run in runs))
     return {REPORT_JSON: data + b"\n", REPORT_MARKDOWN: text.encode()}
@@ -459,7 +531,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="채점한 run 폴더. 여러 번 준다")  # fmt: skip
     parser.add_argument("--out-dir", required=True, type=Path,
                         help=f"{REPORT_JSON}과 {REPORT_MARKDOWN}을 쓸 폴더(run 폴더와 세계 폴더 밖)")  # fmt: skip
-    parser.add_argument("--oracle-dir", type=Path, help="진단 run의 세계를 재검증할 때 쓴다")
+    parser.add_argument("--oracle-dir", type=Path, help="진단 및 누적 요약 run의 세계를 재검증할 때 쓴다")
     score.add_seal_arguments(parser)
     oracle_input.add_tokenizer_argument(parser)
 

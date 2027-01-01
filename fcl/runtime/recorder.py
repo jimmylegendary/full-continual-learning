@@ -129,6 +129,9 @@ CALLS_NAME = "outputs/calls.jsonl"
 REASKS_NAME = "outputs/reasks.jsonl"
 MODEL_RECORDS_NAME = "model_records.jsonl"
 DERIVED_NAME = "outputs/derived.jsonl"
+COMPACT_RECORD = "compact"
+COMPACT_CHECKPOINT = "compact-checkpoint"
+PUBLICATION_PATTERN = r"[0-9a-f]{32}"
 _TRACEBACK = re.compile(r"""(?im)\btraceback\b|^[ \t]*File\s+["']""")
 _PATH_TEXT = re.compile(
     r"""(?P<quote>["'])(?:/|~/|[A-Za-z]:[\\/]|\\\\)[^\r\n]*?(?P=quote)"""
@@ -389,6 +392,7 @@ def read_suspension(run_dir: Path) -> Suspension:
         if any(not isinstance(row, Mapping) for row in derived):
             raise FormatError("a derived record must be an object")
         made = tuple(row for row in derived if row.get("kind") == "made")
+        publications = set()
         for index, row in enumerate(made, 1):
             roots = row.get("root_ids")
             if (
@@ -397,6 +401,14 @@ def read_suspension(run_dir: Path) -> Suspension:
                 or any(not isinstance(root, str) for root in roots)
             ):
                 raise FormatError("invalid made text reference in the suspended run")
+            if "publication" in row:
+                publication = row["publication"]
+                if (
+                    not isinstance(publication, str) or not re.fullmatch(PUBLICATION_PATTERN, publication)
+                    or publication in publications
+                ):
+                    raise FormatError("invalid summary publication in the suspended run")
+                publications.add(publication)
     except FormatError:
         raise changed(DERIVED_NAME) from None
     return Suspension(

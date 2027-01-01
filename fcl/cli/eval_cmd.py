@@ -55,6 +55,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
+from fcl.bench.arms import ctx_compact
 from fcl.bench.arms.carry import CARRIED_FILE, CarryPlan, Cell, plan_carry, write_carried
 from fcl.bench.eval import oracle_input, places
 from fcl.bench.eval.integrity import open_run
@@ -313,7 +314,7 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
         asked |= {name: found[name] for name in ("device", "dtype", "served_w")}
     revision = _revision(options.base)
     tokenizer_path, tokenizer = None, None
-    if set(arms).intersection(DIAGNOSTIC_ARMS):
+    if set(arms).intersection((*DIAGNOSTIC_ARMS, ctx_compact.NAME)):
         model_tokenizer = Path(model_dir) / oracle_input.TOKENIZER_FILE
         tokenizer_path = Path(getattr(options, "tokenizer", None) or model_tokenizer)
         tokenizer = oracle_input.load_tokenizer(tokenizer_path, sha256_file(model_tokenizer))
@@ -535,7 +536,11 @@ class _Batch:
                     )  # fmt: skip
                     channel.call("shutdown")
                 except ContractError as error:
-                    if error.code == BUDGET_EXCEEDED:  # 장부가 온전하다. 닫으면 채점이 INVALID로 적는다
+                    compact_failed = accepted and attempt.job.arm == ctx_compact.NAME and error.code in (
+                        BAD_REQUEST, INTERNAL,
+                    )
+                    if error.code == BUDGET_EXCEEDED or compact_failed:
+                        # Preserve the ended run, including any raw attempts that failed in feed.
                         channel.call("shutdown")
                     raise
                 finally:
@@ -631,7 +636,7 @@ class _Batch:
             if not reuse and not records.may_exist(folder / CARRIED_FILE):
                 self._write_carried(attempt, self._carry(attempt.job, manifest))
             own = ("--run-dir", folder, "--oracle-dir", self.plan.world.path / "oracle", *self.plan.seal)
-            if run.is_diagnostic:
+            if run.is_diagnostic or run.arm == ctx_compact.NAME:
                 own += ("--tokenizer", self.plan.tokenizer)
             self._evaluate("score", *own, "--mode", self.plan.mode)
             if line is None:

@@ -12,7 +12,7 @@ from types import ModuleType
 
 import pytest
 
-from fcl.bench.arms import adapter as arm_adapter
+from fcl.bench.arms import adapter as arm_adapter, ctx_compact
 from fcl.bench.arms import rag as rag_arm
 from fcl.bench.arms.adapter import TransformerAdapter
 from fcl.bench.arms.carry import request_parts
@@ -23,10 +23,11 @@ from fcl.contracts.adapter import Answer, GeneratedText, SourcePiece, digest_sta
 from fcl.contracts.errors import INTERNAL, LEDGER_MISMATCH, FormatError
 from fcl.runtime import manifest as records
 from tests.p0 import runtime_doubles as doubles
+from tests.p0.test_arm_ctx_compact import compact_registered
 from tests.p0.test_eval_score import GIT, Harness, Scripted, copy_run, f1, relist, scored, worlds
 from tests.p0.test_model_records import RECORDS, RecordingGroup
 
-__all__ = ["f1", "worlds"]
+__all__ = ["compact_registered", "f1", "worlds"]
 
 DERIVED = "outputs/derived.jsonl"
 RAW_NOTES = ("First note", "  Second note  ", "Third note", "Fourth note")
@@ -885,7 +886,7 @@ def test_invalid_answer_context_cannot_be_written(tmp_path, registered, monkeypa
 
 
 @contextmanager
-def note_process(harness, shutdown):
+def note_process(harness, shutdown, *, compact=False):
     config = harness.arguments["config"]
     path = harness.root / f"{shutdown}.json"
     config_record = {
@@ -895,6 +896,8 @@ def note_process(harness, shutdown):
     }
     path.write_bytes(canon.json_bytes(config_record))
     command = [sys.executable, "-m", "tests.p0.test_derived_context", str(path)]
+    if compact:
+        command.append("--compact")
     with doubles.child(command, harness.root) as client:
         yield client
     assert client.exit_code == 0, client.stderr
@@ -1069,10 +1072,125 @@ def test_provenance_fields_do_not_get_into_a_digest_or_an_answer():
     }
 
 
+class CompactTraceBackend(Scripted):
+    def encode(self, text, *, template):
+        # Long observation chunks and short notes with the same token counter.
+        return tuple(range(64 * len(text.split())))
+
+    def _answer(self, prompt, retry_index):
+        if prompt.startswith("Write one"):
+            return "  short note  "
+        return super()._answer(prompt, retry_index)
+
+
+def test_compact_resume_reuses_the_same_publication_without_a_feed_call(
+    tmp_path, little_world, compact_registered,
+):
+    harness = Harness(tmp_path, little_world, arm=ctx_compact.NAME, tiers=["near", "over2"],
+                      served_w=8192, backend=CompactTraceBackend)
+    first, second = harness.asked_in("near")
+    with note_process(harness, "suspend", compact=True) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, "near")
+        answer(client, harness, first)
+        saved = client.ok("save", {"snapshot": "compact"})["state_digest"]
+        client.ok("shutdown")
+
+    transcript = harness.run / DERIVED
+    previous = [row for row in doubles.lines(transcript) if row["kind"] == "context"][-1]
+    calls = harness.run / "outputs/calls.jsonl"
+    counts = len(doubles.lines(calls))
+    assert doubles.events(tmp_path)[-1]["derived_sha256"] == canon.sha256_file(transcript)
+    with note_process(harness, "close", compact=True) as resumed:
+        resumed.ok("session_start", harness.payload)
+        assert resumed.ok("restore")["state_digest"] == saved
+        assert resumed.ok("end_feed")["state_digest"] == saved
+        assert len(doubles.lines(calls)) == counts
+        answer(resumed, harness, second)
+        assert doubles.lines(transcript)[-1]["parts"] == previous["parts"]
+        harness.feed(resumed, "over2")
+        for item in harness.asked_in("over2"):
+            answer(resumed, harness, item)
+        resumed.ok("shutdown")
+    _, meta = scored(harness.run, little_world)
+    assert meta["ledger_checks"]["made_texts"] is meta["question_match"] is True
+
+
+def test_compact_replays_cumulative_input_and_the_final_publication(
+    tmp_path, little_world, compact_registered,
+):
+    run = Harness(tmp_path, little_world, arm=ctx_compact.NAME, tiers=["near", "over2"],
+                  served_w=8192, backend=CompactTraceBackend).play()
+    derived = doubles.lines(run / DERIVED)
+    made = [row for row in derived if row["kind"] == "made"]
+    operations = [row for row in derived if row["kind"] == "compact"]
+    attempts = [attempt for row in operations for attempt in row["attempts"]]
+    assert len(made) == len(attempts) > 2
+    assert attempts[0]["previous"] is None
+    assert any(attempt["previous_revision"] for attempt in attempts)
+    assert derived[-1]["parts"] == [{"made": made[-1]["index"]}]
+    assert all(row["trim"] == "strip" and row["text"] == "short note" for row in made)
+    _, meta = scored(run, little_world)
+    assert meta["ledger_checks"]["made_texts"] is meta["stream_match"] is meta["question_match"] is True
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+    ("prior", "previous summary revision"),
+    ("prompt", "previous notes and source ranges"),
+    ("stale", "current summary revision"),
+    ("blank", "summary acceptance rule"),
+    ("missing", "unrecorded generation"),
+    ("range", "source range"),
+])
+def test_integrity_rejects_forged_compact_transcript(
+    tmp_path, little_world, compact_registered, case, reason,
+):
+    run = Harness(tmp_path, little_world, arm=ctx_compact.NAME, tiers=["near", "over2"],
+                  served_w=8192, backend=CompactTraceBackend).play()
+    path = run / DERIVED
+    transcript = doubles.lines(path)
+    chunk = next(row for row in transcript if row["kind"] == "compact"
+                 and any(attempt["previous"] for attempt in row["attempts"]))
+    attempt = next(attempt for attempt in chunk["attempts"] if attempt["previous"])
+    if case == "prior":
+        attempt["previous_revision"] += 1
+    elif case == "prompt":
+        attempt["prompt_sha256"] = "1" * 64
+    elif case == "stale":
+        last = transcript[-1]
+        last["parts"] = [{"made": last["parts"][0]["made"] - 1}]
+    elif case == "blank":
+        made = next(row for row in transcript if row.get("publication") == attempt["publication"])
+        raw_path = run / "outputs/calls.jsonl"
+        raw = doubles.lines(raw_path)
+        next(row for row in raw if row["call_index"] == made["call_index"])["text"] = "  "
+        raw_path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in raw))
+        made.update(text="", text_sha256=canon.sha256_hex(b""))
+        attempt["trimmed_tokens"] = 0
+    elif case == "range":
+        attempt["spans"][0]["start"] += 1
+    else:
+        chunk["attempts"] = []
+    path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in transcript))
+    relist(run)
+    result, meta = scored(run, little_world, code=3)
+    assert meta["ledger_checks"]["made_texts"] is False
+    assert any(reason in detail for detail in result["invalid_reasons"]), result
+
+
 def main():
     from fcl.runtime.config import read_config
     from fcl.runtime.server import serve
     from tests.p0.test_eval_score import Opener
+
+    if "--compact" in sys.argv:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setitem(registry.ARMS["transformer"], ctx_compact.NAME, None)
+            return serve(
+                sys.stdin.buffer, sys.stdout.buffer, config=read_config(sys.argv[1]),
+                groups=doubles.table(TransformerAdapter),
+                open_backend=Opener({}, "pinned-revision", CompactTraceBackend), code_state=GIT,
+            )
 
     with open_arm(pytest.MonkeyPatch(), "ctx-compact"):
         return serve(

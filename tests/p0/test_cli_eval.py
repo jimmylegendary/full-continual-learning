@@ -34,12 +34,13 @@ from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig
 from tests.contract.test_seal import BODY, BODY_SHA256
 from tests.p0 import clean_tree, runtime_doubles as doubles
+from tests.p0.test_arm_ctx_compact import compact_tiny_dir
 from tests.p0.test_cli_journey import (  # fixture도 함께 가져온다
     ASKED, DOUBLE, PLACE, TINY, Bench, Cli, bench, cli, closed, f1, lines, marked, places_in,
     refused, rewrite_manifest, sealed_world, usage_error, wait_until, with_mark, worlds,
 )  # fmt: skip
 
-__all__ = ["bench", "cli", "closed", "f1", "lines", "worlds"]
+__all__ = ["bench", "cli", "closed", "compact_tiny_dir", "f1", "lines", "worlds"]
 
 DOC = ("--rendering", "doc")
 BASE = ("--arms", "base", *DOC)
@@ -1679,3 +1680,141 @@ def test_a_script_runs_a_batch_too(bench, first, again, f1):
     (record,) = map(json.loads, done.stdout.splitlines())
     assert (record["command"], record["ok"]) == ("eval", True)
     assert first.data["ledger_head"] in done.stderr
+
+
+def _compact_batch_runtime():
+    import argparse
+
+    from fcl.bench.arms.adapter import TransformerAdapter
+    from fcl.contracts import registry
+    from fcl.runtime.config import read_config
+    from fcl.runtime.server import serve
+    from tests.p0.test_arm_ctx_compact import compact_opener
+    from tests.p0.test_eval_score import GIT
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scenario")
+    parser.add_argument("--config", required=True, type=Path)
+    options = parser.parse_args()
+    config = read_config(options.config)
+    scenario = options.scenario
+    if scenario == "mixed" and config.rendering == "obs":
+        scenario = "twice"
+    registry.ARMS["transformer"]["ctx-compact"] = None
+    return serve(
+        sys.stdin.buffer, sys.stdout.buffer, config=config, groups=doubles.table(TransformerAdapter),
+        open_backend=None if scenario == "real" else compact_opener(scenario), code_state=GIT,
+    )
+
+
+def _compact_cli(cli, monkeypatch, scenario):
+    from fcl.contracts import registry
+    from tests.p0.test_arm_ctx_compact import write_compact_tokenizer
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    # Open the arm in the separate evaluator process as well as in the CLI and runtime.
+    evaluator = (
+        "from fcl.contracts import registry\n"
+        "registry.ARMS['transformer']['ctx-compact'] = None\n"
+        "from fcl.bench.eval.main import main\n"
+        "raise SystemExit(main())\n"
+    )
+    monkeypatch.setattr(commands, "EVAL", (sys.executable, "-B", "-c", evaluator))
+    found = cli()
+    if scenario != "real":
+        write_compact_tokenizer(found.root / "model")
+    found.link = transport.PipeLink(command=(sys.executable, "-m", __name__, scenario))
+    return found
+
+
+def test_compact_batch_reports_completed_and_twice_oversized_runs(cli, f1, monkeypatch):
+    found = _compact_cli(cli, monkeypatch, "mixed")
+    runs = found.root / "runs"
+    argv = asking(
+        f1, found.root / "model", "--runs-dir", runs, "--arms", "ctx-compact",
+        "--volume", "near", "--rendering", "doc,obs", base=f"{DOUBLE}@{'0' * 40}",
+    )
+    data = found.run(*argv, code=3)
+    by_rendering = {row["rendering"]: row for row in data["runs"]}
+    assert {name: row["ledger"] for name, row in by_rendering.items()} == {"doc": "OK", "obs": "INVALID"}
+    assert not data["start_failures"]
+    assert by_rendering["doc"]["question_match"] is by_rendering["doc"]["stream_match"] is True
+    invalid = runs / by_rendering["obs"]["run_id"]
+    assert records.read_done(invalid)["status"] == "INVALID"
+    assert any(row["error_code"] == "INTERNAL" for row in doubles.lines(invalid / "events.jsonl")
+               if row["event"] == "group-failed")
+    assert not any(row["kind"] == "made" for row in doubles.lines(invalid / "outputs/derived.jsonl"))
+    out = Path(data["out_dir"])
+    report = read(out / "report.json")
+    assert len(report["runs"]) == 2
+    totals = report["compact_activity"]
+    assert totals["first_compliance"] == {"numerator": 0, "denominator": 2}
+    assert totals["after_retry_compliance"] == {"numerator": 1, "denominator": 2}
+    assert (totals["failed_twice"], totals["blank_outputs"], totals["raw_calls"]) == (1, 0, 4)
+    assert all(row["rehearsal"] and not row["evidence_eligible"] for row in report["runs"])
+    completed = next(row for row in report["runs"] if row["rendering"] == "doc")
+    assert completed["costs"]["answer_requests"] == 4
+    markdown = (out / "report.md").read_text()
+    assert "누적 요약 상한 준수" in markdown
+    assert "| 전체 |  | 두 번 초과 | 1 |" in markdown
+    assert "| 전체 |  | 요약 raw 호출 | 4 |" in markdown
+    before = {row["run_id"]: read(runs / row["run_id"] / "DONE") for row in data["runs"]}
+    repeated = found.run(*argv, code=3)
+    assert len(ledger_rows(runs)) == 2
+    assert before == {row["run_id"]: read(runs / row["run_id"] / "DONE") for row in repeated["runs"]}
+
+
+@pytest.mark.parametrize(("scenario", "operation_error", "counter", "raw_calls"), [
+    ("blank", "INTERNAL", "blank_outputs", 1),
+    ("input", "BAD_REQUEST", "input_limit", 0),
+    ("budget", "BUDGET_EXCEEDED", "budget_interrupted", 2),
+])
+def test_compact_batch_closes_and_reports_other_summary_failures(
+    cli, f1, monkeypatch, scenario, operation_error, counter, raw_calls,
+):
+    found = _compact_cli(cli, monkeypatch, scenario)
+    runs = found.root / "runs"
+    place = ("--device", "cpu", "--dtype", "float32", "--served-w", "512") if scenario == "input" else PLACE
+    extra = ()
+    if scenario == "budget":
+        budget = found.root / "budget.json"
+        budget.write_text('{"calls": 1}')
+        extra = ("--budget-file", budget)
+    data = found.run(*asking(
+        f1, found.root / "model", "--runs-dir", runs, "--arms", "ctx-compact",
+        "--volume", "in", *DOC, *extra, base=f"{DOUBLE}@{'0' * 40}", place=place,
+    ), code=3)
+    row, = data["runs"]
+    assert row["ledger"] == "INVALID"
+    run = runs / row["run_id"]
+    assert records.read_done(run)["status"] == "INVALID"
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    assert [entry["error"] for entry in journal if entry["kind"] == "compact" and entry["error"]] == [
+        operation_error,
+    ]
+    assert all(entry["kind"] != "made" for entry in journal)
+    report = read(Path(data["out_dir"]) / "report.json")["compact_activity"]
+    assert report[counter] == 1 and report["raw_calls"] == raw_calls
+    assert report["published"] == 0 and report["after_retry_compliance"]["denominator"] == 1
+
+
+def test_compact_batch_replays_a_random_init_chat_model(cli, f1, monkeypatch, compact_tiny_dir):
+    found = _compact_cli(cli, monkeypatch, "real")
+    runs = found.root / "runs"
+    data = found.run(*asking(
+        f1, compact_tiny_dir, "--runs-dir", runs, "--arms", "ctx-compact",
+        "--volume", "in", *DOC, place=("--device", "cpu", "--dtype", "float32", "--served-w", "8192"),
+    ))
+    row, = data["runs"]
+    assert row["rehearsal"] and not row["evidence_eligible"] and is_whole(row)
+    run = runs / row["run_id"]
+    assert records.read_done(run)["status"] == "OK"
+    assert records.read_manifest(run)["model"]["chat_template_sha256"]
+    card, = read(Path(data["out_dir"]) / "report.json")["runs"]
+    assert card["compact_activity"]["published"] == card["compact_activity"]["raw_calls"] == 1
+    calls = [row for row in doubles.lines(run / "metrics.jsonl") if row["row_type"] == "call"]
+    assert card["costs"]["answer_requests"] == sum(call["segment"] == "task" for call in calls) > 0
+
+
+if __name__ == "__main__":
+    sys.exit(_compact_batch_runtime())

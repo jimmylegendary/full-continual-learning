@@ -196,6 +196,7 @@ bytes의 sha256을 재어(`manifest.checkpoint_file`) 응답, run manifest, 저�
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -245,8 +246,11 @@ from fcl.runtime.manifest import checkpoint_file, is_run_id
 from fcl.runtime.meter import BudgetMeter
 from fcl.runtime.paths import check_under_results, runs_dir
 from fcl.runtime.recorder import (
+    COMPACT_CHECKPOINT,
+    COMPACT_RECORD,
     DERIVED_NAME,
     MODEL_RECORDS_NAME,
+    PUBLICATION_PATTERN,
     RunLock,
     RunRecorder,
     Suspension,
@@ -429,6 +433,9 @@ class Session:
         self._asks: Counter = Counter()  # (문항, 칸)마다 물은 횟수
         self._made_count = 0
         self._made_indices: dict[tuple[str, tuple[str, ...]], int] = {}
+        self._made_publications: dict[str, int] = {}
+        self._compact = False
+        self._compact_attempts: list[Mapping] | None = None
         self._worked = False  # 이 시계로 투입이나 과제를 열었다. 그 뒤로는 준비 구간이 없다
         self._feed_ended = False  # 지금 칸의 투입이 끝났고 그 뒤로 넣거나 철회·교체한 것이 없다
         # `_digest`(마지막으로 잰 state digest)가 지금의 것이다: 잰 뒤로 state를 바꾸는 군의 호출을
@@ -455,6 +462,8 @@ class Session:
                 self._made_count = len(resumed.made)
                 for row in resumed.made:
                     self._made_indices[row["text_sha256"], tuple(row["root_ids"])] = row["index"]
+                    if "publication" in row:
+                        self._made_publications[row["publication"]] = row["index"]
             elif not self.store.fresh:
                 raise FormatError("the state folder is not empty")
             self._open(
@@ -551,6 +560,7 @@ class Session:
                 raise FormatError("diagnostic input: tokenizer SHA-256 differs")
         self._weights = self.backend.weights_sha256()
         settings = self._open_adapter(adapter_class)
+        self._compact = spec.arm == "ctx-compact" and "compact_recipe_version" in settings
         manifest = build_run_manifest(
             run_id=run_dir.name,
             created_at=resumed.manifest["created_at"] if resumed else utc_now(),
@@ -915,7 +925,10 @@ class Session:
             if not isinstance(found, Sequence) or isinstance(found, (str, bytes, bytearray)):
                 raise FormatError("drain_records must return a sequence of objects")
             for row in found:
-                self.recorder.append_optional(MODEL_RECORDS_NAME, row)
+                if self._compact_attempts is None:
+                    self.recorder.append_optional(MODEL_RECORDS_NAME, row)
+                else:
+                    self._compact_attempts.append(row)
 
         try:
             self._heard(write)
@@ -993,27 +1006,61 @@ class Session:
                 raise failure
 
     @contextmanager
+    def _record_compaction(self, method: str, source: SourceUpdate | None) -> Iterator[None]:
+        if not self._compact:
+            yield
+            return
+        line = source.line if source is not None else {}
+        origin = {key: line[key] for key in ("root_id", "replaces") if key in line}
+        if method == "replace_source":
+            origin["text"] = line["text"]
+        attempts: list[Mapping] = []
+        before = len(self.meter.rows)
+
+        def write(error: str | None) -> None:
+            self.recorder.append_optional(DERIVED_NAME, {
+                "kind": COMPACT_RECORD, "version": 1, "method": method, "tier": self.tier,
+                "source": origin, "row_start": before, "row_stop": len(self.meter.rows),
+                "error": error, "attempts": attempts,
+            })
+
+        self._compact_attempts = attempts
+        try:
+            yield
+        except Exception as error:
+            with suppress(ContractError, OSError):
+                write(_code(error))
+            raise
+        else:
+            write(None)
+        finally:
+            self._compact_attempts = None
+
+    @contextmanager
     def _state_call(
         self, method: str, source: SourceUpdate | None = None,
     ) -> Iterator[Callable[[StateChange], None]]:
         """Validate generated texts before publishing the source update and its outputs."""
         before = len(self.meter.rows)
         changes: list[StateChange] = []
-        with self.recorder.capture_generations() as raw, self._group_call(method):
-            yield changes.append
-        change, = changes
-        made = change.made
-        if type(made) is not tuple:
-            raise ContractError(INTERNAL, "made texts must be a tuple")
-        new_piece = source.piece if source is not None else None
-        new_root = new_piece.root_id if new_piece is not None else None
-        pending = self._check_made(made, self.meter.rows[before:], raw, new_root) if made else []
-        if source is not None:
-            self.ledger.publish(source)
-        for row, roots in pending:
-            self.recorder.append_optional(DERIVED_NAME, row)
-            self._made_count = row["index"]
-            self._made_indices[row["text_sha256"], roots] = row["index"]
+        with self._record_compaction(method, source):
+            with self.recorder.capture_generations() as raw, self._group_call(method):
+                yield changes.append
+            change, = changes
+            made = change.made
+            if type(made) is not tuple:
+                raise ContractError(INTERNAL, "made texts must be a tuple")
+            new_piece = source.piece if source is not None else None
+            new_root = new_piece.root_id if new_piece is not None else None
+            pending = self._check_made(made, self.meter.rows[before:], raw, new_root) if made else []
+            if source is not None:
+                self.ledger.publish(source)
+            for row, roots in pending:
+                self.recorder.append_optional(DERIVED_NAME, row)
+                self._made_count = row["index"]
+                self._made_indices[row["text_sha256"], roots] = row["index"]
+                if "publication" in row:
+                    self._made_publications[row["publication"]] = row["index"]
 
     def _check_made(
         self, made: Sequence[GeneratedText], rows: Sequence[Mapping], raw: Mapping[int, Mapping],
@@ -1025,6 +1072,7 @@ class Session:
         ]
         pending = []
         used: set[int] = set()
+        publications = set()
         for part in made:
             if not isinstance(part, GeneratedText):
                 raise ContractError(INTERNAL, "a made text must be a GeneratedText")
@@ -1057,6 +1105,15 @@ class Session:
                 "root_ids": list(roots), "text": trimmed,
                 "text_sha256": sha256_hex(trimmed.encode()),
             }
+            if self._compact:
+                publication = getattr(part, "publication", None)
+                if (
+                    not isinstance(publication, str) or not re.fullmatch(PUBLICATION_PATTERN, publication)
+                    or publication in self._made_publications or publication in publications
+                ):
+                    raise ContractError(INTERNAL, "a summary needs its own publication reference")
+                publications.add(publication)
+                row["publication"] = publication
             pending.append((row, roots))
         return pending
 
@@ -1093,7 +1150,11 @@ class Session:
                 if type(text) is not str or type(roots) is not tuple:
                     raise ContractError(INTERNAL, "a made text in the context needs text and tuple roots")
                 key = sha256_hex(text.encode()), roots
-                if (index := self._made_indices.get(key)) is None:
+                if self._compact:
+                    index = self._made_publications.get(getattr(part, "publication", None))
+                else:
+                    index = self._made_indices.get(key)
+                if index is None:
                     raise ContractError(INTERNAL, "the context refers to an unrecorded made text")
                 parts.append({"made": index})
             else:
@@ -1101,6 +1162,10 @@ class Session:
         self.recorder.append_optional(DERIVED_NAME, {
             "kind": "context", "item_id": item_id, "tier": self.tier,
             "ask_index": ask_index, "parts": parts,
+            **({
+                "compact": True, "question_request_sha256": request_sha256,
+                "row_stop": len(self.meter.rows),
+            } if self._compact else {}),
         })
 
     # --- 투입 -------------------------------------------------------------------------
@@ -1448,6 +1513,7 @@ class Session:
             "save", snapshot=bundle.name, bundle_sha256=bundle.sha256,
             state_digest=digest, state_bytes=self._size.state_bytes,
         )  # fmt: skip
+        self._compact_checkpoint("save", bundle)
         self._bundle_model_records_pos = model_records_pos
         return bundle
 
@@ -1458,6 +1524,12 @@ class Session:
             "state_digest": bundle.record["state_digest"],
             "bundle_sha256": bundle.sha256,
         }
+
+    def _compact_checkpoint(self, action: str, bundle: Bundle) -> None:
+        if self._compact:
+            self.recorder.append_optional(DERIVED_NAME, {
+                "kind": COMPACT_CHECKPOINT, "action": action, "bundle_sha256": bundle.sha256,
+            })
 
     def _restore(self, payload: Mapping) -> dict:
         waiting = self._waiting
@@ -1502,6 +1574,7 @@ class Session:
             "restore", segment=self._segment, snapshot=bundle.name, bundle_sha256=bundle.sha256,
             count=len(self.ledger), state_bytes=self._size.state_bytes, state_digest=digest,
         )  # fmt: skip
+        self._compact_checkpoint("restore", bundle)
         if in_prep:
             self._close_prep()
             self.meter.raise_if_exceeded()

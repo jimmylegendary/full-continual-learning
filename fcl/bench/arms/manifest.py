@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import ModuleType
 
-from fcl.bench.arms import base, ctx_full, oracle_ctx, rag
+from fcl.bench.arms import base, ctx_compact, ctx_full, oracle_ctx, rag
 from fcl.contracts import registry
 from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, SELECTOR_VERSION, check_selection
 from fcl.contracts.errors import FormatError
@@ -25,6 +25,7 @@ from fcl.runtime.manifest import STOP_RULES
 ARM_MODULES = {base.NAME: base, ctx_full.NAME: ctx_full}
 ARM_MODULES.update(dict.fromkeys(DIAGNOSTIC_ARMS, oracle_ctx))
 ARM_MODULES[rag.NAME] = rag
+ARM_MODULES[ctx_compact.NAME] = ctx_compact
 MAX_NEW_TOKENS = 40
 
 
@@ -66,6 +67,8 @@ def arm_settings(
     }
     if module is rag:
         settings.update(rag.ARM_SETTINGS)
+    if module is ctx_compact:
+        settings.update(ctx_compact.ARM_SETTINGS)
     if diagnostic is not None:
         check_selection(arm, diagnostic["k"], diagnostic["fill_tokens"])
         if tokenizer_sha256 is None:
