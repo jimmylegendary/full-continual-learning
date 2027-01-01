@@ -377,7 +377,7 @@ def render() -> str:
         "사용자의 확정 전인 가정에 기댄다.",
         *(f"- {item}" for item in _ASSUMPTIONS),
         "",
-        "이 계약이 정한 것(문서에 없다).",
+        "이 계약이 정한 것.",
         *(f"- {item}" for item in _DECIDED),
         "",
         "문서의 차이",

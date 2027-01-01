@@ -381,14 +381,33 @@ def test_selected_fixed_sentences_are_in_their_sections(
     )
 
 
+def test_the_l0_contract_notice_follows_the_l0_table():
+    section = _section(DOCUMENT_TEXT, "2.2")
+    l0_table_end = re.search(r"(?m)^\| MP-L0-9 \|[^\n]*(?:\n\|[^\n]*)*", section)
+    assert l0_table_end is not None, "L0 table is missing its MP-L0-9 row"
+    after_l0_table = section[l0_table_end.end() :]
+    assert _fixed_sentence("시험마다 값을 어느 파일의 어느 칸에서 읽는지") in after_l0_table
+    assert _fixed_sentence("아홉 모두 NOT RUN이다.") in after_l0_table
+
+
 def test_the_midpoint_intro_names_the_four_gate_arms():
     section = _section(DOCUMENT_TEXT, "8.3")
-    arm_line = next(
-        line for line in section.splitlines() if line.startswith("- **arm.**")
+    arm_sentence = next(
+        line.split(". ", 1)[0]
+        for line in section.splitlines()
+        if line.startswith("- **arm.**")
     )
     assert all(
-        f"`{arm}`" in arm_line for arm in ("base", "ctx-full", "hope", "mel-full")
+        f"`{arm}`" in arm_sentence for arm in ("base", "ctx-full", "hope", "mel-full")
     )
+
+
+def test_hope_nosleep_row_is_in_the_midpoint_arm_table():
+    section = _section(DOCUMENT_TEXT, "8.3")
+    table = re.search(r"(?m)^표 \(가\) [^\n]*\n\n(?:\|[^\n]*\n)+", section)
+    assert table is not None, "table (가) is missing"
+    row = _fixed_sentence("| `hope-nosleep`(통과 조건에 들지 않는다) |")
+    assert row in table.group().splitlines()
 
 
 @pytest.mark.parametrize(
@@ -409,3 +428,9 @@ def test_arms_render_does_not_repeat_missing_hope_nosleep_claim():
 
 def test_records_render_does_not_repeat_missing_model_records_claim():
     assert "7.9절의 run 폴더에는 이 파일이 없고" not in records_contract.render()
+
+
+def test_records_render_heading_matches_the_documented_contract():
+    text = records_contract.render()
+    assert "이 계약이 정한 것(문서에 없다)." not in text
+    assert "이 계약이 정한 것." in text.splitlines()
