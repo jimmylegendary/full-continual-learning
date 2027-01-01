@@ -300,6 +300,7 @@ def test_hope_scoring_is_real_and_in_order(single):
     expected_head = ledger.ledger_head(ledger_path.read_bytes())
     place = verify["argv"].index("--expected-head")
     assert verify["argv"][place + 1] == expected_head
+    assert verify["exit_code"] == 0
     checked = clean_tree.run(
         single.code, "fcl-eval", "ledger", "verify", "--ledger", ledger_path,
         "--expected-head", expected_head,
@@ -381,13 +382,15 @@ def test_a_registry_that_is_half_open_is_a_fail(half_open, model, tmp_path):
     assert not (found.out / "runs").exists()
 
 
-def test_the_registry_of_the_repository_stays_hope_only(closed, opened, hope_only):
+def test_the_registry_of_the_repository_stays_hope_only(closed, opened, hope_only, half_open):
     assert registry_state() == "hope-only"
     baseline = (clean_tree.SOURCE / REGISTRY).read_bytes()
     assert baseline == (hope_only.code / REGISTRY).read_bytes()
     assert (clean_tree.SOURCE / REGISTRY).read_bytes() != (closed.code / REGISTRY).read_bytes()
     changed = git(opened.code, "diff", "--name-only", "HEAD~1", "HEAD").split()
     assert changed == [REGISTRY]
+    for root in (closed.code, half_open):
+        assert git(root, "diff", "--name-only", "HEAD~1", "HEAD").split() == [REGISTRY]
 
 
 # --- 재시작 -----------------------------------------------------------------------------------
@@ -619,6 +622,213 @@ def test_an_arm_that_cannot_start_is_a_fail(code, model, tmp_path):
     assert str(tmp_path) not in json.dumps(record, ensure_ascii=False)
     assert "근거 아님(무작위 초기화)" not in record["notes"]
 
+
+
+# --- CLI와 기록의 반례 ---------------------------------------------------------------------------
+
+
+class HopeReplay(uj1.Journey):
+    """실제 CLI 응답과 실행 기록 한 벌을 얻고, 각 반례에서 지정한 부분만 바꾼다."""
+
+    def __init__(self, code, model, out, *, arms=("hope-nosleep",), original=None):
+        super().__init__(uj1.Plan(
+            arms=arms, out=out, model=model, tokenizer=model, base=TINY, device="cpu",
+            counter=uj1.TokenCounter(model), code={}, look=uj1.Ended(0, "", ""),
+        ))
+        self.code = code
+        self.original = original
+        self.replies = {}
+        self.suspend_events = None
+        self.edit_reply = None
+        self.edit_run = None
+        self.add_refused_row = False
+
+    def command(self, arm, program, *words):
+        script = program == "fcl" and words[0] == "script"
+        if script and arm == "hope-nosleep":
+            phase = Path(words[-1]).stem.removeprefix("hope-nosleep-")
+            ended = self.hope_script_reply(arm, phase, program, words)
+        else:
+            ended = self.call_cli(program, words)
+        if script and arm == "hope" and self.add_refused_row:
+            [row] = self.original.ledger_rows
+            unexpected = {**row, "run_id": "uj1-hope", "arm": "hope"}
+            del unexpected["prev_row_sha256"]
+            ledger.append_ledger_file(self.ledger, unexpected)
+        self.note(arm, [program, *words], ended, 0.0)
+        return ended
+
+    def call_cli(self, program, words):
+        completed = clean_tree.run(self.code, program, *words)
+        return uj1.Ended(completed.returncode, completed.stdout, completed.stderr)
+
+    def hope_script_reply(self, arm, phase, program, words):
+        run = self.run_dir(arm)
+        if self.original is None:
+            ended = self.call_cli(program, words)
+            assert ended.code == 0, ended.stderr
+            self.replies[phase] = ended
+            if phase == "first":
+                self.suspend_events = (run / "events.jsonl").read_bytes()
+            return ended
+        ended = self.original.replies[phase]
+        if phase == "first":
+            run.mkdir(parents=True)
+            (run / "events.jsonl").write_bytes(self.original.suspend_events)
+        else:
+            shutil.copytree(
+                self.original.run_dir(arm), run, dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("result.json", "score_meta.json", "comparison.json"),
+            )
+            state = self.out / "state" / arm
+            state.mkdir(parents=True)
+            shutil.copyfile(self.original.out / "state" / arm / "source_ledger.jsonl",
+                            state / "source_ledger.jsonl")
+            if self.edit_run is not None:
+                self.edit_run(run, state)
+        if self.edit_reply is None:
+            return ended
+        rows = ended.records()
+        self.edit_reply(phase, rows)
+        return uj1.Ended(ended.code, "".join(json.dumps(row) + "\n" for row in rows), ended.stderr)
+
+
+@pytest.fixture(scope="session")
+def recorded_hope(code, model, tmp_path_factory):
+    recorded = HopeReplay(code, model, tmp_path_factory.mktemp("recorded-hope") / "out")
+    result = recorded.run()
+    assert result["exit_code"] == 0, result["arms"]
+    return recorded
+
+
+@pytest.fixture
+def hope_replay(recorded_hope, tmp_path):
+    def replay(arms=("hope-nosleep",)):
+        return HopeReplay(
+            recorded_hope.code, recorded_hope.plan.model, tmp_path / "out",
+            arms=arms, original=recorded_hope,
+        )
+    return replay
+
+
+def check_hope_failure(result, name):
+    check = result["arms"]["hope-nosleep"]["checks"][name]
+    assert check["status"] == "FAIL", check
+    assert result["exit_code"] == 1
+    return check
+
+
+def rewrite_output(run, relative, data):
+    (run / relative).write_bytes(data)
+    done_path = run / "DONE"
+    done = json.loads(done_path.read_bytes())
+    done["outputs"][relative] = hashlib.sha256(data).hexdigest()
+    done_path.write_text(json.dumps(done, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(("script", "line", "field", "value"), [
+    pytest.param("second", 8, "result", None, id="final-close-no-result"),
+    pytest.param("second", 8, "state_digest", None, id="final-close-no-digest"),
+    pytest.param("second", 8, "state_digest", "0" * 64, id="final-close-wrong-digest"),
+    pytest.param("first", 3, "result", None, id="first-close-no-result"),
+    pytest.param("first", 4, "result", None, id="first-ask-no-result"),
+    pytest.param("first", 3, "command", "experience add", id="first-close-wrong-command"),
+])
+def test_incomplete_hope_script_reply_fails(hope_replay, script, line, field, value):
+    def edit(phase, rows):
+        if phase == script:
+            row = rows[line - 1]
+            fields = row if field in {"command", "result"} else row["result"]
+            if value is None:
+                del fields[field]
+            else:
+                fields[field] = value
+
+    journey = hope_replay()
+    journey.edit_reply = edit
+    result = journey.run()
+    checked = check_hope_failure(result, "run-ok")
+    assert "script/result sequence matches" not in checked["why"]
+    scripts = [Path(cmd["argv"][-1]).name for cmd in result["commands"]
+               if cmd["argv"][:2] == ["fcl", "script"]]
+    expected = ["hope-nosleep-first.jsonl"]
+    if script == "second":
+        expected.append("hope-nosleep-second.jsonl")
+    assert scripts == expected
+
+
+def test_both_asks_must_answer_the_requested_item(hope_replay):
+    def edit(_phase, rows):
+        rows[3]["result"]["answers"][0]["item_id"] = "not-requested"
+
+    journey = hope_replay()
+    journey.edit_reply = edit
+    check_hope_failure(journey.run(), "answer-kept")
+
+
+def test_reask_answer_line_must_match_the_cli_reply(hope_replay):
+    def edit(run, _state):
+        relative = "outputs/reasks.jsonl"
+        rows = lines(run / relative)
+        rows[0]["answer"]["answer_line"] = "changed-answer"
+        rewrite_output(run, relative, b"".join((json.dumps(row) + "\n").encode() for row in rows))
+
+    journey = hope_replay()
+    journey.edit_run = edit
+    check_hope_failure(journey.run(), "model-records-matched")
+
+
+def test_model_questions_must_follow_the_final_feed_end(hope_replay):
+    def edit(run, _state):
+        rows = parse_records((run / RECORDS_FILE).read_bytes())
+        final_close = max(index for index, row in enumerate(rows) if row["record_type"] == "feed-end")
+        assert rows[final_close + 1:] and rows[-1]["record_type"] == "question"
+        rows.append(rows.pop(final_close))
+        changed = b"".join(encode_record({**row, "seq": index}) for index, row in enumerate(rows, 1))
+        rewrite_output(run, RECORDS_FILE, changed)
+
+    journey = hope_replay()
+    journey.edit_run = edit
+    check_hope_failure(journey.run(), "model-records-matched")
+
+
+@pytest.mark.parametrize("arms", [
+    pytest.param(("hope", "hope-nosleep", "mel-full"), id="with-a-run"),
+    pytest.param(("hope", "mel-full"), id="refusals-only"),
+])
+def test_the_ledger_rejects_rows_for_refused_arms(hope_replay, arms):
+    journey = hope_replay(arms)
+    journey.add_refused_row = True
+    result = journey.run()
+    data = journey.ledger.read_bytes()
+    rows = ledger.verify_ledger(data, expected_head=ledger.ledger_head(data))
+    expected = [("uj1-hope", "hope")]
+    if "hope-nosleep" in arms:
+        expected.append(("uj1-hope-nosleep", "hope-nosleep"))
+    assert [(row["run_id"], row["arm"]) for row in rows] == expected
+    assert result["arms"]["hope"]["checks"]["ledger-verified"]["status"] == "FAIL"
+    assert result["exit_code"] == 1
+
+
+@pytest.mark.parametrize("status", ["PLACEHOLDER", "UNKNOWN"])
+def test_source_rebuilt_requires_pass_for_completion(status):
+    checks = {name: uj1.Check("PASS", "ok") for name in HOPE_CHECKS}
+    checks["source-rebuilt"] = uj1.Check(status, "unexpected status")
+    observed = uj1.status_of("hope-nosleep", checks)
+    assert observed == "FAIL" and uj1.exit_code([observed]) == 1
+
+
+def test_replacement_origin_must_be_observed(hope_replay):
+    def edit(_run, state):
+        path = state / "source_ledger.jsonl"
+        rows = lines(path)
+        [replacement] = [row for row in rows if row["action"] == "replace"]
+        replacement["origin"] = "other"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    journey = hope_replay()
+    journey.edit_run = edit
+    check_hope_failure(journey.run(), "source-rebuilt")
 
 # --- 판정 함수 ---------------------------------------------------------------------------------
 
