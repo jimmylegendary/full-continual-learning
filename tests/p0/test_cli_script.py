@@ -208,6 +208,24 @@ def test_a_script_without_a_command_or_a_file_is_refused(scripted, capsys):
         assert out == "" and says in err
 
 
+def test_script_uses_diagnostic_session_arguments_and_tokenizer_report_option(scripted, f1):
+    s = scripted
+    found = s.run(
+        fails(
+            errors.BAD_REQUEST,
+            *s.start(*world_of(f1), arm="oracle-ctx"),
+        ),
+        fails(
+            errors.BAD_REQUEST,
+            "report", "--state", s.cli.state(), "--oracle-dir", f1 / "oracle",
+            "--tokenizer", s.root / "tokenizer.json",
+        ),
+    )
+    assert [record["command"] for record in found] == ["session start", "report"]
+    assert [record["expected"] for record in found] == [True, True]
+    assert s.err == ""
+
+
 def test_a_script_file_of_a_sealed_world_is_not_opened(scripted, f1, monkeypatch, capsys):
     s = scripted
     hidden = sealed_world(f1, s.root / "sealed")

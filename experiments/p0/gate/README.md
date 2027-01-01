@@ -123,7 +123,7 @@ echo "exit $?"
 | 재현 | 같은 설정의 run 둘(in 칸)이 서로 다른 폴더에서 온전히 닫혔고 모든 문항을 물었으며, 답, token id, 호출 수와 token이 같다. run마다 시작·재개와 끝·중단의 가중치 hash가 같다. 모델 폴더의 파일별 sha256이 전후에 같다 |
 | 산출물 | 돌기로 한 명령 16개(세계를 받았으면 14개)가 모두 돌고 0으로 끝났으며 그 밖의 명령의 기록이 없다(`commands-ended`). 코드 폴더의 파일 목록과 코드 상태가 전후에 같다. 결과 폴더에 일반 파일만 있다. 명령마다 남은 프로세스가 없고, 남은 것을 끝낸 뒤에 다시 세어도 없다 |
 
-- 온전히 닫힌 run은 `DONE`이 그 run의 것이고 OK이며, manifest, 이벤트, 장부, 예측 파일이 `DONE`의 목록에 있고, 폴더의 파일이 그 목록의 hash 그대로이고, 더 있는 것은 `DONE` 뒤에 생기는 `DONE`, `carried.jsonl`, `result.json`, `score_meta.json`뿐인 run이다. ④의 묶음, ⑥의 세션, ⑦의 비교 세션, 재현의 run에 같은 검사를 쓴다.
+- 온전히 닫힌 run은 `DONE`이 그 run의 것이고 OK이며, manifest, 이벤트, 장부, 예측 파일이 `DONE`의 목록에 있고, 폴더의 파일이 그 목록의 hash 그대로이고, 더 있는 것은 `DONE` 뒤에 생기는 `DONE`, `carried.jsonl`, `result.json`, `score_meta.json`, `score_comparisons.sha256`뿐인 run이다. ④의 묶음, ⑥의 세션, ⑦의 비교 세션, 재현의 run에 같은 검사를 쓴다.
 
 - ⑦에서 답이 얼마나 바뀌었는지는 통과 조건이 아니다. 철회한 조각에 기대던 문항의 답 변화율과 나머지 문항의 유지율은 `values.retraction`에 값으로만 남는다. 모든 문항을 한 번씩 묻지 않았으면 두 비율은 null이고 `reason`에 까닭이 있다. 값을 구하다 예외가 났으면 `error`에 그 종류가 있다.
 - ⑥과 ⑦의 run은 근거 자격을 요구하지 않는다. 철회 뒤에는 `stream_match`가 거짓인 것이 맞다.

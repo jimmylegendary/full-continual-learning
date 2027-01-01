@@ -1,8 +1,10 @@
 """`fcl-eval` console script의 진입점(evaluator). 정답 폴더를 읽는 쪽이고 runtime과 다른 프로세스다.
 
-하위 명령은 score, report, ledger와, 등록표(`registry.COMMANDS["fcl-eval"]`)의 것, 그리고
-`EXTENSIONS`에 붙인 모델 역할의 채점 확장이다. 뒤의 둘은 이름 뒤의 인자를 그대로 받고 종료 코드를
-돌려주는 함수다. 도움말을 낼 때는 그 구현을 import하지 않는다.
+하위 명령은 score, report, ledger, oracle-export, rag-recall, 등록표
+(`registry.COMMANDS["fcl-eval"]`)의 명령과 `EXTENSIONS`에 붙인
+모델 역할의 채점 확장이다.
+등록표 명령과 확장은 이름 뒤 인자를 받아 종료 코드를 돌려주는 함수다.
+도움말을 낼 때는 그 구현을 import하지 않는다.
 
 종료 코드: 0 끝남, 1 채점기 오류, 2 인자나 입력 형식, 3 INVALID인 run이나 장부의 어긋남.
 """
@@ -13,7 +15,7 @@ import os
 import sys
 from collections.abc import Mapping, Sequence
 
-from fcl.bench.eval import ledger_line, report, score
+from fcl.bench.eval import ledger_line, oracle_input, rag_recall, report, score
 from fcl.contracts import registry, scoring
 from fcl.contracts.errors import INTERNAL, LEDGER_MISMATCH, ContractError
 from fcl.contracts.scoring import ScoringExtensions
@@ -27,6 +29,8 @@ _COMMANDS = {
     scoring.SCORE_COMMAND: (score, "run 하나를 채점한다"),
     "report": (report, "채점한 run 여럿의 보고서를 만든다"),
     "ledger": (ledger_line, "장부에 줄을 붙이고, 사슬을 확인하고, 줄을 보인다"),
+    "oracle-export": (oracle_input, "진단 문맥을 내보낸다"),
+    "rag-recall": (rag_recall, "어휘 검색의 근거 회수율을 계산한다"),
 }
 
 

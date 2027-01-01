@@ -36,28 +36,38 @@ import re
 import stat
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 
+from fcl.bench.arms import ctx_compact as compact_arm, rag as rag_arm
 from fcl.bench.arms.carry import CARRIED_FILE, request_parts
 from fcl.bench.arms.manifest import MAX_NEW_TOKENS, arm_module, arm_settings
 from fcl.contracts import files, ledger, scoring, vocab
 from fcl.contracts.adapter import (
-    GENERATED_TEXT_TRIMS, GeneratedText, arm_manifest_sha256, trim_generated_text,
+    GENERATED_TEXT_TRIMS, GeneratedText, SourcePiece, arm_manifest_sha256, trim_generated_text,
 )
 from fcl.contracts.askback import render_askback
 from fcl.contracts.budget import EXCEEDED, check_budget
 from fcl.contracts.canon import (
-    check_record, closed_object, compile_schema, parse_json, pattern, root_id, sha256_hex,
+    check_record, closed_object, compile_schema, json_bytes, parse_json, pattern, root_id, sha256_hex,
 )
-from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
+from fcl.contracts.diagnostic import (
+    DIAGNOSTIC_ARMS, DIAGNOSTIC_NAME, DIAGNOSTIC_PART_REF, DiagnosticInput, DiagnosticPart,
+)
+from fcl.contracts.errors import (
+    BAD_REQUEST, BUDGET_EXCEEDED, ERROR_CODES, INTERNAL, LEDGER_MISMATCH, ContractError, FormatError,
+)
 from fcl.contracts.files import ItemRecord, Piece, Question, question_request_sha256
 from fcl.contracts.prompt import ANSWER_CUE, render_retry
 from fcl.runtime import manifest as records
-from fcl.runtime.recorder import CALLS_NAME, DERIVED_NAME, METRICS_NAME, REASKS_NAME, TOTALS_NAME
+from fcl.runtime.recorder import (
+    CALLS_NAME, COMPACT_CHECKPOINT, COMPACT_RECORD, DERIVED_NAME, METRICS_NAME,
+    PUBLICATION_PATTERN, REASKS_NAME, TOTALS_NAME,
+)
 
 SCORE_META_FILE = "score_meta.json"
+SCORE_COMPARISONS_FILE = "score_comparisons.sha256"
 ARM_GROUP = "transformer"  # arm 설정과 요청을 채점기가 다시 만들 수 있는 군
 _ITEM_ID = re.compile(vocab.ITEM_ID_PATTERN)
 _SHA256 = re.compile(vocab.SHA256_PATTERN)
@@ -67,7 +77,9 @@ REQUIRED_OUTPUTS = (
     records.MANIFEST_NAME, records.EVENTS_NAME, METRICS_NAME, TOTALS_NAME,
     scoring.PREDICTIONS_FILE, REASKS_NAME, CALLS_NAME,
 )  # fmt: skip
-AFTER_DONE = (records.DONE_NAME, CARRIED_FILE, scoring.RESULT_FILE, SCORE_META_FILE)
+AFTER_DONE = (
+    records.DONE_NAME, CARRIED_FILE, scoring.RESULT_FILE, SCORE_META_FILE, SCORE_COMPARISONS_FILE,
+)
 
 # 대조 → 기대는 것. `world`(세계 hash가 run의 것이다)와 `carried`(옮긴 기록을 읽었다)는 대조가 아니라
 # 앞서 정해진 사실이다.
@@ -128,6 +140,10 @@ class Run:
     @property
     def in_arm_group(self) -> bool:
         return self.execution["group"] == ARM_GROUP
+
+    @property
+    def is_diagnostic(self) -> bool:
+        return self.in_arm_group and self.arm in DIAGNOSTIC_ARMS
 
     @property
     def sealed_mode(self) -> str | None:
@@ -224,19 +240,47 @@ def read_objects(path: Path) -> tuple[list[Mapping], int]:
 
 
 _POSITIVE = {"type": "integer", "minimum": 1}
+_NONNEGATIVE = {"type": "integer", "minimum": 0}
 _ROOT = pattern(vocab.SHA256_PATTERN)
 _TIER = {"enum": list(vocab.TIERS)}
+_PUBLICATION = pattern(PUBLICATION_PATTERN)
 _MADE = compile_schema(closed_object({
     "kind": {"const": "made"}, "index": _POSITIVE, "tier": _TIER, "call_index": _POSITIVE,
     "trim": {"enum": list(GENERATED_TEXT_TRIMS)}, "root_ids": {"type": "array", "items": _ROOT},
     "text": {"type": "string"}, "text_sha256": _ROOT,
-}))
+}, {"publication": _PUBLICATION}))
 _CONTEXT = compile_schema(closed_object({
     "kind": {"const": "context"}, "item_id": pattern(vocab.ITEM_ID_PATTERN),
     "tier": _TIER, "ask_index": _POSITIVE,
     "parts": {"type": "array", "items": {"oneOf": [
-        closed_object({"made": _POSITIVE}), closed_object({"piece": _ROOT}),
+        closed_object({"made": _POSITIVE}), closed_object({"piece": _ROOT}), DIAGNOSTIC_PART_REF,
     ]}},
+}, {"question_request_sha256": _ROOT, "compact": {"const": True}, "row_stop": _NONNEGATIVE}))
+_COMPACT_ATTEMPT = closed_object({
+    "kind": {"enum": ["committed", "temporary"]},
+    "spans": {"type": "array", "minItems": 1, "items": closed_object({
+        "root_id": _ROOT, "start": _NONNEGATIVE, "end": _NONNEGATIVE,
+    })},
+    "chunk_tokens": {"type": "integer", "minimum": 0, "maximum": compact_arm.CHUNK_TOKENS},
+    "revision": _POSITIVE,
+    "previous": {"anyOf": [_PUBLICATION, {"type": "null"}]},
+    "previous_revision": {"anyOf": [_POSITIVE, {"type": "null"}]},
+    "retry_index": {"enum": [0, 1]},
+    "prompt_sha256": _ROOT,
+    "prompt_tokens": _POSITIVE,
+    "outcome": {"enum": ["accepted", "over_limit", "blank", "input_limit", "budget", "interrupted"]},
+}, {"raw_tokens": _NONNEGATIVE, "trimmed_tokens": _NONNEGATIVE, "publication": _PUBLICATION})
+_COMPACT = compile_schema(closed_object({
+    "kind": {"const": COMPACT_RECORD}, "version": {"enum": [1, 2]}, "tier": _TIER,
+    "method": {"enum": ["feed_piece", "end_feed", "retract_source", "replace_source"]},
+    "row_start": _NONNEGATIVE, "row_stop": _NONNEGATIVE,
+    "source": closed_object({}, {"root_id": _ROOT, "replaces": _ROOT, "text": {"type": "string"}}),
+    "error": {"enum": [None, *ERROR_CODES]},
+    "attempts": {"type": "array", "items": _COMPACT_ATTEMPT},
+}))
+_COMPACT_CHECKPOINT = compile_schema(closed_object({
+    "kind": {"const": COMPACT_CHECKPOINT}, "action": {"enum": ["save", "restore"]},
+    "bundle_sha256": _ROOT,
 }))
 
 
@@ -244,6 +288,8 @@ _CONTEXT = compile_schema(closed_object({
 class _Derived:
     made: Mapping[int, Mapping]
     contexts: Mapping[tuple[str, str, int], Sequence[Mapping]]
+    requests: Mapping[tuple[str, str, int], str] = field(default_factory=dict)
+    compact: tuple[Mapping, ...] = ()
 
     def parts_for(
         self, world: World, item_id: str, tier: str
@@ -256,15 +302,29 @@ class _Derived:
             if "made" in part:
                 row = self.made[part["made"]]
                 parts.append(GeneratedText(row["text"], tuple(row["root_ids"])))
-            elif (piece := world.by_root.get(part["piece"])) is not None:
+            elif (piece := world.by_root.get(part.get("piece"))) is not None:
                 parts.append(piece)
             else:
                 return None
         return parts
 
+    def diagnostic_parts(
+        self, diagnostic: DiagnosticInput, world: World, item_id: str, tier: str, mode: str,
+        ask_index: int = 1,
+    ) -> tuple[DiagnosticPart, ...]:
+        key = item_id, tier, ask_index
+        question = world.question(item_id, mode)
+        if self.requests.get(key) != question_request_sha256(question, mode):
+            raise FormatError("the diagnostic context is not bound to this question request")
+        row = diagnostic.row(tier, item_id)
+        if self.contexts.get(key) != [part.reference() for part in row.parts]:
+            raise FormatError("the diagnostic context differs from the canonical selection")
+        return row.parts
+
 
 def _read_derived(path: Path) -> _Derived:
-    made, contexts = {}, {}
+    made, contexts, requests = {}, {}, {}
+    compact = []
     try:
         if not stat.S_ISDIR(path.parent.lstat().st_mode) or not stat.S_ISREG(path.lstat().st_mode):
             raise FormatError("the derived context is not a regular output file")
@@ -280,6 +340,10 @@ def _read_derived(path: Path) -> _Derived:
             if index != len(made) + 1:
                 raise FormatError("made text indexes must count from 1 without gaps or repeats")
             made[index] = line
+        elif line.get("kind") in (COMPACT_RECORD, COMPACT_CHECKPOINT):
+            schema = _COMPACT if line["kind"] == COMPACT_RECORD else _COMPACT_CHECKPOINT
+            check_record(line, schema, "summary record")
+            compact.append(line)
         else:
             check_record(line, _CONTEXT, "question context")
             key = line["item_id"], line["tier"], line["ask_index"]
@@ -287,8 +351,17 @@ def _read_derived(path: Path) -> _Derived:
                 raise FormatError("a question has two context lists for one ask")
             if any("made" in part and part["made"] not in made for part in line["parts"]):
                 raise FormatError("the context refers to an unrecorded made text")
+            bound = "question_request_sha256" in line
+            if line.get("compact"):
+                if not bound or "row_stop" not in line or any("made" not in part for part in line["parts"]):
+                    raise FormatError("a summary context needs its publication and question binding")
+                compact.append(line)
+            elif "row_stop" in line or any(("diagnostic" in part) != bound for part in line["parts"]):
+                raise FormatError("the diagnostic parts and the question binding must come together")
+            if bound:
+                requests[key] = line["question_request_sha256"]
             contexts[key] = line["parts"]
-    return _Derived(made, contexts)
+    return _Derived(made, contexts, requests, tuple(compact))
 
 
 def read_predictions(path: Path) -> tuple[list[tuple[int, scoring.Prediction]], list[str]]:
@@ -408,11 +481,16 @@ def check_done_files(run: Run, done: Mapping | None) -> None:
     if done is None:
         raise FormatError("DONE이 읽히지 않아 견줄 목록이 없음")
     compared = records.verify_outputs(run.path, done)
+    required = set(REQUIRED_OUTPUTS)
+    if diagnostic := run.execution.get("diagnostic_input"):
+        required.add(DIAGNOSTIC_NAME)
+        if done["outputs"].get(DIAGNOSTIC_NAME) != diagnostic["sha256"]:
+            raise FormatError("DONE does not bind the sealed diagnostic input")
     wrong = {
         "없어진 파일": compared["missing"],
         "바뀐 파일": compared["mismatched"],
         "목록에 없는 파일": sorted(set(compared["unexpected"]) - set(AFTER_DONE)),
-        "목록에 빠진 필수 파일": sorted(set(REQUIRED_OUTPUTS) - set(done["outputs"])),
+        "목록에 빠진 필수 파일": sorted(required - set(done["outputs"])),
         "일반 파일이 아닌 것": [entry["path"] or "이름 모름" for entry in compared["irregular"]],
     }
     if told_of := [f"{what} {names}" for what, names in wrong.items() if names]:
@@ -489,6 +567,29 @@ def check_ledger(
         first_calls = {
             key for key, _ in _first_task_calls(list(_task_calls(rows)), found.events, _read_reasks(run))
         }
+        if is_bm25_arm(run.arm):
+            events_by_tier = {
+                tier: {
+                    event.get("item_id") for event in found.events
+                    if event.get("event") == "asked" and event.get("tier") == tier
+                    and isinstance(event.get("item_id"), str)
+                    and _ITEM_ID.fullmatch(event["item_id"])
+                }
+                for tier in run.tiers
+            }
+            segment_inputs = {
+                tier: sum(
+                    row["n_inputs"] for row in rows
+                    if row["row_type"] == "segment" and row["segment"] == "task"
+                    and row["tier"] == tier
+                )
+                for tier in run.tiers
+            }
+            wrong = [
+                tier for tier in run.tiers if segment_inputs[tier] != len(events_by_tier[tier])
+            ]
+            if wrong:
+                raise FormatError(f"BM25 question inputs differ from unique asked events in {wrong}")
         for tier in run.tiers:
             unavailable = {
                 prediction.item_id for prediction in predictions
@@ -534,8 +635,15 @@ def check_ledger(
 
 def _check_made_texts(run: Run, found: Records, world: World) -> None:
     derived = run.derived
+    compact = is_compact_arm(run.arm)
+    if compact:
+        compact_activity(run, found, world)
+    elif derived.compact or any("publication" in entry for entry in derived.made.values()):
+        raise FormatError("summary records require the compact arm")
     if not (derived.made or derived.contexts):
         return
+    if derived.requests and not (run.is_diagnostic or compact):
+        raise FormatError("diagnostic context references require a diagnostic arm")
     known = world.by_root
     used = {root for made in derived.made.values() for root in made["root_ids"]}
     used.update(
@@ -595,6 +703,7 @@ def _check_generations(
         text = output.get("text")
         if (
             output.get("call_kind") != "generate" or not isinstance(text, str)
+            or "item_or_piece_id" not in output
             or output.get("item_or_piece_id") != row["item_or_piece_id"]
             or trim_generated_text(text, entry["trim"]) != entry["text"]
             or sha256_hex(entry["text"].encode()) != entry["text_sha256"]
@@ -631,10 +740,47 @@ def world_reasons(run: Run, world: World) -> list[str]:
 def arm_template(run: Run) -> bool | None:
     """run의 arm 설정이 chat template을 쓴 것인가. 지금 코드가 낼 수 있는 설정이 아니면 None이다."""
     sealed = run.execution.get("arm_manifest_sha256")
+    diagnostic = run.execution.get("diagnostic_input")
     for chat_template in (False, True):
-        if arm_manifest_sha256(arm_settings(run.arm, chat_template)) == sealed:
+        settings = arm_settings(
+            run.arm, chat_template, diagnostic=diagnostic,
+            tokenizer_sha256=run.manifest["model"]["tokenizer_sha256"] if diagnostic else None,
+        )
+        if arm_manifest_sha256(settings) == sealed:
             return chat_template
     return None
+
+
+def verify_diagnostic_uses(
+    run: Run, found: Records, world: World, diagnostic: DiagnosticInput,
+    mode: str, predictions: Sequence[scoring.Prediction],
+) -> None:
+    """Bind every submitted diagnostic context to its request and canonical source ranges."""
+    derived = run.derived
+    if set(derived.contexts) != set(derived.requests):
+        raise FormatError("a diagnostic run has an unbound context list")
+    counts: Counter = Counter()
+    for event in found.events_of("asked"):
+        key = event.get("item_id"), event.get("tier")
+        if not all(isinstance(value, str) for value in key):
+            raise FormatError("a diagnostic request is missing its question or tier")
+        counts[key] += 1
+        indexed = (*key, counts[key])
+        if indexed not in derived.requests:
+            continue
+        if derived.requests[indexed] != event.get("request_sha256"):
+            raise FormatError("the diagnostic context belongs to another recorded request")
+    for item_id, tier, index in derived.requests:
+        if index > counts[item_id, tier]:
+            raise FormatError("the diagnostic context has no recorded question request")
+        derived.diagnostic_parts(diagnostic, world, item_id, tier, mode, index)
+    for prediction in predictions:
+        if (prediction.item_id, prediction.tier, 1) not in derived.requests:
+            raise FormatError("a diagnostic prediction has no verified context")
+    for row in _read_reasks(run):
+        key = row.get("item_id"), row.get("tier"), row.get("ask_index")
+        if type(key[2]) is not int or key not in derived.requests:
+            raise FormatError("a diagnostic reask has no verified context")
 
 
 def find_reasons(run: Run, found: Records) -> list[str]:
@@ -762,7 +908,7 @@ def _first_task_calls(
     reasks: Sequence[Mapping],
 ) -> Iterable[tuple[tuple[str, str], Mapping]]:
     """물은 차례가 적혀 있거나 한 번만 물은 옛 기록의 첫 호출."""
-    indexed = any(type(row.get("ask_index")) is int for _, row in task_calls)
+    indexed = any("ask_index" in row and not row["probe"] for _, row in task_calls)
     asked_count = Counter(
         (event.get("item_id"), event.get("tier")) for event in events if event.get("event") == "asked"
     )
@@ -886,7 +1032,13 @@ def _unavailable_matches(
     window: int,
     parts: Mapping | None,
     answer_reserve: int,
+    *,
+    run: Run,
+    tokenizer: object | None,
+    chat_template: bool | None,
+    ask_index: int = 1,
 ) -> bool:
+    """Match a declined ask to its exact request and runtime token measurement."""
     if len(proofs) != 1:
         return False
     proof = proofs[0]
@@ -897,14 +1049,961 @@ def _unavailable_matches(
     ):
         return False
     digest = proof.get("text_sha256")
+    prompt_bound = is_bm25_arm(run.arm) or run.arm in DIAGNOSTIC_ARMS
+    if not prompt_bound:
+        if parts is None:
+            return (
+                reserve <= answer_reserve
+                and isinstance(digest, str)
+                and bool(_SHA256.fullmatch(digest))
+            )
+        text = parts["prompt"] if "prompt" in parts else parts["context"]
+        return reserve == answer_reserve and digest == sha256_hex(text.encode())
     if parts is None:
-        return (
-            reserve <= answer_reserve
-            and isinstance(digest, str)
-            and bool(_SHA256.fullmatch(digest))
-        )
+        return False
+    model = run.manifest["model"]
+    sealed_template = model.get("chat_template_sha256")
+    expected_template = sealed_template is not None
+    if (
+        proof.get("ask_index") != ask_index
+        or type(chat_template) is not bool or chat_template != expected_template
+        or tokenizer is None
+        or getattr(tokenizer, "sha256", None) != model.get("tokenizer_sha256")
+        or getattr(tokenizer, "chat_template_sha256", object()) != sealed_template
+    ):
+        return False
     text = parts["prompt"] if "prompt" in parts else parts["context"]
-    return reserve == answer_reserve and digest == sha256_hex(text.encode())
+    if reserve != answer_reserve or digest != sha256_hex(text.encode()):
+        return False
+    try:
+        count_prompt = getattr(tokenizer, "count_prompt")
+        measured = count_prompt(text, chat_template=chat_template)
+    except (AttributeError, FormatError, TypeError, ValueError, RuntimeError):
+        return False
+    return type(measured) is int and measured >= 0 and tokens == measured
+
+
+def is_compact_arm(arm: str) -> bool:
+    try:
+        return arm_module(arm) is compact_arm
+    except ContractError:
+        return False
+
+
+COMPACT_COUNTS = (
+    "bundles_attempted", "first_attempts", "first_measured", "first_accepted", "retry_attempts",
+    "retry_accepted", "accepted_after_retry_policy", "published", "failed_twice", "blank_outputs",
+    "input_limit", "budget_interrupted", "other_interruptions", "raw_calls",
+)
+
+
+def _consume_spans(
+    pending: tuple[compact_arm.Span, ...], spans: tuple[compact_arm.Span, ...],
+) -> tuple[compact_arm.Span, ...]:
+    """Consume a contiguous prefix of the pending source, preserving split-piece positions."""
+    if len(spans) > len(pending) or spans[:-1] != pending[:len(spans) - 1]:
+        raise FormatError("compact chunk skips or reorders source ranges")
+    last, expected = spans[-1], pending[len(spans) - 1]
+    if (
+        last.root_id != expected.root_id or last.start != expected.start or last.end > expected.end
+        or last.end < last.start or (last.start == last.end < expected.end)
+    ):
+        raise FormatError("compact chunk has an invalid source range")
+    remaining = pending[len(spans):]
+    if last.end < expected.end:
+        remaining = (replace(expected, start=last.end), *remaining)
+    return remaining
+
+
+@dataclass
+class _CompactReplay:
+    run: Run
+    found: Records
+    world: World
+    raw: Mapping[int, Mapping]
+    made: dict[str, Mapping]
+    count_plain: Callable[[str], int] | None
+    count_prompt: Callable[[str], int] | None
+    pieces: tuple[SourcePiece, ...] = ()
+    state: compact_arm.CompactState = field(default_factory=compact_arm.CompactState)
+    closed: bool = False
+    last_row: int = 0
+    used_calls: set[int] = field(default_factory=set)
+    fed_rows: set[int] = field(default_factory=set)
+    publications: set[str] = field(default_factory=set)
+    counts: Counter = field(default_factory=Counter)
+
+    def _source(self, method: str, source: Mapping) -> tuple[tuple[SourcePiece, ...], list[SourcePiece]]:
+        if method == "end_feed" and not source:
+            return self.pieces, []
+        if method == "feed_piece" and set(source) == {"root_id"}:
+            root = source["root_id"]
+            piece = self.world.by_root.get(root)
+            if piece is None or any(old.root_id == root for old in self.pieces):
+                raise FormatError("compact feed needs a new source from the world")
+            added = SourcePiece(root, self.run.rendering, piece.text, piece_id=piece.piece_id)
+            return (*self.pieces, added), [added]
+        if method == "retract_source" and set(source) == {"root_id"}:
+            remaining = tuple(piece for piece in self.pieces if piece.root_id != source["root_id"])
+            if remaining != self.pieces:
+                return remaining, list(remaining)
+        if method == "replace_source" and set(source) == {"root_id", "replaces", "text"}:
+            for index, piece in enumerate(self.pieces):
+                if piece.root_id == source["replaces"]:
+                    root = root_id(piece.piece_id, source["text"])
+                    if root == source["root_id"] and all(p.root_id != root for p in self.pieces):
+                        replacement = replace(piece, root_id=root, text=source["text"])
+                        remaining = (*self.pieces[:index], replacement, *self.pieces[index + 1:])
+                        return remaining, list(remaining)
+        raise FormatError("compact operation has an invalid source update")
+
+    def _attempt(
+        self, attempt: Mapping, previous: compact_arm.Summary | None, observations: str,
+        calls, error: str | None,
+    ) -> tuple[compact_arm.Summary | None, str | None]:
+        retry = attempt["retry_index"]
+        prior = previous.part if previous else None
+        revision = (previous.revision if previous else 0) + 1
+        if (attempt["previous"], attempt["previous_revision"], attempt["revision"]) != (
+            prior and prior.publication, previous and previous.revision, revision,
+        ):
+            raise FormatError("compact chunk refers to the wrong previous summary revision")
+        prompt = compact_arm.render_summary(prior.text if prior else "", observations, retry)
+        prompt_hash = sha256_hex(prompt.encode())
+        if attempt["prompt_sha256"] != prompt_hash:
+            raise FormatError("compact prompt differs from the previous notes and source ranges")
+        if self.count_plain is not None and self.count_plain(observations) != attempt["chunk_tokens"]:
+            raise FormatError("compact chunk tokens differ after retokenization")
+        tokens_in = attempt["prompt_tokens"]
+        if self.count_prompt is not None and self.count_prompt(prompt) != tokens_in:
+            raise FormatError("compact prompt tokens differ from the model tokenizer")
+        outcome = attempt["outcome"]
+        too_long = (
+            tokens_in + compact_arm.SUMMARY_MAX_NEW_TOKENS > self.run.execution["harness"]["served_context_w"]
+        )
+        if too_long != (outcome == "input_limit"):
+            raise FormatError("compact input limit differs from the measured prompt and generation reserve")
+
+        measured = outcome in ("accepted", "over_limit", "blank")
+        expected_fields = {"raw_tokens", "trimmed_tokens"} if measured else set()
+        if outcome == "accepted":
+            expected_fields.add("publication")
+        if {"raw_tokens", "trimmed_tokens", "publication"} & attempt.keys() != expected_fields:
+            raise FormatError("compact attempt has the wrong output fields for its outcome")
+        self.counts["bundles_attempted"] += retry == 0
+        self.counts["first_measured"] += retry == 0 and measured
+        if outcome == "input_limit":
+            self.counts["input_limit"] += 1
+            return None, BAD_REQUEST
+        call = next(calls, None)
+        if call is not None:
+            index = call["call_index"]
+            raw = self.raw[index]
+            if (
+                raw.get("prompt_sha256") != prompt_hash or raw.get("retry_index", 0) != retry
+                or call["retry_index"] != retry or call["tokens_in_logical"] != tokens_in
+                or call["tokens_out"] > compact_arm.SUMMARY_MAX_NEW_TOKENS
+            ):
+                raise FormatError("compact attempt differs from its recorded generation")
+            token_ids = raw.get("token_ids")
+            if (
+                not isinstance(raw.get("text"), str)
+                or (token_ids is not None and (
+                    not isinstance(token_ids, list) or len(token_ids) != call["tokens_out"]
+                ))
+            ):
+                raise FormatError("compact raw output differs from its recorded generation")
+            if outcome == "interrupted":
+                raise FormatError("interrupted compact attempt has a completed raw generation")
+            self.used_calls.add(index)
+            self.counts["raw_calls"] += 1
+            self.counts["retry_attempts" if retry else "first_attempts"] += 1
+        if not measured:
+            self.counts["budget_interrupted" if outcome == "budget" else "other_interruptions"] += 1
+            return None, BUDGET_EXCEEDED if outcome == "budget" else (error or INTERNAL)
+        if call is None or not isinstance(raw.get("text"), str) or call["tokens_out"] != attempt["raw_tokens"]:
+            raise FormatError("compact output is missing its raw generation and token count")
+        text, tokens = raw["text"].strip(), attempt["trimmed_tokens"]
+        if self.count_plain is not None and self.count_plain(text) != tokens:
+            raise FormatError("compact output tokens differ after trimming and retokenization")
+        wanted = "blank" if not text else "over_limit" if tokens > compact_arm.SUMMARY_MAX_TOKENS else "accepted"
+        if outcome != wanted or (not text and tokens):
+            raise FormatError("compact output violates the summary acceptance rule")
+        if outcome == "over_limit":
+            self.counts["failed_twice"] += retry == 1
+            return None, INTERNAL if retry else None
+        if outcome == "blank":
+            self.counts["blank_outputs"] += 1
+            return None, INTERNAL
+
+        publication = attempt["publication"]
+        if publication in self.publications:
+            raise FormatError("compact summary publication is reused")
+        self.publications.add(publication)
+        roots = tuple(dict.fromkeys((*(prior.root_ids if prior else ()), *(
+            span["root_id"] for span in attempt["spans"]
+        ))))
+        if error is None:
+            made = self.made.pop(publication, {})
+            if (
+                made.get("call_index") != index or made.get("trim") != "strip"
+                or made.get("text") != text or made.get("text_sha256") != sha256_hex(text.encode())
+                or made.get("root_ids") != list(roots)
+            ):
+                raise FormatError("compact summary has no matching derived publication")
+            self.counts["published"] += 1
+        self.counts["retry_accepted" if retry else "first_accepted"] += 1
+        self.counts["accepted_after_retry_policy"] += 1
+        return compact_arm.Summary(
+            compact_arm.PublishedSummary(text, roots, publication=publication, trim="strip"),
+            revision, tokens,
+        ), None
+
+    def operation(self, entry: Mapping, tiers: Mapping[tuple, str]) -> None:
+        rows = self.found.rows
+        start, stop = entry["row_start"], entry["row_stop"]
+        if not self.last_row <= start <= stop <= len(rows):
+            raise FormatError("compact operation has an invalid ledger range")
+        self.last_row = stop
+        method, error, tier = (entry[key] for key in ("method", "error", "tier"))
+        calls = rows[start:stop]
+        for call in calls:
+            if (
+                call["row_type"] != "call" or call["call_kind"] != "generate" or call["probe"]
+                or call["segment"] != "feed" or tiers.get((call["clock_id"], call["segment_seq"])) != tier
+            ):
+                raise FormatError("compact attempts must be generate calls in their feed segment")
+        if method == "feed_piece" and error is None:
+            state = rows[stop] if stop < len(rows) else {}
+            if (
+                state.get("row_type") != "state" or state.get("segment") != "feed"
+                or state.get("input_index") is None or state.get("root_id") != entry["source"].get("root_id")
+                or tiers.get((state["clock_id"], state["segment_seq"])) != tier or stop in self.fed_rows
+            ):
+                raise FormatError("compact feed operation lacks its source ledger row")
+            self.fed_rows.add(stop)
+
+        pieces, added = self._source(method, entry["source"])
+        if method == "feed_piece" and any(call["item_or_piece_id"] != added[0].piece_id for call in calls):
+            raise FormatError("compact generation is attributed to another source piece")
+        texts = {piece.root_id: piece.text for piece in pieces}
+        state = compact_arm.CompactState() if method in ("retract_source", "replace_source") else self.state
+        pending = (*state.tail, *(compact_arm.Span.whole(piece) for piece in added))
+        if method == "end_feed":
+            planned = [state.tail] if state.tail and state.temporary is None else []
+        elif self.count_plain is not None:
+            planned, tail = [], state.tail
+            for piece in added:
+                chunks, tail = compact_arm.pack_piece(tail, piece, texts, self.count_plain)
+                planned.extend(chunks)
+        else:
+            planned = None
+
+        attempts = iter(entry["attempts"])
+        calls = iter(calls)
+        committed, temporary = state.committed, state.temporary if method == "end_feed" else None
+        terminal, seen = None, 0
+        for first in attempts:
+            spans = tuple(compact_arm.Span(**span) for span in first["spans"])
+            kind = "temporary" if method == "end_feed" else "committed"
+            if terminal or first["retry_index"] or first["kind"] != kind:
+                raise FormatError("compact chunk starts with an unexpected attempt")
+            if planned is not None and (seen == len(planned) or spans != planned[seen]):
+                raise FormatError("compact chunk differs from the planned source ranges")
+            seen += 1
+            remaining = _consume_spans(pending, spans)
+            observations = compact_arm.joined(spans, texts)
+            summary, terminal = self._attempt(first, committed, observations, calls, error)
+            if first["outcome"] == "over_limit":
+                again = next(attempts, None)
+                same = ("kind", "spans", "revision", "previous", "previous_revision", "chunk_tokens")
+                if again is None or again["retry_index"] != 1 or any(again[key] != first[key] for key in same):
+                    raise FormatError("compact chunk needs exactly one retry on the same input ranges")
+                summary, terminal = self._attempt(again, committed, observations, calls, error)
+            if summary is not None:
+                if method == "end_feed":
+                    temporary = summary
+                else:
+                    pending, committed = remaining, summary
+        if next(calls, None) is not None:
+            raise FormatError("compact operation has an unrecorded generation")
+        if error == BUDGET_EXCEEDED and (
+            not entry["attempts"] or entry["attempts"][-1]["outcome"] != "budget"
+        ):
+            raise FormatError("compact budget stop differs from its attempt outcome")
+        if terminal != error:
+            raise FormatError("compact attempt outcome differs from the operation error")
+        if error is None:
+            if planned is not None and seen != len(planned):
+                raise FormatError("compact operation is missing a summary chunk")
+            self.pieces, self.closed = pieces, method == "end_feed"
+            self.state = compact_arm.CompactState(committed, pending, temporary)
+
+
+def _compact_failure_candidate(event: Mapping) -> bool:
+    if event.get("event") != "group-failed" or not isinstance(event.get("reason"), str):
+        return False
+    operation = event["reason"].partition(":")[0]
+    return any(
+        operation == method or operation.endswith(f" ({method})")
+        for method in ("feed_piece", "end_feed", "retract_source", "replace_source")
+    )
+
+
+def _compact_failure_reason(event: Mapping) -> tuple[str, str] | None:
+    if event.get("event") != "group-failed" or not isinstance(event.get("reason"), str):
+        return None
+    reason = event["reason"]
+    operation, separator, detail = reason.partition(": ")
+    if not separator or len(reason) > 240:
+        return None
+    method = {
+        "experience_add (feed_piece)": "feed_piece",
+        "end_feed": "end_feed",
+        "source_retract (retract_source)": "retract_source",
+        "source_replace (replace_source)": "replace_source",
+    }.get(operation)
+    normalized_detail = " ".join(detail.split())
+    truncated_space = (
+        len(reason) == 240 and detail.endswith(" ") and detail[:-1] == normalized_detail
+    )
+    if method is not None and normalized_detail and (detail == normalized_detail or truncated_space):
+        return method, normalized_detail
+    return None
+
+
+def _check_feed_segment_events(
+    found: Records, rows: Sequence[Mapping],
+) -> None:
+    event_pairs = []
+    open_tier = None
+    for event in found.events:
+        kind, segment = event.get("event"), event.get("segment")
+        if kind == "segment-open" and segment == "feed":
+            tier = event.get("tier")
+            if open_tier is not None or not isinstance(tier, str):
+                raise FormatError("compact feed segment events do not match the ledger")
+            open_tier = tier
+        elif kind == "segment-close" and segment == "feed":
+            tier, count = event.get("tier"), event.get("count")
+            if open_tier is None or tier != open_tier or type(count) is not int:
+                raise FormatError("compact feed segment events do not match the ledger")
+            event_pairs.append((tier, count))
+            open_tier = None
+    if open_tier is not None:
+        raise FormatError("compact feed segment events do not match the ledger")
+
+    ledger_pairs = []
+    for row in rows:
+        if row.get("row_type") != "segment" or row.get("segment") != "feed":
+            continue
+        tier = row.get("tier")
+        count = row.get("n_inputs")
+        if not isinstance(tier, str) or type(count) is not int:
+            raise FormatError("compact feed segment events do not match the ledger")
+        ledger_pairs.append((tier, count))
+    if event_pairs != ledger_pairs:
+        raise FormatError("compact feed segment events do not match the ledger")
+
+
+def _compact_operation_raw_calls(entry: Mapping, rows: Sequence[Mapping]) -> int | None:
+    start, stop = entry["row_start"], entry["row_stop"]
+    if not 0 <= start <= stop <= len(rows):
+        return None
+    return sum(row.get("row_type") == "call" for row in rows[start:stop])
+
+
+def _compact_stopped_attempt_shape(
+    entry: Mapping, outcome: str, raw_calls: int | None,
+) -> bool:
+    attempts = entry["attempts"]
+    if not attempts or attempts[-1]["outcome"] != outcome:
+        return False
+    if any(attempt["outcome"] not in ("accepted", "over_limit") for attempt in attempts[:-1]):
+        return False
+    expected_calls = len(attempts) - 1 + (1 if outcome == "budget" else 0)
+    return raw_calls == expected_calls
+
+
+def _active_feed_tiers(events: Sequence[Mapping]) -> list[str | None]:
+    active = None
+    tiers = []
+    for event in events:
+        kind = event.get("event")
+        if kind == "segment-open":
+            active = event.get("tier") if event.get("segment") == "feed" else None
+        elif kind in ("segment-close", "start", "resume", "suspend", "end"):
+            active = None
+        tiers.append(active)
+    return tiers
+
+
+def _compact_stop_reason_matches(
+    entry: Mapping, detail: str, *, raw_calls: int | None = None,
+) -> bool:
+    attempts = entry["attempts"]
+    if detail == "compact summary exceeds the served context":
+        return bool(attempts) and attempts[-1]["outcome"] == "input_limit"
+    if detail == "compact summary is empty":
+        return bool(attempts) and attempts[-1]["outcome"] == "blank"
+    if detail == "compact summary exceeded the token cap twice":
+        return (
+            len(attempts) >= 2
+            and [attempt["retry_index"] for attempt in attempts[-2:]] == [0, 1]
+            and [attempt["outcome"] for attempt in attempts[-2:]] == ["over_limit", "over_limit"]
+        )
+    if entry["version"] == 2 and detail == "compact generation was interrupted":
+        return bool(attempts) and attempts[-1]["outcome"] == "interrupted"
+    if entry["version"] == 1:
+        return (
+            entry["method"] in ("end_feed", "feed_piece")
+            and entry["error"] is not None and entry["error"] != BUDGET_EXCEEDED
+            and bool(detail)
+            and _compact_stopped_attempt_shape(entry, "interrupted", raw_calls)
+        )
+    return False
+
+
+def _check_compact_operation_markers(
+    found: Records, operations: Sequence[Mapping], end_feed_markers: Mapping[int, Mapping],
+) -> dict[int, Mapping]:
+    modern = [entry for entry in operations if entry["version"] == 2]
+    if [entry["version"] for entry in operations] != sorted(
+        entry["version"] for entry in operations
+    ):
+        raise FormatError("legacy compact records must precede modern records")
+    ordinary = [entry for entry in modern if entry["method"] != "end_feed"]
+    markers = found.events_of("compact-operation")
+    if len(markers) != len(ordinary):
+        raise FormatError("compact operation records do not match operation markers")
+    paired = {}
+    for entry, event in zip(ordinary, markers):
+        if (
+            event.get("derived_sha256") != sha256_hex(json_bytes(entry))
+            or event.get("reason") != entry["method"] or event.get("tier") != entry["tier"]
+            or event.get("error_code") != entry["error"]
+            or ("error_code" in event) != (entry["error"] is not None)
+        ):
+            raise FormatError("compact operation marker differs from its record")
+        paired[id(entry)] = event
+    for entry in modern:
+        if entry["method"] != "end_feed":
+            continue
+        event = end_feed_markers.get(id(entry))
+        if event is None or event.get("reason") != entry["method"]:
+            raise FormatError("modern compact end_feed has no marked operation")
+        if (
+            event.get("error_code") != entry["error"]
+            or ("error_code" in event) != (entry["error"] is not None)
+        ):
+            raise FormatError("compact end_feed marker differs from its record")
+        paired[id(entry)] = event
+    return paired
+
+
+def _check_compact_end_feeds(
+    found: Records, rows: Sequence[Mapping], tiers: Mapping[tuple, str], compact: Sequence[Mapping],
+) -> None:
+    operations = [entry for entry in compact if entry["kind"] == COMPACT_RECORD]
+    _check_feed_segment_events(found, rows)
+    end_feeds = [entry for entry in operations if entry["method"] == "end_feed"]
+    markers = found.events_of("compact-end-feed")
+    marked_start = len(end_feeds)
+    marked_state_rows: dict[int, int] = {}
+    end_feed_markers: dict[int, Mapping] = {}
+    if markers:
+        digests = [sha256_hex(json_bytes(entry)) for entry in end_feeds]
+        marker_digests = [event.get("derived_sha256") for event in markers]
+        marked_start = len(end_feeds) - len(markers)
+        if (
+            marked_start < 0 or marker_digests != digests[marked_start:]
+            or any(
+                event.get("tier") != entry["tier"]
+                or type(count := event.get("count")) is not int
+                or count not in (0, 1)
+                or (count == 1 and entry["error"] is not None)
+                or (entry["version"] == 2 and event.get("reason") != entry["method"])
+                for event, entry in zip(markers, end_feeds[marked_start:])
+            )
+        ):
+            raise FormatError("compact end_feed records do not match operation events")
+        marked_state_rows = {
+            id(entry): event["count"]
+            for entry, event in zip(end_feeds[marked_start:], markers)
+        }
+        end_feed_markers = {
+            id(entry): event for entry, event in zip(end_feeds[marked_start:], markers)
+        }
+    operation_markers = _check_compact_operation_markers(found, operations, end_feed_markers)
+    event_positions = {id(event): position for position, event in enumerate(found.events)}
+    active_feed_tiers = _active_feed_tiers(found.events)
+
+    failures = [event for event in found.events if _compact_failure_candidate(event)]
+    failed_entries = [
+        entry for entry in operations
+        if entry["error"] is not None and entry["error"] != BUDGET_EXCEEDED
+    ]
+    if len(failures) != len(failed_entries):
+        raise FormatError("compact failures do not match operation events")
+    failure_markers = {}
+    for entry, event in zip(failed_entries, failures):
+        parsed = _compact_failure_reason(event)
+        if parsed is None:
+            raise FormatError("compact outcome differs from its stop reason")
+        method, detail = parsed
+        if (
+            entry["method"] != method or entry["tier"] != event.get("tier")
+            or active_feed_tiers[event_positions[id(event)]] != entry["tier"]
+            or entry["error"] != event.get("error_code")
+            or not _compact_stop_reason_matches(
+                entry, detail, raw_calls=_compact_operation_raw_calls(entry, rows),
+            )
+        ):
+            raise FormatError("compact outcome differs from its stop reason")
+        failure_markers[id(entry)] = event
+    if failed_entries and failed_entries != operations[-1:]:
+        raise FormatError("compact failed operation is not the final operation")
+    if failed_entries:
+        entry = failed_entries[-1]
+        failure_position = event_positions[id(failure_markers[id(entry)])]
+        marker = operation_markers.get(id(entry), end_feed_markers.get(id(entry)))
+        for event in found.events[failure_position + 1 :]:
+            if event is marker:
+                continue
+            kind = event.get("event")
+            if kind in (
+                "start", "resume", "suspend", "segment-open", "save", "restore",
+                "asked", "ask-failed", "unavailable", "probed", "slept", "stored", "rebuild",
+                "group-failed", "compact-operation", "compact-end-feed",
+            ) or (
+                event.get("segment") == "feed"
+                and kind not in ("segment-close", "end", "state-mutated", "oracle-blocked", "budget-exceeded")
+            ):
+                raise FormatError("compact failure is followed by session work")
+    modern = [entry for entry in operations if entry["version"] == 2]
+    modern_positions = [event_positions[id(operation_markers[id(entry)])] for entry in modern]
+    if any(left >= right for left, right in zip(modern_positions, modern_positions[1:])):
+        raise FormatError("modern compact operation markers are out of order")
+    first_modern = modern_positions[0] if modern_positions else len(found.events)
+    if any(
+        event_positions[id(failure_markers[id(entry)])] >= first_modern
+        for entry in failed_entries if entry["version"] == 1
+    ):
+        raise FormatError("legacy compact failure markers extend past the legacy prefix")
+    if any(
+        event_positions[id(failure_markers[id(entry)])]
+        >= event_positions[id(end_feed_markers[id(entry)])]
+        for entry in failed_entries
+        if entry["version"] == 1 and entry["method"] == "end_feed"
+        and id(entry) in end_feed_markers
+    ):
+        raise FormatError("legacy compact failure markers follow their closure marker")
+    if any(
+        event_positions[id(end_feed_markers[id(entry)])] >= first_modern
+        for entry in end_feeds
+        if entry["version"] == 1 and id(entry) in end_feed_markers
+    ):
+        raise FormatError("legacy compact closure markers extend past the legacy prefix")
+    tagged_budget_events = {
+        position for position, event in enumerate(found.events)
+        if event.get("event") == "budget-exceeded"
+        and ("segment" in event or "count" in event)
+    }
+    if any(
+        found.events[position].get("segment") != "feed"
+        or type(found.events[position].get("count")) is not int
+        or not isinstance(found.events[position].get("tier"), str)
+        for position in tagged_budget_events
+    ):
+        raise FormatError("a compact budget marker has invalid row coordinates")
+    last_budget_event = -1
+    for operation_index, entry in enumerate(operations):
+        if entry["version"] != 1 or entry["error"] != BUDGET_EXCEEDED:
+            continue
+        if not _compact_stopped_attempt_shape(
+            entry, "budget", _compact_operation_raw_calls(entry, rows),
+        ):
+            raise FormatError("legacy compact budget stop has an invalid attempt shape")
+        lower_bound = last_budget_event
+        if entry["method"] == "end_feed" and id(entry) in end_feed_markers:
+            boundary = event_positions[id(end_feed_markers[id(entry)])]
+            legacy_match = lambda event: (
+                event.get("tier") in (None, entry["tier"])
+                and active_feed_tiers[event_positions[id(event)]] == entry["tier"]
+            )
+        elif entry["method"] == "feed_piece":
+            if id(entry) != id(operations[-1]):
+                raise FormatError("legacy feed_piece budget stop is not the final operation")
+            prior_markers = [
+                marker for previous in operations[:operation_index]
+                for marker in (
+                    end_feed_markers.get(id(previous)), failure_markers.get(id(previous)),
+                )
+                if marker is not None
+            ]
+            if prior_markers:
+                lower_bound = max(
+                    lower_bound, *(event_positions[id(marker)] for marker in prior_markers),
+                )
+            boundary = first_modern
+            legacy_match = lambda event: (
+                event.get("tier") is None
+                and isinstance(event.get("reason"), str) and bool(event["reason"])
+                and active_feed_tiers[event_positions[id(event)]] == entry["tier"]
+            )
+        else:
+            raise FormatError("legacy compact budget stop has no operation marker")
+        candidates = [
+            position for position, event in enumerate(found.events)
+            if lower_bound < position < boundary and position < first_modern
+            and position not in tagged_budget_events
+            and event.get("event") == "budget-exceeded"
+            and legacy_match(event)
+        ]
+        if len(candidates) != 1:
+            if entry["method"] == "feed_piece":
+                raise FormatError("legacy compact budget stop has no distinct step budget event")
+            raise FormatError("compact budget stop has no distinct preceding budget excess")
+        last_budget_event = candidates[0]
+
+    previous_modern = -1
+    consumed_modern_budget: set[int] = set()
+    for entry in modern:
+        boundary = event_positions[id(operation_markers[id(entry)])]
+        if entry["error"] == BUDGET_EXCEEDED:
+            candidates = [
+                position for position, event in enumerate(found.events)
+                if previous_modern < position < boundary and last_budget_event < position
+                and position in tagged_budget_events
+                and event.get("event") == "budget-exceeded"
+                and event.get("tier") == entry["tier"]
+                and event.get("segment") == "feed"
+                and event.get("count") == entry["row_stop"]
+            ]
+            if len(candidates) != 1:
+                raise FormatError("compact budget stop has no distinct preceding budget excess")
+            last_budget_event = candidates[0]
+            consumed_modern_budget.add(candidates[0])
+        elif entry["error"] is not None:
+            failure_position = event_positions[id(failure_markers[id(entry)])]
+            if not previous_modern < failure_position < boundary:
+                raise FormatError("compact failure event is outside its operation marker range")
+        previous_modern = boundary
+    if consumed_modern_budget != tagged_budget_events:
+        raise FormatError("compact budget markers do not match modern budget stops")
+
+    budget_entries = [entry for entry in operations if entry["error"] == BUDGET_EXCEEDED]
+    if budget_entries:
+        if budget_entries != operations[-1:]:
+            raise FormatError("compact budget stop is not the final operation")
+        entry = budget_entries[-1]
+        budget_position = last_budget_event
+        if budget_position < 0:
+            raise FormatError("compact budget stop has no matched budget event")
+        marker = operation_markers.get(id(entry), end_feed_markers.get(id(entry)))
+        for event in found.events[budget_position + 1:]:
+            if event is marker:
+                continue
+            kind = event.get("event")
+            if (
+                (kind == "segment-close" and event.get("segment") == "feed")
+                or kind in ("end", "state-mutated", "oracle-blocked")
+            ):
+                continue
+            raise FormatError("compact budget stop is followed by session work")
+        trailing_rows = rows[entry["row_stop"]:]
+        if len(trailing_rows) > 1 or any(
+            row.get("row_type") != "segment" or row.get("segment") != "feed"
+            or tiers.get((row["clock_id"], row["segment_seq"])) != entry["tier"]
+            for row in trailing_rows
+        ):
+            raise FormatError("compact budget stop is followed by ledger work")
+
+    state_positions = {
+        index: row for index, row in enumerate(rows)
+        if row["row_type"] == "state" and row["segment"] == "feed" and row.get("input_index") is None
+    }
+    matched_positions: set[int] = set()
+    for entry in operations:
+        method = entry["method"]
+        if entry["error"] is not None or method not in ("end_feed", "retract_source", "replace_source"):
+            continue
+        if method == "end_feed" and marked_state_rows.get(id(entry)) == 0:
+            continue
+        stop = entry["row_stop"]
+        row = state_positions.get(stop)
+        same_place = row is not None and tiers.get((row["clock_id"], row["segment_seq"])) == entry["tier"]
+        if same_place:
+            if stop in matched_positions:
+                raise FormatError("compact operations share a feed state row")
+            matched_positions.add(stop)
+        elif method == "end_feed":
+            raise FormatError("compact end_feed has no matching feed closure row")
+        elif found.done is None or found.done["status"] != "INVALID" or not any(
+            event.get("event") == "state-mutated" and event.get("tier") == entry["tier"]
+            for event in found.events
+        ):
+            raise FormatError("compact source rebuild has no matching feed state row")
+
+    external_rows = Counter(
+        event.get("tier")
+        for event in found.events
+        if event.get("event") == "stored" and event.get("segment") == "feed"
+    )
+    external_rows.update(
+        event.get("tier") for event in found.events
+        if event.get("event") == "restore" and event.get("segment") == "feed"
+    )
+    remaining_rows = Counter()
+    for position, row in state_positions.items():
+        if position not in matched_positions:
+            remaining_rows[tiers.get((row["clock_id"], row["segment_seq"]))] += 1
+    if remaining_rows != external_rows:
+        raise FormatError("compact feed state rows do not match store and restore events")
+
+
+def compact_activity(
+    run: Run, found: Records, world: World, *, count_plain: Callable[[str], int] | None = None,
+    count_prompt: Callable[[str], int] | None = None,
+) -> dict:
+    """Replay compact publications and failures against the source, ledger, and raw output."""
+    if found.rows is None:
+        raise FormatError("compact evidence requires the run ledger")
+    derived = run.derived
+    lines, bad = read_objects(run.path / CALLS_NAME)
+    raw, unpaired, wrong_count = _pair_raw_calls(lines, found.rows)
+    if bad or unpaired or wrong_count:
+        raise FormatError("compact raw calls do not match the ledger")
+    made = {row.get("publication"): row for row in derived.made.values()}
+    if None in made or len(made) != len(derived.made):
+        raise FormatError("compact made texts need distinct publication references")
+    replay = _CompactReplay(run, found, world, raw, dict(made), count_plain, count_prompt)
+    tiers = {(row["clock_id"], row["segment_seq"]): row["tier"]
+             for row in found.rows if row["row_type"] == "segment"}
+    _check_compact_end_feeds(found, found.rows, tiers, derived.compact)
+    asks, counts = {}, Counter()
+    for event in found.events_of("asked"):
+        key = event["item_id"], event["tier"]
+        counts[key] += 1
+        asks[(*key, counts[key])] = event.get("request_sha256")
+    task_positions: dict[tuple, list[int]] = {}
+    for pos, row in enumerate(found.rows):
+        if row["row_type"] == "call" and row["segment"] == "task" and not row["probe"]:
+            key = (row["item_or_piece_id"], tiers[row["clock_id"], row["segment_seq"]], row.get("ask_index"))
+            task_positions.setdefault(key, []).append(pos)
+    checkpoints, seen_checkpoints, contexts, rebuilt, errors = {}, [], [], [], []
+    for entry in derived.compact:
+        if entry["kind"] == COMPACT_RECORD:
+            replay.operation(entry, tiers)
+            if entry["error"] is not None:
+                errors.append((entry["tier"], entry["error"]))
+            elif entry["method"] in ("retract_source", "replace_source"):
+                source = entry["source"]
+                action = "source_retract" if entry["method"] == "retract_source" else "source_replace"
+                rebuilt.append((action, entry["tier"], source.get("replaces", source["root_id"])))
+        elif entry["kind"] == COMPACT_CHECKPOINT:
+            action, key = entry["action"], entry["bundle_sha256"]
+            if action == "save":
+                checkpoints[key] = replay.pieces, replay.state, replay.closed
+            elif key in checkpoints:
+                replay.pieces, replay.state, replay.closed = checkpoints[key]
+            else:
+                raise FormatError("compact restore has no saved revision")
+            seen_checkpoints.append((action, key))
+        else:
+            key = entry["item_id"], entry["tier"], entry["ask_index"]
+            visible = replay.state.visible
+            selected = [] if visible is None else [{"made": made[visible.part.publication]["index"]}]
+            if not replay.closed or entry["parts"] != selected:
+                raise FormatError("compact question does not refer to the current summary revision")
+            stop = entry["row_stop"]
+            positions = task_positions.get(key)
+            if not replay.last_row <= stop < len(found.rows):
+                raise FormatError("compact question context is out of order with its task calls")
+            next_row = found.rows[stop]
+            if (
+                next_row["segment"] != "task" or tiers[next_row["clock_id"], next_row["segment_seq"]] != key[1]
+                or (positions and (positions[0] < replay.last_row or positions[-1] + 1 != stop))
+            ):
+                raise FormatError("compact question context is out of order with its task calls")
+            replay.last_row = stop
+            question = world.question(key[0], run.sealed_mode)
+            if asks.get(key) != entry["question_request_sha256"] or asks[key] != question_request_sha256(
+                question, run.sealed_mode,
+            ):
+                raise FormatError("compact context is not bound to its recorded question")
+            contexts.append(key)
+    seen_contexts = set(contexts)
+    if contexts != list(asks) or set(derived.contexts) != seen_contexts:
+        # A budget cut or rejected question can leave an asked event without a context.
+        failed = {(e.get("item_id"), e.get("tier")) for e in found.events_of("ask-failed")}
+        missing = set(asks) - seen_contexts
+        if found.events_of("budget-exceeded") and asks:
+            last = next(reversed(asks))
+            failed.add(last[:2])
+        if (
+            contexts != [key for key in asks if key in seen_contexts] or set(derived.contexts) != seen_contexts
+            or any(key[:2] not in failed for key in missing)
+        ):
+            raise FormatError("compact question contexts do not match recorded requests")
+    if seen_checkpoints != [(e["event"], e["bundle_sha256"]) for e in found.events
+                            if e.get("event") in ("save", "restore")]:
+        raise FormatError("compact checkpoint history does not match recorded save and restore events")
+    if rebuilt != [(e.get("reason"), e.get("tier"), e.get("root_id")) for e in found.events_of("rebuild")]:
+        raise FormatError("compact source changes do not match the recorded rebuilds")
+    failed_groups = {(event.get("tier"), event.get("error_code")) for event in found.events_of("group-failed")}
+    if any(pair not in failed_groups for pair in errors if pair[1] != BUDGET_EXCEEDED):
+        raise FormatError("compact failure does not match the recorded group error")
+    if any(error == BUDGET_EXCEEDED for _, error in errors) and not found.events_of("budget-exceeded"):
+        raise FormatError("compact interruption has no recorded budget excess")
+    if errors and (found.done is None or found.done["status"] != "INVALID"):
+        raise FormatError("a failed compact operation requires DONE INVALID")
+    if replay.fed_rows != {i for i, row in enumerate(found.rows)
+                          if row["row_type"] == "state" and row["segment"] == "feed"
+                          and row["input_index"] is not None}:
+        raise FormatError("compact source replay is missing an operation")
+    if replay.made or replay.used_calls != {row["call_index"] for row in found.rows
+                                           if row["row_type"] == "call" and row["segment"] == "feed"}:
+        raise FormatError("compact source replay is missing a summary chunk or publication")
+    return {key: replay.counts[key] for key in COMPACT_COUNTS}
+
+
+def is_bm25_arm(arm: str) -> bool:
+    """Whether the registered implementation for `arm` is the canonical BM25 module."""
+    try:
+        module = arm_module(arm)
+    except ContractError:
+        return False
+    return module is rag_arm and getattr(module, "CONTEXT_FROM_RECORDS", False) is True
+
+
+def _rag_source_pieces(world: World, tier: str) -> tuple[SourcePiece, ...]:
+    """Convert the learner-visible clean-world stream into adapter source pieces."""
+    return tuple(
+        SourcePiece.from_payload({
+            "kind": world.rendering,
+            "text": piece.text,
+            "session": piece.session,
+            "seq": piece.seq,
+            "piece_id": piece.piece_id,
+        })
+        for piece in world.pieces(tier)
+    )
+
+
+def _rag_search_contexts(
+    run: Run, found: Records, world: World, mode: str,
+) -> tuple[dict[tuple[str, str, int], tuple[SourcePiece, ...]], dict | None]:
+    """Independently replay every BM25 search and match its ordered derived record."""
+    expected: dict[tuple[str, str, int], tuple[SourcePiece, ...]] = {}
+    counts: Counter[tuple[str, str]] = Counter()
+    indexes = {}
+    allowed = {tier: set(world.item_ids(tier)) for tier in run.tiers}
+    for event in found.events:
+        if event.get("event") != "asked":
+            continue
+        item_id, tier = event.get("item_id"), event.get("tier")
+        if (
+            not isinstance(item_id, str) or not _ITEM_ID.fullmatch(item_id)
+            or not isinstance(tier, str) or tier not in allowed
+        ):
+            raise FormatError("a recorded BM25 question has an invalid item or tier")
+        if item_id not in allowed[tier]:
+            return expected, {"kind": "asked", "item_id": item_id, "tier": tier}
+        try:
+            question = world.question(item_id, mode)
+        except FormatError:
+            return expected, {"kind": "asked", "item_id": item_id, "tier": tier}
+        if event.get("request_sha256") != question_request_sha256(question, mode):
+            return expected, {"kind": "asked", "item_id": item_id, "tier": tier}
+        counts[item_id, tier] += 1
+        ask_index = counts[item_id, tier]
+        key = item_id, tier, ask_index
+        if tier not in indexes:
+            indexes[tier] = rag_arm.BM25Index(pieces=_rag_source_pieces(world, tier))
+        selected = indexes[tier].select(question.question)
+        references = [{"piece": piece.root_id} for piece in selected]
+        if run.derived.contexts.get(key) != references:
+            return expected, {"kind": "context", "item_id": item_id, "tier": tier}
+        expected[key] = selected
+
+    if run.derived.made or run.derived.requests:
+        raise FormatError("a BM25 run contains generated or diagnostic context records")
+    if set(run.derived.contexts) != set(expected):
+        wrong = sorted(set(run.derived.contexts) ^ set(expected))
+        if wrong:
+            item_id, tier, _ = wrong[0]
+            return expected, {"kind": "context", "item_id": item_id, "tier": tier}
+    return expected, None
+
+
+def question_activity(
+    run: Run, found: Records, tiers: Sequence[str],
+) -> dict[str, dict[str, int]] | None:
+    """Count first logical BM25 questions after their search evidence has been checked.
+
+    Reasks must also have a derived search row, but they do not add to the four first-ask
+    counters. PMI's multiple rows and generation retries count as one answer request here;
+    the existing model-call totals retain their own retry and row costs.
+    """
+    if not is_bm25_arm(run.arm):
+        return None
+    selected = tuple(tiers)
+    counts: Counter[tuple[str, str]] = Counter()
+    asked: dict[str, set[str]] = {tier: set() for tier in selected}
+    for event in found.events:
+        if event.get("event") != "asked":
+            continue
+        item_id, tier = event.get("item_id"), event.get("tier")
+        if tier not in asked or not isinstance(item_id, str):
+            continue
+        counts[item_id, tier] += 1
+        asked[tier].add(item_id)
+    expected_searches = {
+        (item_id, tier, index)
+        for (item_id, tier), amount in counts.items()
+        if tier in asked
+        for index in range(1, amount + 1)
+    }
+    recorded_searches = {
+        key for key in run.derived.contexts if key[1] in asked
+    }
+    if recorded_searches != expected_searches:
+        raise FormatError("BM25 search evidence does not cover each question and reask")
+
+    task_calls = list(_task_calls(found.rows or ()))
+    first_calls = {
+        key for key, _ in _first_task_calls(task_calls, found.events, _read_reasks(run))
+        if key[1] in asked
+    }
+    unavailable_first = {
+        (event.get("item_id"), event.get("tier"))
+        for event in found.events
+        if event.get("event") == "unavailable" and event.get("ask_index") == 1
+        and event.get("tier") in asked
+    }
+    result = {}
+    for tier in selected:
+        first_asked = {(item_id, tier) for item_id in asked[tier]}
+        first_searched = {
+            (item_id, tier) for item_id in asked[tier]
+            if (item_id, tier, 1) in recorded_searches
+        }
+        first_answered = {key for key in first_calls if key[1] == tier}
+        first_unavailable = {key for key in unavailable_first if key[1] == tier}
+        if (
+            first_searched != first_asked
+            or first_answered & first_unavailable
+            or first_answered | first_unavailable != first_asked
+        ):
+            raise FormatError("BM25 question activity does not match its search and answer evidence")
+        result[tier] = {
+            "asked": len(first_asked),
+            "searched": len(first_searched),
+            "answer_calls": len(first_answered),
+            "unavailable": len(first_unavailable),
+        }
+    return result
 
 
 def _pair_raw_calls(
@@ -923,10 +2022,92 @@ def _pair_raw_calls(
         by_index[index] = line
         if (
             line.get("call_kind") != row["call_kind"]
+            or "item_or_piece_id" not in line
             or line.get("item_or_piece_id") != row["item_or_piece_id"]
         ):
             unpaired.add(index)
     return by_index, unpaired, len(lines) != len(call_rows)
+
+
+def _check_context_reasks(
+    run: Run,
+    world: World,
+    mode: str,
+    chat_template: bool | None,
+    tokenizer: object | None,
+    contexts: Mapping[
+        tuple[str, str, int], Sequence[SourcePiece | GeneratedText | DiagnosticPart],
+    ],
+    reasks: Sequence[Mapping],
+    task_calls: Sequence[tuple[tuple[str, str], Mapping]],
+    by_index: Mapping[int, Mapping],
+    unavailable: Mapping[tuple[str, str, int], Sequence[Mapping]],
+) -> dict | None:
+    """Check repeated requests, including their raw calls or unavailable proofs."""
+    expected = {key for key in contexts if key[2] > 1}
+    seen: set[tuple[str, str, int]] = set()
+    calls: dict[tuple[str, str, int], list[tuple[Mapping, Mapping]]] = {}
+    for (item_id, tier), row in task_calls:
+        if row.get("probe"):
+            continue
+        index = row.get("ask_index")
+        if type(index) is not int or index < 1:
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+        key = item_id, tier, index
+        calls.setdefault(key, []).append((row, by_index.get(row["call_index"], {})))
+    for row in reasks:
+        item_id, tier, index = row.get("item_id"), row.get("tier"), row.get("ask_index")
+        key = item_id, tier, index
+        if (
+            not isinstance(item_id, str) or not isinstance(tier, str)
+            or type(index) is not int or key not in expected or key in seen
+        ):
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+        seen.add(key)
+        question = world.question(item_id, mode)
+        parts = request_parts(
+            run.arm, contexts[key], question, mode, chat_template=chat_template,
+        )
+        attempt_calls = calls.get(key, ())
+        attempt_proofs = unavailable.get(key, ())
+        answer = row.get("answer")
+        if not isinstance(answer, Mapping):
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+        declined = answer.get("response_kind") == "unavailable"
+        if declined:
+            if attempt_calls or not _unavailable_matches(
+                attempt_proofs, run.execution["harness"]["served_context_w"], parts,
+                arm_settings(run.arm, chat_template)["answer_reserve_tokens"],
+                run=run, tokenizer=tokenizer, chat_template=chat_template, ask_index=index,
+            ):
+                return {"kind": "unavailable", "item_id": item_id, "tier": tier}
+            continue
+        if attempt_proofs:
+            return {"kind": "unavailable", "item_id": item_id, "tier": tier}
+        if not attempt_calls:
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+        prediction = scoring.Prediction(
+            item_id=item_id,
+            tier=tier,
+            raw_text=answer.get("raw_text", ""),
+            retry_texts=tuple(answer.get("retry_texts", ())),
+            response_kind=answer.get("response_kind", "answer"),
+            logprobs_by_option=answer.get("logprobs_by_option"),
+            ask_back_struct=answer.get("ask_back_struct"),
+        )
+        expected_hashes = _request_hashes(parts)
+        sent = [
+            (line.get("prompt_sha256"), line.get("continuation_sha256"))
+            for call, line in attempt_calls if call["retry_index"] == 0
+        ]
+        if sent != expected_hashes:
+            return {"kind": "request", "item_id": item_id, "tier": tier}
+        if not _arm_answer(parts, prediction, attempt_calls):
+            return {"kind": "answer", "item_id": item_id, "tier": tier}
+    if seen != expected:
+        item_id, tier, _ = min(expected ^ seen)
+        return {"kind": "answer", "item_id": item_id, "tier": tier}
+    return None
 
 
 def compare_questions(
@@ -935,8 +2116,20 @@ def compare_questions(
     world: World,
     predictions: Sequence[scoring.Prediction],
     chat_template: bool | None,
+    diagnostic: DiagnosticInput | None = None,
+    *,
+    tokenizer: object | None = None,
 ) -> dict | None:
     """첫 물음의 요청, 답과 불가의 근거. 처음 다른 자리나 None."""
+    mode = run.sealed_mode
+    compact = is_compact_arm(run.arm)
+    rag_contexts = None
+    if is_bm25_arm(run.arm):
+        if mode is None:
+            return None
+        rag_contexts, difference = _rag_search_contexts(run, found, world, mode)
+        if difference is not None:
+            return difference
     lines, bad_lines = read_objects(run.path / CALLS_NAME)
     by_index, unpaired, wrong_count = _pair_raw_calls(lines, found.rows)
     task_calls = list(_task_calls(found.rows))
@@ -946,6 +2139,7 @@ def compare_questions(
         first_calls.setdefault(key, []).append((row, by_index.get(row["call_index"], {})))
     unpaired_items = {key for key, row in task_calls if row["call_index"] in unpaired}
     unindexed_items: set[tuple[str, str]] = set()
+    indexed = False
     max_ask: dict[tuple[str, str], int] = {}
 
     def see_index(key: tuple[str, str], row: Mapping) -> None:
@@ -956,12 +2150,14 @@ def compare_questions(
         if row["probe"]:
             continue
         see_index(key, row)
-        if row.get("ask_index") is None:
+        if "ask_index" in row:
+            indexed = True
+        else:
             unindexed_items.add(key)
     failed: set[tuple[str, str]] = set()
     asked: dict[tuple[str, str], Mapping] = {}
     asked_count: Counter[tuple[str, str]] = Counter()
-    unavailable: dict[tuple[str, str], list[Mapping]] = {}
+    unavailable: dict[tuple[str, str, int], list[Mapping]] = {}
     misplaced: set[tuple[str, str]] = set()
     for event in found.events:
         name = event.get("event")
@@ -977,20 +2173,21 @@ def compare_questions(
             if type(index) is not int or index < 1 or asked_count[key] != index:
                 misplaced.add(key)
                 max_ask.setdefault(key, 0)
-            elif index == 1:
-                unavailable.setdefault(key, []).append(event)
+            else:
+                unavailable.setdefault((*key, index), []).append(event)
     for reask in reasks:
         see_index((reask.get("item_id"), reask.get("tier")), reask)
     uncounted = {key for key, index in max_ask.items() if index > asked_count[key]}
 
-    mode = run.sealed_mode
     window = run.execution["harness"]["served_context_w"]
     reserve = MAX_NEW_TOKENS
     listed = None
     if run.in_arm_group:
         reserve = arm_settings(run.arm, chat_template)["answer_reserve_tokens"]
-        if getattr(arm_module(run.arm), "CONTEXT_FROM_RECORDS", False):
+        if getattr(arm_module(run.arm), "CONTEXT_FROM_RECORDS", False) or diagnostic is not None:
             listed = run.derived
+    if diagnostic is not None:
+        listed = run.derived
 
     for prediction in predictions:
         item_id, tier = prediction.item_id, prediction.tier
@@ -1003,7 +2200,14 @@ def compare_questions(
         calls = first_calls.get(key, ())
         parts = None
         if run.in_arm_group:
-            context = world.pieces(tier) if listed is None else listed.parts_for(world, item_id, tier)
+            if diagnostic is not None:
+                context = listed.diagnostic_parts(diagnostic, world, item_id, tier, mode)
+            elif rag_contexts is not None:
+                context = rag_contexts.get((item_id, tier, 1))
+                if context is None:
+                    return {"kind": "context", **place}
+            else:
+                context = world.pieces(tier) if listed is None else listed.parts_for(world, item_id, tier)
             if context is None:
                 return {"kind": "context", **place}
             parts = request_parts(
@@ -1026,9 +2230,17 @@ def compare_questions(
             and event.get("request_sha256") != question_request_sha256(question, mode)
         ):
             return {"kind": "asked", **place}
+        prompt_bound = rag_contexts is not None or compact or run.is_diagnostic
+        if declined and calls and prompt_bound:
+            return {"kind": "unavailable", **place}
         if key in misplaced or (
-            declined and not _unavailable_matches(unavailable.get(key, ()), window, parts, reserve)
+            declined and not _unavailable_matches(
+                unavailable.get((*key, 1), ()), window, parts, reserve,
+                run=run, tokenizer=tokenizer, chat_template=chat_template,
+            )
         ):
+            return {"kind": "unavailable", **place}
+        if not declined and unavailable.get((*key, 1)) and prompt_bound:
             return {"kind": "unavailable", **place}
         if key in unpaired_items:
             return {"kind": "answer", **place}
@@ -1043,6 +2255,26 @@ def compare_questions(
         if not matches:
             return {"kind": "answer", **place}
 
+    contexts = rag_contexts
+    if diagnostic is not None:
+        contexts = {
+            key: listed.diagnostic_parts(
+                diagnostic, world, key[0], key[1], mode, ask_index=key[2],
+            )
+            for key in listed.requests
+        }
+    elif compact:
+        contexts = {
+            key: tuple(GeneratedText(listed.made[part["made"]]["text"]) for part in parts)
+            for key, parts in listed.contexts.items()
+        }
+    if contexts is not None:
+        if difference := _check_context_reasks(
+            run, world, mode, chat_template, tokenizer, contexts, reasks,
+            task_calls, by_index, unavailable,
+        ):
+            return difference
+
     for item_id, tier in max_ask:
         if not (isinstance(item_id, str) and _ITEM_ID.fullmatch(item_id) and tier in vocab.TIERS):
             continue
@@ -1051,7 +2283,15 @@ def compare_questions(
             return {"kind": "asked", "item_id": item_id, "tier": tier}
         if key in misplaced:
             return {"kind": "unavailable", "item_id": item_id, "tier": tier}
-    if bad_lines or wrong_count or unpaired:
+    mixed_indexes = indexed and bool(unindexed_items)
+    if mixed_indexes and not (bad_lines or wrong_count or unpaired):
+        for (item_id, tier), row in task_calls:
+            if (
+                "ask_index" not in row and not row["probe"]
+                and isinstance(item_id, str) and _ITEM_ID.fullmatch(item_id) and tier in vocab.TIERS
+            ):
+                return {"kind": "answer", "item_id": item_id, "tier": tier}
+    if bad_lines or wrong_count or unpaired or mixed_indexes:
         if predictions:
             first = predictions[0]
             return {"kind": "answer", "item_id": first.item_id, "tier": first.tier}

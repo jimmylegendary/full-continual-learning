@@ -2,14 +2,13 @@
 
 차례는 인자와 봉인의 확인(읽기 방식, sealed의 봉인) → 세계 폴더의 계약 검사 → 세계 대조 → 무결 검사 →
 세계 내용의 대조 → 옮긴 예측 합치기 → 계약의 `score_run`이다. 앞의 둘에서 걸리거나 옮길 수 있는 문항을
-다시 계산하다가 저장 장치의 읽기가 실패하면 아무 파일도 쓰지 않고 종료 코드 2다. 계약에 맞지만 그 run의
-것이 아닌 세계는 INVALID 사유에 적고 두 파일을 쓴다(3).
+다시 계산하다가 저장 장치의 읽기가 실패하면 아무 파일도 쓰지 않고 종료 코드 2다.
 
 **판정하지 않는다.** 결과 상태는 늘 NOT RUN, 등급은 0이다. run을 근거로 쓸 수 있는지는
 `score_meta.json`의 `evidence_eligible`과 그것을 막은 조건의 이름(`evidence_blockers`)에 있다.
 
-`score_meta.json`은 `result.json`에 자리가 없는 사실이다. 시각을 넣지 않으므로 다시 채점하면 두 파일이
-같은 bytes다.
+`score_meta.json`은 `result.json`에 자리가 없는 사실이다. 비교값은 별도 proof 파일에서 run manifest와
+`DONE`에 묶는다. 시각을 넣지 않으므로 다시 채점하면 result와 metadata의 bytes가 재현된다.
 
 **묶음.** 두 파일은 `DONE` 뒤에 생겨 그 목록에 없다. 그래서 채점한 때의 run manifest와 `DONE`의 sha256을
 `score_meta.json`에 적고, 두 파일을 읽어 값을 싣는 쪽은 `check_scored`로 지금의 것과 견준다. 장부의 줄은
@@ -34,15 +33,16 @@ from pathlib import Path
 from fcl.bench.arms.carry import (
     CARRIED_FILE,
     CARRY_ARMS,
+    CarryPlan,
     Carried,
     Cell,
+    parse_carried,
     plan_carry,
-    read_carried,
     request_bytes,
 )
-from fcl.bench.eval import integrity, places
+from fcl.bench.eval import integrity, oracle_input, places
 from fcl.bench.eval.integrity import SCORE_META_FILE, Records, Run, World, told
-from fcl.contracts import files, matching, scoring, vocab
+from fcl.contracts import ledger, matching, scoring, vocab
 from fcl.contracts.canon import (
     check_record,
     closed_object,
@@ -53,26 +53,34 @@ from fcl.contracts.canon import (
     pattern,
     sha256_hex,
 )
-from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError, SealError
+from fcl.contracts.diagnostic import DIAGNOSTIC_NAME, DiagnosticInput, read_input
+from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
 from fcl.contracts.scoring import Prediction, RunState
-from fcl.contracts.seal import check_world_seal, verify_seal
 from fcl.runtime import manifest as records
 from fcl.runtime.paths import check_under_results
 from fcl.runtime.recorder import METRICS_NAME
 
-SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v2"
+SCORE_META_SCHEMA_VERSION = "fcl.score-meta/v3"
 CODE_SOURCES = ("git", "bootstrap")  # 근거로 쓸 수 있는 코드의 출처. `test`는 시험이 준 값이다
+_CARRIED_LINE = re.compile(r"^옮긴 기록의 ([1-9][0-9]*)번째 줄\(")
 
 _SHA256 = pattern(vocab.SHA256_PATTERN)
 _BOOL = {"type": "boolean"}
 _COUNT = {"type": "integer", "minimum": 0}
 _TIER = {"enum": list(vocab.TIERS)}
 _CHECKED = nullable(_BOOL)  # null은 보지 못했다는 뜻이다
+_ACTIVITY = closed_object(
+    {name: _COUNT for name in ("asked", "searched", "answer_calls", "unavailable")}
+)
+_ACTIVITY_BY_TIER = closed_object({}, {tier: _ACTIVITY for tier in vocab.TIERS})
 
 BLOCKERS = (
     "invalid_reasons", "ledger_match", "weights_origin", "code_dirty", "code_source",
-    "done_status", "interim", "stream_match", "question_match",
+    "done_status", "interim", "stream_match", "question_match", "diagnostic_arm",
 )  # fmt: skip
+_COMPARISON_FIELDS = (
+    "stream_match", "stream_difference", "question_match", "question_difference",
+)
 
 _SCORE_META = compile_schema(
     closed_object(
@@ -125,7 +133,9 @@ _SCORE_META = compile_schema(
             "retried_items": _COUNT,
             # 다시 물은 문항 가운데 첫 답이 정식 판정으로는 형식 실패가 아닌 것
             "retry_judgement_differs": _COUNT,
-        }
+        },
+        # Optional so existing v3 scoring files remain readable.
+        {"question_activity": nullable(_ACTIVITY_BY_TIER)},
     )
 )
 
@@ -153,6 +163,151 @@ def _is_carried_of(run: Run, result: Mapping, *, was_read: bool) -> bool:
         return there and listed is None
 
 
+def _carried_counts(lines: Sequence[Carried]) -> dict[str, int]:
+    return dict(Counter(line.tier for line in lines))
+
+
+def _verified_carried_counts(run: Run, result: Mapping) -> dict[str, int] | None:
+    """Rebuild the accepted carry counts from the sealed result and current carry rows."""
+    path = run.path / CARRIED_FILE
+    try:
+        if not records.may_exist(path):
+            return {}
+        moved = parse_carried(path.read_bytes())
+    except (ContractError, OSError):
+        return None
+    if not moved:
+        return None
+
+    rejected = {
+        int(match.group(1))
+        for reason in result["invalid_reasons"]
+        if (match := _CARRIED_LINE.match(reason)) is not None
+    }
+    scored = {(item["item_id"], item["tier"]) for item in result["items"]}
+    tiers = set(result["tiers"])
+    approved = [
+        line
+        for number, line in enumerate(moved, start=1)
+        if number not in rejected
+        and line.tier in tiers
+        and (line.item_id, line.source_tier) in scored
+        and (line.item_id, line.tier) in scored
+    ]
+    return _carried_counts(approved)
+
+
+def _verified_evidence_blockers(
+    run: Run, result: Mapping, meta: Mapping, done: Mapping | None,
+) -> list[str]:
+    """Derive evidence blockers from result, run, DONE, and the recorded comparisons."""
+    code = run.manifest["code"]
+    origin = run.weights_origin
+    holds = {
+        "invalid_reasons": not result["invalid_reasons"],
+        "ledger_match": integrity.ledger_match(meta["ledger_checks"]) is True,
+        "weights_origin": origin == "pinned-revision",
+        "code_dirty": not code["dirty"],
+        "code_source": code.get("source") in CODE_SOURCES,
+        "done_status": done is not None and done["status"] == "OK",
+        "interim": not meta["interim"],
+        "stream_match": meta["stream_match"] is True,
+        "question_match": meta["question_match"] is True,
+        "diagnostic_arm": not run.is_diagnostic,
+    }
+    return [name for name in BLOCKERS if not holds[name]]
+
+
+def _comparison_sha256(run: Run, done_sha256: str | None, meta: Mapping) -> str:
+    """Bind score-time comparisons to this run manifest and its checked end mark."""
+    return sha256_hex(json_bytes({
+        "manifest_sha256": run.manifest_sha256,
+        "done_sha256": done_sha256,
+        **{name: meta[name] for name in _COMPARISON_FIELDS},
+    }))
+
+
+def _comparison_sha256_bytes(run: Run, done_sha256: str | None, meta: Mapping) -> bytes:
+    return f"{_comparison_sha256(run, done_sha256, meta)}\n".encode("ascii")
+
+
+def _read_comparison_proof(run: Run) -> bytes | None:
+    path = run.path / integrity.SCORE_COMPARISONS_FILE
+    try:
+        places.check_regular(path)
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except (FormatError, OSError):
+        raise ContractError(
+            LEDGER_MISMATCH,
+            f"report: the run changed after it was scored ({integrity.SCORE_COMPARISONS_FILE})",
+        ) from None
+
+
+def write_comparison_proof(path: Path, run: Run, meta: Mapping) -> None:
+    """Write the plaintext digest that binds comparisons to the manifest and score-time DONE."""
+    path.write_bytes(_comparison_sha256_bytes(run, meta["done_sha256"], meta))
+
+
+def _legacy_comparisons_need_world(meta: Mapping) -> bool:
+    """An unanchored legacy result cannot retain evidence eligibility without a world."""
+    return meta["evidence_eligible"] is True
+
+
+def _hide_unverified_legacy_comparisons(
+    run: Run, result: Mapping, meta: Mapping, done: Mapping | None,
+) -> dict:
+    """Keep a legacy ineligible score readable while removing its unverified claims."""
+    found = {**meta, **dict.fromkeys(_COMPARISON_FIELDS)}
+    if "question_activity" in found:
+        found["question_activity"] = None
+    found["evidence_blockers"] = _verified_evidence_blockers(run, result, found, done)
+    found["evidence_eligible"] = not found["evidence_blockers"]
+    return found
+
+
+def _check_comparisons_against_world(
+    run: Run, result: Mapping, meta: Mapping, *, oracle_dir: str | os.PathLike,
+    tokenizer: str | os.PathLike | None, seal_file: str | os.PathLike | None,
+    expected_seal: str | None,
+) -> None:
+    """Recompute the comparison evidence with the supplied world and run records."""
+    verified = evaluate(
+        run.path, oracle_dir, result["mode"], interim=meta["interim"],
+        seal_file=seal_file, expected_seal=expected_seal, tokenizer=tokenizer,
+    )
+    compared = (*_COMPARISON_FIELDS, "evidence_blockers", "evidence_eligible")
+    if any(meta[name] != verified.meta[name] for name in compared):
+        raise ContractError(
+            LEDGER_MISMATCH, "report: score metadata does not match the verified world",
+        )
+
+
+def _scoring_metadata_matches(
+    run: Run, result: Mapping, meta: Mapping, done: Mapping | None,
+) -> bool:
+    code = run.manifest["code"]
+    origin = run.weights_origin
+    blockers = _verified_evidence_blockers(run, result, meta, done)
+    return (
+        result["ledger_match"] == integrity.ledger_match(meta["ledger_checks"])
+        and meta["invalid_reasons"] == result["invalid_reasons"]
+        and meta["weights_origin"] == origin
+        and meta["rehearsal"] == (origin == "random-init")
+        and meta["code_dirty"] == code["dirty"]
+        and meta["code_source"] == code.get("source")
+        and meta["arm_manifest_compared"] == run.in_arm_group
+        and meta["sealed_readout_mode"] == run.sealed_mode
+        and meta["interim"] == (not records.may_exist(run.path / records.DONE_NAME))
+        and (meta["stream_match"] is False) == (meta["stream_difference"] is not None)
+        and (meta["question_match"] is False) == (meta["question_difference"] is not None)
+        and meta["evidence_blockers"] == blockers
+        and meta["evidence_eligible"] == (not blockers)
+        and meta["carried_items"] == _verified_carried_counts(run, result)
+    )
+
+
 class ScoringFilesFormatError(FormatError):
     """읽은 채점 파일의 형식이나 판이 맞지 않는다."""
 
@@ -172,8 +327,17 @@ def check_scored(run: Run) -> tuple[dict, dict]:
     return result, meta
 
 
-def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
-    """채점 파일과 함께 그 hash가 맞은 DONE의 레코드를 돌려준다."""
+def check_scored_with_done(
+    run: Run, *, oracle_dir: str | os.PathLike | None = None,
+    tokenizer: str | os.PathLike | None = None,
+    seal_file: str | os.PathLike | None = None, expected_seal: str | None = None,
+) -> tuple[dict, dict, dict | None]:
+    """채점 파일과 함께 그 hash가 맞은 DONE의 레코드를 돌려준다.
+
+    world를 주지 않으면 sidecar proof를 현재 manifest·DONE·비교 metadata에 대조한다. proof가 없는 과거
+    결과는 자격이 없어야 비교값을 unknown으로 낮춰 돌려준다. world를 주면 sealed 접근을 검증하고
+    stream·question 비교와 근거 자격을 run 기록에서 다시 계산한다.
+    """
     try:
         data = (run.path / scoring.RESULT_FILE).read_bytes()
         meta_data = (run.path / SCORE_META_FILE).read_bytes()
@@ -221,6 +385,16 @@ def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
         raise ContractError(LEDGER_MISMATCH, done_changed)
     if not _is_carried_of(run, result, was_read=meta["carried_items"] is not None):
         raise ContractError(LEDGER_MISMATCH, carried_changed)
+    if not _scoring_metadata_matches(run, result, meta, done):
+        raise ContractError(LEDGER_MISMATCH, "report: score metadata does not match the verified score")
+    proof = _read_comparison_proof(run)
+    if proof is not None and proof != _comparison_sha256_bytes(run, mark.sha256, meta):
+        raise ContractError(LEDGER_MISMATCH, f"{changed} ({integrity.SCORE_COMPARISONS_FILE})")
+    if proof is None and oracle_dir is None and _legacy_comparisons_need_world(meta):
+        raise ContractError(LEDGER_MISMATCH, "report: score comparisons are not bound to the verified score")
+    if proof is None and oracle_dir is None:
+        meta = _hide_unverified_legacy_comparisons(run, result, meta, done)
+    _check_question_activity(run, result, meta)
     if valid:
         try:
             integrity.check_done_files(run, done)
@@ -228,7 +402,43 @@ def check_scored_with_done(run: Run) -> tuple[dict, dict, dict | None]:
             raise ContractError(LEDGER_MISMATCH, changed) from None
     if mismatched_done:
         raise MissingDoneHash(LEDGER_MISMATCH, done_changed)
+    if oracle_dir is not None:
+        _check_comparisons_against_world(
+            run, result, meta, oracle_dir=oracle_dir, tokenizer=tokenizer,
+            seal_file=seal_file, expected_seal=expected_seal,
+        )
     return result, meta, done
+
+
+def _check_question_activity(run: Run, result: Mapping, meta: Mapping) -> None:
+    """Activity exists only for a fully checked run whose arm is the registered BM25 arm."""
+    activity = meta.get("question_activity")
+    if activity is None:
+        return
+    if (
+        not integrity.is_bm25_arm(run.arm)
+        or meta["question_match"] is not True
+        or meta["stream_match"] is not True
+        or integrity.ledger_match(meta["ledger_checks"]) is not True
+        or result["invalid_reasons"]
+        or set(activity) != set(result["tiers"])
+    ):
+        raise ContractError(LEDGER_MISMATCH, "report: search activity does not match the scored run")
+    if any(
+        counts["asked"] != counts["searched"]
+        or counts["asked"] != counts["answer_calls"] + counts["unavailable"]
+        for counts in activity.values()
+    ):
+        raise ContractError(LEDGER_MISMATCH, "report: search activity counts do not balance")
+    for tier, counts in activity.items():
+        by_type = result["tiers"][tier]["by_type"].values()
+        scored_asked = sum(summary["n"] for summary in by_type)
+        scored_unavailable = sum(
+            summary["categories"]["unavailable"]
+            for summary in result["tiers"][tier]["by_type"].values()
+        )
+        if counts["asked"] != scored_asked or counts["unavailable"] != scored_unavailable:
+            raise ContractError(LEDGER_MISMATCH, "report: search activity differs from scored items")
 
 
 def _check_ledger_hash(run: Run, expected: str | None, name: str) -> None:
@@ -251,8 +461,9 @@ def check_ledger_inputs(run: Run, line: Mapping) -> None:
     _check_ledger_hash(run, line.get("metrics_sha256"), METRICS_NAME)
 
 
-def check_ledger_line(run: Run, line: Mapping) -> None:
-    """장부의 한 줄에 적힌 세 hash가 지금 run 폴더의 파일의 것인가. 다르면 LEDGER_MISMATCH다."""
+def check_ledger_line(run: Run, line: Mapping, *, phase: str = ledger.DEFAULT_PHASE) -> None:
+    """The ledger row must have the requested phase and match the three file hashes."""
+    ledger.check_ledger_phase(line, phase)
     check_ledger_inputs(run, line)
     _check_ledger_hash(run, line.get("result_sha256"), scoring.RESULT_FILE)
 
@@ -285,27 +496,134 @@ def _open_world(
     expected_seal: str | None,
 ) -> World:
     """`--oracle-dir`의 상위 폴더. sealed 세계는 봉인을 확인한 뒤에만 연다. 계약을 어긴 폴더는 거부한다."""
-    oracle = Path(os.path.abspath(oracle_dir))
-    if oracle.name != "oracle":
-        raise FormatError("--oracle-dir is a folder named oracle in a world folder")
+    root, manifest = oracle_input.open_oracle(
+        oracle_dir, split=run.data["split_id"], expected_world=run.data["world_sha256"],
+        seal_file=seal_file, expected_seal=expected_seal,
+        sealed_hash=run.data["seal_manifest_sha256"],
+    )
     try:
-        os.listdir(oracle)
-        manifest = files.read_world_manifest(oracle.parent)
-    except (OSError, FormatError) as error:
-        raise FormatError(f"--oracle-dir is not in a world folder ({told(error)})") from None
-    if (seal_file is None) != (expected_seal is None):
-        raise SealError("the seal file and its expected hash come together")
-    if seal_file is not None:
-        check_world_seal(manifest, verify_seal(seal_file, expected_seal))
-    elif "sealed" in (manifest["split"], run.data["split_id"]):
-        raise SealError("a sealed world is opened with its seal file and the expected hash")
-    try:
-        if found := files.validate_world_dir(oracle.parent):
-            first = f"{found[0].code} {found[0].path}"
-            raise FormatError(f"the world folder breaks the contract: {first}")
-        return World(oracle.parent, run.rendering)
+        world = World(root, run.rendering)
+        if world.manifest != manifest or world.sha256 != run.data["world_sha256"]:
+            raise FormatError("the world changed after the manifest was verified")
+        return world
     except OSError as error:
         raise FormatError(f"the world folder cannot be read ({told(error)})") from None
+
+
+def verify_diagnostic(
+    run: Run, world: World, tokenizer_path: str | os.PathLike | None,
+) -> DiagnosticInput:
+    """Read the submission once and compare it with an independently generated projection."""
+    seal = run.execution.get("diagnostic_input")
+    if seal is None:
+        raise FormatError("diagnostic input: the run did not seal a projection")
+    tokenizer = oracle_input.load_tokenizer(tokenizer_path, run.manifest["model"]["tokenizer_sha256"])
+    given = read_input(run.path / DIAGNOSTIC_NAME, seal["sha256"])
+    canonical = oracle_input.build_input(
+        world.root, world.manifest, rendering=run.rendering, tiers=run.tiers, arm=run.arm,
+        harness_seed=run.execution["seeds"]["harness_seed"], tokenizer=tokenizer,
+        k=seal["k"], fill_tokens=seal["fill_tokens"],
+    )
+    if given.data != canonical.data:
+        raise FormatError("diagnostic input: the submission differs from independently reconstructed bytes")
+    if any(cell.status != "ready" for cell in canonical.cells.values()):
+        raise FormatError("diagnostic input: the run contains a NOT RUN tier")
+    return canonical
+
+
+class _RuntimePromptTokenizer:
+    """Local tokenizer-only view that mirrors the runtime prompt token count."""
+
+    _FILES = (
+        "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json",
+        "chat_template.jinja", "config.json",
+    )
+
+    def __init__(
+        self, path: str | os.PathLike, model: Mapping
+    ):
+        from fcl.contracts.diagnostic import checked_path
+        from tokenizers import Tokenizer
+
+        given = Path(path)
+        source = given.parent if given.name == "tokenizer.json" else given
+        file_hashes = model["files"]
+        names = [name for name in self._FILES if name in file_hashes]
+        if "tokenizer.json" not in names:
+            raise FormatError("score: the tokenizer file is not in the model manifest")
+        if file_hashes["tokenizer.json"] != model["tokenizer_sha256"]:
+            raise FormatError("score: model tokenizer hash does not match its file list")
+        if model["chat_template_sha256"] is not None and not any(
+            name != "tokenizer.json" for name in names
+        ):
+            raise FormatError("score: chat template assets are not in the model manifest")
+        folder = None
+        verified = {}
+        for name in names:
+            path = checked_path(source / name)
+            try:
+                data = path.read_bytes()
+            except OSError as error:
+                raise FormatError(
+                    f"score: model tokenizer file cannot be read ({type(error).__name__})"
+                ) from None
+            if sha256_hex(data) != file_hashes[name]:
+                raise FormatError("score: model tokenizer file SHA-256 differs")
+            verified[name] = data
+            folder = path.parent
+        if folder is None:
+            raise FormatError("score: model tokenizer files are missing")
+        token_data = verified["tokenizer.json"]
+        self.sha256 = sha256_hex(token_data)
+        self.chat_template_sha256 = None
+        self._plain = None
+        self._templated = None
+        if len(verified) == 1:
+            try:
+                self._plain = Tokenizer.from_str(token_data.decode("utf-8"))
+                self._plain.no_truncation()
+                self._plain.no_padding()
+            except Exception as error:
+                raise FormatError(f"score: tokenizer cannot be read ({type(error).__name__})") from None
+            return
+
+        import tempfile
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="fcl-score-tokenizer-") as temporary:
+                for name, data in verified.items():
+                    Path(temporary, name).write_bytes(data)
+                from transformers import AutoTokenizer
+
+                self._templated = AutoTokenizer.from_pretrained(
+                    temporary, local_files_only=True, trust_remote_code=False, use_fast=True
+                )
+                template = getattr(self._templated, "chat_template", None)
+                if template is not None and not isinstance(template, str):
+                    raise FormatError("score: runtime tokenizer has no single chat template")
+                self.chat_template_sha256 = None if template is None else sha256_hex(template.encode())
+        except FormatError:
+            raise
+        except Exception as error:
+            raise FormatError(f"score: runtime tokenizer cannot be read ({type(error).__name__})") from None
+        if self.chat_template_sha256 != model["chat_template_sha256"]:
+            raise FormatError("score: chat template SHA-256 differs")
+
+    def count_prompt(self, prompt: str, *, chat_template: bool) -> int:
+        if not isinstance(prompt, str) or type(chat_template) is not bool:
+            raise FormatError("score: runtime prompt and template flag are malformed")
+        if chat_template:
+            if self._templated is None or self.chat_template_sha256 is None:
+                raise FormatError("score: chat template assets are required")
+            rendered = self._templated.apply_chat_template(
+                [{"role": "user", "content": prompt}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            return len(self._templated(rendered, add_special_tokens=False)["input_ids"])
+        if self._templated is not None:
+            return len(self._templated(prompt, add_special_tokens=True)["input_ids"])
+        return len(self._plain.encode(prompt, add_special_tokens=True).ids)
 
 
 # --- 옮긴 예측 --------------------------------------------------------------------------------
@@ -319,6 +637,8 @@ def merge_carried(
     *,
     chat_template: bool | None,
     request: Callable[..., bytes] = request_bytes,
+    diagnostic: DiagnosticInput | None = None,
+    plan: CarryPlan | None = None,
 ) -> tuple[list[Prediction], list[str]]:
     """옮긴 줄마다 확인하고 뒤 칸의 예측을 만든다: (만든 예측, 어긋난 줄의 사유).
 
@@ -327,6 +647,11 @@ def merge_carried(
     """
     own = {(prediction.item_id, prediction.tier): prediction for prediction in predictions}
     made, reasons = [], []
+    if not moved:
+        return made, reasons
+    if plan is None and run.in_arm_group and run.arm in CARRY_ARMS and chat_template is not None:
+        plan = carry_plan(run, world, chat_template, diagnostic=diagnostic, request=request)
+    admissible = set(plan.carried) if plan is not None else set()
     for number, line in enumerate(moved, start=1):
         try:
             if not run.in_arm_group or run.arm not in CARRY_ARMS:
@@ -338,9 +663,13 @@ def merge_carried(
                 if tier not in run.tiers or line.item_id not in world.item_ids(tier):
                     raise FormatError(f"{tier} 칸에서 묻는 문항이 아님")
                 mode = run.sealed_mode or "gen"
+                parts = (
+                    world.pieces(tier) if diagnostic is None
+                    else diagnostic.row(tier, line.item_id).parts
+                )
                 requests.append(
                     request(
-                        run.arm, world.pieces(tier), world.question(line.item_id, mode), mode,
+                        run.arm, parts, world.question(line.item_id, mode), mode,
                         chat_template=chat_template,
                     )
                 )  # fmt: skip
@@ -350,6 +679,8 @@ def merge_carried(
                 raise FormatError(f"{line.tier} 칸에 runtime의 예측이 따로 있음")
             if (source := own.get((line.item_id, line.source_tier))) is None:
                 raise FormatError(f"가져온 {line.source_tier} 칸에 runtime의 예측이 없음")
+            if line not in admissible:
+                raise FormatError("독립적으로 계산한 옮김 계획에 없는 줄임")
         except (ContractError, OSError) as error:
             reasons.append(f"옮긴 기록의 {number}번째 줄({line.item_id}): {told(error)}")
             continue
@@ -357,18 +688,26 @@ def merge_carried(
     return made, reasons
 
 
-def _reasked(run: Run, world: World, moved: Sequence[Carried], chat_template: bool) -> list[str]:
-    """한 칸의 문항이 모두 옮길 수 있는 것이라 옮기지 않고 다시 물은 칸."""
+def carry_plan(
+    run: Run, world: World, chat_template: bool, *, diagnostic: DiagnosticInput | None = None,
+    request: Callable[..., bytes] = request_bytes,
+) -> CarryPlan:
+    """Plan from learner cuts and independently selected diagnostic context."""
+    if run.arm not in CARRY_ARMS:
+        return CarryPlan()
+    mode = run.sealed_mode or "gen"
     cells = [
         Cell(
             tier,
             world.pieces(tier),
-            [world.question(item_id, run.sealed_mode) for item_id in world.item_ids(tier)],
+            [world.question(item_id, mode) for item_id in world.item_ids(tier)],
+            None if diagnostic is None else {
+                item_id: diagnostic.row(tier, item_id).parts for item_id in world.item_ids(tier)
+            },
         )
         for tier in run.tiers
     ]
-    plan = plan_carry(run.arm, cells, run.sealed_mode, chat_template=chat_template)
-    return [tier for tier in plan.reasked if tier not in {line.tier for line in moved}]
+    return plan_carry(run.arm, cells, mode, chat_template=chat_template, request=request)
 
 
 # --- 채점 --------------------------------------------------------------------------------------
@@ -405,6 +744,7 @@ def evaluate(
     interim: bool = False,
     seal_file: str | os.PathLike | None = None,
     expected_seal: str | None = None,
+    tokenizer: str | os.PathLike | None = None,
     request: Callable[..., bytes] = request_bytes,
 ) -> Outcome:
     """run 하나를 채점한다. 파일을 쓰지 않는다. 결과 레코드를 만들 수 없는 입력은 ContractError다."""
@@ -421,12 +761,14 @@ def evaluate(
     is_world = world.sha256 == run.data["world_sha256"]
     found = integrity.read_records(run, ended=not interim)
     reasons += integrity.find_reasons(run, found)
+    diagnostic = verify_diagnostic(run, world, tokenizer) if run.is_diagnostic else None
 
     moved, carried_sha256, carried_read = [], None, True
     try:
         if records.may_exist(run.path / CARRIED_FILE):  # 대상이 없는 link도 있는 기록이다
-            carried_sha256 = records.sha256_file(run.path / CARRIED_FILE)
-            moved = read_carried(run.path / CARRIED_FILE)
+            raw_carried = (run.path / CARRIED_FILE).read_bytes()
+            carried_sha256 = sha256_hex(raw_carried)
+            moved = parse_carried(raw_carried)
             if not moved:
                 raise FormatError("옮긴 문항이 없음")
     except (ContractError, OSError) as error:
@@ -434,10 +776,6 @@ def evaluate(
         reasons.append(f"{CARRIED_FILE}을 쓸 수 없음: {told(error)}")
 
     tiers = [tier for tier in run.tiers if world.item_ids(tier)]
-    if interim:
-        tiers = _asked_tiers(world, tiers, found, moved)
-    if not tiers:
-        raise FormatError("there is no tier to score in this run and world")
 
     # 판정하는 조건을 갖고 있지 않으므로 상태와 등급은 늘 이 둘이다
     state = RunState(
@@ -464,55 +802,91 @@ def evaluate(
 
     own: list[Prediction] = []
     for number, prediction in lines:
-        if interim and prediction.tier not in tiers:
-            continue  # 아직 다 묻지 않은 칸
         if (why := refusal(prediction)) is None:
             own.append(prediction)
-        else:
+        elif not interim or prediction.tier in tiers:
             reasons.append(f"예측 파일의 {number}번째 줄을 채점할 수 없음: {why}")
 
-    checks: dict[str, bool | None] = dict.fromkeys(integrity.CHECKS)
-    matched = None
-    if not interim:
-        carried_items = _by_tier(moved) if carried_read else None
-        checks, wrong = integrity.check_ledger(run, found, world, own, tiers, carried_items)
-        reasons += wrong
-        matched = integrity.ledger_match(checks)
-
+    if diagnostic is not None:
+        integrity.verify_diagnostic_uses(run, found, world, diagnostic, mode, own)
     chat_template = None
     if run.in_arm_group:
         try:
             chat_template = integrity.arm_template(run)
         except ContractError:  # 사유는 `find_reasons`가 적었다
             pass
+    plan = CarryPlan()
+    if chat_template is not None and (moved or (not interim and run.sealed_mode is not None)):
+        try:
+            plan = carry_plan(run, world, chat_template, diagnostic=diagnostic, request=request)
+        except OSError:
+            raise
+        except Exception as error:
+            reasons.append(f"옮길 수 있는 문항을 다시 계산하지 못함: {told(error)}")
+    made, wrong = merge_carried(
+        run, world, moved, own, chat_template=chat_template, request=request,
+        diagnostic=diagnostic, plan=plan,
+    )
+    reasons += wrong
+    accepted_keys = {(prediction.item_id, prediction.tier) for prediction in made}
+    accepted = [line for line in moved if (line.item_id, line.tier) in accepted_keys]
+    if interim:
+        tiers = _asked_tiers(world, tiers, found, accepted)
+        own = [prediction for prediction in own if prediction.tier in tiers]
+        made = [prediction for prediction in made if prediction.tier in tiers]
+        accepted = [line for line in accepted if line.tier in tiers]
+    if not tiers:
+        raise FormatError("there is no tier to score in this run and world")
+    carried = _by_tier(accepted)
+    checks: dict[str, bool | None] = dict.fromkeys(integrity.CHECKS)
+    matched = None
+    if not interim:
+        carried_items = carried if carried_read else None
+        checks, wrong = integrity.check_ledger(run, found, world, own, tiers, carried_items)
+        reasons += wrong
+        matched = integrity.ledger_match(checks)
+
     # 세계의 내용은 세계가 run의 것이고 장부가 온전해야 견줄 수 있다
     look = not interim and is_world and checks["metrics"] is True
     stream = question = (None, None)
+    question_activity = None
     reasked: list[str] = []
     if look:
         stream = _compared("stream_match", lambda: integrity.compare_stream(run, found, world))
         if run.sealed_mode is not None and (not run.in_arm_group or chat_template is not None):
+            compare_options = {} if diagnostic is None else {"diagnostic": diagnostic}
+            if integrity.is_bm25_arm(run.arm) or run.is_diagnostic:
+                needs_unavailable_tokenizer = any(
+                    event.get("event") == "unavailable" and event.get("tier") in tiers
+                    for event in found.events
+                )
+                prompt_tokenizer = (
+                    _RuntimePromptTokenizer(
+                        tokenizer,
+                        run.manifest["model"],
+                    )
+                    if tokenizer is not None and needs_unavailable_tokenizer else None
+                )
+                compare_options["tokenizer"] = prompt_tokenizer
             question = _compared(
                 "question_match",
-                lambda: integrity.compare_questions(run, found, world, own, chat_template),
+                lambda: integrity.compare_questions(
+                    run, found, world, own, chat_template, **compare_options,
+                ),
             )
-        if chat_template is not None and run.sealed_mode is not None:
-            try:
-                reasked = _reasked(run, world, moved, chat_template)
-            except OSError:  # 저장 장치의 읽기 실패는 채점 결과를 쓰기 전에 올린다
-                raise
-            except Exception as error:
-                reasons.append(f"옮길 수 있는 문항을 다시 계산하지 못함: {told(error)}")
-
-    made, wrong = merge_carried(
-        run, world, moved, own, chat_template=chat_template, request=request
-    )
-    reasons += wrong
-    made = [prediction for prediction in made if prediction.tier in tiers]
+        reasked = [tier for tier in plan.reasked if tier not in carried]
     result = scoring.score_run(
         replace(state, invalid_reasons=tuple(reasons), ledger_match=matched),
         world.items, [*own, *made], world.person_names, tiers=tiers,
     )  # fmt: skip
+
+    if (
+        integrity.is_bm25_arm(run.arm) and question[0] is True and stream[0] is True and matched is True
+        and not interim and not result["invalid_reasons"]
+    ):
+        question_activity = integrity.question_activity(run, found, tiers)
+        if not question_activity:
+            question_activity = None
 
     retried = [prediction for prediction in own if prediction.retry_texts]
     differs = 0
@@ -536,12 +910,13 @@ def evaluate(
         "interim": not interim,
         "stream_match": stream[0] is True,
         "question_match": question[0] is True,
+        "diagnostic_arm": not run.is_diagnostic,
     }
     blockers = [name for name in BLOCKERS if not holds[name]]
     meta = {
         "schema_version": SCORE_META_SCHEMA_VERSION,
         "run_id": run.run_id,
-        "result_sha256": sha256_hex(json_bytes(result) + b"\n"),
+        "result_sha256": None,
         "manifest_sha256": run.manifest_sha256,
         "done_sha256": found.done_sha256,
         "tiers_not_run": not_run if is_world else None,
@@ -561,15 +936,16 @@ def evaluate(
         "question_match": question[0],
         "question_difference": question[1],
         "invalid_reasons": result["invalid_reasons"],
-        "carried_items": (
-            {tier: len(found) for tier, found in _by_tier(moved).items()} if carried_read else None
-        ),
+        "carried_items": _carried_counts(accepted) if carried_read else None,
         "reasked_tiers": reasked,
         "retried_items": len(retried),
         "retry_judgement_differs": differs,
     }
+    if integrity.is_bm25_arm(run.arm):
+        meta["question_activity"] = question_activity
+    meta["result_sha256"] = sha256_hex(json_bytes(result) + b"\n")
     check_record(meta, _SCORE_META, "score meta")
-    return Outcome(run, result, meta, _by_tier(moved))
+    return Outcome(run, result, meta, carried)
 
 
 def _by_tier(moved: Sequence[Carried]) -> dict[str, list[str]]:
@@ -603,6 +979,7 @@ def add_seal_arguments(parser: argparse.ArgumentParser) -> None:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     scoring.add_score_arguments(parser)
     add_seal_arguments(parser)
+    oracle_input.add_tokenizer_argument(parser)
     parser.add_argument("--interim", action="store_true", help="DONE이 없는 run의 중간 채점")
     parser.add_argument("--out", type=Path, help="중간 채점의 결과 파일(run 폴더와 세계 폴더 밖)")
 
@@ -618,21 +995,28 @@ def _interim_paths(options: argparse.Namespace, environ: Mapping[str, str]) -> t
 def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
     if options.interim != (options.out is not None):
         raise FormatError("--interim and --out come together")
+    comparison_path = None
     if options.interim:
         paths = _interim_paths(options, environ)
     else:
         run_dir = check_under_results(options.run_dir, environ)
         paths = run_dir / scoring.RESULT_FILE, run_dir / SCORE_META_FILE
+        comparison_path = run_dir / integrity.SCORE_COMPARISONS_FILE
     for path in paths:
         places.check_regular(path)
+    if comparison_path is not None:
+        places.check_regular(comparison_path)
     outcome = evaluate(
         options.run_dir, options.oracle_dir, options.mode, interim=options.interim,
         seal_file=options.seal_file, expected_seal=options.expected_seal,
+        tokenizer=options.tokenizer,
     )  # fmt: skip
     if options.interim:
         paths[0].parent.mkdir(parents=True, exist_ok=True)
     scoring.write_result(paths[0], outcome.result)
     write_meta(paths[1], outcome.meta)
+    if comparison_path is not None:
+        write_comparison_proof(comparison_path, outcome.run, outcome.meta)
     print(f"{outcome.run.run_id}: {paths[0].name}과 {paths[1].name}을 썼다 (판정 전)")
     for reason in outcome.result["invalid_reasons"]:
         print(f"  INVALID: {reason}")

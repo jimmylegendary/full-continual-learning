@@ -32,6 +32,7 @@ import fcl.cli
 from fcl.cli import commands, main, output, parser, transport, world
 from fcl.contracts import errors, files, ledger, registry, scoring
 from fcl.contracts.canon import root_id
+from fcl.contracts.diagnostic import SELECTOR_VERSION, diagnostic_bytes
 from fcl.contracts.errors import ContractError, FormatError
 from fcl.contracts.registry import Command
 from fcl.contracts.seal import derive_sealed_seed
@@ -238,6 +239,55 @@ def starting(
             "--run-id", run_id, *extra)  # fmt: skip
 
 
+def write_diagnostic_input(
+    path: Path,
+    world_dir: Path,
+    *,
+    arm="oracle-ctx",
+    rendering="doc",
+    volume="in",
+    harness_seed=0,
+    k=None,
+    fill_tokens=None,
+) -> Path:
+    """Small canonical diagnostic fixture with the exact world partition for CLI transport tests."""
+    found = world.World(world_dir)
+    cells = found.cells(rendering, volume)
+    body = {
+        "schema_version": "fcl.diagnostic-input/v1",
+        "selector_version": SELECTOR_VERSION,
+        "world_sha256": found.sha256,
+        "split_id": found.manifest["split"],
+        "seal_manifest_sha256": (found.manifest["seal"] or {}).get("manifest_sha256"),
+        "world_seed": found.seed,
+        "rendering": rendering,
+        "arm": arm,
+        "harness_seed": harness_seed,
+        "tokenizer_sha256": doubles.HASH,
+        "k": k,
+        "fill_tokens": fill_tokens,
+        "cells": [
+            {
+                "tier": cell.tier,
+                "pieces": cell.pieces,
+                "status": "ready",
+                "rows": [
+                    {
+                        "item_id": item_id,
+                        "context_tokens": fill_tokens or 0,
+                        "parts": [],
+                        "reason": None,
+                    }
+                    for item_id in cell.item_ids
+                ],
+            }
+            for cell in cells
+        ],
+    }
+    path.write_bytes(diagnostic_bytes(body))
+    return path
+
+
 # --- (1) 명령과 인자 --------------------------------------------------------------------------------
 
 
@@ -387,11 +437,151 @@ def test_groups_of_a_later_phase_are_refused(closed, group, arm):
 
 # docs/18 §4에서 P0-2에 들어오는 arm. 손으로 옮겼다
 @pytest.mark.parametrize("arm", [
-    "ctx-compact", "rag", "np0", "agent", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill",
-    "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
+    "np0", "agent", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
 ])  # fmt: skip
 def test_arms_of_the_next_phase_are_refused(closed, arm):
     refused(closed, *starting(closed, arm=arm), code=errors.ARM_NOT_AVAILABLE, says="P0-2부터")
+
+
+@pytest.mark.parametrize(
+    "arm", ["base", "ctx-full", "rag", "ctx-compact", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill"]
+)
+def test_open_transformer_arms_pass_the_registry_gate(arm):
+    registry.check_arm("transformer", arm)
+
+
+@pytest.mark.parametrize(
+    ("arm", "k", "fill_tokens", "flag", "value"),
+    [
+        ("oracle-ctx", None, None, None, None),
+        ("oracle-ctx+k", 16, None, "--oracle-k", "16"),
+        ("oracle-ctx-fill", None, 1024, "--oracle-fill-tokens", "1024"),
+    ],
+)
+def test_a_diagnostic_start_seals_bytes_without_transport_path_in_flags(
+    cli, f1, arm, k, fill_tokens, flag, value
+):
+    found = cli()
+    source = write_diagnostic_input(
+        found.root / "diagnostic.json", f1, arm=arm, k=k, fill_tokens=fill_tokens
+    )
+    opened = found.start(
+        "--world-dir", f1, "--rendering", "doc", "--volume", "in",
+        "--diagnostic-input", source, *(() if flag is None else (flag, value)), arm=arm,
+    )
+    manifest = found.manifest()
+    sealed = manifest["execution"]["diagnostic_input"]
+    assert sealed == {
+        "sha256": sha256(source.read_bytes()).hexdigest(), "k": k, "fill_tokens": fill_tokens,
+    }
+    assert (found.run_dir() / "outputs/diagnostic-input.json").read_bytes() == source.read_bytes()
+    assert os.fspath(source) not in json.dumps(manifest)
+    flags = manifest["environment"]["flags"]
+    assert "--diagnostic-input" not in flags and os.fspath(source) not in json.dumps(flags)
+    if flag is None:
+        assert "--oracle-k" not in flags and "--oracle-fill-tokens" not in flags
+    else:
+        assert flags[flag] == value
+    assert opened["run_id"] == "r1"
+    assert found.on("session", "stop")["run_state"] == "SUSPENDED"
+
+
+def test_a_diagnostic_input_is_required_and_cannot_open_a_non_diagnostic_arm(closed, f1):
+    world_args = ("--world-dir", f1, "--rendering", "doc", "--volume", "in")
+    refused(closed, *starting(closed, *world_args, arm="oracle-ctx"), says="--diagnostic-input")
+    refused(
+        closed,
+        *starting(closed, *world_args, "--diagnostic-input", closed.root / "missing.json", arm="base"),
+        says="goes with an oracle arm",
+    )
+
+
+def test_a_malformed_diagnostic_input_is_refused_before_runtime(closed, f1):
+    source = closed.root / "diagnostic.json"
+    source.write_bytes(b"{}\n")
+    refused(
+        closed,
+        *starting(
+            closed, "--world-dir", f1, "--rendering", "doc", "--volume", "in",
+            "--diagnostic-input", source, arm="oracle-ctx",
+        ),
+        says="diagnostic input",
+    )
+
+
+def test_diagnostic_variant_flags_must_match_the_input_before_runtime(closed, f1):
+    source = write_diagnostic_input(
+        closed.root / "diagnostic.json", f1, arm="oracle-ctx+k", k=16
+    )
+    refused(
+        closed,
+        *starting(
+            closed, "--world-dir", f1, "--rendering", "doc", "--volume", "in",
+            "--diagnostic-input", source, "--oracle-k", "4", arm="oracle-ctx+k",
+        ),
+        says="does not match",
+    )
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_resume_accepts_an_explicit_file_or_the_attested_copy(cli, f1, explicit):
+    found = cli()
+    source = write_diagnostic_input(found.root / "diagnostic.json", f1)
+    found.start(
+        "--world-dir", f1, "--rendering", "doc", "--volume", "in",
+        "--diagnostic-input", source, arm="oracle-ctx",
+    )
+    assert found.on("session", "stop")["run_state"] == "SUSPENDED"
+    expected = found.manifest()["execution"]["diagnostic_input"]["sha256"]
+    given = ("--diagnostic-input", source) if explicit else ()
+    if not explicit:
+        source.unlink()
+    resumed = resume(found, "--on-stop", "close", *given)
+    assert resumed["run_id"] == "r1" and resumed["restored"]["pieces"] == 0
+    stored = transport.comm_dir(found.state()) / transport.SETTINGS
+    assert "diagnostic_input" not in stored.read_text()
+    assert found.manifest()["execution"]["diagnostic_input"]["sha256"] == expected
+    assert found.on("session", "stop", code=3)["run_state"] == "INVALID"
+
+
+def test_resume_rejects_a_different_explicit_diagnostic_file_before_runtime(cli, f1):
+    found = cli()
+    source = write_diagnostic_input(found.root / "diagnostic.json", f1)
+    found.start(
+        "--world-dir", f1, "--rendering", "doc", "--volume", "in",
+        "--diagnostic-input", source, arm="oracle-ctx",
+    )
+    assert found.on("session", "stop")["run_state"] == "SUSPENDED"
+    other = write_diagnostic_input(found.root / "other.json", f1, harness_seed=1)
+    found.link = NoRuntime()
+    error = resume(found, "--diagnostic-input", other, code=2)["error"]
+    assert error["code"] == errors.BAD_REQUEST and "SHA-256 differs" in error["message"]
+    assert commands.Run(found.run_dir()).state() == ("SUSPENDED", None)
+
+
+def test_an_older_diagnostic_run_resumes_with_its_flags_unchanged(cli, f1, monkeypatch):
+    found = cli()
+    source = write_diagnostic_input(
+        found.root / "diagnostic.json", f1, arm="oracle-ctx+k", k=16
+    )
+    synthesize = commands._diagnostic_flags
+    monkeypatch.setattr(
+        commands, "_diagnostic_flags", lambda flags, arm, diagnostic, **options: dict(flags)
+    )
+    found.start(
+        "--world-dir", f1, "--rendering", "doc", "--volume", "in",
+        "--diagnostic-input", source, arm="oracle-ctx+k",
+    )
+    monkeypatch.setattr(commands, "_diagnostic_flags", synthesize)
+    before = found.manifest()
+    assert before["execution"]["diagnostic_input"]["k"] == 16
+    assert "--oracle-k" not in before["environment"]["flags"]
+    assert found.on("session", "stop")["run_state"] == "SUSPENDED"
+    source.unlink()
+    resumed = resume(found, "--on-stop", "close")
+    assert resumed["run_id"] == "r1"
+    assert "--oracle-k" not in found.manifest()["environment"]["flags"]
+    assert found.on("session", "stop", code=3)["run_state"] == "INVALID"
 
 
 def test_a_product_base_is_refused(closed):
@@ -2071,3 +2261,39 @@ def test_what_is_left_out_of_a_start_is_the_default_of_the_runtime(bench, tmp_pa
     assert (execution["device"], execution["harness"]["served_context_w"]) == ("cpu", 8192)
     bench.ok("session", "stop", "--state", tmp_path / "state/r1")
     assert marked(bench.mark) == []
+
+
+@pytest.mark.parametrize("use_environment", [False, True])
+def test_a_compact_report_passes_the_tokenizer_to_score_and_report(cli, f1, monkeypatch, use_environment):
+    found = cli()
+    found.start(
+        "--world-dir", f1, "--rendering", "doc", "--volume", "in", "--on-stop", "close",
+        arm="ctx-compact",
+    )
+    found.on("session", "stop", code=3)
+    tokenizer = found.root / "tokenizer.json"
+    if use_environment:
+        found.environ["FCL_EVAL_TOKENIZER"] = str(tokenizer)
+        option = ()
+    else:
+        option = ("--tokenizer", tokenizer)
+    calls = []
+
+    def evaluate(arguments, context):
+        calls.append(tuple(map(os.fspath, arguments)))
+        return scoring.EXIT_SCORED
+
+    monkeypatch.setattr(commands, "_evaluate", evaluate)
+    monkeypatch.setattr(
+        scoring,
+        "read_result",
+        lambda path: {
+            "status": "NOT RUN", "grade": 0, "ledger_match": False,
+            "invalid_reasons": [], "tiers": {},
+        },
+    )
+    found.on("report", "--oracle-dir", f1 / "oracle", *option)
+    assert len(calls) == 2
+    for args in calls:
+        assert "--tokenizer" in args and args[args.index("--tokenizer") + 1] == str(tokenizer)
+    assert "--oracle-dir" in calls[1] and str(f1 / "oracle") in calls[1]

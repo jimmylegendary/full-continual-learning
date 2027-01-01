@@ -14,10 +14,12 @@ import signal
 import stat
 import subprocess
 import sys
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
+from uuid import UUID, uuid4
 
 import pytest
 import torch
@@ -99,6 +101,32 @@ class Ran:
     affinity: int
 
 
+def marked_spike_env(code: Path) -> tuple[str, dict]:
+    mark = uuid4().hex
+    return mark, with_mark(clean_tree.environ(code), mark)
+
+
+def test_spike_process_marks_are_unique_for_equal_directory_names(tmp_path):
+    marks, children = [], []
+    with ExitStack() as stack:
+        for variant in ("one", "two"):
+            code = tmp_path / variant / "same" / "code"
+            code.mkdir(parents=True)
+            mark, environ = marked_spike_env(code)
+            child = stack.enter_context(subprocess.Popen(
+                [sys.executable, "-B", "-c", "import sys; sys.stdin.buffer.read()"],
+                cwd=code, env=environ, stdin=subprocess.PIPE,
+            ))
+            stack.callback(child.stdin.close)
+            marks.append(mark)
+            children.append(child.pid)
+        first, second = (set(marked(mark)) for mark in marks)
+        assert first.isdisjoint(second)
+        assert (first, second) == ({children[0]}, {children[1]})
+        assert all(UUID(mark).version == 4 for mark in marks)
+    assert all(marked(mark) == [] for mark in marks)
+
+
 @pytest.fixture(scope="session")
 def tiny_models(tmp_path_factory):
     """tokenizer가 같고 가중치가 다른 무작위 초기화 소형 모델 둘."""
@@ -116,10 +144,10 @@ def tiny_models(tmp_path_factory):
 def rehearsal(tiny_models, tmp_path_factory) -> Ran:
     """`run --rehearsal --small`을 깨끗한 사본에서 실제로 부른다. CPU 둘로 묶어 띄운다."""
     folder = tmp_path_factory.mktemp("spike-run")
-    code, out, mark = clean_tree.make(folder / "code"), folder / "out", folder.name + "-mark"
+    code, out = clean_tree.make(folder / "code"), folder / "out"
     cpus = sorted(os.sched_getaffinity(0))[:2]
     before = tree(code)
-    environ = with_mark(clean_tree.environ(code), mark)
+    mark, environ = marked_spike_env(code)
     environ.pop("FCL_RESULTS_DIR", None)
     words = ["run", "--rehearsal", "--small", "--device", "cpu", "--out", out]
     for model in tiny_models:
@@ -320,26 +348,15 @@ def scored_source(tmp_path_factory):
         tiny_model.world_corpus(), tokenizer, tiny_model.WORLD_VOCAB_SIZE
     )
     assert worlds.prepare(tokenizer, source, small=True)
-    small = worlds.read_worlds(source)
-    full = [
-        worlds.World(
-            world.folder,
-            {
-                "seed": world.seed,
-                "world_hash": world.world_hash,
-                "item_ids": worlds.choose_items(list(world.items.values()), 5, world.seed),
-            },
-        )
-        for world in small
-    ]
+    selected = worlds.read_worlds(source)
     names = [
         "long.BS-1.obs", "long.BS-1.doc", "long.BS-2.no-evidence", "long.BS-2.unrelated",
     ]  # fmt: skip
     run = make_run({"m0": names})
     records.write_json(source / records.RUN_FILE, run)
-    hashes = {str(world.seed): world.world_hash for world in full}
+    hashes = {str(world.seed): world.world_hash for world in selected}
     for name in names:
-        value = measure(full, name, knowing(full))[0]
+        value = measure(selected, name, knowing(selected))[0]
         records.write_json(
             records.part_path(source, "m0", name),
             records.make_part(
@@ -347,6 +364,34 @@ def scored_source(tmp_path_factory):
                 dtype="float32", world_hashes=hashes, value=value,
             ),
         )
+    return source
+
+
+@pytest.fixture(scope="module")
+def full_scored_source(tmp_path_factory):
+    """실제 채점 함수로 만든 줄이지 않은 BS-2 part. 모델 subprocess는 띄우지 않는다."""
+    from tests.p0.test_spike_reading import knowing, measure
+
+    root = tmp_path_factory.mktemp("spike-full-scored-part")
+    tokenizer = root / "tokenizer"
+    source = root / "source"
+    tiny_model.build_tiny_tokenizer(
+        tiny_model.world_corpus(), tokenizer, tiny_model.WORLD_VOCAB_SIZE
+    )
+    assert worlds.prepare(tokenizer, source, small=False)
+    selected = worlds.read_worlds(source)
+    name = "long.BS-2.unrelated"
+    run = make_run({"m0": [name]}, rehearsal=False, small=False)
+    records.write_json(source / records.RUN_FILE, run)
+    hashes = {str(world.seed): world.world_hash for world in selected}
+    value = measure(selected, name, knowing(selected))[0]
+    records.write_json(
+        records.part_path(source, "m0", name),
+        records.make_part(
+            run, "m0", name, outcome="ok", elapsed_s=1.0, weights_origin="pinned-revision",
+            dtype="float32", world_hashes=hashes, value=value,
+        ),
+    )
     return source
 
 
@@ -616,6 +661,43 @@ def test_report_rejects_bs1_pairs_that_do_not_match_asked_calls(scored_source, t
     assert f"parts/m0/{name}.json" in error
 
 
+def test_report_rejects_swapped_evidence_lines_with_matching_run_ids(scored_source, tmp_path, capsys):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[1]
+    swapped = {reading.EVIDENCE: reading.EVIDENCE_MIN, reading.EVIDENCE_MIN: reading.EVIDENCE}
+    for row in part["value"]["scored_calls"]:
+        if row["seed"] == seed:
+            row["line"] = swapped[row["line"]]
+            row["result"]["run_id"] = f"{seed}-obs-{row['line']}-{row['mode']}"
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json: seed={seed}" in error
+    assert "evidence-min must ask exactly the evidence revise items" in error
+
+
+@pytest.mark.parametrize("change", ["reversed", "over-count"])
+def test_report_rejects_inconsistent_revise_totals(scored_source, tmp_path, capsys, change):
+    name = "long.BS-1.obs"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    value = part["value"]
+    revise_count = sum(
+        item["type"] == "revise"
+        for row in value["scored_calls"] if row["line"] == "evidence" and row["mode"] == "gen"
+        for item in row["result"]["items"]
+    )
+    if change == "reversed":
+        value.update(revise_without_old_text=2, revise_same_text=1)
+    else:
+        value.update(revise_without_old_text=0, revise_same_text=revise_count + 1)
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error
+    assert f"revise_same_text <= evidence revise count ({revise_count})" in error
+
+
 @pytest.mark.parametrize("outcome", ["ok", "oom"])
 def test_report_rejects_bs1_modes_with_different_same_sized_item_sets(
     scored_source, tmp_path, capsys, outcome
@@ -791,6 +873,96 @@ def test_report_rejects_mixed_empty_unrelated_modes(scored_source, tmp_path, cap
     assert f"parts/m0/{name}.json" in error
 
 
+@pytest.mark.parametrize("outcome", ["ok", "oom"])
+def test_report_rejects_empty_calls_for_successful_unrelated_picks(scored_source, tmp_path, capsys, outcome):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[1]
+    value = part["value"]
+    assert any(pick["seed"] == seed and pick["piece_ids"] for pick in value["picks"])
+    for row in value["scored_calls"]:
+        if row["seed"] == seed:
+            _empty_saved_call(row)
+    if outcome == "oom":
+        part.update(outcome="oom", reason={"kind": "exception", "name": "OutOfMemoryError", "text": "full"})
+        value["scored_calls"] = [row for row in value["scored_calls"] if row["seed"] == seed]
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json: seed={seed}" in error
+    assert "unrelated calls must match successful picks" in error
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [("omitted", "picks is not an array"), ("null", "picks is not an array"), ("duplicate", "duplicate pick")],
+)
+def test_report_rejects_malformed_unrelated_picks(scored_source, tmp_path, capsys, change, expected):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    value = part["value"]
+    if change == "omitted":
+        del value["picks"]
+    elif change == "null":
+        value["picks"] = None
+    else:
+        value["picks"].append(value["picks"][0])
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"parts/m0/{name}.json" in error and expected in error
+
+
+def test_report_uses_the_prepared_world_sample_when_selection_and_picks_change(
+    scored_source, tmp_path, capsys,
+):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    seed = worlds.world_seeds(True)[0]
+    value = part["value"]
+    selected = value["selected_items_by_seed"][str(seed)]
+    item_id = selected[0]
+    outside = "F1-q999"
+    assert outside not in selected
+    selected[0] = outside
+    pick = next(row for row in value["picks"] if row["seed"] == seed and row["item_id"] == item_id)
+    pick.update(
+        item_id=outside, piece_ids=None, discarded=999, note=reading.NOT_PICKED
+    )
+    _write_part(path, part)
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert "unrelated picks differ from the selected item set" in error
+    assert outside in error
+
+
+@pytest.mark.parametrize("damage", ["discarded", "missing-piece"])
+def test_report_rejects_unrelated_picks_that_disagree_with_prepared_world(
+    scored_source, tmp_path, damage,
+):
+    name = "long.BS-2.unrelated"
+    source, path, part = _copied_scored_part(scored_source, tmp_path, name)
+    pick = next(row for row in part["value"]["picks"] if row["piece_ids"] is not None)
+    if damage == "discarded":
+        pick["discarded"] = 999
+    else:
+        pick["piece_ids"][0] = f"not-in-world-{pick['seed']}"
+    _write_part(path, part)
+
+    with pytest.raises(report.Mismatch) as caught:
+        report.build_files(report.read_results(source))
+    assert f"parts/m0/{name}.json" in str(caught.value)
+
+
+def test_report_handles_missing_prepared_worlds_as_a_mismatch(scored_source, tmp_path, capsys):
+    source = tmp_path / "source"
+    shutil.copytree(scored_source, source)
+    (source / records.WORLDS_FILE).unlink()
+
+    error = _finish_rejects(source, tmp_path / "report-output", capsys)
+    assert f"{records.WORLDS_FILE}: cannot verify selected items (FileNotFoundError)" in error
+
+
 def test_report_rejects_an_invalid_empty_unrelated_note(scored_source, tmp_path, capsys):
     name = "long.BS-2.unrelated"
     source, path, part = _copied_scored_part(scored_source, tmp_path, name)
@@ -827,17 +999,39 @@ def test_report_rejects_zero_item_result_in_an_empty_unrelated_call(scored_sourc
     assert f"parts/m0/{name}.json" in error
 
 
-def test_report_accepts_empty_calls_and_error_parts(scored_source, tmp_path):
+def test_report_accepts_empty_calls_and_error_parts(scored_source, tmp_path, monkeypatch):
     source, part_path, part = _copied_scored_part(
         scored_source, tmp_path, "long.BS-2.unrelated"
     )
     seed = worlds.world_seeds(True)[0]
+    world_by_seed = {world.seed: world for world in worlds.read_worlds(source)}
+    real_answer = worlds.World.answer_from
+
+    def settled_for_first_world(world, item_id, stmts):
+        if world.seed == seed:
+            return "settled"
+        return real_answer(world, item_id, stmts)
+
+    monkeypatch.setattr(worlds.World, "answer_from", settled_for_first_world)
+    held_by_seed = {
+        world.seed: [(piece.piece_id, world.stmts[piece.piece_id]) for piece in world.pieces]
+        for world in world_by_seed.values()
+    }
+    for pick in part["value"]["picks"]:
+        world = world_by_seed[pick["seed"]]
+        found = reading.pick_unrelated(
+            world.items[pick["item_id"]],
+            held_by_seed[pick["seed"]],
+            lambda stmts, world=world, item_id=pick["item_id"]: world.answer_from(item_id, stmts),
+        )
+        pick.update(
+            piece_ids=None if found.piece_ids is None else list(found.piece_ids),
+            discarded=found.discarded,
+            note=reading.NOT_PICKED if found.piece_ids is None else None,
+        )  # fmt: skip
     for call_row in part["value"]["scored_calls"]:
         if call_row["seed"] == seed:
             _empty_saved_call(call_row)
-    for pick in part["value"]["picks"]:
-        if pick["seed"] == seed:
-            pick.update(piece_ids=None, note=reading.NOT_PICKED)
     _write_part(part_path, part)
     failed_path = source / "parts/m0/long.BS-2.no-evidence.json"
     failed = read(failed_path)
@@ -846,7 +1040,7 @@ def test_report_accepts_empty_calls_and_error_parts(scored_source, tmp_path):
     failed["value"] = None
     failed_path.write_text(json.dumps(failed, ensure_ascii=False) + "\n", encoding="utf-8")
     out = tmp_path / "report-output"
-    assert parent.finish(source, out) == 1
+    assert call("report", "--from", source, "--out", out) == 1
     assert (out / "tables.md").is_file()
 
 
@@ -1243,32 +1437,23 @@ def test_a_child_stays_in_the_process_group_of_the_parent(tmp_path):
     assert (tmp_path / "log").read_text().split() == [str(os.getpgid(0)), str(os.getsid(0))]
 
 
-def unasked_value(run, name):
-    """모델을 부르지 않는 무관한 줄의 합법적인 빈 호출 기록."""
-    _, item, config = records.split_name(name)
-    assert (item, config) == ("BS-2", "unrelated")
-    rendering, lines, value = "obs", ("unrelated",), {"picks": []}
-    value["scored_calls"] = [
-        {
-            "seed": seed, "rendering": rendering, "line": line, "mode": mode, "asked": 0,
-            "note": reading.NOTHING_ASKED, "result": None, "hops": {}, "predictions": [],
-        }
-        for seed in run["fixed"]["world seeds"]
-        for line in lines
-        for mode in ("gen", "choice-gen", "choice-pmi")
-    ]  # fmt: skip
-    return value
-
-
-def writes(out, run, label, name, outcome="ok", then="", *, value=None, world_hashes=None) -> list[str]:
+def writes(
+    out, run, label, name, outcome="ok", then="", *, value=None, world_hashes=None,
+    worlds_source=None,
+) -> list[str]:
     """part를 하나 쓰고 `then`을 하는 명령."""
     if outcome == "ok" and value is None:
-        value = unasked_value(run, name)
+        raise AssertionError("a successful fixture needs an actual saved value")
     if world_hashes is None:
-        world_hashes = {
-            str(seed): sha256(f"fixture-world-{seed}".encode()).hexdigest()
-            for seed in run["fixed"]["world seeds"]
-        }
+        if worlds_source is not None:
+            world_hashes = {
+                str(world.seed): world.world_hash for world in worlds.read_worlds(worlds_source)
+            }
+        else:
+            world_hashes = {
+                str(seed): sha256(f"fixture-world-{seed}".encode()).hexdigest()
+                for seed in run["fixed"]["world seeds"]
+            }
     part = records.make_part(
         run, label, name, outcome=outcome, elapsed_s=1.0, weights_origin="pinned-revision",
         value=value if outcome == "ok" else None, world_hashes=world_hashes,
@@ -1285,10 +1470,13 @@ def writes(out, run, label, name, outcome="ok", then="", *, value=None, world_ha
     return [sys.executable, "-c", script, str(path), str(payload)]
 
 
-def run_all(out, run, commands, timeout_s=60):
+def run_all(out, run, commands, timeout_s=60, *, worlds_source=None):
     """부모가 하는 것처럼 자식을 모두 돌리고 합친다. 종료 코드를 돌려준다."""
     out.mkdir()
     records.write_json(out / "run.json", run)
+    if worlds_source is not None:
+        shutil.copyfile(worlds_source / records.WORLDS_FILE, out / records.WORLDS_FILE)
+        shutil.copytree(worlds_source / records.WORLDS_DIR, out / records.WORLDS_DIR)
     children = [
         plan.Child.from_name(label, name)
         for label, names in run["children"].items()
@@ -1301,18 +1489,29 @@ def run_all(out, run, commands, timeout_s=60):
     return parent.finish(out, out)
 
 
-def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path, capsys):
+@pytest.mark.parametrize(
+    "small, source_fixture", [(True, "scored_source"), (False, "full_scored_source")],
+    ids=["small", "full"],
+)
+def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(
+    tmp_path, capsys, request, small, source_fixture,
+):
+    source = request.getfixturevalue(source_fixture)
     out, names = tmp_path / "out", ["quick.BS-1.first", "long.BS-1.obs", "long.BS-2.no-evidence", "long.BS-2.unrelated"]
-    run = make_run({"m0": names}, rehearsal=False, small=False)
+    saved_unrelated = read(source / "parts/m0/long.BS-2.unrelated.json")
+    run = make_run({"m0": names}, rehearsal=False, small=small)
+    run["fixed"]["world seeds"] = worlds.world_seeds(small)
     commands = {
         "quick.BS-1.first": ["sleep", "300"],
         "long.BS-1.obs": ["sh", "-c", "kill -9 $$"],
         "long.BS-2.no-evidence": ["sh", "-c", "exit 3"],
         "long.BS-2.unrelated": writes(
-            out, run, "m0", "long.BS-2.unrelated", then="sys.stdout.flush(); os._exit(5)"
+            out, run, "m0", "long.BS-2.unrelated", then="sys.stdout.flush(); os._exit(5)",
+            value=saved_unrelated["value"], world_hashes=saved_unrelated["world_hashes"],
+            worlds_source=source,
         ),
     }
-    assert run_all(out, run, commands, timeout_s=3) == 1
+    assert run_all(out, run, commands, timeout_s=3, worlds_source=source) == 1
     assert sorted(tree(out / "parts")) == sorted(["m0", *(f"m0/{name}.json" for name in names)])
     parts = {name: read(out / f"parts/m0/{name}.json") for name in names}
     told = {name: (p["outcome"], p["weights_origin"], p["value"]) for name, p in parts.items()}
@@ -1320,7 +1519,9 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path,
         "quick.BS-1.first": ("timeout", None, None),
         "long.BS-1.obs": ("error", None, None),
         "long.BS-2.no-evidence": ("error", None, None),
-        "long.BS-2.unrelated": ("ok", "pinned-revision", unasked_value(run, names[3])),
+        "long.BS-2.unrelated": (
+            "ok", "pinned-revision", saved_unrelated["value"],
+        ),
     }
     assert parts["long.BS-1.obs"]["reason"] == {"kind": "signal", "signal": 9}
     assert parts["long.BS-2.no-evidence"]["reason"] == {"kind": "exit", "exit_code": 3}
@@ -1332,7 +1533,10 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path,
     assert rows["quick.BS-1.first"]["parent_saw"]["timed_out"] is True
     assert spike["items"]["BS-2"]["children"] == {"ok": 1, "oom": 0, "error": 1, "timeout": 0}
     assert spike["items"]["quick"]["children"] == {"ok": 0, "oom": 0, "error": 0, "timeout": 1}
-    assert spike["evidence"] is True  # 값을 낸 part 하나가 고정 revision이다
+    if small:
+        assert spike["evidence"] is False  # 줄인 실행은 고정 revision이어도 근거로 치지 않는다
+    else:
+        assert spike["evidence"] is True
     text = (out / "tables.md").read_text(encoding="utf-8")
     assert "신호 9" in text and "종료 코드 3" in text and "종료 코드 5" in text
     assert "시간 한도 3초" in text
@@ -1342,14 +1546,18 @@ def test_every_child_has_one_part_and_a_failure_does_not_stop_the_next(tmp_path,
     assert read(out / "BS-1.json")["evidence"] is False
 
 
-def test_out_of_memory_is_a_result(tmp_path):
+def test_out_of_memory_is_a_result(tmp_path, scored_source):
     out, names = tmp_path / "out", ["long.BS-1.obs", "long.BS-2.unrelated"]
+    saved_unrelated = read(scored_source / "parts/m0/long.BS-2.unrelated.json")
     run = make_run({"m0": names})
     commands = {
         names[0]: writes(out, run, "m0", names[0], outcome="oom"),
-        names[1]: writes(out, run, "m0", names[1]),
+        names[1]: writes(
+            out, run, "m0", names[1], value=saved_unrelated["value"],
+            world_hashes=saved_unrelated["world_hashes"], worlds_source=scored_source,
+        ),
     }
-    assert run_all(out, run, commands) == 0
+    assert run_all(out, run, commands, worlds_source=scored_source) == 0
     assert read(out / "spike.json")["items"]["BS-1"]["children"]["oom"] == 1
     assert "oom, X: full" in (out / "tables.md").read_text(encoding="utf-8")
 

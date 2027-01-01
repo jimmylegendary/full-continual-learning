@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import random
 from collections import Counter, defaultdict
+from types import SimpleNamespace
 
 import pytest
 
 from fcl.bench.audit.grounds import History, NoGround, check_unsaid, nearest_ground
 from fcl.bench.data import assemble, banks, planner
-from fcl.bench.data.assemble import Candidates, build_world
+from fcl.bench.data.assemble import Candidates, _Builder, build_world
 from fcl.bench.data.basis import ItemBasis
 from fcl.bench.data.cuts import Query, Refused
-from fcl.bench.data.planner import UNKNOWN_SHARES, PlanError, check_plan, plan_items
+from fcl.bench.data.planner import (
+    UNKNOWN_SHARES, PlanError, Planner, WorldParams, check_plan, plan_items,
+)
 from fcl.bench.data.render import render_question
 from fcl.bench.data.replay import question_forms
 from fcl.bench.data.splits import first_seeds, load_split
@@ -140,6 +143,35 @@ def test_the_row_is_the_seed_modulo_twenty_and_nothing_is_drawn():
         assert _ask_backs(other) == _wanted(split, 8) != _wanted(split, 7)
 
 
+def test_the_core_refuses_three_holes():
+    slots = plan_items("dev", random.Random(1), seed=1)
+    holes = [s for s in slots if (s.band, s.subtype, s.family) == (0, "u3", "F1")]
+    assert len(holes) == 2
+    core = object.__new__(Planner)
+    core.params = WorldParams()
+    core.rng = random.Random(0)
+    assert sum(recipe.hole is True for recipe in core._recipes(0, slots)) == 2
+    with pytest.raises(PlanError, match="the core has room for two holes, not 3"):
+        core._recipes(0, (*slots, holes[0]))
+
+
+@pytest.mark.parametrize(
+    ("split", "seed", "queue_slot"),
+    [("dev", 1000001, "u4:queue"), ("train", 1, "u3:superior")],
+    ids=["dev", "train"],
+)
+def test_remainder_one_has_fixed_ask_back_forms_by_band(split, seed, queue_slot):
+    slots = plan_items(split, random.Random(0), seed=seed)
+    assert tuple(sum(s.band == band for s in slots) for band in (0, 1, 2)) == (28, 19, 19)
+    groups = _ask_backs(slots)
+    assert tuple(map(len, groups)) == (4, 3, 3)
+    assert tuple(" ".join(f"{subtype}:{form}" for subtype, form in group) for group in groups) == (
+        f"u3:badge {queue_slot} u3:happened-role u3:rule",
+        "u3:badge u3:badge u2:role",
+        "u1-far:premise u3:happened u3:happened-no-place",
+    )
+
+
 @pytest.mark.parametrize("split", ["train", "dev"])
 def test_a_world_that_is_drawn_again_keeps_its_row(monkeypatch, counter, split):  # noqa: F811
     """시도마다 계획까지만 만들고 버린다. 시도의 번호가 바뀌어도 되묻기의 자리는 같은 줄이다."""
@@ -252,6 +284,57 @@ def test_a_cell_that_the_hall_shows_is_not_an_ask_back():
     assert sorted((s["place"], s["role"], s["verb"]) for s in rule) == [
         ("Ormic", "courier", "tarn"), ("Ormic", "keeper", "blenk"),
     ]  # fmt: skip
+
+
+def test_a_role_only_named_in_the_rule_table_can_supply_a_hole():
+    table = (
+        ("CELL", {"place": "Ormic", "role": "warden", "verb": "tarn", "outcome": "rang"}),
+        ("CELL", {"place": "Vell", "role": "warden", "verb": "blenk", "outcome": "glowed"}),
+    )
+    candidates = Candidates(reader_of(*TWO_HALLS, *table), "dev", random.Random(0))
+    rules = {
+        (s["place"], s["role"], s["verb"])
+        for query in candidates.of("u3")
+        if (s := query.slots).keys() == {"place", "role", "verb", "thing"}
+    }
+    assert ("Ormic", "warden", "blenk") in rules
+    assert ("Ormic", "warden", "tarn") not in rules
+
+
+@pytest.mark.parametrize(
+    ("domain", "values", "expected"),
+    [
+        ("outcome", ("glowed", "froze", "split", "sank", "rang"), 3),
+        ("color", ("ochre", "jade", "teal", "coral", "slate"), 4),
+    ],
+    ids=["outcome", "color"],
+)
+def test_ask_back_options_use_the_target_cooccurrence_count(domain, values, expected, monkeypatch):
+    query = (
+        _rule_query("keeper", "blenk") if domain == "outcome"
+        else Query("u3", {"person": "Vorrel"}, "color")
+    )
+    checked = SimpleNamespace(
+        query=query, gold=vocab.HOLD_ANSWER, tiers={"obs": ("in",)},
+        nearest=SimpleNamespace(current_value=values[0]),
+    )
+    beside = frozenset(values[:4])
+    state = SimpleNamespace(house_colors=lambda person: values[:2])
+    builder = object.__new__(_Builder)
+    builder.reader = SimpleNamespace(obs=SimpleNamespace(final=state, states={"in": state}))
+    builder.short = SimpleNamespace(count=lambda text: 1)
+    builder.obs_words = Counter({values[-1]: 4})
+    builder.balance = assemble.Balance()
+    monkeypatch.setattr(assemble, "lures", lambda *args: {})
+    monkeypatch.setattr(builder, "_values", lambda domain: values)
+    monkeypatch.setattr(builder, "_seen_by", lambda checked: [SimpleNamespace(beside=beside)])
+    rng = SimpleNamespace(shuffle=lambda seq: None, choices=lambda seq, weights: [seq[3]])
+
+    # 마지막 값은 지문에 나오는 횟수가 달라, 함께 나온 개수를 맞추는 벌점이 있을 때만 고른다.
+    options, _ = builder._options(checked, rng)
+    selected = {value for value, _ in options}
+    assert set(values[:3]) <= selected
+    assert len(selected & beside) == expected
 
 
 @pytest.mark.parametrize(

@@ -206,7 +206,7 @@ METER_ROWS = {
     "call": (
         "call 행",
         ("tokens_in_uncached", "tokens_in_logical − tokens_cache_read", "probe", "origin",
-         "요청한 모델", "응답한 모델", "context 한도"),
+         "요청한 모델", "응답한 모델", "context 한도", "ask_index"),
     ),
     "tool_call": (
         "call 행",
@@ -241,7 +241,8 @@ def test_the_meter_methods_keep_their_names_and_arguments():
     assert {name: _parameters(getattr(Meter, name)) for name in METER_ROWS} == {
         "call": [
             "call_kind", "tokens_in_logical", "tokens_out", "wall_ms", "tokens_cache_read",
-            "n_forward", "n_backward", "tflop_est", "retry_index",
+            "n_forward", "n_backward", "tflop_est", "retry_index", "ask_index",
+            "forward_context_tokens",
         ],
         "tool_call": ["tool", "argument_bytes", "result_bytes", "wall_ms", "denied"],
         "state": ["size"],

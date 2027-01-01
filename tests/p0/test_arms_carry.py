@@ -58,8 +58,8 @@ def moved(found: CarryPlan) -> list[tuple[str, str, str]]:
     return [(c.item_id, c.tier, c.source_tier) for c in found.carried]
 
 
-def test_only_base_carries():
-    assert CARRY_ARMS == ("base",)
+def test_only_base_and_oracle_evidence_carry():
+    assert CARRY_ARMS == ("base", "oracle-ctx")
 
 
 @pytest.mark.parametrize("mode", ["gen", "choice-gen", "choice-pmi"])
@@ -105,7 +105,7 @@ def test_the_source_is_the_tier_that_asked_the_same_request(mode):
     assert moved(found) == [("q1", "over2", "near")]
 
 
-@pytest.mark.parametrize("arm", ["ctx-full", "rag"])
+@pytest.mark.parametrize("arm", ["ctx-full", "rag", "oracle-ctx+k", "oracle-ctx-fill"])
 def test_an_arm_outside_carry_arms_moves_nothing(arm):
     assert plan([q(1)], [q(1)], [q(1), q(2)], arm=arm) == CarryPlan()
 

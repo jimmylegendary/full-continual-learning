@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import fcntl
+import io
 import json
 import os
 import shutil
@@ -27,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from fcl.cli import commands, eval_cmd, output, transport
+from fcl.bench.eval import integrity
 from fcl.contracts import errors, files, ledger
 from fcl.contracts.canon import hash_obj, json_bytes, sha256_file
 from fcl.contracts.seal import derive_sealed_seed
@@ -34,12 +36,14 @@ from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig
 from tests.contract.test_seal import BODY, BODY_SHA256
 from tests.p0 import clean_tree, runtime_doubles as doubles
+from tests.p0.test_arm_ctx_compact import compact_tiny_dir
+from tests.p0.test_oracle_ctx import dev as diagnostic_dev
 from tests.p0.test_cli_journey import (  # fixture도 함께 가져온다
     ASKED, DOUBLE, PLACE, TINY, Bench, Cli, bench, cli, closed, f1, lines, marked, places_in,
     refused, rewrite_manifest, sealed_world, usage_error, wait_until, with_mark, worlds,
 )  # fmt: skip
 
-__all__ = ["bench", "cli", "closed", "f1", "lines", "worlds"]
+__all__ = ["bench", "cli", "closed", "compact_tiny_dir", "f1", "lines", "worlds"]
 
 DOC = ("--rendering", "doc")
 BASE = ("--arms", "base", *DOC)
@@ -423,14 +427,34 @@ def test_a_closed_run_is_scored_and_gets_its_line_without_running(first, again, 
     (again / "ledger.tsv").unlink()
     for name in missing:
         (run / name).unlink()
-    data = batch(bench, f1, again, *BASE)
+    args = (*BASE, "--phase", "Trial_2")
+    data = batch(bench, f1, again, *args)
     assert data["runs"][0]["did"] == "scored" and is_whole(data["runs"][0])
     assert doubles.lines(run / "carried.jsonl") == CARRIED
     assert doubles.tree(run) == doubles.tree(first.folder("base"))  # 다시 돌지 않았다
-    assert [row["run_id"] for row in ledger_rows(again)] == [run.name]
+    assert [(row["run_id"], row["phase"]) for row in ledger_rows(again)] == [(run.name, "Trial_2")]
     head = data["ledger_head"]
-    data = batch(bench, f1, again, *BASE)
+    data = batch(bench, f1, again, *args)
     assert (data["runs"][0]["did"], data["ledger_head"]) == ("skipped", head)
+
+
+@pytest.mark.parametrize("score_file", ["intact", "stale", "missing"])
+def test_an_ok_line_with_another_phase_is_refused_before_scoring(
+    first, again, closed, bench, f1, monkeypatch, score_file,
+):
+    run = again / first.folder("base").name
+    path = run / "score_meta.json"
+    if score_file == "stale":
+        path.write_bytes(b"{}")
+    elif score_file == "missing":
+        path.unlink()
+    before, calls = doubles.tree(again), watch_scorer(monkeypatch)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE, "--phase", "Trial_2"), code=3)
+    (row,) = data["runs"]
+    assert (row["run_id"], row["did"], row["ledger"]) == (run.name, "refused", "OK")
+    assert row["reason"].startswith("LEDGER_MISMATCH") and "another phase" in row["reason"]
+    assert calls == [] and data["out_dir"] is None
+    assert doubles.tree(again) == before
 
 
 def test_no_carried_file_is_made_when_nothing_is_carried(first, again, bench, f1):
@@ -714,15 +738,206 @@ def test_runs_that_were_not_touched_are_skipped_without_a_runtime_or_the_scorer(
 
 @pytest.mark.parametrize("value", [False, None])
 @pytest.mark.parametrize("name", ["stream_match", "question_match"])
-def test_a_run_that_did_not_get_the_world_as_it_is_ends_the_command_in_error(
-    first, again, closed, bench, f1, name, value
+def test_a_score_meta_only_comparison_edit_with_stale_proof_is_refused(
+    first, again, closed, bench, f1, name, value, monkeypatch
 ):
-    """장부의 줄이 OK여도 투입이나 질문이 세계의 것과 다르면(또는 견주지 못했으면) 온전하지 않다."""
-    path = again / first.folder("base").name / "score_meta.json"
-    path.write_text(json.dumps({**read(path), name: value}))
+    """score_meta만 바꾸고 비교 proof를 유지하면 값은 신뢰하지 않고 보고서를 만들지 않는다."""
+    run = again / first.folder("base").name
+    path = run / "score_meta.json"
+    proof = run / integrity.SCORE_COMPARISONS_FILE
+    proof_before = proof.read_bytes()
+    meta = read(path)
+    meta[name] = value
+    meta["evidence_eligible"] = False
+    meta["evidence_blockers"].append(name)
+    if value is False and name == "stream_match":
+        meta["stream_difference"] = {"kind": "piece", "tier": "in", "position": 1}
+    if value is False and name == "question_match":
+        meta["question_difference"] = {"kind": "answer", "item_id": "F1-q2", "tier": "in"}
+    path.write_text(json.dumps(meta))
+    book = again / "ledger.tsv"
+    before, kept = book.read_bytes(), doubles.tree(run)
+    calls = watch_scorer(monkeypatch)
     data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE), code=3)
     (row,) = data["runs"]
-    assert (row["did"], row["ledger"], row[name]) == ("skipped", "OK", value)
+    assert (row["run_id"], row["did"], row["ledger"]) == (run.name, "refused", "OK")
+    assert row[name] is None and row["reason"].startswith("LEDGER_MISMATCH")
+    assert calls == [] and data["out_dir"] is None
+    assert book.read_bytes() == before and doubles.tree(run) == kept
+    assert proof.read_bytes() == proof_before
+
+
+def test_a_legacy_matching_score_without_comparison_sha_keeps_its_weight_blocker(
+    first, again, closed, bench, f1, monkeypatch
+):
+    run = again / first.folder("base", "doc").name
+    proof = run / integrity.SCORE_COMPARISONS_FILE
+    proof.unlink()
+    meta = read(run / "score_meta.json")
+    assert meta["weights_origin"] == "random-init"
+    assert "weights_origin" in meta["evidence_blockers"]
+
+    calls = watch_scorer(monkeypatch)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, *BASE))
+    (row,) = data["runs"]
+    assert (row["did"], row["stream_match"], row["question_match"]) == ("skipped", True, True)
+    assert (row["evidence_eligible"], row["rehearsal"]) == (False, True)
+    assert calls == ["report"]
+    assert not proof.exists()
+
+
+def patch_cell_requests(monkeypatch, alter):
+    original = eval_cmd.worlds.cell_requests
+
+    def patched(*args, **options):
+        for op, payload in original(*args, **options):
+            yield alter(op, payload)
+
+    monkeypatch.setattr(eval_cmd.worlds, "cell_requests", patched)
+
+
+def test_a_legacy_ctx_full_doc_question_edit_is_refused_against_the_world(
+    cli, bench, f1, monkeypatch
+):
+    found = cli()
+    found.link = transport.PipeLink()
+    found.environ["PYTHONPATH"] = str(bench.code)
+    runs = found.root / "runs"
+    args = asking(f1, bench.model, "--runs-dir", runs, "--arms", "ctx-full", *DOC)
+    changed = []
+
+    def alter_question(op, payload):
+        if op == "ask" and payload.get("item_id") == "F1-q2" and not changed:
+            body = {**payload, "question": payload["question"] + "."}
+            changed.append(body["question"])
+            return op, body
+        return op, payload
+
+    patch_cell_requests(monkeypatch, alter_question)
+    scored = found.run(*args, code=3)
+    (scored_row,) = scored["runs"]
+    run = runs / scored_row["run_id"]
+    assert changed and scored_row["did"] == "ran"
+    assert scored_row["question_match"] is False
+    meta_path = run / "score_meta.json"
+    meta = read(meta_path)
+    assert meta["question_difference"] is not None
+    meta["question_match"] = True
+    meta["question_difference"] = None
+    meta["evidence_blockers"] = [
+        blocker for blocker in meta["evidence_blockers"] if blocker != "question_match"
+    ]
+    meta["evidence_eligible"] = not meta["evidence_blockers"]
+    assert "weights_origin" in meta["evidence_blockers"]
+    meta_path.write_bytes(json_bytes(meta) + b"\n")
+    (run / integrity.SCORE_COMPARISONS_FILE).unlink(missing_ok=True)
+
+    calls = watch_scorer(monkeypatch)
+    refused = found.run(*args, code=3)
+    (row,) = refused["runs"]
+    assert row["did"] == "refused" and row["reason"].startswith("LEDGER_MISMATCH")
+    assert calls == []
+
+
+def test_a_legacy_base_obs_stream_edit_after_piece_swap_is_refused(
+    cli, bench, f1, monkeypatch
+):
+    found = cli()
+    found.link = transport.PipeLink()
+    found.environ["PYTHONPATH"] = str(bench.code)
+    runs = found.root / "runs"
+    args = asking(
+        f1, bench.model, "--runs-dir", runs, "--arms", "base", "--rendering", "obs",
+        "--volume", "in,near,over2",
+    )
+    swaps = []
+
+    def swap_near(op, payload):
+        if op == "experience_add" and "reopen" not in payload and not swaps:
+            pieces = list(payload["pieces"])
+            assert len(pieces) >= 3
+            pieces[1], pieces[2] = pieces[2], pieces[1]
+            swaps.append(True)
+            return op, {**payload, "pieces": pieces}
+        return op, payload
+
+    patch_cell_requests(monkeypatch, swap_near)
+    scored = found.run(*args, code=3)
+    (scored_row,) = scored["runs"]
+    run = runs / scored_row["run_id"]
+    assert swaps == [True] and scored_row["stream_match"] is False
+    meta_path = run / "score_meta.json"
+    meta = read(meta_path)
+    assert meta["stream_difference"] is not None
+    meta["stream_match"] = True
+    meta["stream_difference"] = None
+    meta["evidence_blockers"] = [
+        blocker for blocker in meta["evidence_blockers"] if blocker != "stream_match"
+    ]
+    meta["evidence_eligible"] = not meta["evidence_blockers"]
+    assert "weights_origin" in meta["evidence_blockers"]
+    meta_path.write_bytes(json_bytes(meta) + b"\n")
+    (run / integrity.SCORE_COMPARISONS_FILE).unlink(missing_ok=True)
+
+    calls = watch_scorer(monkeypatch)
+    refused = found.run(*args, code=3)
+    (row,) = refused["runs"]
+    assert row["did"] == "refused" and row["reason"].startswith("LEDGER_MISMATCH")
+    assert calls == []
+
+
+def test_reuse_note_uses_the_meta_returned_by_the_world_checker(
+    first, again, closed, bench, f1, monkeypatch
+):
+    run = again / first.folder("base", "obs").name
+    saved = read(run / "score_meta.json")
+    assert saved["stream_match"] is True and saved["question_match"] is True
+    (run / integrity.SCORE_COMPARISONS_FILE).unlink()
+    original = eval_cmd.check_scored_with_done
+    checked = []
+
+    def changed_verified(run_record, **proof):
+        checked.append(proof)
+        result, meta, done = original(run_record, **proof)
+        if run_record.run_id == run.name:
+            meta = {**meta, "stream_match": None, "question_match": False}
+        return result, meta, done
+
+    monkeypatch.setattr(eval_cmd, "check_scored_with_done", changed_verified)
+    calls = watch_scorer(monkeypatch)
+    data = closed.run(*asking(f1, bench.model, "--runs-dir", again, "--arms", "base", "--rendering", "obs"),
+                      code=3)  # fmt: skip
+    (row,) = data["runs"]
+    assert (row["did"], row["stream_match"], row["question_match"]) == ("skipped", None, False)
+    assert checked[0]["oracle_dir"] == f1 / "oracle"
+    assert checked[0]["tokenizer"] is None
+    assert checked[0]["seal_file"] is None and checked[0]["expected_seal"] is None
+    assert calls == ["report"]
+
+
+def test_sealed_reuse_checks_comparisons_with_the_given_seal(
+    cli, f1, seal_file, tmp_path, monkeypatch
+):
+    world = sealed_world(f1, tmp_path / "sealed")
+    found = cli()
+    given = ("--seal-file", seal_file, "--expected-seal", BODY_SHA256)
+    args = wanted(found, world, *given, *DOC, "--volume", "in", split="sealed")
+    (started,) = found.run(*args, code=3)["runs"]
+    assert started["ledger"] == "INVALID"
+
+    original = eval_cmd.check_scored_with_done
+    checked = []
+
+    def record_proof(run_record, **proof):
+        checked.append(proof)
+        return original(run_record, **proof)
+
+    monkeypatch.setattr(eval_cmd, "check_scored_with_done", record_proof)
+    (reused,) = found.run(*args, code=3)["runs"]
+    assert reused["did"] == "skipped"
+    assert checked[0]["oracle_dir"] == world / "oracle"
+    assert checked[0]["seal_file"] == seal_file
+    assert checked[0]["expected_seal"] == BODY_SHA256
 
 
 def runtimes(bench: Bench) -> list[int]:
@@ -738,7 +953,8 @@ def runtimes(bench: Bench) -> list[int]:
 def test_a_run_whose_runtime_was_killed_is_replaced(bench, first, f1, tmp_path, with_the_command):
     """(ㄷ) 봉인한 뒤에 runtime만 죽었거나, 명령도 함께 죽었다."""
     runs, name = tmp_path / "runs", first.folder("base").name
-    asked = asking(f1, bench.model, "--arms", "base,ctx-full", *DOC, "--runs-dir", runs, "--json")
+    phase = ("--phase", "Trial_2")
+    asked = asking(f1, bench.model, "--arms", "base,ctx-full", *DOC, "--runs-dir", runs, "--json", *phase)
     child = subprocess.Popen(
         [str(clean_tree.VENV_BIN / "fcl"), *map(str, asked)], cwd=bench.code, text=True,
         env=with_mark(clean_tree.environ(bench.code), bench.mark), stdout=subprocess.PIPE,
@@ -771,12 +987,19 @@ def test_a_run_whose_runtime_was_killed_is_replaced(bench, first, f1, tmp_path, 
     kept = doubles.tree(runs / name)
 
     for did in ("ran", "skipped"):
-        data = batch(bench, f1, runs, *BASE)
+        data = batch(bench, f1, runs, *BASE, *phase)
         (row,) = data["runs"]
         assert (row["run_id"], row["did"]) == (f"{name}-2", did) and is_whole(row)
         assert data["replaced"] == [{"run_id": name, "ledger": "FAILED"}]
         lined = Counter((r["run_id"], r["status"]) for r in ledger_rows(runs) if r["arm"] == "base")
         assert lined == {(name, "FAILED"): 1, (f"{name}-2", "OK"): 1}
+        assert {r["phase"] for r in ledger_rows(runs)} == {"Trial_2"}
+    before = doubles.tree(runs)
+    data = batch(bench, f1, runs, *BASE, "--phase", "Other", code=3)
+    (row,) = data["runs"]
+    assert (row["run_id"], row["did"], row["ledger"]) == (name, "refused", "FAILED")
+    assert row["reason"].startswith("LEDGER_MISMATCH") and "another phase" in row["reason"]
+    assert doubles.tree(runs) == before
     assert doubles.tree(runs / name) == kept  # 폴더는 그대로 둔다
 
 
@@ -1055,7 +1278,8 @@ def test_a_run_over_its_budget_is_closed_and_scored_invalid(bench, f1, tmp_path)
     budget = tmp_path / "budget.json"
     budget.write_text('{"calls": 2}')
     runs = tmp_path / "runs"
-    data = batch(bench, f1, runs, *BASE, "--budget-file", budget, code=3)
+    args = (*BASE, "--budget-file", budget)
+    data = batch(bench, f1, runs, *args, "--phase", "Trial_2", code=3)
     (row,) = data["runs"]
     assert (row["did"], row["ledger"]) == ("ran", "INVALID") and row["reason"]
     run = runs / row["run_id"]
@@ -1064,11 +1288,19 @@ def test_a_run_over_its_budget_is_closed_and_scored_invalid(bench, f1, tmp_path)
     # (ㄱ) DONE이 INVALID이고 결과와 장부 줄이 있는 run: 건너뛰어도 목록에 남고 종료 코드는 0이 아니다
     assert all((run / name).exists() for name in SCORING) and len(ledger_rows(runs)) == 1
     before = doubles.tree(run)
-    again = batch(bench, f1, runs, *BASE, "--budget-file", budget, code=3)
+    again = batch(bench, f1, runs, *args, "--phase", "Trial_2", code=3)
     (skipped,) = again["runs"]
     assert (skipped["run_id"], skipped["did"], skipped["ledger"]) == (run.name, "skipped", "INVALID")
     assert again["ledger_head"] == data["ledger_head"] and doubles.tree(run) == before
-    assert [(r["run_id"], r["status"]) for r in ledger_rows(runs)] == [(run.name, "INVALID")]
+    assert [(r["run_id"], r["status"], r["phase"]) for r in ledger_rows(runs)] == [
+        (run.name, "INVALID", "Trial_2")
+    ]
+    before = doubles.tree(runs)
+    refused = batch(bench, f1, runs, *args, "--phase", "Other", code=3)
+    (wrong,) = refused["runs"]
+    assert (wrong["run_id"], wrong["did"], wrong["ledger"]) == (run.name, "refused", "INVALID")
+    assert wrong["reason"].startswith("LEDGER_MISMATCH") and "another phase" in wrong["reason"]
+    assert doubles.tree(runs) == before
 
 
 def test_the_run_id_is_made_from_the_request(closed, f1, twice, monkeypatch):
@@ -1158,6 +1390,102 @@ def test_a_request_without_a_checkpoint_keeps_its_name():
     assert [found["checkpoint_sha256"] for found in given] == ["3" * 64, "4" * 64]
 
 
+def test_oracle_parameter_values_are_part_of_identity():
+    world = {"generator_version": "g1", "world_sha256": "1" * 64, "split_id": "dev",
+             "seal_manifest_sha256": None, "reference_tokenizer_sha256": "2" * 64}  # fmt: skip
+    config = {
+        "world": world, "rendering": "doc", "readout_mode": "gen",
+        "tiers": [{"tier": "in", "pieces": 1}],
+    }  # fmt: skip
+    seeds = dict.fromkeys(("init_seed", "order_seed", "sample_seed"))
+    job = {
+        "group": "transformer", "arm": "oracle-ctx+k", "base": "local:org/model",
+        "seeds": {**seeds, "world_seed": 7, "harness_seed": 0}, "budget": {"calls": 100},
+        "device": "cpu", "dtype": "float32", "served_w": 2048,
+    }  # fmt: skip
+    projection = "a" * 64
+    variants = [
+        {**config, "flags": {"--oracle-k": value}, "diagnostic_input_sha256": projection}
+        for value in ("4", "16")
+    ]
+    names = [hash_obj(eval_cmd._request(job, value, "c" * 40)) for value in variants]
+    assert len(set(names)) == len(names)
+
+
+def test_oracle_fill_values_are_part_of_identity():
+    config = {
+        "world": {"generator_version": "g1", "world_sha256": "1" * 64, "split_id": "dev",
+                  "seal_manifest_sha256": None, "reference_tokenizer_sha256": "2" * 64},
+        "rendering": "obs", "readout_mode": "gen", "tiers": [{"tier": "in", "pieces": 1}],
+        "diagnostic_input_sha256": "a" * 64,
+    }  # fmt: skip
+    job = {
+        "group": "transformer", "arm": "oracle-ctx-fill", "base": "local:org/model",
+        "seeds": {**dict.fromkeys(("init_seed", "order_seed", "sample_seed")), "world_seed": 7,
+                  "harness_seed": 0},
+        "budget": {"calls": 100}, "device": "cpu", "dtype": "float32", "served_w": 2048,
+    }  # fmt: skip
+    names = [
+        hash_obj(eval_cmd._request(job, {**config, "flags": {"--oracle-fill-tokens": value}}, "c" * 40))
+        for value in ("512", "1024")
+    ]
+    assert len(set(names)) == len(names)
+
+
+def test_oracle_projection_hash_is_part_of_identity():
+    config = {
+        "world": {"generator_version": "g1", "world_sha256": "1" * 64, "split_id": "dev",
+                  "seal_manifest_sha256": None, "reference_tokenizer_sha256": "2" * 64},
+        "rendering": "obs", "readout_mode": "gen", "tiers": [{"tier": "in", "pieces": 1}],
+        "flags": {"--oracle-k": "4"},
+    }  # fmt: skip
+    job = {
+        "group": "transformer", "arm": "oracle-ctx+k", "base": "local:org/model",
+        "seeds": {**dict.fromkeys(("init_seed", "order_seed", "sample_seed")), "world_seed": 7,
+                  "harness_seed": 0},
+        "budget": {"calls": 100}, "device": "cpu", "dtype": "float32", "served_w": 2048,
+    }  # fmt: skip
+    first = eval_cmd._request(job, {**config, "diagnostic_input_sha256": "a" * 64}, "c" * 40)
+    changed = eval_cmd._request(job, {**config, "diagnostic_input_sha256": "b" * 64}, "c" * 40)
+    assert hash_obj(first) != hash_obj(changed)
+    assert "diagnostic_input" not in first
+
+
+def test_oracle_export_uses_the_model_tokenizer_and_private_staging(closed, diagnostic_dev):
+    world, counter, tokenizer = diagnostic_dev
+    results = closed.root / "results"
+    environ = {**closed.environ, "FCL_RESULTS_DIR": str(results)}
+    opened = eval_cmd.worlds.World(world.path)
+    diagnostic = eval_cmd._export_diagnostic(
+        opened, (), "obs", ("over2",), "oracle-ctx", None, tokenizer, counter.sha256, 0,
+        commands.Context(closed.link, environ, ()),
+    )
+    assert (diagnostic.world_sha256, diagnostic.rendering, diagnostic.arm) == (
+        opened.sha256, "obs", "oracle-ctx",
+    )
+    assert diagnostic.tokenizer_sha256 == counter.sha256
+    assert not results.exists()
+
+
+def test_unconstructible_oracle_variant_is_reported_without_a_runtime(closed, diagnostic_dev):
+    world, counter, tokenizer = diagnostic_dev
+    shutil.copyfile(tokenizer, closed.root / "model/tokenizer.json")
+    tier = next(
+        tier for tier, cut in world.cuts["doc"].items()
+        if cut["item_ids"] and cut["pieces"] < max(eval_cmd.oracle_input.K_VALUES)
+    )
+    data = closed.run(*wanted(
+        closed, world.path, "--arms", "oracle-ctx+k", "--oracle-k", "64", "--rendering", "doc",
+        "--volume", tier, "--tokenizer", tokenizer,
+    ), code=1)
+    assert data["runs"] == [] and data["out_dir"] is None
+    (failure,) = data["start_failures"]
+    assert failure["arm"] == "oracle-ctx+k"
+    assert failure["variant"] == {"flag": "--oracle-k", "value": "64"}
+    assert failure["reason"] == "NOT RUN"
+    assert failure["tiers"] == [{"tier": tier, "reasons": ["too-few-distractors"]}]
+
+
 @pytest.mark.parametrize("kind", ["folder", "link", "nothing", "answers"])
 def test_a_checkpoint_that_is_no_regular_file_is_refused(closed, f1, kind):
     """묶음도 runtime과 같은 파일만 받고, 아무것도 띄우기 앞에 거부한다."""
@@ -1185,7 +1513,7 @@ def test_groups_of_a_later_phase_are_refused(closed, f1, group):
     refused(closed, *wanted(closed, f1, "--group", group), code=errors.GROUP_NOT_AVAILABLE, says="P1부터")
 
 
-@pytest.mark.parametrize("arms", ["rag", "base,ctx-compact", "oracle-ctx"])
+@pytest.mark.parametrize("arms", ["np0", "base,np0"])
 def test_arms_of_the_next_phase_are_refused(closed, f1, arms):
     found = wanted(closed, f1, "--arms", arms)
     refused(closed, *found, code=errors.ARM_NOT_AVAILABLE, says="P0-2부터")
@@ -1198,6 +1526,7 @@ def test_the_layer_and_the_bases_of_a_later_phase_are_refused(closed, f1):
 
 
 @pytest.mark.parametrize(("extra", "says"), [
+    (("--phase", "bad phase"), "ledger phase"),
     (("--arms", "base,base"), "--arms"),
     (("--arms", "other"), ""),
     (("--group", "other"), ""),
@@ -1210,6 +1539,28 @@ def test_the_layer_and_the_bases_of_a_later_phase_are_refused(closed, f1):
 ])  # fmt: skip
 def test_names_that_are_not_known_or_not_whole_are_refused(closed, f1, extra, says):
     refused(closed, *wanted(closed, f1, *extra), says=says)
+
+
+@pytest.mark.parametrize(("extra", "says"), [
+    (("--arms", "oracle-ctx+k"), "--oracle-k is required"),
+    (("--arms", "base", "--oracle-k", "4"), "only with oracle-ctx+k"),
+    (("--arms", "oracle-ctx+k", "--oracle-k", "4,4"), "--oracle-k"),
+    (("--arms", "oracle-ctx+k", "--oracle-k", "8"), "--oracle-k"),
+    (("--arms", "oracle-ctx-fill", "--oracle-fill-tokens", "512,512"), "--oracle-fill-tokens"),
+    (("--arms", "oracle-ctx-fill", "--oracle-k", "4"), "only with oracle-ctx+k"),
+])
+def test_oracle_variant_lists_are_validated_before_runtime(closed, f1, extra, says):
+    refused(closed, *wanted(closed, f1, *extra), says=says)
+
+
+def test_an_oracle_variant_option_cannot_be_repeated(capsys):
+    given = (
+        "eval", "--suite", "tr1b", "--layer", "S", "--worlds", "dev", "--world-dir", "w",
+        "--arms", "oracle-ctx+k", "--base", TINY, "--model-dir", "m",
+    )
+    assert "given more than once" in usage_error(
+        [*given, "--oracle-k", "4", "--oracle-k", "16"], capsys
+    )
 
 
 def test_all_five_task_types_are_accepted(closed, f1, monkeypatch):
@@ -1365,6 +1716,24 @@ def test_a_batch_report_stays_out_of_the_runs_it_will_make(closed, f1, monkeypat
     (closed.root / "elsewhere").mkdir()
     (runs / seen[1]).symlink_to(closed.root / "elsewhere")
     refused(closed, *asked, "--out-dir", link / seen[1] / "sub", says="outside the run folder")
+
+
+@pytest.mark.parametrize("suffix", ["", "-2", "-17/sub"], ids=["run", "second", "numbered child"])
+def test_default_report_link_into_a_run_is_refused_before_start(closed, f1, suffix):
+    asked = wanted(closed, f1, "--rendering", "doc", "--volume", "in")
+    own = eval_cmd.StrictParser(prog="fcl eval", description=eval_cmd.HELP)
+    eval_cmd.add_arguments(own)
+    options = own.parse_args(list(map(str, asked[1:])))
+    plan = eval_cmd._plan(
+        options, commands.Context(closed.link, closed.environ, list(map(str, asked[1:])))
+    )
+    target = plan.runs / f"{plan.jobs[0].name}{suffix}"
+    target.mkdir(parents=True)
+    sentinel = target / "report.json"
+    sentinel.write_bytes(b"keep this output")
+    plan.out.symlink_to(target)
+    refused(closed, *asked, says="outside the run folder")
+    assert sentinel.read_bytes() == b"keep this output"
 
 
 def test_a_batch_report_stays_out_of_every_run_folder(first, again, closed, bench, f1):
@@ -1641,3 +2010,431 @@ def test_a_script_runs_a_batch_too(bench, first, again, f1):
     (record,) = map(json.loads, done.stdout.splitlines())
     assert (record["command"], record["ok"]) == ("eval", True)
     assert first.data["ledger_head"] in done.stderr
+
+
+def _rag_batch_runtime():
+    import argparse
+
+    from transformers import AutoTokenizer
+
+    from fcl.bench.arms.adapter import TransformerAdapter
+    from fcl.contracts import canon, registry
+    from fcl.runtime.config import read_config
+    from fcl.runtime.server import serve
+    from tests.p0.test_eval_score import GIT
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scenario", choices=("rag",))
+    parser.add_argument("--config", required=True, type=Path)
+    options = parser.parse_args()
+    config = read_config(options.config)
+    registry.ARMS["transformer"]["rag"] = None
+
+    class PromptBackend(doubles.BackendDouble):
+        def __init__(self, spec, meter, raw_sink=None, before_op=None, *, model_dir=None):
+            super().__init__(spec, meter, raw_sink, before_op)
+            self._prompt_tokenizer = AutoTokenizer.from_pretrained(
+                str(model_dir), local_files_only=True,
+            )
+            self.model_record["tokenizer_sha256"] = canon.sha256_file(
+                Path(model_dir) / "tokenizer.json"
+            )
+            template = self._prompt_tokenizer.chat_template
+            self.model_record["chat_template_sha256"] = (
+                None if template is None else canon.sha256_hex(template.encode())
+            )
+            self.model_record["files"].update({
+                name: canon.sha256_file(Path(model_dir) / name)
+                for name in (
+                    "config.json", "tokenizer.json", "tokenizer_config.json",
+                    "special_tokens_map.json", "chat_template.jinja", "model.safetensors",
+                )
+                if (Path(model_dir) / name).is_file()
+            })
+            self.model_max_context = 8192
+
+        def count_tokens(self, prompt):
+            tokenizer = self._prompt_tokenizer
+            rendered = prompt
+            if tokenizer.chat_template:
+                rendered = tokenizer.apply_chat_template(
+                    [{"role": "user", "content": prompt}], tokenize=False,
+                    add_generation_prompt=True,
+                )
+                count = len(tokenizer(rendered, add_special_tokens=False)["input_ids"])
+            else:
+                count = len(tokenizer(rendered, add_special_tokens=True)["input_ids"])
+            if self._token_counts is not None:
+                self._token_counts[canon.sha256_hex(prompt.encode())] = count
+            return count
+
+    def open_backend(spec, meter, *, model_dir=None, raw_sink=None, before_op=None):
+        return PromptBackend(spec, meter, raw_sink, before_op, model_dir=model_dir)
+
+    return serve(
+        sys.stdin.buffer, sys.stdout.buffer, config=config,
+        groups=doubles.table(TransformerAdapter), open_backend=open_backend, code_state=GIT,
+    )
+
+
+def _rag_cli(cli, monkeypatch):
+    from fcl.contracts import registry
+
+    found = cli()
+    found.link = transport.PipeLink(command=(sys.executable, "-B", "-m", __name__, "rag"))
+    monkeypatch.setitem(registry.ARMS["transformer"], "rag", None)
+    return found
+
+
+def _run_maybe_invalid(found, *argv):
+    code, stdout, stderr = found.call(*argv, "--json")
+    data = json.loads(stdout) if stdout else {}
+    assert code in (0, 3), (code, data.get("start_failures"), stderr)
+    return code, data
+
+
+def _inline_evaluator(monkeypatch):
+    from fcl.bench.eval import main as evaluator
+
+    calls = []
+
+    def evaluate(arguments, context):
+        argv = [os.fspath(value) for value in arguments]
+        calls.append(tuple(argv))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        before = dict(os.environ)
+        try:
+            os.environ.clear()
+            os.environ.update(context.environ)
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = evaluator.main(argv)
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
+        if code in (0, 3):
+            return code
+        line = next((line for line in reversed(stderr.getvalue().splitlines())
+                     if line.startswith("fcl-eval: ")), "")
+        fields = line.split(": ", 2)
+        if len(fields) == 3:
+            code = fields[1] if fields[1].isupper() else "INTERNAL"
+            message = fields[2] if code == fields[1] else line.removeprefix("fcl-eval: ")
+            raise errors.ContractError(code, message)
+        raise errors.ContractError("INTERNAL", f"evaluator exited {code}")
+
+    monkeypatch.setattr(commands, "_evaluate", evaluate)
+    return calls
+
+
+def _rag_cli_args(
+    world: Path, model: Path, runs: Path, *, arms="rag", tokenizer=None, base=SEALED_DOUBLE,
+) -> tuple:
+    extra = ("--runs-dir", runs, "--arms", arms, "--volume", "in", *DOC)
+    if tokenizer is not None:
+        extra += ("--tokenizer", tokenizer)
+    return asking(
+        world, model, *extra, base=base,
+        place=("--device", "cpu", "--dtype", "float32", "--served-w", "128"),
+    )
+
+
+def test_rag_only_accepts_an_explicit_tokenizer_for_an_over_limit_request(cli, bench, f1, monkeypatch):
+    found = _rag_cli(cli, monkeypatch)
+    eval_calls = _inline_evaluator(monkeypatch)
+    tokenizer = bench.model / "tokenizer.json"
+    runs = found.root / "runs"
+    data = found.run(*_rag_cli_args(f1, bench.model, runs, tokenizer=tokenizer))
+
+    row = by_arm(data)["rag", "doc"]
+    run = runs / row["run_id"]
+    manifest = read(run / "manifest.json")
+    meta = read(run / "score_meta.json")
+    assert manifest["execution"]["harness"]["served_context_w"] == 128
+    assert manifest["model"]["tokenizer_sha256"] == sha256_file(tokenizer)
+    assert (row["did"], row["ledger"], row["question_match"]) == ("ran", "OK", True)
+    assert meta["question_activity"]["in"] == {
+        "asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1,
+    }
+    assert (run / "outputs/calls.jsonl").read_bytes() == b""
+    context, = [line for line in doubles.lines(run / "outputs/derived.jsonl")
+                if line["kind"] == "context"]
+    assert context["parts"]
+    unavailable = [event for event in doubles.lines(run / "events.jsonl")
+                   if event["event"] == "unavailable"]
+    assert len(unavailable) == 1
+    for command in ("score", "ledger"):
+        matched = [call for call in eval_calls if call[0] == command and str(run) in call]
+        assert len(matched) == 1
+        assert matched[0][matched[0].index("--tokenizer") + 1] == str(tokenizer)
+
+
+def test_rag_in_a_mixed_batch_uses_the_model_tokenizer_for_score_and_ledger(
+    cli, bench, f1, monkeypatch,
+):
+    found = _rag_cli(cli, monkeypatch)
+    eval_calls = _inline_evaluator(monkeypatch)
+    tokenizer = bench.model / "tokenizer.json"
+    runs = found.root / "runs"
+    code, data = _run_maybe_invalid(
+        found, *_rag_cli_args(f1, bench.model, runs, arms="rag,base")
+    )
+
+    row = by_arm(data)["rag", "doc"]
+    run = runs / row["run_id"]
+    manifest = read(run / "manifest.json")
+    meta = read(run / "score_meta.json")
+    assert manifest["execution"]["harness"]["served_context_w"] == 128
+    assert manifest["model"]["tokenizer_sha256"] == sha256_file(tokenizer)
+    assert (row["did"], row["ledger"], row["question_match"]) == ("ran", "OK", True)
+    assert meta["question_activity"]["in"] == {
+        "asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1,
+    }
+    assert (run / "outputs/calls.jsonl").read_bytes() == b""
+    for command in ("score", "ledger"):
+        matched = [call for call in eval_calls if call[0] == command and str(run) in call]
+        assert len(matched) == 1
+        assert matched[0][matched[0].index("--tokenizer") + 1] == str(tokenizer)
+    assert code == 0
+
+
+def test_a_rag_score_without_question_activity_is_resettled(cli, bench, f1, monkeypatch):
+    found = _rag_cli(cli, monkeypatch)
+    eval_calls = _inline_evaluator(monkeypatch)
+    runs = found.root / "runs"
+    args = _rag_cli_args(f1, bench.model, runs)
+    initial = found.run(*args)
+    row = by_arm(initial)["rag", "doc"]
+    run = runs / row["run_id"]
+    assert row["question_match"] is True
+    assert read(run / "score_meta.json")["question_activity"] is not None
+    ledger_before = (runs / "ledger.tsv").read_bytes()
+
+    meta = read(run / "score_meta.json")
+    meta["question_activity"] = None
+    (run / "score_meta.json").write_bytes(json_bytes(meta) + b"\n")
+    scored_before = (run / "result.json").read_bytes()
+    meta_before = (run / "score_meta.json").read_bytes()
+    rewrite_lines(runs / "ledger.tsv", lambda line: line.update(manifest_sha256="0" * 64))
+    mismatched_ledger = (runs / "ledger.tsv").read_bytes()
+    score_calls = len([call for call in eval_calls if call[0] == "score" and str(run) in call])
+
+    refused_code, refused = _run_maybe_invalid(found, *args)
+    (refused_row,) = refused["runs"]
+    assert refused_code == 3
+    assert refused_row["did"] == "refused" and refused_row["reason"].startswith("LEDGER_MISMATCH")
+    assert (run / "result.json").read_bytes() == scored_before
+    assert (run / "score_meta.json").read_bytes() == meta_before
+    assert (runs / "ledger.tsv").read_bytes() == mismatched_ledger
+    assert len([call for call in eval_calls if call[0] == "score" and str(run) in call]) == score_calls
+
+    (runs / "ledger.tsv").write_bytes(ledger_before)
+    previous_scores = len([call for call in eval_calls if call[0] == "score" and str(run) in call])
+
+    code, repeated = _run_maybe_invalid(found, *args)
+    (again,) = repeated["runs"]
+    assert (code, again["did"], again["question_match"], again["ledger"]) == (0, "scored", True, "OK")
+    assert read(run / "score_meta.json")["question_activity"]["in"] == {
+        "asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1,
+    }
+    assert (runs / "ledger.tsv").read_bytes() == ledger_before
+    assert len([call for call in eval_calls if call[0] == "score" and str(run) in call]) \
+        == previous_scores + 1
+
+
+def test_an_incompletely_scored_rag_run_is_not_reused_as_skipped(cli, bench, f1, monkeypatch):
+    from fcl.bench.eval import main as evaluator
+    from fcl.contracts import scoring
+
+    found = _rag_cli(cli, monkeypatch)
+    eval_calls = _inline_evaluator(monkeypatch)
+    runs = found.root / "runs"
+    args = _rag_cli_args(f1, bench.model, runs)
+    _, data = _run_maybe_invalid(found, *args)
+    row = by_arm(data)["rag", "doc"]
+    assert (row["did"], row["ledger"]) == ("ran", "OK")
+    run = runs / row["run_id"]
+    result_before = (run / "result.json").read_bytes()
+    book = runs / "ledger.tsv"
+
+    def evaluate_legacy(arguments):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        before = dict(os.environ)
+        try:
+            os.environ.clear()
+            os.environ.update(found.environ)
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                return evaluator.main(list(map(os.fspath, arguments)))
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
+
+    assert evaluate_legacy(("score", "--run-dir", run, "--oracle-dir", f1 / "oracle",
+                            "--mode", "gen")) == scoring.EXIT_SCORED
+    legacy_meta = read(run / "score_meta.json")
+    assert legacy_meta["question_match"] is not True
+    assert legacy_meta["question_activity"] is None
+    assert (run / "result.json").read_bytes() == result_before
+    book.unlink()
+    assert evaluate_legacy(("ledger", "append", "--run-dir", run, "--oracle-dir", f1 / "oracle",
+                            "--ledger", book)) == scoring.EXIT_SCORED
+    ledger_before = book.read_bytes()
+
+    previous_scores = len([call for call in eval_calls if call[0] == "score" and str(run) in call])
+    repeated_code, repeated = _run_maybe_invalid(found, *args)
+    (again,) = repeated["runs"]
+    assert again["did"] != "skipped"
+    if again["did"] == "scored":
+        assert repeated_code == 0
+        assert again["question_match"] is True
+        assert read(run / "score_meta.json")["question_activity"]["in"] == {
+            "asked": 1, "searched": 1, "answer_calls": 0, "unavailable": 1,
+        }
+        assert (run / "result.json").read_bytes() == result_before
+        assert book.read_bytes() == ledger_before
+        assert len([call for call in eval_calls if call[0] == "score" and str(run) in call]) \
+            == previous_scores + 1
+    else:
+        assert again["did"] == "refused" and again["reason"].startswith("LEDGER_MISMATCH")
+        assert repeated_code == 3
+        assert (run / "result.json").read_bytes() == result_before
+        assert book.read_bytes() == ledger_before
+
+
+def _compact_batch_runtime():
+    import argparse
+
+    from fcl.bench.arms.adapter import TransformerAdapter
+    from fcl.contracts import registry
+    from fcl.runtime.config import read_config
+    from fcl.runtime.server import serve
+    from tests.p0.test_arm_ctx_compact import compact_opener
+    from tests.p0.test_eval_score import GIT
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("scenario")
+    parser.add_argument("--config", required=True, type=Path)
+    options = parser.parse_args()
+    config = read_config(options.config)
+    scenario = options.scenario
+    if scenario == "mixed" and config.rendering == "obs":
+        scenario = "twice"
+    registry.ARMS["transformer"]["ctx-compact"] = None
+    return serve(
+        sys.stdin.buffer, sys.stdout.buffer, config=config, groups=doubles.table(TransformerAdapter),
+        open_backend=None if scenario == "real" else compact_opener(scenario), code_state=GIT,
+    )
+
+
+def _compact_cli(cli, monkeypatch, scenario):
+    from fcl.contracts import registry
+    from tests.p0.test_arm_ctx_compact import write_compact_tokenizer
+
+    monkeypatch.setitem(registry.ARMS["transformer"], "ctx-compact", None)
+    # Open the arm in the separate evaluator process as well as in the CLI and runtime.
+    evaluator = (
+        "from fcl.contracts import registry\n"
+        "registry.ARMS['transformer']['ctx-compact'] = None\n"
+        "from fcl.bench.eval.main import main\n"
+        "raise SystemExit(main())\n"
+    )
+    monkeypatch.setattr(commands, "EVAL", (sys.executable, "-B", "-c", evaluator))
+    found = cli()
+    if scenario != "real":
+        write_compact_tokenizer(found.root / "model")
+    found.link = transport.PipeLink(command=(sys.executable, "-m", __name__, scenario))
+    return found
+
+
+def test_compact_batch_reports_completed_and_twice_oversized_runs(cli, f1, monkeypatch):
+    found = _compact_cli(cli, monkeypatch, "mixed")
+    runs = found.root / "runs"
+    argv = asking(
+        f1, found.root / "model", "--runs-dir", runs, "--arms", "ctx-compact",
+        "--volume", "near", "--rendering", "doc,obs", base=f"{DOUBLE}@{'0' * 40}",
+    )
+    data = found.run(*argv, code=3)
+    by_rendering = {row["rendering"]: row for row in data["runs"]}
+    assert {name: row["ledger"] for name, row in by_rendering.items()} == {"doc": "OK", "obs": "INVALID"}
+    assert not data["start_failures"]
+    assert by_rendering["doc"]["question_match"] is by_rendering["doc"]["stream_match"] is True
+    invalid = runs / by_rendering["obs"]["run_id"]
+    assert records.read_done(invalid)["status"] == "INVALID"
+    assert any(row["error_code"] == "INTERNAL" for row in doubles.lines(invalid / "events.jsonl")
+               if row["event"] == "group-failed")
+    assert not any(row["kind"] == "made" for row in doubles.lines(invalid / "outputs/derived.jsonl"))
+    out = Path(data["out_dir"])
+    report = read(out / "report.json")
+    assert len(report["runs"]) == 2
+    totals = report["compact_activity"]
+    assert totals["first_compliance"] == {"numerator": 0, "denominator": 2}
+    assert totals["after_retry_compliance"] == {"numerator": 1, "denominator": 2}
+    assert (totals["failed_twice"], totals["blank_outputs"], totals["raw_calls"]) == (1, 0, 4)
+    assert all(row["rehearsal"] and not row["evidence_eligible"] for row in report["runs"])
+    completed = next(row for row in report["runs"] if row["rendering"] == "doc")
+    assert completed["costs"]["answer_requests"] == 4
+    markdown = (out / "report.md").read_text()
+    assert "누적 요약 상한 준수" in markdown
+    assert "| 전체 |  | 두 번 초과 | 1 |" in markdown
+    assert "| 전체 |  | 요약 raw 호출 | 4 |" in markdown
+    before = {row["run_id"]: read(runs / row["run_id"] / "DONE") for row in data["runs"]}
+    repeated = found.run(*argv, code=3)
+    assert len(ledger_rows(runs)) == 2
+    assert before == {row["run_id"]: read(runs / row["run_id"] / "DONE") for row in repeated["runs"]}
+
+
+@pytest.mark.parametrize(("scenario", "operation_error", "counter", "raw_calls"), [
+    ("blank", "INTERNAL", "blank_outputs", 1),
+    ("input", "BAD_REQUEST", "input_limit", 0),
+    ("budget", "BUDGET_EXCEEDED", "budget_interrupted", 2),
+])
+def test_compact_batch_closes_and_reports_other_summary_failures(
+    cli, f1, monkeypatch, scenario, operation_error, counter, raw_calls,
+):
+    found = _compact_cli(cli, monkeypatch, scenario)
+    runs = found.root / "runs"
+    place = ("--device", "cpu", "--dtype", "float32", "--served-w", "512") if scenario == "input" else PLACE
+    extra = ()
+    if scenario == "budget":
+        budget = found.root / "budget.json"
+        budget.write_text('{"calls": 1}')
+        extra = ("--budget-file", budget)
+    data = found.run(*asking(
+        f1, found.root / "model", "--runs-dir", runs, "--arms", "ctx-compact",
+        "--volume", "in", *DOC, *extra, base=f"{DOUBLE}@{'0' * 40}", place=place,
+    ), code=3)
+    row, = data["runs"]
+    assert row["ledger"] == "INVALID"
+    run = runs / row["run_id"]
+    assert records.read_done(run)["status"] == "INVALID"
+    journal = doubles.lines(run / "outputs/derived.jsonl")
+    assert [entry["error"] for entry in journal if entry["kind"] == "compact" and entry["error"]] == [
+        operation_error,
+    ]
+    assert all(entry["kind"] != "made" for entry in journal)
+    report = read(Path(data["out_dir"]) / "report.json")["compact_activity"]
+    assert report[counter] == 1 and report["raw_calls"] == raw_calls
+    assert report["published"] == 0 and report["after_retry_compliance"]["denominator"] == 1
+
+
+def test_compact_batch_replays_a_random_init_chat_model(cli, f1, monkeypatch, compact_tiny_dir):
+    found = _compact_cli(cli, monkeypatch, "real")
+    runs = found.root / "runs"
+    data = found.run(*asking(
+        f1, compact_tiny_dir, "--runs-dir", runs, "--arms", "ctx-compact",
+        "--volume", "in", *DOC, place=("--device", "cpu", "--dtype", "float32", "--served-w", "8192"),
+    ))
+    row, = data["runs"]
+    assert row["rehearsal"] and not row["evidence_eligible"] and is_whole(row)
+    run = runs / row["run_id"]
+    assert records.read_done(run)["status"] == "OK"
+    assert records.read_manifest(run)["model"]["chat_template_sha256"]
+    card, = read(Path(data["out_dir"]) / "report.json")["runs"]
+    assert card["compact_activity"]["published"] == card["compact_activity"]["raw_calls"] == 1
+    calls = [row for row in doubles.lines(run / "metrics.jsonl") if row["row_type"] == "call"]
+    assert card["costs"]["answer_requests"] == sum(call["segment"] == "task" for call in calls) > 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["rag"]:
+        sys.exit(_rag_batch_runtime())
+    sys.exit(_compact_batch_runtime())

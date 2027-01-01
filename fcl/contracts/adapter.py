@@ -28,6 +28,7 @@ from typing import Any, Protocol
 
 from fcl.contracts import errors
 from fcl.contracts.canon import hash_obj, root_id, sha256_hex
+from fcl.contracts.diagnostic import DiagnosticInput, DiagnosticPart
 from fcl.contracts.errors import ContractError, FormatError
 from fcl.contracts.files import Question
 
@@ -147,7 +148,9 @@ class Answer:
     logprobs_by_option: Sequence[Mapping] | None = None
     ask_back_struct: Mapping | None = None
     # None은 목록을 내지 않는 답이고, 빈 tuple은 context가 비어 있는 답이다.
-    context: tuple[SourcePiece | GeneratedText, ...] | None = field(default=None, kw_only=True)
+    context: tuple[SourcePiece | GeneratedText | DiagnosticPart, ...] | None = field(
+        default=None, kw_only=True
+    )
 
     def to_record(self) -> dict:
         record = dict(vars(self))
@@ -194,6 +197,7 @@ class SessionSpec:
     seeds: Mapping[str, int | None]
     budget: Mapping[str, int | float | None]
     checkpoint: str | None = None
+    diagnostic_input: DiagnosticInput | None = field(default=None, kw_only=True)
 
     @property
     def backend(self) -> BackendSpec:
@@ -233,6 +237,8 @@ class Meter(Protocol):
         n_backward: int = 0,
         tflop_est: float | None = None,
         retry_index: int = 0,
+        ask_index: int | None = None,
+        forward_context_tokens: Sequence[int] | None = None,
     ) -> None:
         """모델 연산 한 건 → call 행 하나. backend만 부른다.
 
@@ -240,7 +246,9 @@ class Meter(Protocol):
         `tokens_cache_read`에 따로 적는다(docs/18 §5.1). 행의 `tokens_in_uncached`는
         `tokens_in_logical − tokens_cache_read`다. 문항이나 조각의 id, probe 여부, origin,
         요청한 모델과 응답한 모델, context 한도는 인자가 아니고 기록하는 쪽의 문맥에서 채운다.
+        `ask_index`를 주면 계량기 문맥의 순번과 대조하고 문맥의 값을 행에 적는다.
         backward가 있으면 `tflop_est`가 꼭 있어야 한다(docs/22 C3).
+        `forward_context_tokens`는 autograd 블록에서만 주며, 각 forward의 cache를 포함한 길이다.
         """
 
     def write_step(self, call_kind: str, *, steps: int = 1) -> None:
@@ -649,6 +657,9 @@ class GroupAdapter(ABC):
         이미 끝낸 투입을 이은 프로세스에서 다시 불릴 때는 구간 밖이라 모델도 계량기도 쓰지 못한다
         (`GroupAdapter`의 설명).
         """
+
+    def set_question_tier(self, tier: str) -> None:
+        """Receive the current tier for an adapter that uses a tier-specific context."""
 
     @abstractmethod
     def ask(self, question: Question, mode: str) -> Answer:

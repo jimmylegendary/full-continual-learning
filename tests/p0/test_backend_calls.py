@@ -144,6 +144,7 @@ def test_the_input_count_is_the_templated_length(rig, reference):
     assert rig.rows[0]["tokens_out"] == len(result.token_ids)
     assert rig.rows[0]["n_forward"] == len(result.token_ids)
     assert rig.rows[0]["call_kind"] == "generate"
+    assert "forward_context_tokens" not in rig.rows[0]
     check_row(rig.rows[0])
 
 
@@ -1247,6 +1248,7 @@ def test_a_forward_of_a_block_is_as_long_as_the_served_window(tiny_dir):
     check_row(row)
     # 5 + 2 × 3 + 5 + 3 + (cache의 3 + 2). cache의 3은 다시 계산하지 않았다
     assert (row["n_forward"], row["tokens_in_logical"]) == (5, 24)
+    assert row["forward_context_tokens"] == [5, 3, 5, 3, 5]
     assert (row["tokens_cache_read"], row["tokens_in_uncached"]) == (3, 21)
     assert (raw["tokens_in"], raw["grad_tokens_in"]) == (24, 24)
     assert row["tflop_est"] == estimate_tflop(rig.backend.shape, 24, 0, 5)
@@ -1263,12 +1265,25 @@ def test_the_tokens_of_a_cache_are_counted_for_every_row_of_the_batch(rig):
     (row,), (raw,) = rig.rows, rig.raws
     check_row(row)
     assert row["tokens_in_logical"] == raw["tokens_in"] == 6 + 2 * (3 + 2)
+    assert row["forward_context_tokens"] == [3, 5]
     assert (row["tokens_cache_read"], row["tokens_in_uncached"]) == (6, 10)
     assert (raw["grad_tokens_in"], raw["grad_n_forward"], raw["n_backward"]) == (10, 1, 1)
     shape = rig.backend.shape
     assert row["tflop_est"] == pytest.approx(
         estimate_tflop(shape, 16, 0, 2) + 2 * estimate_tflop(shape, 10, 0, 1), rel=1e-12
     )
+
+
+@pytest.mark.parametrize("kind", ["train", "sleep"])
+def test_autograd_records_three_forward_lengths_without_changing_raw(rig, kind):
+    with rig.backend.autograd(kind) as model, torch.no_grad():
+        for _ in range(3):
+            model(input_ids=torch.ones((1, 96), dtype=torch.long))
+    (row,), (raw,) = rig.rows, rig.raws
+    assert row["forward_context_tokens"] == [96, 96, 96]
+    assert row["n_forward"] == raw["n_forward"] == 3
+    assert row["tokens_in_logical"] == raw["tokens_in"] == 288
+    assert "forward_context_tokens" not in raw
 
 
 @pytest.mark.parametrize(

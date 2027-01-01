@@ -98,6 +98,7 @@ import fcntl
 import hashlib
 import operator
 import os
+import re
 import stat
 import sys
 from collections import Counter
@@ -109,6 +110,7 @@ from fcl.contracts import CONTRACT_VERSION, ledger, scoring
 from fcl.contracts.adapter import SessionSpec
 from fcl.contracts.budget import budget_values
 from fcl.contracts.canon import json_bytes, parse_json, sha256_file, sha256_hex
+from fcl.contracts.diagnostic import DIAGNOSTIC_NAME, DiagnosticInput
 from fcl.contracts.errors import (
     LEDGER_MISMATCH,
     REVISION_MISMATCH,
@@ -127,6 +129,14 @@ CALLS_NAME = "outputs/calls.jsonl"
 REASKS_NAME = "outputs/reasks.jsonl"
 MODEL_RECORDS_NAME = "model_records.jsonl"
 DERIVED_NAME = "outputs/derived.jsonl"
+COMPACT_RECORD = "compact"
+COMPACT_CHECKPOINT = "compact-checkpoint"
+PUBLICATION_PATTERN = r"[0-9a-f]{32}"
+_TRACEBACK = re.compile(r"""(?im)\btraceback\b|^[ \t]*File\s+["']""")
+_PATH_TEXT = re.compile(
+    r"""(?P<quote>["'])(?:/|~/|[A-Za-z]:[\\/]|\\\\)[^\r\n]*?(?P=quote)"""
+    r"""|(?<!\w)(?:/|~/|[A-Za-z]:[\\/]|\\\\)[^\s"'<>|,;\])}]*"""
+)
 # 중단 이벤트의 field → 그것이 hash인 파일
 _SUSPENDED_FILES = {
     "metrics_sha256": METRICS_NAME,
@@ -139,6 +149,7 @@ _OPTIONAL_APPENDED_FILES = {
     "model_records_sha256": MODEL_RECORDS_NAME,
     "derived_sha256": DERIVED_NAME,
 }
+_OPTIONAL_FILES = {**_OPTIONAL_APPENDED_FILES, "diagnostic_input_sha256": DIAGNOSTIC_NAME}
 # 이은 쪽이 중단 이벤트에서 읽는 값. 하나라도 없으면 무엇을 이을지 모른다
 _SUSPENDED_VALUES = (
     "tier", "snapshot", "bundle_sha256", "state_digest", "source_ledger_sha256", "manifest_sha256",
@@ -267,6 +278,7 @@ def build_run_manifest(
             readout_mode=config.readout_mode,
             device=spec.device,
             checkpoint=checkpoint,
+            diagnostic_input=None if spec.diagnostic_input is None else spec.diagnostic_input.seal,
         )
     except records.ManifestError as error:
         raise FormatError(str(error)) from None
@@ -355,10 +367,13 @@ def read_suspension(run_dir: Path) -> Suspension:
         raise changed(records.EVENTS_NAME)
     read.update(lines[-1])
     bodies, written = {}, {records.EVENTS_NAME: read}
-    for field, name in (_SUSPENDED_FILES | _OPTIONAL_APPENDED_FILES).items():
+    sealed_input = manifest["execution"].get("diagnostic_input")
+    if last.get("diagnostic_input_sha256") != (sealed_input or {}).get("sha256"):
+        raise changed(DIAGNOSTIC_NAME)
+    for field, name in (_SUSPENDED_FILES | _OPTIONAL_FILES).items():
         path = run_dir / name
         try:
-            if field in _OPTIONAL_APPENDED_FILES:
+            if field in _OPTIONAL_FILES:
                 if field not in last:
                     if records.may_exist(path):
                         raise changed(name)
@@ -377,6 +392,7 @@ def read_suspension(run_dir: Path) -> Suspension:
         if any(not isinstance(row, Mapping) for row in derived):
             raise FormatError("a derived record must be an object")
         made = tuple(row for row in derived if row.get("kind") == "made")
+        publications = set()
         for index, row in enumerate(made, 1):
             roots = row.get("root_ids")
             if (
@@ -385,6 +401,14 @@ def read_suspension(run_dir: Path) -> Suspension:
                 or any(not isinstance(root, str) for root in roots)
             ):
                 raise FormatError("invalid made text reference in the suspended run")
+            if "publication" in row:
+                publication = row["publication"]
+                if (
+                    not isinstance(publication, str) or not re.fullmatch(PUBLICATION_PATTERN, publication)
+                    or publication in publications
+                ):
+                    raise FormatError("invalid summary publication in the suspended run")
+                publications.add(publication)
     except FormatError:
         raise changed(DERIVED_NAME) from None
     return Suspension(
@@ -464,6 +488,22 @@ def _check_record_keys(record: Mapping) -> None:
             pending.extend(value)
 
 
+def public_error_reason(message: str) -> str:
+    """Keep one short diagnostic line that the event log can publish."""
+    fallback = "the group reported a failure"
+    if not isinstance(message, str):
+        return fallback
+    text = _TRACEBACK.split(message, maxsplit=1)[0]
+    text = _PATH_TEXT.sub("[path]", text)
+    reason = " ".join(text.split())[:240]
+    try:
+        reason.encode("utf-8")
+        records._check_values({"reason": reason})
+    except (UnicodeError, records.ManifestError):
+        return fallback
+    return reason or fallback
+
+
 class RunRecorder:
     """run 폴더 하나에 쓰는 유일한 쪽. `seal` 앞에는 아무것도 쓰지 않는다.
 
@@ -500,7 +540,7 @@ class RunRecorder:
         if resumed:
             self._written.update(
                 (name, resumed.written[name].copy())
-                for name in _OPTIONAL_APPENDED_FILES.values() if name in resumed.written
+                for name in _OPTIONAL_FILES.values() if name in resumed.written
             )
 
     def seal(self, manifest: Mapping, *, host: Mapping, **fields) -> None:
@@ -526,7 +566,7 @@ class RunRecorder:
             there = set(os.listdir(self.run_dir))  # 봉인하기 앞부터 있던 항목
             if records.EVENTS_NAME in there:  # 덧붙이면 남의 파일이 바뀐다
                 raise FormatError("the run folder already has an events file")
-            for name in _OPTIONAL_APPENDED_FILES.values():
+            for name in _OPTIONAL_FILES.values():
                 if records.may_exist(self.run_dir / name):
                     raise FormatError(f"the run folder already has {name}")
             self.manifest_sha256 = records.write_manifest(self.run_dir, manifest)
@@ -547,6 +587,13 @@ class RunRecorder:
         (self.run_dir / _OUTPUTS_DIR).mkdir()
         for name in _EMPTY_FILES:
             (self.run_dir / name).touch(exist_ok=False)
+
+    def seal_diagnostic(self, diagnostic: DiagnosticInput) -> None:
+        path = self.run_dir / DIAGNOSTIC_NAME
+        with path.open("xb") as stream:
+            self._started.insert(0, DIAGNOSTIC_NAME)
+            stream.write(diagnostic.data)
+        self._written[DIAGNOSTIC_NAME] = hashlib.sha256(diagnostic.data)
 
     def withdraw(self) -> None:
         """시작이 실패했다. `seal`부터 run 폴더에 만든 것을 지우고, 없던 폴더였으면 폴더도 지운다.
@@ -627,6 +674,15 @@ class RunRecorder:
         _check_record_keys(obj)
         line = self._line(name, obj)
         self._do(lambda: self._write_line(name, line))
+
+    def model_records_pos(self) -> int:
+        try:
+            info = (self.run_dir / MODEL_RECORDS_NAME).lstat()
+        except FileNotFoundError:
+            return 0
+        if not stat.S_ISREG(info.st_mode):
+            raise ContractError(LEDGER_MISMATCH, "model records are not a regular file")
+        return info.st_size
 
     def row(self, row: Mapping) -> None:
         """기록기가 검사한 장부의 행 하나."""
@@ -727,7 +783,7 @@ class RunRecorder:
 
     def _changed_optional_files(self) -> list[str]:
         found = []
-        for name in _OPTIONAL_APPENDED_FILES.values():
+        for name in _OPTIONAL_FILES.values():
             if name in self._written:
                 matches = self._is_file(name) and self._is_written(name)
             else:
@@ -800,7 +856,7 @@ class RunRecorder:
         }
         hashes.update(
             (field, self._written[name].hexdigest())
-            for field, name in _OPTIONAL_APPENDED_FILES.items() if name in self._written
+            for field, name in _OPTIONAL_FILES.items() if name in self._written
         )
         self.event(
             "suspend", host=host, contaminated=contaminated(host),
@@ -958,6 +1014,7 @@ def append_run_line(
     잠금을 쥔다. 채점하지 않으므로 점수 칸은 비고, 장부가 없거나 깨졌으면 계산 열도 빈다. 신원의 대조는
     `DONE`의 것만 빼고 같다.
     """
+    ledger.check_phase(phase)
     given = {"phase": phase, "layer": layer, "result_file": result_file, "carried": carried}
     place = _run_folder(run_dir)
     if not failed:

@@ -49,15 +49,17 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
+from fcl.bench.arms import ctx_compact
 from fcl.bench.arms.carry import CARRIED_FILE, CarryPlan, Cell, plan_carry, write_carried
-from fcl.bench.eval import places
-from fcl.bench.eval.integrity import open_run
+from fcl.bench.eval import oracle_input, places
+from fcl.bench.eval.integrity import is_bm25_arm, open_run
 from fcl.bench.eval.ledger_line import LEDGER_FILE
 from fcl.bench.eval.score import (
     SCORE_META_FILE,
@@ -65,7 +67,7 @@ from fcl.bench.eval.score import (
     ScoringFilesFormatError,
     check_ledger_inputs,
     check_ledger_line,
-    check_scored,
+    check_scored_with_done,
     read_meta,
 )
 from fcl.cli import commands, output, parser
@@ -75,6 +77,7 @@ from fcl.cli.run import Run
 from fcl.cli.transport import Channel, Launch, PipeLink, comm_dir, is_held, one_shot, runtime_environ
 from fcl.contracts import ledger, registry, scoring, vocab
 from fcl.contracts.canon import hash_obj, sha256_file
+from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, DiagnosticInput
 from fcl.contracts.errors import (
     BAD_REQUEST,
     BUDGET_EXCEEDED,
@@ -105,13 +108,16 @@ _ORPHAN_LIMIT = 30.0
 def add_arguments(own: argparse.ArgumentParser) -> None:
     own.add_argument("--suite", required=True, choices=("tr1b",), help="묶음의 이름")
     own.add_argument("--layer", required=True, choices=("S", "R"), help="지금은 S. R은 P0-3부터")
+    own.add_argument("--phase", default=ledger.DEFAULT_PHASE, help="원장 분류. 기본값 P0")
     own.add_argument("--worlds", required=True, choices=("dev", "sealed"),
                      help="세계의 분할. --world-dir의 것과 같아야 한다")  # fmt: skip
     own.add_argument("--world-dir", required=True, type=Path, help="세계 폴더")
     own.add_argument("--seal-file", type=Path, help="sealed 세계의 봉인 파일")
     own.add_argument("--expected-seal", metavar="SHA256", help="봉인 파일의 기대 hash")
     own.add_argument("--group", default="transformer", help="군. 기본값이고 지금 되는 것은 transformer")
-    own.add_argument("--arms", required=True, help="arm을 쉼표로 이은 것. 지금은 base와 ctx-full")
+    own.add_argument("--arms", required=True, help="arm을 쉼표로 이은 것")
+    own.add_argument("--oracle-k", help="oracle-ctx+k의 k 값. 쉼표로 이을 수 있다")
+    own.add_argument("--oracle-fill-tokens", help="oracle-ctx-fill의 목표 길이. 쉼표로 이을 수 있다")
     own.add_argument("--rendering", help="렌더링을 쉼표로 이은 것(obs,doc). 생략하면 둘 다")
     own.add_argument("--volume",
                      help="돌 칸을 쉼표로 이은 것(in,near,over2). 생략하면 셋 전부. 문항이 없는 칸은 뺀다")  # fmt: skip
@@ -124,6 +130,10 @@ def add_arguments(own: argparse.ArgumentParser) -> None:
                      help=f"run 폴더들과 {LEDGER_FILE}을 둘 폴더. 기본값은 {DEFAULT_RUNS_DIR}이고 "
                      f"{RESULTS_DIR_ENV}이 있으면 그 아래의 runs다")  # fmt: skip
     own.add_argument("--out-dir", type=Path, help="보고서를 쓸 폴더. 기본값은 run 폴더들 곁의 eval-<hash>.report")
+    own.add_argument(
+        "--tokenizer", type=Path,
+        help="oracle, RAG 질문 대조와 보고서 검증에 쓸 model-dir tokenizer.json",
+    )
     own.add_argument("--budget-file", type=Path,
                      help=f"run마다의 상한 {', '.join(vocab.BUDGET_KEYS)}의 JSON. 없는 항목은 상한이 없다")  # fmt: skip
     own.add_argument("--harness-seed", type=int, default=0, help="기본값 0")
@@ -145,6 +155,8 @@ class Job:
     config: Mapping  # 실행 설정
     payload: Mapping  # session_start의 요청에서 두 폴더를 뺀 것
     checkpoint_sha256: str | None = None
+    diagnostic: DiagnosticInput | None = None
+    variant: tuple[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -181,10 +193,12 @@ class Plan:
     world: worlds.World
     seal: tuple  # fcl-eval에 넘길 봉인 인자
     mode: str
+    phase: str
     runs: Path
     out: Path
     jobs: tuple[Job, ...]
     environ: Mapping[str, str]  # runtime의 환경
+    tokenizer: Path | None = None
 
     @property
     def ledger(self) -> Path:
@@ -205,6 +219,57 @@ def _names(text: str | None, known: Sequence[str], option: str) -> tuple[str, ..
     return tuple(names)
 
 
+def _variant_values(text: str | None, known: Sequence[int], option: str) -> tuple[str, ...] | None:
+    """쉼표로 이은 변형값. 각 값은 정본 표기 그대로 기록한다."""
+    if text is None:
+        return None
+    values = text.split(",")
+    allowed = {str(value) for value in known}
+    if len(set(values)) != len(values) or any(value not in allowed for value in values):
+        raise FormatError(f"{option}: each of {', '.join(sorted(allowed, key=int))} at most once")
+    return tuple(values)
+
+
+def _batch_flags(argv: Sequence[str]) -> dict:
+    """여러 변형을 받는 batch 옵션을 빼고 나머지 설정 flag만 정본화한다."""
+    filtered, index = [], 0
+    variant_options = ("--oracle-k", "--oracle-fill-tokens")
+    while index < len(argv):
+        token = argv[index]
+        matched = next((name for name in variant_options if token == name or token.startswith(name + "=")), None)
+        if matched is not None:
+            index += 1 if "=" in token else 2
+            continue
+        filtered.append(token)
+        index += 1
+    return commands._flags(filtered)
+
+
+def _export_diagnostic(
+    world: worlds.World, seal: tuple, rendering: str, tiers: Sequence[str], arm: str,
+    variant: tuple[str, str] | None, tokenizer: Path, tokenizer_sha256: str,
+    harness_seed: int, context: Context,
+) -> DiagnosticInput:
+    """정답 프로세스가 내보낸 bytes를 임시 자리에서 읽고 검증한다."""
+    with tempfile.TemporaryDirectory(prefix="fcl-export-") as temporary:
+        out = Path(temporary) / "diagnostic.json"
+        arguments = [
+            "oracle-export", "--oracle-dir", world.path / "oracle", "--split", world.manifest["split"],
+            "--expected-world", world.sha256, "--tokenizer", tokenizer,
+            "--expected-tokenizer", tokenizer_sha256, "--rendering", rendering,
+            "--volume", ",".join(tiers), "--arm", arm, "--harness-seed", str(harness_seed),
+            "--out", out, *seal,
+        ]
+        if variant is not None:
+            name, value = variant
+            arguments.extend(("--k" if name == "--oracle-k" else "--fill-tokens", value))
+        environ = dict(context.environ)
+        environ.pop(RESULTS_DIR_ENV, None)
+        export_context = Context(context.link, environ, context.argv)
+        commands._evaluate(arguments, export_context)
+        return oracle_input.read_input(out, sha256_file(out))
+
+
 def _open_world(options: argparse.Namespace) -> tuple[worlds.World, tuple]:
     """세계와, 채점에 넘길 봉인 인자. 봉인을 확인하기 전에는 세계 폴더의 파일을 하나도 열지 않는다."""
     seal, passed = None, ()
@@ -216,9 +281,11 @@ def _open_world(options: argparse.Namespace) -> tuple[worlds.World, tuple]:
         passed = ("--seal-file", place, "--expected-seal", options.expected_seal)
     elif options.seal_file is not None or options.expected_seal is not None:
         raise FormatError("--seal-file and --expected-seal go with --worlds sealed")
-    world = worlds.World(worlds.resolved(options.world_dir), seal=seal)
-    if (split := world.manifest["split"]) != options.worlds:
+    root = worlds.resolved(options.world_dir)
+    manifest = worlds._openable_manifest(root, seal)
+    if (split := manifest["split"]) != options.worlds:
         raise FormatError(f"--world-dir is of the split {split}, not {options.worlds}")
+    world = worlds.World(root, seal=seal)
     return world, passed
 
 
@@ -238,6 +305,15 @@ def _request(
 ) -> dict:
     """run id가 되는 것. 하나라도 다르면 다른 run이다. checkpoint의 key는 주었을 때만 있다."""
     learned = {} if checkpoint_sha256 is None else {"checkpoint_sha256": checkpoint_sha256}
+    if diagnostic := config.get("diagnostic_input_sha256"):
+        learned["diagnostic_input_sha256"] = diagnostic
+    variant = {
+        name: config.get("flags", {})[name]
+        for name in ("--oracle-k", "--oracle-fill-tokens")
+        if name in config.get("flags", {})
+    }
+    if variant:
+        learned["oracle_variant"] = variant
     return {
         **learned,
         "world": config["world"],
@@ -260,7 +336,24 @@ def _refuse_new_runs(path: Path, runs: Path, jobs: Sequence[Job]) -> None:
             raise FormatError("--out-dir is outside the run folders this request makes")
 
 
+def _refuse_report_overlap(path: Path, diagnostic_paths: Sequence[Path]) -> None:
+    """보고서 파일이 진단 입력 cache의 자리를 차지하지 않게 한다."""
+    for diagnostic in diagnostic_paths:
+        report_files = tuple(
+            place / name
+            for place in (Path(os.path.abspath(path)), places.resolved(path))
+            for name in places.REPORT_FILES
+        )
+        diagnostic_places = (Path(os.path.abspath(diagnostic)), places.resolved(diagnostic))
+        if any(
+            report.is_relative_to(source) or source.is_relative_to(report)
+            for report in report_files for source in diagnostic_places
+        ):
+            raise FormatError("--out-dir overlaps a diagnostic input")
+
+
 def _plan(options: argparse.Namespace, context: Context) -> Plan:
+    ledger.check_phase(options.phase)
     registry.group_adapter_path(options.group)
     commands._check_base(options.base)
     if options.layer != "S":
@@ -270,7 +363,14 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
         commands._check_group(options.group, options.base, arm)
     if len(set(arms)) != len(arms):
         raise FormatError("--arms: each arm at most once")
-    flags = commands._flags(context.argv)
+    k_values = _variant_values(options.oracle_k, oracle_input.K_VALUES, "--oracle-k")
+    fill_values = _variant_values(options.oracle_fill_tokens, oracle_input.FILL_VALUES, "--oracle-fill-tokens")
+    has_k, has_fill = "oracle-ctx+k" in arms, "oracle-ctx-fill" in arms
+    if has_k != (k_values is not None):
+        raise FormatError("--oracle-k is required only with oracle-ctx+k")
+    if has_fill != (fill_values is not None):
+        raise FormatError("--oracle-fill-tokens is required only with oracle-ctx-fill")
+    flags = _batch_flags(context.argv)
     if set(_names(options.task_types, tuple(vocab.TASK_TYPES), "--task-types")) != set(vocab.TASK_TYPES):
         raise FormatError(f"--task-types names all of {', '.join(vocab.TASK_TYPES)}, or is left out")
     renderings = _names(options.rendering, tuple(vocab.RENDERINGS), "--rendering")
@@ -291,6 +391,18 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
     if records.may_exist(runs / LEDGER_FILE):
         ledger.verify_ledger((runs / LEDGER_FILE).read_bytes())
 
+    needs_tokenizer = bool(set(arms).intersection((*DIAGNOSTIC_ARMS, ctx_compact.NAME))) or any(
+        is_bm25_arm(arm) for arm in arms
+    )
+    if options.tokenizer is not None and not needs_tokenizer:
+        raise FormatError("--tokenizer requires an oracle, RAG or ctx-compact arm")
+    tokenizer_path, tokenizer_sha256 = None, None
+    if needs_tokenizer:
+        model_tokenizer = Path(model_dir) / oracle_input.TOKENIZER_FILE
+        tokenizer_path = Path(getattr(options, "tokenizer", None) or model_tokenizer)
+        tokenizer_sha256 = sha256_file(model_tokenizer)
+        oracle_input.load_tokenizer(tokenizer_path, tokenizer_sha256)
+
     checkpoint, digest = commands._checkpoint(options), None
     if checkpoint:
         _, digest = records.checkpoint_file(checkpoint["checkpoint"])
@@ -304,36 +416,70 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
     revision = _revision(options.base)
     jobs = []
     for arm in arms:
-        for rendering in renderings:
-            config = {
-                "model_dir": model_dir,
-                "on_shutdown": "close",
-                "readout_mode": options.mode,
-                "flags": flags,
-                **world.config(rendering, cells[rendering]),
-            }
-            payload = {
-                **asked,
-                **checkpoint,
-                "arm": arm,
-                "seeds": {
-                    **dict.fromkeys(("init_seed", "order_seed", "sample_seed")),
-                    "world_seed": world.seed,
-                    "harness_seed": options.harness_seed,
-                },
-                "budget": budget,
-            }
-            request = hash_obj(_request(payload, config, revision, digest))[:16]
-            name = f"{re.sub(r'[^a-z0-9-]', '-', arm)}-{rendering}-{request}"
-            jobs.append(
-                Job(name, arm, rendering, cells[rendering], revision, config, payload, digest)
+        if arm == "oracle-ctx+k":
+            variants: tuple[tuple[str, str] | None, ...] = tuple(
+                ("--oracle-k", value) for value in k_values or ()
             )
+        elif arm == "oracle-ctx-fill":
+            variants = tuple(("--oracle-fill-tokens", value) for value in fill_values or ())
+        else:
+            variants = (None,)
+        for rendering in renderings:
+            for variant in variants:
+                job_flags = dict(flags)
+                if variant is not None:
+                    job_flags[variant[0]] = variant[1]
+                config = {
+                    "model_dir": model_dir,
+                    "on_shutdown": "close",
+                    "readout_mode": options.mode,
+                    "flags": job_flags,
+                    **world.config(rendering, cells[rendering]),
+                }
+                payload = {
+                    **asked,
+                    **checkpoint,
+                    "arm": arm,
+                    "seeds": {
+                        **dict.fromkeys(("init_seed", "order_seed", "sample_seed")),
+                        "world_seed": world.seed,
+                        "harness_seed": options.harness_seed,
+                    },
+                    "budget": budget,
+                }
+                diagnostic = None
+                if arm in DIAGNOSTIC_ARMS:
+                    if tokenizer_path is None or tokenizer_sha256 is None:
+                        raise FormatError("diagnostic input needs the model tokenizer")
+                    if arm != "oracle-ctx" and variant is None:
+                        raise FormatError(f"{arm} needs a parameter value")
+                    diagnostic = _export_diagnostic(
+                        world, seal, rendering, [cell.tier for cell in cells[rendering]], arm,
+                        variant, tokenizer_path, tokenizer_sha256, options.harness_seed, context,
+                    )
+                    path = runs / "diagnostic-inputs" / world.sha256 / f"{diagnostic.sha256}.json"
+                    config.update(diagnostic_input=os.fspath(path), diagnostic_input_sha256=diagnostic.sha256)
+                request = hash_obj(_request(payload, config, revision, digest))[:16]
+                name = f"{re.sub(r'[^a-z0-9-]', '-', arm)}-{rendering}-{request}"
+                jobs.append(
+                    Job(
+                        name, arm, rendering, cells[rendering], revision, config, payload,
+                        digest, diagnostic, variant,
+                    )
+                )
     if out is None:
         name = f"eval-{hash_obj([job.name for job in jobs])[:16]}.report"
-        out = places.report_dir(runs / name, context.environ)
+        report_path = runs / name
+        _refuse_new_runs(report_path, runs, jobs)
+        out = places.report_dir(report_path, context.environ)
     else:
-        _refuse_new_runs(options.out_dir, runs, jobs)
-    return Plan(world, seal, options.mode, runs, out, tuple(jobs), environ)
+        report_path = options.out_dir
+        _refuse_new_runs(report_path, runs, jobs)
+    diagnostic_paths = [
+        Path(job.config["diagnostic_input"]) for job in jobs if "diagnostic_input" in job.config
+    ]
+    _refuse_report_overlap(out, diagnostic_paths)
+    return Plan(world, seal, options.mode, options.phase, runs, out, tuple(jobs), environ, tokenizer_path)
 
 
 # --- run ----------------------------------------------------------------------------------------
@@ -372,19 +518,25 @@ class _Batch:
         except FileNotFoundError:
             present = []
 
-        def numbers(names) -> set[int]:
-            found = (re.fullmatch(re.escape(job.name) + r"(?:-([1-9][0-9]*))?", name) for name in names)
-            return {int(match[1] or 1) for match in found if match}
+        pattern = re.compile(re.escape(job.name) + r"(?:-([1-9][0-9]*))?")
 
         def attempt(number: int) -> Attempt:
             return Attempt(job, self.plan.runs, number)
 
-        sealed = [
-            number for number in sorted(numbers(present))
-            if records.may_exist(attempt(number).folder / records.MANIFEST_NAME)
-        ]  # fmt: skip
-        used = {*sealed, *numbers(self._lines())}
-        return [attempt(number) for number in sealed], attempt(max(used, default=0) + 1)
+        numbers = {
+            int(match[1] or 1) for name in present if (match := pattern.fullmatch(name))
+        }
+        sealed = {
+            number for number in numbers if records.may_exist(attempt(number).folder / records.MANIFEST_NAME)
+        }
+        used = set(sealed)
+        for run_id, line in self._lines().items():
+            if match := pattern.fullmatch(run_id):
+                number = int(match[1] or 1)
+                if number not in sealed:
+                    ledger.check_ledger_phase(line, self.plan.phase)
+                used.add(number)
+        return [attempt(number) for number in sorted(sealed)], attempt(max(used, default=0) + 1)
 
     # 적기
 
@@ -412,9 +564,29 @@ class _Batch:
 
     def one(self, job: Job) -> None:
         """요청 하나를 끝까지. 여기서 난 실패는 그 run에 적고 다음 요청으로 간다."""
-        made, fresh = self._attempts(job)
-        attempt = fresh
+        attempt = Attempt(job, self.plan.runs)
         try:
+            if job.diagnostic is not None:
+                unready = [cell for cell in job.diagnostic.cells.values() if cell.status != "ready"]
+                if unready:
+                    failure = {
+                        "run_id": attempt.run_id,
+                        "code": BAD_REQUEST,
+                        "reason": "NOT RUN",
+                        "arm": job.arm,
+                        "tiers": [
+                            {
+                                "tier": cell.tier,
+                                "reasons": sorted({row.reason for row in cell.rows.values() if row.reason}),
+                            }
+                            for cell in unready
+                        ],
+                    }
+                    if job.variant is not None:
+                        failure["variant"] = {"flag": job.variant[0], "value": job.variant[1]}
+                    self.start_failures.append(failure)
+                    return None
+            made, fresh = self._attempts(job)
             for attempt in made:
                 if records.may_exist(attempt.folder / records.DONE_NAME):
                     return self._settle(attempt)
@@ -430,6 +602,9 @@ class _Batch:
 
         `own`은 방금 이 명령이 돌린 run인가다.
         """
+        line = self._line(attempt.run_id)
+        if line is not None:
+            ledger.check_ledger_phase(line, self.plan.phase)
         run = Run(attempt.folder)
         if _is_going_on(attempt):
             self._not_started(attempt, LIVE_RUN, BAD_REQUEST)
@@ -438,7 +613,6 @@ class _Batch:
         if events and events[-1].get("event") == "suspend":
             self._not_started(attempt, SUSPENDED_RUN, BAD_REQUEST)
             return False
-        line = self._line(attempt.run_id)
         if line is not None and line["status"] != "FAILED":
             self._not_started(attempt, UNMARKED_RUN, LEDGER_MISMATCH)
             return False
@@ -452,8 +626,10 @@ class _Batch:
             self._check(attempt, run.manifest())
         if line is None:
             self._evaluate("ledger", "append", "--run-dir", attempt.folder, "--ledger", self.plan.ledger,
-                           "--failed", reason)  # fmt: skip
+                           "--phase", self.plan.phase, "--failed", reason)  # fmt: skip
             line = self._line(attempt.run_id)
+            if line is not None:
+                ledger.check_ledger_phase(line, self.plan.phase)
         if own:
             self._note(attempt, "ran", line=line, reason=reason)
         else:
@@ -461,6 +637,8 @@ class _Batch:
         return True
 
     def _start(self, attempt: Attempt) -> None:
+        if attempt.job.diagnostic is not None:
+            oracle_input.publish(Path(attempt.job.config["diagnostic_input"]), attempt.job.diagnostic)
         failure, accepted = self._session(attempt)
         if records.may_exist(attempt.folder / records.DONE_NAME):
             return self._settle(attempt, ran=True)
@@ -493,7 +671,11 @@ class _Batch:
                     )  # fmt: skip
                     channel.call("shutdown")
                 except ContractError as error:
-                    if error.code == BUDGET_EXCEEDED:  # 장부가 온전하다. 닫으면 채점이 INVALID로 적는다
+                    compact_failed = accepted and attempt.job.arm == ctx_compact.NAME and error.code in (
+                        BAD_REQUEST, INTERNAL,
+                    )
+                    if error.code == BUDGET_EXCEEDED or compact_failed:
+                        # Preserve the ended run, including any raw attempts that failed in feed.
                         channel.call("shutdown")
                     raise
                 finally:
@@ -521,7 +703,12 @@ class _Batch:
         """옮길 문항. chat template을 쓰는가는 run manifest가 안다."""
         stream = self.plan.streams[job.rendering]
         cells = [
-            Cell(cell.tier, stream[: cell.pieces], self.plan.world.questions(cell, self.plan.mode))
+            Cell(
+                cell.tier, stream[: cell.pieces], self.plan.world.questions(cell, self.plan.mode),
+                None if job.diagnostic is None else {
+                    item_id: job.diagnostic.row(cell.tier, item_id).parts for item_id in cell.item_ids
+                },
+            )
             for cell in job.cells
         ]
         chat_template = manifest["model"]["chat_template_sha256"] is not None
@@ -560,8 +747,10 @@ class _Batch:
         들지 않는다.
         """
         folder, line = attempt.folder, self._line(attempt.run_id)
-        if line is not None and line["status"] == "FAILED":
-            raise ContractError(LEDGER_MISMATCH, "the ledger line is FAILED but the run has DONE")
+        if line is not None:
+            ledger.check_ledger_phase(line, self.plan.phase)
+            if line["status"] == "FAILED":
+                raise ContractError(LEDGER_MISMATCH, "the ledger line is FAILED but the run has DONE")
         manifest = Run(folder).manifest()
         self._check(attempt, manifest)
         result = folder / scoring.RESULT_FILE
@@ -569,28 +758,48 @@ class _Batch:
         did, refusal = "ran" if ran else "scored", None
         run = open_run(folder)
         reuse = line is not None and scored
+        scoring_proof = {
+            "oracle_dir": self.plan.world.path / "oracle",
+            "tokenizer": self.plan.tokenizer,
+            "seal_file": self.plan.seal[1] if self.plan.seal else None,
+            "expected_seal": self.plan.seal[3] if self.plan.seal else None,
+        }
+        prior_result = prior_meta = None
         if reuse:
             try:
-                check_scored(run)
+                prior_result, prior_meta, _ = check_scored_with_done(run, **scoring_proof)
             except (ScoringFilesFormatError, MissingDoneHash):
                 check_ledger_inputs(run, line)
                 did = "scored"
             else:
-                did = "skipped"
+                incomplete_rag = is_bm25_arm(run.arm) and (
+                    prior_meta["question_match"] is not True
+                    or prior_meta.get("question_activity") is None
+                )
+                if incomplete_rag:
+                    check_ledger_inputs(run, line)
+                if not run.is_diagnostic and not incomplete_rag:
+                    did = "skipped"
         if did != "skipped":
             if not reuse and not records.may_exist(folder / CARRIED_FILE):
                 self._write_carried(attempt, self._carry(attempt.job, manifest))
             own = ("--run-dir", folder, "--oracle-dir", self.plan.world.path / "oracle", *self.plan.seal)
+            if run.is_diagnostic or run.arm == ctx_compact.NAME or is_bm25_arm(run.arm):
+                own += ("--tokenizer", self.plan.tokenizer)
             self._evaluate("score", *own, "--mode", self.plan.mode)
             if line is None:
                 try:
-                    self._evaluate("ledger", "append", *own, "--ledger", self.plan.ledger)
+                    self._evaluate("ledger", "append", *own,
+                                   "--ledger", self.plan.ledger, "--phase", self.plan.phase)  # fmt: skip
                 except ContractError as error:
                     refusal = _told(error)
                 line = self._line(attempt.run_id)
         if line is not None:
-            check_ledger_line(run, line)
-        record, meta = scoring.read_result(result), read_meta(folder / SCORE_META_FILE)
+            check_ledger_line(run, line, phase=self.plan.phase)
+        if did == "skipped":
+            record, meta = prior_result, prior_meta
+        else:
+            record, meta = scoring.read_result(result), read_meta(folder / SCORE_META_FILE)
         if line is not None and refusal is None:
             self.reported.append(folder)
         reason = refusal or "; ".join(record["invalid_reasons"]) or None
@@ -668,8 +877,11 @@ def evaluate(options: argparse.Namespace, context: Context) -> dict:
     trouble = None
     if batch.reported:
         folders = [word for folder in batch.reported for word in ("--run-dir", folder)]
+        proof = ("--oracle-dir", plan.world.path / "oracle", *plan.seal)
+        if plan.tokenizer is not None:
+            proof += ("--tokenizer", plan.tokenizer)
         try:
-            batch._evaluate("report", *folders, "--out-dir", plan.out)
+            batch._evaluate("report", *folders, "--out-dir", plan.out, *proof)
         except ContractError as error:
             trouble = error
         except OSError as error:

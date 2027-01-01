@@ -23,8 +23,8 @@ from fcl.runtime.args import command_words
 from fcl.runtime.backend.loader import PINNED_MODELS
 from fcl.runtime.remote.cli import build_parser
 from tests.p0 import clean_tree
-from tests.p0.test_cli_journey import marked, with_mark
-from tests.p0.test_spike_core import read, tree
+from tests.p0.test_cli_journey import marked
+from tests.p0.test_spike_core import marked_spike_env, read, tree
 
 README = clean_tree.SOURCE / "experiments/p0/spike/README.md"
 ITEMS = ("BS-1", "BS-2", "BS-3", "BS-5", "BS-6", "BS-7")
@@ -235,7 +235,7 @@ class Ran:
 def ran(tmp_path_factory) -> Ran:
     """절차서의 리허설 묶음을 그대로 부른다. CPU 둘로 묶어 띄운다."""
     folder = tmp_path_factory.mktemp("spike-rehearsal")
-    code, out, mark = clean_tree.make(folder / "code"), folder / "out", folder.name + "-mark"
+    code, out = clean_tree.make(folder / "code"), folder / "out"
     # 절차서의 명령은 저장소의 .venv를 부른다. 저장소처럼 git이 세지 않게 둔다
     (code / ".git/info/exclude").write_text(".venv\n")
     (code / ".venv").symlink_to(clean_tree.VENV_BIN.parent)
@@ -244,7 +244,7 @@ def ran(tmp_path_factory) -> Ran:
         assert f"<{place}>" in block
         block = block.replace(f"<{place}>", str(folder / path))
     assert "<" not in block
-    environ = with_mark(clean_tree.environ(code), mark)
+    mark, environ = marked_spike_env(code)
     environ.pop("FCL_RESULTS_DIR", None)
     cpus, before = sorted(os.sched_getaffinity(0))[:2], tree(code)
     done = subprocess.run(

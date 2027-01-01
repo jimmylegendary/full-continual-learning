@@ -17,17 +17,17 @@ from tests.contract.test_ledger import call, sample_run, segment, state, two_tie
 def _run():
     """모델 연산 3, 입력 600, 출력 60, 저장 최대 500(끝값 200), 도구 2, wall 30 ms."""
     return [
-        segment("feed", 1, wall_ms=10.5, n_inputs=3),
-        segment("task", 2, wall_ms=19.5),
         state(1, 100, seq=1),
         state(2, 500, seq=1),
         state(3, 200, seq=1),
         call(1, segment="feed", seq=1, tokens_in_logical=100, tokens_out=10, wall_ms=1000),
+        segment("feed", 1, wall_ms=10.5, n_inputs=3),
         call(2, seq=2, tokens_in_logical=200, tokens_out=20),
         call(3, seq=2, kind="loglik", item="q1", tokens_in_logical=300, tokens_out=30),
         call(4, seq=2, kind="embed", tokens_in_logical=999, tokens_out=0),
         call(5, seq=2, kind="tool", tokens_in_logical=0, tokens_out=0),
         call(6, seq=2, kind="tool", tokens_in_logical=0, tokens_out=0),
+        segment("task", 2, wall_ms=19.5),
     ]
 
 
@@ -90,8 +90,10 @@ def test_a_state_that_grows_when_the_feed_ends_is_judged_at_that_size():
     """조각 뒤에는 25 bytes, 투입이 끝난 뒤(요약 등)에는 1,041 bytes다."""
 
     def fed(*after):
-        rows = [segment("feed", 1, n_inputs=1), segment("task", 2), state(1, 25, seq=1)]
-        return [*rows, *(state(None, size, seq=1) for size in after)]
+        return [
+            state(1, 25, seq=1), *(state(None, size, seq=1) for size in after),
+            segment("feed", 1, n_inputs=1), segment("task", 2),
+        ]
 
     limits = {"state_bytes": 35}
     over = budget.check_budget(fed(1041), limits)
@@ -200,10 +202,20 @@ def test_a_limit_too_large_for_a_double(item):
 
 @pytest.mark.parametrize("item, column", [("tokens_in", "tokens_in_logical"), ("tokens_out",) * 2])
 def test_large_token_counts_are_compared_exactly(item, column):
-    rows = [*_walls(1), call(1, seq=2, **{column: 10**23}), call(2, seq=2, **{column: 1})]
+    feed, task = _walls(1)
+    rows = [feed, call(1, seq=2, **{column: 10**23}), call(2, seq=2, **{column: 1}), task]
     for limit, status in ((10**23 + 1, "통과"), (10**23, "초과")):
         verdict = budget.check_budget(rows, {item: limit})
         assert (verdict.status, verdict.values[item]) == (status, 10**23 + 1)
+
+
+def test_autograd_context_samples_do_not_change_the_input_budget():
+    train = call(1, "feed", 1, kind="train", n_forward=3, tokens_in_logical=288,
+                 forward_context_tokens=[96, 96, 96])  # fmt: skip
+    rows = [train, segment("feed", 1, n_inputs=0), segment("task", 2)]
+    assert budget.check_budget(rows, {"tokens_in": 288}).status == "통과"
+    verdict = budget.check_budget(rows, {"tokens_in": 287})
+    assert verdict.exceeded == (budget.Excess("tokens_in", 288, 287),)
 
 
 def test_the_clock_does_not_round_a_segment_down_to_the_limit():
@@ -230,11 +242,9 @@ def test_a_ledger_without_its_largest_state_row_is_refused_before_it_is_judged()
 
 BROKEN = {
     "empty": [],
-    "only task": [segment(), call(1, item="q1")],
+    "only task": [call(1, item="q1"), segment()],
     "only feed": [segment("feed", 1, n_inputs=0)],
-    "a tier that was fed but not asked": [
-        *two_tier_run()[:4], *(row for row in two_tier_run()[6:9])
-    ],
+    "a tier that was fed but not asked": [row for row in two_tier_run() if row["segment_seq"] <= 4],
     "no segment row": [row for row in _run() if row.get("wall_ms") != 19.5],
     "a gap in the calls": [row for row in _run() if row.get("call_index") != 2],
 }  # fmt: skip
@@ -251,21 +261,10 @@ def test_an_incomplete_ledger_is_refused_with_and_without_limits(rows, limits):
 # --- 덜 끝난 실행 ---------------------------------------------------------------------
 
 
-def _as_written():
-    """`_run`의 행을 적히는 순서로: 구간의 행은 그 구간이 닫힐 때 나온다."""
-    rows = _run()
-    inside = [row for row in rows if row["row_type"] != "segment"]
-    return [
-        row
-        for closing in rows[:2]
-        for row in (*(r for r in inside if r["segment"] == closing["segment"]), closing)
-    ]
-
-
 @pytest.mark.parametrize("item", USED)
 def test_an_unfinished_run_is_over_or_not_judged_but_never_within(item):
-    rows = _as_written()
-    assert len(rows) == len(_run())
+    rows = _run()
+    assert len(rows) == 11
     for limits, last in (({item: USED[item]}, "판정 전"), ({item: USED[item] - 1}, "초과")):
         statuses = [
             budget.check_budget(rows[:count], limits, complete=False).status
@@ -279,18 +278,18 @@ def test_an_unfinished_run_is_over_or_not_judged_but_never_within(item):
 
 @pytest.mark.parametrize("limits", [None, {}])
 def test_an_unfinished_run_without_limits_is_not_judged(limits):
-    for rows in ([], _as_written()[:3], _run()):
+    for rows in ([], _run()[:3], _run()):
         verdict = budget.check_budget(rows, limits, complete=False)
         assert (verdict.status, verdict.exceeded) == ("판정 전", ())
     assert verdict.to_record()["status"] == "판정 전"
 
 
 def test_the_open_segment_is_accepted_only_for_an_unfinished_run():
-    open_feed = _as_written()[:2]  # 투입 구간이 아직 열려 있어 segment 행이 없다
+    open_feed = _run()[:2]  # 투입 구간이 아직 열려 있어 segment 행이 없다
     assert all(row["row_type"] != "segment" for row in open_feed)
     refused(open_feed, {"calls": 0})
     assert budget.budget_values(open_feed, complete=False)["wall_ms"] == 0
-    assert budget.check_budget(_as_written()[:4], {"calls": 0}, complete=False).status == "초과"
+    assert budget.check_budget(_run()[:4], {"calls": 0}, complete=False).status == "초과"
 
 
 @pytest.mark.parametrize(

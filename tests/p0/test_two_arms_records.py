@@ -11,6 +11,7 @@ import json
 
 import pytest
 
+from fcl.bench.eval import integrity
 from tests.p0 import runtime_doubles as doubles
 from tests.p0.test_eval_score import Harness, scored
 from tests.p0.test_eval_score import f1, worlds  # noqa: F401  (fixture)
@@ -98,7 +99,9 @@ def test_the_two_arms_leave_these_records(tmp_path, f1, arm):  # noqa: F811
     assert [tuple(row[name] for name in names if name in row) for row in rows] == expected_rows
     assert {json.dumps(row["ext"]) for row in rows if row["row_type"] == "call"} == {"null"}
 
-    after = {"result.json", "score_meta.json", *(["carried.jsonl"] if carried else [])}
+    after = {"result.json", "score_meta.json", integrity.SCORE_COMPARISONS_FILE}
+    if carried:
+        after.add("carried.jsonl")
     files = {name for name, body in doubles.tree(run).items() if body is not None}
     assert files == RECORDS | after
     asked = [(item, tier) for tier, (_, items) in cells.items() for item in items]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from decimal import Decimal
 from hashlib import sha256
@@ -100,6 +101,37 @@ class RecordingGroup(doubles.ProbeAdapterDouble):
     def replace_source(self, root_id, replacement, remaining):
         self._record("replace")
         return super().replace_source(root_id, replacement, remaining)
+
+
+class NumberedGroup(doubles.AdapterDouble):
+    record_asks = True
+
+    def open_session(self, spec, backend, meter):
+        super().open_session(spec, backend, meter)
+        self.number = 0
+        self.pending = []
+
+    def _note(self, kind):
+        self.number += 1
+        self.pending.append({"kind": kind, "seq": self.number})
+
+    def ask(self, question, mode):
+        if self.record_asks:
+            self._note("ask")
+        return super().ask(question, mode)
+
+    def save(self, directory):
+        super().save(directory)
+        self._note("save")
+        (directory / "record-position").write_text(str(self.number), encoding="utf-8")
+
+    def restore(self, directory):
+        self.number = int((directory / "record-position").read_text(encoding="utf-8"))
+        return super().restore(directory)
+
+    def drain_records(self):
+        rows, self.pending = self.pending, []
+        return rows
 
 
 def record_bytes(*rows):
@@ -420,3 +452,76 @@ def test_records_of_an_unsuccessful_restore_are_not_released(tmp_path, monkeypat
         assert client.refused("restore") == BAD_REQUEST
         client.ok("shutdown")
     assert contents(records_path(tmp_path).parent) == before
+
+
+def test_suspend_saves_again_after_an_ask_appends_group_records(tmp_path):
+    config = doubles.world_config(1, on_shutdown="suspend")
+    snapshot = tmp_path / "state/r1/snapshots/named.json"
+    with doubles.running(config=config, adapter=NumberedGroup) as client:
+        client.ok("session_start", doubles.start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        saved = client.ok("save", {"snapshot": "named"})
+        old_bundle = snapshot.read_bytes()
+        client.ask("i1")
+        previous = records_path(tmp_path).read_bytes()
+        client.ok("shutdown")
+    original = [{"kind": "save", "seq": 1}, {"kind": "ask", "seq": 2}]
+    assert previous == record_bytes(*original)
+    last = doubles.events(tmp_path)[-1]
+    assert last["event"] == "suspend" and last["snapshot"].startswith("auto-")
+    assert [event["snapshot"] for event in doubles.events(tmp_path, "save")] == ["named", last["snapshot"]]
+    assert snapshot.read_bytes() == old_bundle and sha256(old_bundle).hexdigest() == saved["bundle_sha256"]
+    latest = snapshot.with_name(last["snapshot"] + ".json").read_bytes()
+    assert json.loads(latest).keys() == json.loads(old_bundle).keys()
+    assert last["state_digest"] == saved["state_digest"]
+    assert sha256(latest).hexdigest() == last["bundle_sha256"]
+    original.append({"kind": "save", "seq": 3})
+    assert records_path(tmp_path).read_bytes() == record_bytes(*original)
+    assert last["model_records_sha256"] == sha256(record_bytes(*original)).hexdigest()
+
+    close = replace(config, on_shutdown="close")
+    with doubles.running(config=close, adapter=NumberedGroup) as client:
+        doubles.go_on_and_close(client, tmp_path)
+    assert doubles.lines(records_path(tmp_path)) == [*original, {"kind": "ask", "seq": 4}]
+
+
+def test_records_drained_by_save_are_covered_and_resume_keeps_the_position(tmp_path, monkeypatch):
+    monkeypatch.setattr(NumberedGroup, "record_asks", False)
+    config = doubles.world_config(1, on_shutdown="suspend")
+    with doubles.running(config=config, adapter=NumberedGroup) as client:
+        client.ok("session_start", doubles.start_payload(tmp_path))
+        client.feed(1)
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "named"})
+        client.ask("i1")
+        client.ok("shutdown")
+    with doubles.running(config=config, adapter=NumberedGroup) as client:
+        client.ok("session_start", doubles.start_payload(tmp_path))
+        client.ok("restore")
+        client.ok("shutdown")
+    assert doubles.lines(records_path(tmp_path)) == [{"kind": "save", "seq": 1}]
+    assert [event["snapshot"] for event in doubles.events(tmp_path, "save")] == ["named"]
+    assert [event["snapshot"] for event in doubles.events(tmp_path, "suspend")] == ["named", "named"]
+
+
+@pytest.mark.parametrize("arm", ["base", "ctx-full"])
+def test_an_arm_without_model_records_reuses_its_legacy_bundle(tmp_path, arm):
+    config = doubles.world_config(1, on_shutdown="suspend")
+    payload = doubles.start_payload(tmp_path, arm=arm)
+    with doubles.running(config=config) as client:
+        client.ok("session_start", payload)
+        client.feed(1)
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "named"})
+        client.ask("i1")
+        client.ok("shutdown")
+    assert doubles.events(tmp_path, "suspend")[-1]["snapshot"] == "named"
+    assert not records_path(tmp_path).exists()
+    with doubles.running(config=replace(config, on_shutdown="close")) as client:
+        client.ok("session_start", payload)
+        client.ok("restore")
+        client.ok("end_feed")
+        client.ask("i2")
+        client.ok("shutdown")
+    doubles.ended_ok(tmp_path)

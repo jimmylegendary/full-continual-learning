@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import fcl.contracts
+from fcl.bench.arms import manifest as arm_manifest
 from fcl.contracts import canon, protocol, registry
 from fcl.contracts.adapter import GroupAdapter
 from fcl.contracts.errors import ContractError
@@ -85,12 +86,21 @@ def test_only_arguments_change_the_table():
 # --- arm --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("arm", ["base", "ctx-full"])
-def test_arms_of_this_phase(arm):
+OPEN_TRANSFORMER_ARMS = (
+    "base", "ctx-full", "ctx-compact", "rag", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("arm", OPEN_TRANSFORMER_ARMS)
+def test_open_arms_have_implementations(arm):
     registry.check_arm("transformer", arm)
+    assert arm in arm_manifest.ARM_MODULES
+    assert arm_manifest.arm_module(arm) is arm_manifest.ARM_MODULES[arm]
 
 
-@pytest.mark.parametrize("arm", ["ctx-compact", "rag", "np0", "agent"])
+@pytest.mark.parametrize(
+    "arm", ["np0", "agent", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc"]
+)  # fmt: skip
 def test_later_arms_say_when(arm):
     with pytest.raises(ContractError, match="P0-2부터") as caught:
         registry.check_arm("transformer", arm)
@@ -104,10 +114,9 @@ def test_unknown_arms():
 
 
 # docs/18 §4와 실행 행렬, docs/09의 절제 arm, docs/21의 적응 arm에서 손으로 옮긴 41개.
-TRANSFORMER_NOW = ("base", "ctx-full")
+TRANSFORMER_NOW = OPEN_TRANSFORMER_ARMS
 TRANSFORMER_P0_2 = (
-    "ctx-compact", "rag", "np0", "agent", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill",
-    "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
+    "np0", "agent", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
 )  # fmt: skip
 TRANSFORMER_P1 = (
     "ctx-full-adapt", "rag-adapt", "ft-full", "ft-lora", "ft-replay", "ft-full-adapt",
@@ -166,10 +175,18 @@ def test_each_arm_says_from_which_phase_on_it_can_be_there():
     + [("hope", a) for a in HOPE_ARMS]
     + [("melete", a) for a in MELETE_ARMS],
 )
-def test_only_base_and_ctx_full_can_be_used_now(group, arm):
+def test_closed_arms_are_unavailable(group, arm):
     with pytest.raises(ContractError) as caught:
         registry.check_arm(group, arm)
     assert caught.value.code == "ARM_NOT_AVAILABLE"
+
+
+def test_manifest_lists_exactly_the_open_transformer_arms():
+    open_arms = {
+        name for name, phase in registry.ARMS["transformer"].items() if phase is None
+    }
+    assert open_arms == set(OPEN_TRANSFORMER_ARMS)
+    assert set(arm_manifest.ARM_MODULES) == open_arms
 
 
 def test_every_arm_name_fits_the_protocol():

@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 
-from fcl.bench.eval import integrity, places, wording
-from fcl.bench.eval.score import check_scored_with_done
+from fcl.bench.eval import integrity, oracle_input, places, score, wording
 from fcl.contracts import ledger, scoring, vocab
 from fcl.contracts.canon import json_bytes, parse_json, sha256_hex
 from fcl.contracts.errors import ContractError, FormatError
@@ -138,6 +138,16 @@ def _scores(summary: Mapping) -> dict:
     }
 
 
+def _activity_total(activity: Mapping | None) -> dict | None:
+    """합계는 검증되어 저장된 칸 값으로만 계산한다."""
+    if activity is None:
+        return None
+    return {
+        name: sum(cell[name] for cell in activity.values())
+        for name in ("asked", "searched", "answer_calls", "unavailable")
+    }
+
+
 def _costs(rows: Sequence[Mapping], tiers: Iterable[str]) -> tuple[dict, dict]:
     """(run 전체의 비용, 칸마다의 비용). 모두 장부에서만 센다."""
     whole, cells = ledger.five_values(rows), ledger.tier_values(rows)
@@ -149,6 +159,12 @@ def _costs(rows: Sequence[Mapping], tiers: Iterable[str]) -> tuple[dict, dict]:
         "retries": sum(r["row_type"] == "call" and r["retry_index"] > 0 for r in rows),
         **ledger.state_and_flops(rows),
     }
+    if any(
+        row["row_type"] == "call" and row["call_kind"] in ledger.BACKWARD_KINDS
+        and "forward_context_tokens" not in row
+        for row in rows
+    ):
+        total["legacy_autograd_context"] = True
     by_tier = {
         tier: {
             "feed": cells[tier]["increment"]["feed"],
@@ -164,17 +180,58 @@ def _costs(rows: Sequence[Mapping], tiers: Iterable[str]) -> tuple[dict, dict]:
     return total, by_tier
 
 
-def describe_run(run_dir: Path) -> dict:
-    """run 폴더 하나의 보고. 없는 값은 None이다."""
+def describe_run(
+    run_dir: Path, *, oracle_dir: Path | None = None, tokenizer: Path | None = None,
+    seal_file: Path | None = None, expected_seal: str | None = None,
+) -> dict:
+    """검증한 점수 메타와 run 비용을 보고한다. 없는 값은 None이다."""
     run = integrity.open_run(run_dir)
-    result, meta, done = check_scored_with_done(run)
+    if run.is_diagnostic and (oracle_dir is None or tokenizer is None):
+        raise FormatError("report: a diagnostic run requires --oracle-dir and --tokenizer")
+    if integrity.is_compact_arm(run.arm) and (oracle_dir is None or tokenizer is None):
+        raise FormatError("report: a compact run requires --oracle-dir and --tokenizer")
+    result, meta, done = score.check_scored_with_done(
+        run, oracle_dir=oracle_dir, tokenizer=tokenizer, seal_file=seal_file,
+        expected_seal=expected_seal,
+    )
+    diagnostic = {}
+    if run.is_diagnostic:
+        world = score._open_world(run, oracle_dir, seal_file, expected_seal)
+        verified = score.verify_diagnostic(run, world, tokenizer)
+        diagnostic["diagnostic"] = {
+            **verified.seal,
+            "context_tokens": {
+                tier: {item_id: row.context_tokens for item_id, row in cell.rows.items()}
+                for tier, cell in verified.cells.items()
+            },
+            "served_w": run.execution["harness"]["served_context_w"],
+        }
+    compact = {}
+    if integrity.is_compact_arm(run.arm):
+        integrity.check_done_files(run, done)
+        world = score._open_world(run, oracle_dir, seal_file, expected_seal)
+        model = run.manifest["model"]
+        plain = oracle_input.load_tokenizer(tokenizer, model["tokenizer_sha256"])
+        prompt = score._RuntimePromptTokenizer(tokenizer, model)
+        template = integrity.arm_template(run)
+        if template is None or template != (model["chat_template_sha256"] is not None):
+            raise FormatError("report: compact prompt settings differ from the sealed model")
+        found = integrity.read_records(run, ended=True)
+        compact["compact_activity"] = _compact_rates(integrity.compact_activity(
+            run, found, world, count_plain=plain.count,
+            count_prompt=partial(prompt.count_prompt, chat_template=template),
+        ))
     wording.check_label(result["status"], result["grade"])
     valid = not result["invalid_reasons"]
     rows = _rows(run, done)
     costs, by_tier = (None, {}) if rows is None else _costs(rows, result["tiers"])
     model, execution = run.manifest["model"], run.execution
     moved = meta["carried_items"]  # None이면 옮긴 기록을 읽지 못해 수를 모른다
+    is_bm25 = integrity.is_bm25_arm(run.arm)
+    activity = meta.get("question_activity") if is_bm25 else None
     return {
+        **diagnostic,
+        **compact,
         "run_id": run.run_id,
         "world_sha256": result["world_hash"],
         "group": execution["group"],
@@ -193,11 +250,14 @@ def describe_run(run_dir: Path) -> dict:
         "invalid_reasons": result["invalid_reasons"],
         "costs": costs,
         "probes": _probes(run, done),
+        **({"question_activity": _activity_total(activity)} if is_bm25 else {}),
         "tiers": {
             tier: {
                 "costs": by_tier.get(tier),
                 "scores": _scores(summary) if valid else None,
                 "carried_items": None if moved is None else moved.get(tier, 0),
+                **({"question_activity": None if activity is None else activity.get(tier)}
+                   if is_bm25 else {}),
             }
             for tier, summary in result["tiers"].items()
         },
@@ -257,6 +317,54 @@ def _cells(run: Mapping) -> list[tuple[Mapping, str, Mapping]]:
     empty = dict.fromkeys(("costs", "scores", "carried_items"))
     found = {**run["tiers"], **dict.fromkeys(run["tiers_not_run"] or (), empty)}
     return [(run, tier, found[tier]) for tier in vocab.TIERS if tier in found]
+
+
+def _compact_rates(counts: dict) -> dict:
+    return {
+        **counts,
+        "first_compliance": {
+            "numerator": counts["first_accepted"], "denominator": counts["first_attempts"],
+        },
+        "after_retry_compliance": {
+            "numerator": counts["accepted_after_retry_policy"], "denominator": counts["bundles_attempted"],
+        },
+    }
+
+
+def _compact_total(runs: Sequence[Mapping]) -> dict:
+    return _compact_rates({
+        name: sum(run["compact_activity"][name] for run in runs)
+        for name in integrity.COMPACT_COUNTS
+    })
+
+
+def _compact_table(runs: Sequence[Mapping]) -> list[str]:
+    compact = [run for run in runs if "compact_activity" in run]
+    if not compact:
+        return []
+    fields = (
+        ("1회차 410 token 이하 / 1회차 raw 호출", "first_compliance"),
+        ("재요약 포함 410 token 이하 / 시도 묶음", "after_retry_compliance"),
+        ("1회차 길이 측정", "first_measured"),
+        ("재요약 호출", "retry_attempts"),
+        ("재요약 상한 준수", "retry_accepted"),
+        ("게시한 요약", "published"),
+        ("두 번 초과", "failed_twice"),
+        ("빈 출력", "blank_outputs"),
+        ("입력 한도 초과", "input_limit"),
+        ("예산 중단", "budget_interrupted"),
+        ("기타 중단", "other_interruptions"),
+        ("요약 raw 호출", "raw_calls"),
+    )
+    activity = [(run["run_id"], _mark(run), run["compact_activity"]) for run in compact]
+    activity.append(("전체", "", _compact_total(compact)))
+    rows = []
+    for name, mark, values in activity:
+        for label, key in fields:
+            value = values[key]
+            displayed = f"{value['numerator']} / {value['denominator']}" if isinstance(value, Mapping) else value
+            rows.append((name, mark, label, displayed))
+    return _table("누적 요약 상한 준수", ["항목", "측정"], rows)
 
 
 def render_markdown(runs: Sequence[Mapping]) -> str:
@@ -320,28 +428,55 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
              cell["scores"] and cell["scores"]["unavailable"], cell["carried_items"])
          for run, tier, cell in cells],
     )  # fmt: skip
-    fields = ("n", "scored", "correct", "accuracy", "unavailable")
-    lines += _table(
-        "과제별 정답률",
-        ["칸", "과제", "문항", "채점", "정답", "정답률", "불가"],
-        [own(run, tier, name, *(
-            cell["scores"] and cell["scores"]["by_type"][name][field] for field in fields))
-         for run, tier, cell in cells for name in vocab.TASK_TYPES],
-    )  # fmt: skip
-    fields = ("askback_accuracy", "hold_spurious", "hold_spurious_rate", "hedged_answer_rate")
-    lines += _table(
-        "되묻기와 보류",
-        ["칸", "되묻기 정확도", "hold_spurious", "hold_spurious 비율",
-         "보류 문구와 값이 함께 나온 답의 비율"],
-        [own(run, tier, *(cell["scores"] and cell["scores"]["askback"][name] for name in fields))
-         for run, tier, cell in cells],
-    )  # fmt: skip
-    lines += _table(
-        "보조: 과제 종류를 합친 값",
-        ["칸", "종류별 정답률의 평균"],
-        [own(run, tier, cell["scores"] and cell["scores"]["secondary"]["macro_accuracy"])
-         for run, tier, cell in cells],
-    )  # fmt: skip
+    rag_runs = [run for run in runs if "question_activity" in run]
+    if rag_runs:
+        activity_names = ("asked", "searched", "answer_calls", "unavailable")
+        activity_rows = [
+            own(run, "전체", name, (run["question_activity"] or {}).get(name))
+            for run in rag_runs for name in activity_names
+        ]
+        activity_rows += [
+            own(run, tier, name, (cell.get("question_activity") or {}).get(name))
+            for run, tier, cell in cells if "question_activity" in run for name in activity_names
+        ]
+        lines += _table(
+            "RAG 검색 활동",
+            ["칸", "항목", "count"],
+            activity_rows,
+        )
+        lines += [
+            "`asked`는 고유한 첫 사용자 문항과 칸의 수이고, `searched`는 검색 완료 증거가 확인된 수다. "
+            "`answer_calls`는 논리상 첫 답 요청만 세며 PMI 원시 행은 합친다. retry와 재질문은 이 값에서 빼고 "
+            "기존 비용에 남긴다. `unavailable`은 첫 요청에서 길이 근거가 확인된 불가 수다.",
+            "",
+        ]
+    lines += _compact_table(runs)
+    for diagnostic, prefix in ((False, ""), (True, "진단 ")):
+        group = [cell for cell in cells if ("diagnostic" in cell[0]) == diagnostic]
+        if not group:
+            continue
+        fields = ("n", "scored", "correct", "accuracy", "unavailable")
+        lines += _table(
+            f"{prefix}과제별 정답률",
+            ["칸", "과제", "문항", "채점", "정답", "정답률", "불가"],
+            [own(run, tier, name, *(
+                cell["scores"] and cell["scores"]["by_type"][name][field] for field in fields))
+             for run, tier, cell in group for name in vocab.TASK_TYPES],
+        )  # fmt: skip
+        fields = ("askback_accuracy", "hold_spurious", "hold_spurious_rate", "hedged_answer_rate")
+        lines += _table(
+            f"{prefix}되묻기와 보류",
+            ["칸", "되묻기 정확도", "hold_spurious", "hold_spurious 비율",
+             "보류 문구와 값이 함께 나온 답의 비율"],
+            [own(run, tier, *(cell["scores"] and cell["scores"]["askback"][name] for name in fields))
+             for run, tier, cell in group],
+        )  # fmt: skip
+        lines += _table(
+            "진단 보조 지표" if diagnostic else "보조: 과제 종류를 합친 값",
+            ["칸", "종류별 정답률의 평균"],
+            [own(run, tier, cell["scores"] and cell["scores"]["secondary"]["macro_accuracy"])
+             for run, tier, cell in group],
+        )  # fmt: skip
 
     notes = [
         f"- {run['run_id']}: {again['tier']} 칸은 모든 문항을 앞 칸에서 옮길 수 있어, 과제 구간이 비지 "
@@ -357,6 +492,10 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
     ]  # fmt: skip
     notes += [f"- {run['run_id']}: INVALID. {reason}"
               for run in runs for reason in run["invalid_reasons"]]  # fmt: skip
+    notes += [
+        f"- {run['run_id']}: forward별 길이가 없는 autograd 행의 context에는 블록의 입력 token 합계를 썼다."
+        for run in runs if (run["costs"] or {}).get("legacy_autograd_context")
+    ]
     if notes:
         lines += ["## 덧붙임", "", *notes, ""]
     if len({run["rendering"] for run in runs}) > 1:
@@ -364,13 +503,24 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
     return "\n".join(lines)
 
 
-def build(run_dirs: Sequence[Path]) -> dict[str, bytes]:
+def build(
+    run_dirs: Sequence[Path], *, oracle_dir: Path | None = None, tokenizer: Path | None = None,
+    seal_file: Path | None = None, expected_seal: str | None = None,
+) -> dict[str, bytes]:
     """파일 이름 → bytes. 문구 검사를 지난 것만 돌려준다."""
-    runs = [describe_run(run_dir) for run_dir in run_dirs]
+    runs = [
+        describe_run(run_dir, oracle_dir=oracle_dir, tokenizer=tokenizer,
+                     seal_file=seal_file, expected_seal=expected_seal)
+        for run_dir in run_dirs
+    ]  # fmt: skip
     if len({run["run_id"] for run in runs}) != len(runs):
         raise FormatError("report: two run folders have the same run_id")
     text = render_markdown(runs)
-    data = json_bytes({"schema_version": REPORT_SCHEMA_VERSION, "runs": _filled(runs)})
+    record = {"schema_version": REPORT_SCHEMA_VERSION, "runs": _filled(runs)}
+    compact = [run for run in runs if "compact_activity" in run]
+    if compact:
+        record["compact_activity"] = _compact_total(compact)
+    data = json_bytes(record)
     for written in (text, data.decode()):
         wording.check_text(written, min(run["grade"] for run in runs))
     return {REPORT_JSON: data + b"\n", REPORT_MARKDOWN: text.encode()}
@@ -384,11 +534,17 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="채점한 run 폴더. 여러 번 준다")  # fmt: skip
     parser.add_argument("--out-dir", required=True, type=Path,
                         help=f"{REPORT_JSON}과 {REPORT_MARKDOWN}을 쓸 폴더(run 폴더와 세계 폴더 밖)")  # fmt: skip
+    parser.add_argument("--oracle-dir", type=Path, help="진단 및 누적 요약 run의 세계를 재검증할 때 쓴다")
+    score.add_seal_arguments(parser)
+    oracle_input.add_tokenizer_argument(parser)
 
 
 def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:
     out = places.report_dir(options.out_dir, environ, runs=options.run_dir)
-    written = build(options.run_dir)
+    written = build(
+        options.run_dir, oracle_dir=options.oracle_dir, tokenizer=options.tokenizer,
+        seal_file=options.seal_file, expected_seal=options.expected_seal,
+    )
     out.mkdir(parents=True, exist_ok=True)
     for name, data in written.items():
         (out / name).write_bytes(data)

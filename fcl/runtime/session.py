@@ -122,8 +122,9 @@ LEDGER_MISMATCH이고 세션은 그 요청 바로 앞의 모습 그대로 이어
 sha256으로 견준다: 저장할 때마다 기억하고, 이은 세션은 `events.jsonl`의 `save`와 `suspend`에서 다시 만든다.
 run 이름이 같은 다른 실행의 저장본이 이것으로 갈린다.
 
-**철회와 교체.** source ledger에 줄을 덧붙이고, 남은 조각을 차례대로 어댑터에 주어 state를 다시
-만든다. 같은 칸의 투입 구간에서 하며 과제 뒤에는 그 투입을 다시 연다. 새 입력이 아니므로 구간의
+**철회와 교체.** 남을 조각을 차례대로 어댑터에 주어 state를 다시 만든다. 어댑터가 끝나고 만든 글의
+검사를 마치면 source ledger에 줄을 덧붙인다. 같은 칸의 투입 구간에서 하며 과제 뒤에는 그 투입을
+다시 연다. 새 입력이 아니므로 구간의
 `n_inputs`에 들지 않고 `rebuild` 이벤트로 남는다. 다시 만든 크기는 순번 없는 state 행으로 장부에
 실리고, state_bytes 상한을 넘으면 그 자리에서 BUDGET_EXCEEDED로 멈춘다. 투입의 끝(end_feed)과 투입
 구간에서 한 복원의 크기도 같은 꼴의 행이다.
@@ -195,6 +196,7 @@ bytes의 sha256을 재어(`manifest.checkpoint_file`) 응답, run manifest, 저�
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -220,6 +222,7 @@ from fcl.contracts.adapter import (
 from fcl.contracts.budget import Budget
 from fcl.contracts.canon import json_bytes, parse_json, root_id, sha256_file, sha256_hex
 from fcl.contracts.clock import SegmentClock
+from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, DiagnosticPart, checked_path, read_input
 from fcl.contracts.errors import (
     BUDGET_EXCEEDED,
     FEED_CLOSED,
@@ -232,7 +235,7 @@ from fcl.contracts.errors import (
     ContractError,
     FormatError,
 )
-from fcl.contracts.files import Question, question_request_sha256
+from fcl.contracts.files import WORLD_MANIFEST_NAME, Question, question_request_sha256
 from fcl.contracts.meter import MeterContext
 from fcl.contracts.protocol import STORE_READS, Request, Response, State, next_state
 from fcl.contracts.vocab import RENDERINGS
@@ -243,17 +246,21 @@ from fcl.runtime.manifest import checkpoint_file, is_run_id
 from fcl.runtime.meter import BudgetMeter
 from fcl.runtime.paths import check_under_results, runs_dir
 from fcl.runtime.recorder import (
+    COMPACT_CHECKPOINT,
+    COMPACT_RECORD,
     DERIVED_NAME,
     MODEL_RECORDS_NAME,
+    PUBLICATION_PATTERN,
     RunLock,
     RunRecorder,
     Suspension,
     build_run_manifest,
     check_same_run,
     contaminated,
+    public_error_reason,
     read_suspension,
 )
-from fcl.runtime.source_ledger import SOURCE_LEDGER_NAME, SourceLedger
+from fcl.runtime.source_ledger import SOURCE_LEDGER_NAME, SourceLedger, SourceUpdate
 from fcl.runtime.state_store import Bundle, StateStore, UnfinishedSave
 
 
@@ -353,6 +360,38 @@ def _checked_spec(payload: Mapping, config: RunConfig) -> tuple[SessionSpec, str
     if run_dir.is_relative_to(state_dir) or state_dir.is_relative_to(run_dir):
         raise FormatError("the run folder and the state folder are apart")
     spec = replace(spec, run_dir=str(run_dir), state_dir=str(state_dir))
+    if config.diagnostic_input is not None:
+        if config.world is None or config.diagnostic_input_sha256 is None:
+            raise FormatError("diagnostic input needs a world and the expected SHA-256")
+        if spec.group != "transformer" or spec.arm not in DIAGNOSTIC_ARMS:
+            raise FormatError("diagnostic input needs a diagnostic transformer arm")
+        path = checked_path(config.diagnostic_input, outside=(run_dir, state_dir))
+        if any(
+            os.path.lexists(parent / marker)
+            for parent in path.parents
+            for marker in (WORLD_MANIFEST_NAME, SOURCE_LEDGER_NAME)
+        ):
+            raise FormatError("diagnostic input: the transport must be outside world and state folders")
+        diagnostic = read_input(path, config.diagnostic_input_sha256)
+        expected = {
+            **{name: config.world[name] for name in (
+                "world_sha256", "split_id", "seal_manifest_sha256"
+            )},
+            "world_seed": spec.seeds["world_seed"],
+            "harness_seed": spec.seeds["harness_seed"],
+            "rendering": config.rendering,
+            "arm": spec.arm,
+        }
+        if any(getattr(diagnostic, name) != value for name, value in expected.items()):
+            raise FormatError("diagnostic input: the selection does not match the run")
+        given = tuple((cell.tier, cell.pieces) for cell in diagnostic.cells.values())
+        if given != tuple((tier.name, tier.pieces) for tier in config.tiers):
+            raise FormatError("diagnostic input: the tiers do not match the run")
+        if unready := [cell.tier for cell in diagnostic.cells.values() if cell.status != "ready"]:
+            raise FormatError(f"diagnostic input: NOT RUN for {', '.join(unready)}")
+        spec = replace(spec, diagnostic_input=diagnostic)
+    elif spec.arm in DIAGNOSTIC_ARMS or config.diagnostic_input_sha256 is not None:
+        raise FormatError("a diagnostic arm needs its input file and expected SHA-256")
     if spec.checkpoint is None:
         return spec, None
     path, digest = checkpoint_file(spec.checkpoint)
@@ -394,12 +433,16 @@ class Session:
         self._asks: Counter = Counter()  # (문항, 칸)마다 물은 횟수
         self._made_count = 0
         self._made_indices: dict[tuple[str, tuple[str, ...]], int] = {}
+        self._made_publications: dict[str, int] = {}
+        self._compact = False
+        self._compact_attempts: list[Mapping] | None = None
         self._worked = False  # 이 시계로 투입이나 과제를 열었다. 그 뒤로는 준비 구간이 없다
         self._feed_ended = False  # 지금 칸의 투입이 끝났고 그 뒤로 넣거나 철회·교체한 것이 없다
         # `_digest`(마지막으로 잰 state digest)가 지금의 것이다: 잰 뒤로 state를 바꾸는 군의 호출을
         # 부르지 않았다
         self._current = False
         self._bundle: Bundle | None = None  # 마지막에 저장했거나 복원한 저장본
+        self._bundle_model_records_pos = 0
         # 그 뒤로 Sleep이나 store의 이동을 군에 시켰다: digest가 같아도 그 저장본은 지금의 것이 아닐 수 있다
         self._rearranged = False
         self._saved: dict[str, str] = {}  # 저장본의 이름마다 이 run이 마지막에 저장한 것의 sha256
@@ -419,6 +462,8 @@ class Session:
                 self._made_count = len(resumed.made)
                 for row in resumed.made:
                     self._made_indices[row["text_sha256"], tuple(row["root_ids"])] = row["index"]
+                    if "publication" in row:
+                        self._made_publications[row["publication"]] = row["index"]
             elif not self.store.fresh:
                 raise FormatError("the state folder is not empty")
             self._open(
@@ -486,6 +531,8 @@ class Session:
         self.recorder = RunRecorder(
             run_dir, lock=self._run_lock, utc_now=utc_now, resumed=resumed
         )
+        if resumed is not None:
+            self._bundle_model_records_pos = self.recorder.model_records_pos()
         self.meter = BudgetMeter(
             self.clock,
             Budget.from_mapping(spec.budget),
@@ -496,9 +543,7 @@ class Session:
             ),
             write_row=self.recorder.row,
             write_raw=self.recorder.raw,
-            on_exceeded=lambda items: self.recorder.event(
-                "budget-exceeded", reason=", ".join(items)
-            ),
+            on_exceeded=self._budget_exceeded,
             rows=resumed.rows if resumed else (),
         )
         self._open_prep()
@@ -508,8 +553,12 @@ class Session:
             raw_sink=self.meter.raw_sink, before_op=self.meter.check_op,
         )  # fmt: skip
         check_opened(spec.backend, self.backend)
+        if spec.diagnostic_input is not None:
+            if spec.diagnostic_input.tokenizer_sha256 != self.backend.model_record["tokenizer_sha256"]:
+                raise FormatError("diagnostic input: tokenizer SHA-256 differs")
         self._weights = self.backend.weights_sha256()
         settings = self._open_adapter(adapter_class)
+        self._compact = spec.arm == "ctx-compact" and "compact_recipe_version" in settings
         manifest = build_run_manifest(
             run_id=run_dir.name,
             created_at=resumed.manifest["created_at"] if resumed else utc_now(),
@@ -528,6 +577,8 @@ class Session:
                 manifest, host=host, pid=os.getpid(), state_digest=self._digest,
                 weights_sha256=self._weights,
             )  # fmt: skip
+            if spec.diagnostic_input is not None:
+                self.recorder.seal_diagnostic(spec.diagnostic_input)
             self.meter.allow_rows()
             self._drain_records("open_session")
             self._close_prep()
@@ -698,8 +749,8 @@ class Session:
                 self.store.release()
 
     def _settle(self) -> dict | None:
-        """중단 이벤트에 실을 것. 마지막 저장본이 지금 state의 것이 아니거나, 그 뒤로 Sleep이나 store의
-        이동이 있었으면 저장한다.
+        """중단 이벤트에 실을 것. 마지막 저장본이 지금 state의 것이 아니거나, 그 뒤에 군 기록이
+        늘었거나 Sleep이나 store의 이동이 있었으면 저장한다.
 
         원천 장부나 그 저장본이 상태 폴더에 그대로 있지 않으면 까닭을 남기고 None이다: 중단해도
         다음 프로세스가 이을 수 없다.
@@ -708,7 +759,11 @@ class Session:
             return None
         now = {"state_digest": self._check_state("before the suspension"), **self._cursor()}
         bundle = None if self._rearranged else self._bundle
-        if bundle is None or any(bundle.record[name] != value for name, value in now.items()):
+        if (
+            bundle is None
+            or any(bundle.record[name] != value for name, value in now.items())
+            or self.recorder.model_records_pos() > self._bundle_model_records_pos
+        ):
             bundle = self._write_bundle(None)
         try:
             kept = self.store.read(bundle.name).sha256 == bundle.sha256
@@ -868,7 +923,10 @@ class Session:
             if not isinstance(found, Sequence) or isinstance(found, (str, bytes, bytearray)):
                 raise FormatError("drain_records must return a sequence of objects")
             for row in found:
-                self.recorder.append_optional(MODEL_RECORDS_NAME, row)
+                if self._compact_attempts is None:
+                    self.recorder.append_optional(MODEL_RECORDS_NAME, row)
+                else:
+                    self._compact_attempts.append(row)
 
         try:
             self._heard(write)
@@ -893,7 +951,26 @@ class Session:
 
     def _without_model(self, method: str, call: Callable[[], object]) -> object:
         with self._record_after(method):
-            return self._heard(call)
+            try:
+                return self._heard(call)
+            except ContractError as error:
+                # Store lookups also serve as preflight for moves and leave no event.
+                if method != "store":
+                    self._group_failed(method, error)
+                raise
+
+    def _group_failed(self, method: str, error: ContractError) -> None:
+        if error.code == BUDGET_EXCEEDED or self.meter.exceeded:
+            return
+        where = method if method == self._op else f"{self._op} ({method})"
+        interrupted = (
+            self._compact_attempts
+            and self._compact_attempts[-1].get("outcome") == "interrupted"
+        )
+        detail = "compact generation was interrupted" if interrupted else public_error_reason(error.message)
+        reason = f"{where}: {detail}"[:240]
+        with suppress(OSError):
+            self._event("group-failed", error_code=error.code, reason=reason)
 
     @contextmanager
     def _group_call(self, method: str) -> Iterator[None]:
@@ -927,31 +1004,101 @@ class Session:
             if failure is not None:
                 if feeds and _code(failure) == BUDGET_EXCEEDED:
                     self._spoil(f"the group call {method} in {self._op} was cut by the budget")
+                elif (
+                    method != "ask" and isinstance(failure, ContractError)
+                    and self._compact_attempts is None
+                ):
+                    self._group_failed(method, failure)
                 raise failure
 
     @contextmanager
-    def _state_call(self, method: str) -> Iterator[Callable[[StateChange], None]]:
-        """state 변경 호출 하나의 생성 행을 그 호출의 원시 출력과 묶는다."""
+    def _record_compaction(self, method: str, source: SourceUpdate | None) -> Iterator[None]:
+        if not self._compact:
+            yield
+            return
+        line = source.line if source is not None else {}
+        origin = {key: line[key] for key in ("root_id", "replaces") if key in line}
+        if method == "replace_source":
+            origin["text"] = line["text"]
+        attempts: list[Mapping] = []
+        before = len(self.meter.rows)
+
+        def write(error: str | None) -> None:
+            record = {
+                "kind": COMPACT_RECORD, "version": 2, "method": method, "tier": self.tier,
+                "source": origin, "row_start": before, "row_stop": len(self.meter.rows),
+                "error": error, "attempts": attempts,
+            }
+            if method == "end_feed":
+                marker = {
+                    "derived_sha256": sha256_hex(json_bytes(record)), "reason": method,
+                    "count": int(error is None and self._segment is not None),
+                }
+                if error is not None:
+                    marker["error_code"] = error
+                self._event(
+                    "compact-end-feed", **marker,
+                )
+            else:
+                marker = {
+                    "derived_sha256": sha256_hex(json_bytes(record)), "reason": method,
+                }
+                if error is not None:
+                    marker["error_code"] = error
+                self._event("compact-operation", **marker)
+            self.recorder.append_optional(DERIVED_NAME, record)
+
+        self._compact_attempts = attempts
+        try:
+            yield
+        except Exception as error:
+            if isinstance(error, ContractError):
+                self._group_failed(method, error)
+            with suppress(ContractError, OSError):
+                write(_code(error))
+            raise
+        else:
+            write(None)
+        finally:
+            self._compact_attempts = None
+
+    @contextmanager
+    def _state_call(
+        self, method: str, source: SourceUpdate | None = None,
+    ) -> Iterator[Callable[[StateChange], None]]:
+        """Validate generated texts before publishing the source update and its outputs."""
         before = len(self.meter.rows)
         changes: list[StateChange] = []
-        with self.recorder.capture_generations() as raw, self._group_call(method):
-            yield changes.append
-        change, = changes
-        made = change.made
-        if type(made) is not tuple:
-            raise ContractError(INTERNAL, "made texts must be a tuple")
-        if made:
-            self._record_made(made, self.meter.rows[before:], raw)
+        with self._record_compaction(method, source):
+            with self.recorder.capture_generations() as raw, self._group_call(method):
+                yield changes.append
+            change, = changes
+            made = change.made
+            if type(made) is not tuple:
+                raise ContractError(INTERNAL, "made texts must be a tuple")
+            new_piece = source.piece if source is not None else None
+            new_root = new_piece.root_id if new_piece is not None else None
+            pending = self._check_made(made, self.meter.rows[before:], raw, new_root) if made else []
+            if source is not None:
+                self.ledger.publish(source)
+            for row, roots in pending:
+                self.recorder.append_optional(DERIVED_NAME, row)
+                self._made_count = row["index"]
+                self._made_indices[row["text_sha256"], roots] = row["index"]
+                if "publication" in row:
+                    self._made_publications[row["publication"]] = row["index"]
 
-    def _record_made(
-        self, made: Sequence[GeneratedText], rows: Sequence[Mapping], raw: Mapping[int, Mapping]
-    ) -> None:
+    def _check_made(
+        self, made: Sequence[GeneratedText], rows: Sequence[Mapping], raw: Mapping[int, Mapping],
+        new_root: str | None,
+    ) -> list[tuple[dict, tuple[str, ...]]]:
         calls = [
             row["call_index"] for row in rows
             if row["row_type"] == "call" and row["call_kind"] == "generate" and not row["probe"]
         ]
         pending = []
         used: set[int] = set()
+        publications = set()
         for part in made:
             if not isinstance(part, GeneratedText):
                 raise ContractError(INTERNAL, "a made text must be a GeneratedText")
@@ -973,7 +1120,10 @@ class Session:
                 raise ContractError(INTERNAL, error.message) from None
             if part.text != trimmed:
                 raise ContractError(INTERNAL, "a made text differs from the generation")
-            if any(not isinstance(root, str) or not self.ledger.is_known(root) for root in roots):
+            if any(
+                not isinstance(root, str) or (root != new_root and not self.ledger.is_known(root))
+                for root in roots
+            ):
                 raise ContractError(INTERNAL, "a made text refers to a piece not yet received")
             row = {
                 "kind": "made", "index": self._made_count + len(pending) + 1,
@@ -981,14 +1131,32 @@ class Session:
                 "root_ids": list(roots), "text": trimmed,
                 "text_sha256": sha256_hex(trimmed.encode()),
             }
+            if self._compact:
+                publication = getattr(part, "publication", None)
+                if (
+                    not isinstance(publication, str) or not re.fullmatch(PUBLICATION_PATTERN, publication)
+                    or publication in self._made_publications or publication in publications
+                ):
+                    raise ContractError(INTERNAL, "a summary needs its own publication reference")
+                publications.add(publication)
+                row["publication"] = publication
             pending.append((row, roots))
-        for row, roots in pending:
-            self.recorder.append_optional(DERIVED_NAME, row)
-            self._made_count = row["index"]
-            self._made_indices[row["text_sha256"], roots] = row["index"]
+        return pending
 
-    def _record_context(self, answer: Answer, item_id: str, ask_index: int) -> None:
+    def _record_context(
+        self, answer: Answer, item_id: str, ask_index: int, request_sha256: str,
+        diagnostic: tuple[DiagnosticPart, ...] | None,
+    ) -> None:
         context = answer.context
+        if diagnostic is not None:
+            if context != diagnostic:
+                raise ContractError(INTERNAL, "the answer did not use its verified diagnostic context")
+            self.recorder.append_optional(DERIVED_NAME, {
+                "kind": "context", "item_id": item_id, "tier": self.tier, "ask_index": ask_index,
+                "question_request_sha256": request_sha256,
+                "parts": [part.reference() for part in diagnostic],
+            })
+            return
         if context is None:
             return
         if type(context) is not tuple:
@@ -1008,7 +1176,11 @@ class Session:
                 if type(text) is not str or type(roots) is not tuple:
                     raise ContractError(INTERNAL, "a made text in the context needs text and tuple roots")
                 key = sha256_hex(text.encode()), roots
-                if (index := self._made_indices.get(key)) is None:
+                if self._compact:
+                    index = self._made_publications.get(getattr(part, "publication", None))
+                else:
+                    index = self._made_indices.get(key)
+                if index is None:
                     raise ContractError(INTERNAL, "the context refers to an unrecorded made text")
                 parts.append({"made": index})
             else:
@@ -1016,6 +1188,10 @@ class Session:
         self.recorder.append_optional(DERIVED_NAME, {
             "kind": "context", "item_id": item_id, "tier": self.tier,
             "ask_index": ask_index, "parts": parts,
+            **({
+                "compact": True, "question_request_sha256": request_sha256,
+                "row_stop": len(self.meter.rows),
+            } if self._compact else {}),
         })
 
     # --- 투입 -------------------------------------------------------------------------
@@ -1117,9 +1293,11 @@ class Session:
             self._changing, self._feed_ended = True, False
             self._open_feed(place)
         for root, record in new.items():
-            piece = self.ledger.add(record)
+            source = self.ledger.prepare_add(record)
+            piece = source.piece
+            assert piece is not None
             with self.meter.feeding(piece.root_id, piece.piece_id):
-                with self._state_call("feed_piece") as record:
+                with self._state_call("feed_piece", source) as record:
                     change = self.adapter.feed_piece(piece)
                     record(change)
                 self._size, traces[root] = change.size, change.trace
@@ -1179,23 +1357,23 @@ class Session:
 
     def _source_retract(self, payload: Mapping) -> dict:
         old = payload["root_id"]
-        self.ledger.check_live(old)
+        source = self.ledger.prepare_retract(old)
         self._changing, self._feed_ended = True, False
         self._open_feed(self._place)
-        self.ledger.retract(old)
-        with self._state_call("retract_source") as record:
-            change = self.adapter.retract_source(old, self.ledger.pieces)
+        with self._state_call("retract_source", source) as record:
+            change = self.adapter.retract_source(old, source.remaining)
             record(change)
         return self._rebuilt("source_retract", change, old)
 
     def _source_replace(self, payload: Mapping) -> dict:
         old, text = payload["root_id"], payload["text"]
-        self.ledger.replacement(old, text)  # 바꿀 수 없는 요청은 여기서 거부한다
+        source = self.ledger.prepare_replace(old, text)
+        piece = source.piece
+        assert piece is not None
         self._changing, self._feed_ended = True, False
         self._open_feed(self._place)
-        piece = self.ledger.replace(old, text)
-        with self._state_call("replace_source") as record:
-            change = self.adapter.replace_source(old, piece, self.ledger.pieces)
+        with self._state_call("replace_source", source) as record:
+            change = self.adapter.replace_source(old, piece, source.remaining)
             record(change)
         return {"root_id": piece.root_id, **self._rebuilt("source_replace", change, old)}
 
@@ -1344,8 +1522,12 @@ class Session:
             **self._cursor(),
         }
 
+        model_records_pos = 0
+
         def write(folder: Path) -> None:
+            nonlocal model_records_pos
             self._unchanged("save", lambda: self.adapter.save(folder))
+            model_records_pos = self.recorder.model_records_pos()
 
         try:
             self._bundle = bundle = self.store.commit(name, write, record)
@@ -1357,6 +1539,8 @@ class Session:
             "save", snapshot=bundle.name, bundle_sha256=bundle.sha256,
             state_digest=digest, state_bytes=self._size.state_bytes,
         )  # fmt: skip
+        self._compact_checkpoint("save", bundle)
+        self._bundle_model_records_pos = model_records_pos
         return bundle
 
     def _save(self, payload: Mapping) -> dict:
@@ -1366,6 +1550,12 @@ class Session:
             "state_digest": bundle.record["state_digest"],
             "bundle_sha256": bundle.sha256,
         }
+
+    def _compact_checkpoint(self, action: str, bundle: Bundle) -> None:
+        if self._compact:
+            self.recorder.append_optional(DERIVED_NAME, {
+                "kind": COMPACT_CHECKPOINT, "action": action, "bundle_sha256": bundle.sha256,
+            })
 
     def _restore(self, payload: Mapping) -> dict:
         waiting = self._waiting
@@ -1399,6 +1589,9 @@ class Session:
         if digest != saved["state_digest"]:
             raise ContractError(INTERNAL, "the restored state is not the saved one")
         self.ledger.rewind(saved["source_ledger_lines"])
+        if waiting is None and (self._bundle is None or self._bundle.sha256 != bundle.sha256):
+            # An older snapshot has no recorded position in the bundle format.
+            self._bundle_model_records_pos = 0
         self._bundle, self._size = bundle, change.size
         self._place = [tier.name for tier in self.config.tiers].index(saved["tier"])
         self._waiting, self._feed_ended, self._rearranged = None, saved["feed_ended"], False
@@ -1407,6 +1600,7 @@ class Session:
             "restore", segment=self._segment, snapshot=bundle.name, bundle_sha256=bundle.sha256,
             count=len(self.ledger), state_bytes=self._size.state_bytes, state_digest=digest,
         )  # fmt: skip
+        self._compact_checkpoint("restore", bundle)
         if in_prep:
             self._close_prep()
             self.meter.raise_if_exceeded()
@@ -1485,6 +1679,10 @@ class Session:
         # 앞 질문 뒤에 바뀌었으면 이 질문은 군에 가지 않고 세지도 않는다
         self._check_state(*around, item_id=item_id)
         request_sha256 = question_request_sha256(question, mode)
+        diagnostic = None
+        if self.spec.diagnostic_input is not None:
+            row = self.spec.diagnostic_input.row(self.tier, item_id)
+            diagnostic = row.live_parts({piece.root_id: piece.text for piece in self.ledger.pieces})
         self._asks[item_id, self.tier] += 1
         ask_index = self._asks[item_id, self.tier]
         if ask_index == 1:  # 앞의 구간이나 앞 프로세스에서 물은 문항은 이미 셌다
@@ -1498,6 +1696,8 @@ class Session:
             try:
                 with (observe() if observe is not None else nullcontext()) as counted:
                     with self._group_call("ask"):
+                        if diagnostic is not None:
+                            self.adapter.set_question_tier(self.tier)
                         answer = self.adapter.ask(question, mode)
             except Exception as error:  # 실패한 질문도 state를 바꾸지 않았는지 본다
                 failure = error
@@ -1518,12 +1718,16 @@ class Session:
             self.meter.raise_if_exceeded()  # 군이 예산의 예외를 삼켰을 때
             try:
                 record = _answer_record(question, mode, answer)
-                self._record_context(answer, item_id, ask_index)
+                self._record_context(answer, item_id, ask_index, request_sha256, diagnostic)
             except Exception as error:  # 군의 답이 응답의 형식에 맞지 않는다
                 failure = error
         if failure is not None:
             if not self.meter.exceeded:  # 상한을 넘긴 질문은 제 이벤트가 있다
-                self._event("ask-failed", item_id=item_id, error_code=_code(failure))
+                details = (
+                    {"reason": public_error_reason(failure.message)}
+                    if isinstance(failure, ContractError) else {}
+                )
+                self._event("ask-failed", item_id=item_id, error_code=_code(failure), **details)
             raise failure
         if record["response_kind"] == "unavailable" and counted is not None:
             self._record_unavailable(item_id, ask_index, record.get("trace"), counted)
@@ -1632,3 +1836,9 @@ class Session:
 
     def _event(self, name: str, **fields) -> None:
         self.recorder.event(name, tier=self.tier, **fields)
+
+    def _budget_exceeded(self, items: Sequence[str]) -> None:
+        fields = {"reason": ", ".join(items)}
+        if self._compact_attempts is not None:
+            fields.update(tier=self.tier, segment=self._segment, count=len(self.meter.rows))
+        self.recorder.event("budget-exceeded", **fields)

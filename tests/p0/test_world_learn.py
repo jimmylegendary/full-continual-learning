@@ -512,6 +512,40 @@ def test_cli_refuses_malformed_cut_shapes(tmp_path: Path, case: str):
     assert not out.exists()
 
 
+@pytest.mark.parametrize("split", ["train", "dev"])
+def test_cli_refuses_duplicate_cut_item_ids_even_with_a_matching_manifest(tmp_path, split):
+    worlds = tmp_path / "worlds"
+    folders = {
+        "train": _make_mini_world(worlds, split="train", seed=TRAIN0),
+        "dev": _make_mini_world(worlds, split="dev", seed=DEV0),
+    }
+    folder = folders[split]
+    cuts_path = folder / "learner/cuts.json"
+    cuts = files.read_cuts(cuts_path)
+    item_ids = cuts["obs"]["in"]["item_ids"]
+    item_ids.append(item_ids[0])
+    cuts_path.write_text(json.dumps(cuts), encoding="utf-8")
+    _refresh_world_manifest(folder)
+    assert files.read_world_manifest(folder)["world_sha256"] == files.world_hash(folder)
+
+    out = tmp_path / "result.json"
+    result = subprocess.run(
+        [
+            sys.executable, "-B", str(SCRIPT),
+            "--worlds", str(worlds),
+            "--learn-split", "train", "--learn-seeds", f"{TRAIN0}:1",
+            "--eval-split", "dev", "--eval-seeds", f"{DEV0}:1",
+            "--out", str(out),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "refused:" in result.stderr
+    assert "obs/in/item_ids" in result.stderr and "uniqueItems" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not out.exists()
+
+
 @pytest.mark.parametrize("where", ["learn", "eval", "across"])
 def test_cli_rejects_copied_world_with_changed_seed(tmp_path, where):
     worlds = tmp_path / "worlds"

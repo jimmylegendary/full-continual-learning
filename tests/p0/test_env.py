@@ -22,7 +22,9 @@ import transformers
 from huggingface_hub import constants as hf_constants
 
 import fcl
+from fcl.contracts.errors import FormatError
 from fcl.runtime import facts, manifest
+from fcl.runtime.config import RunConfig
 from fcl.runtime.remote import bootstrap as remote_bootstrap
 from fcl.runtime.remote import cli as remote_cli
 from fcl.runtime.remote import connection as remote_connection
@@ -33,6 +35,13 @@ _ENV_AT_IMPORT = dict(os.environ)
 _HF_HOME_CONSTANT_AT_IMPORT = hf_constants.HF_HOME
 
 VENV_BIN = Path(sys.executable).parent
+
+
+def test_diagnostic_launch_fields_are_optional_and_travel_together():
+    assert RunConfig.from_record({}).diagnostic_input is None
+    for record in ({"diagnostic_input": "input.json"}, {"diagnostic_input_sha256": "a" * 64}):
+        with pytest.raises(FormatError, match="come together"):
+            RunConfig.from_record(record)
 
 
 def test_package_and_version():
@@ -260,7 +269,7 @@ def test_manifest_rejects_connection_info_and_paths_in_allowed_values(tmp_path):
 
 VALUE_FLAGS = ["--group", "--base", "--arm", "--arms", "--suite", "--layer", "--worlds",
                "--volume", "--task-types", "--session-mode", "--kind", "--cell", "--served-w",
-               "--device", "--dtype"]
+               "--device", "--dtype", "--oracle-k", "--oracle-fill-tokens"]
 PRODUCT_FIELDS = ["version", "requested_model", "effort", "tools", "options"]
 LIST_PRODUCT_FIELDS = {"tools", "options"}
 BAD_VALUES = {
@@ -285,6 +294,12 @@ BAD_VALUES = {
 
 def test_value_flag_list_of_the_tests_is_complete():
     assert sorted(VALUE_FLAGS) == sorted(manifest.VALUE_FLAG_ALLOWLIST)
+
+
+def test_diagnostic_transport_path_is_not_a_manifest_flag():
+    assert "--diagnostic-input" not in manifest.VALUE_FLAG_ALLOWLIST
+    assert "--diagnostic-input" not in manifest.BOOL_FLAG_ALLOWLIST
+    assert manifest.select_flags(["session", "start", "--diagnostic-input", "input.json"]) == {}
 
 
 def _with_flag(built, flag, value):
@@ -397,6 +412,15 @@ DOCUMENTED_ARMS = (
         ("--session-mode", "seq"),
         ("--session-mode", "single"),
         ("--kind", "user-answer"),
+        ("--oracle-k", "4"),
+        ("--oracle-k", "16"),
+        ("--oracle-k", "64"),
+        ("--oracle-fill-tokens", "512"),
+        ("--oracle-fill-tokens", "1024"),
+        ("--oracle-fill-tokens", "2048"),
+        ("--oracle-fill-tokens", "4096"),
+        ("--oracle-fill-tokens", "6144"),
+        ("--oracle-fill-tokens", "8192"),
     ],
 )
 def test_documented_flag_values_are_accepted(flag, value):
@@ -491,8 +515,9 @@ def test_the_arms_flag_belongs_to_v1_records():
     def flags(schema):
         return schema["properties"]["environment"]["properties"]["flags"]["properties"]
 
-    assert "--arms" in flags(manifest.MANIFEST_SCHEMA)
-    assert "--arms" not in flags(manifest.MANIFEST_SCHEMA_V0)
+    for name in ("--arms", "--oracle-k", "--oracle-fill-tokens"):
+        assert name in flags(manifest.MANIFEST_SCHEMA)
+        assert name not in flags(manifest.MANIFEST_SCHEMA_V0)
 
 
 @pytest.mark.parametrize(
@@ -538,7 +563,17 @@ def test_the_version_dot_limit_of_names_is_documented():
 @pytest.mark.parametrize("arm", DOCUMENTED_ARMS)
 def test_the_run_record_takes_the_same_arm_names_as_the_flag(tmp_path, arm):
     assert manifest.select_flags(["--arm", arm]) == {"--arm": arm}
-    manifest.write_manifest(tmp_path, _manifest(arm=arm))
+    options = {
+        "oracle-ctx": (None, None), "oracle-ctx+k": (4, None), "oracle-ctx-fill": (None, 512),
+    }
+    if arm in options:
+        k, fill = options[arm]
+        with pytest.raises(manifest.ManifestError, match="diagnostic input seal"):
+            _manifest(arm=arm)
+        record = _manifest(arm=arm, diagnostic_input={"sha256": H, "k": k, "fill_tokens": fill})
+    else:
+        record = _manifest(arm=arm)
+    manifest.write_manifest(tmp_path, record)
     assert manifest.read_manifest(tmp_path)["execution"]["arm"] == arm
 
 

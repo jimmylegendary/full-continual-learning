@@ -22,7 +22,14 @@ from fcl.bench.arms.carry import request_parts
 from fcl.bench.arms.manifest import arm_settings
 from fcl.bench.eval import integrity, score
 from fcl.contracts import canon, ledger, registry
-from fcl.contracts.adapter import Answer, Capabilities, StateChange, StateSize, arm_manifest_sha256
+from fcl.contracts.adapter import (
+    Answer,
+    Capabilities,
+    GeneratedText,
+    StateChange,
+    StateSize,
+    arm_manifest_sha256,
+)
 from fcl.contracts.askback import render_askback
 from fcl.contracts.prompt import ANSWER_CUE
 from fcl.runtime import manifest as records
@@ -432,12 +439,12 @@ def test_a_tier_closed_without_a_question_is_invalid(tmp_path, f1):
 def test_every_reason_is_written_at_once(tmp_path, f1, good):
     run = copy_run(good, tmp_path)
     reseal(run, code__dirty=True, code__diff_sha256="e" * 64, execution__readout_mode=...,
-           execution__arm_manifest_sha256="0" * 64, data__split_id="train")  # fmt: skip
+           execution__arm_manifest_sha256="0" * 64)  # fmt: skip
     (run / "outputs/predictions.jsonl").unlink()
     (run / "totals.json").write_text("{")
     result, _ = scored(run, f1, code=3)
     found = "\n".join(result["invalid_reasons"])
-    for reason in ("분할", "읽기 방식이 없음", "KS-02", ARM_REASON, "예측 파일을 읽지 못함",
+    for reason in ("읽기 방식이 없음", "KS-02", ARM_REASON, "예측 파일을 읽지 못함",
                    "장부 대조 done_files", "장부 대조 totals", "LEDGER_MISMATCH",
                    "MISSING_ITEMS"):  # fmt: skip
         assert reason in found
@@ -643,13 +650,24 @@ def test_a_comparison_that_breaks_is_not_seen(tmp_path, f1, good, monkeypatch, n
     assert result["invalid_reasons"] == []
 
 
-def test_a_broken_count_of_what_could_be_carried_is_a_reason(tmp_path, f1, good, monkeypatch):
+def test_a_broken_count_of_what_could_be_carried_is_a_reason(tmp_path, f1, good_base, monkeypatch):
     def broken(*given, **named):
         raise RuntimeError("the plan broke")
 
     monkeypatch.setattr(score, "plan_carry", broken)
-    result, _ = scored(copy_run(good, tmp_path), f1, code=3)
-    assert result["invalid_reasons"] == ["옮길 수 있는 문항을 다시 계산하지 못함: RuntimeError"]
+    result, meta = scored(copy_run(good_base, tmp_path), f1, code=3)
+    assert set(result["invalid_reasons"]) == {
+        "옮길 수 있는 문항을 다시 계산하지 못함: RuntimeError",
+        "옮긴 기록의 1번째 줄(F1-q2): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 2번째 줄(F1-q1): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 3번째 줄(F1-q2): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 4번째 줄(F1-q4): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "옮긴 기록의 5번째 줄(F1-q5): 독립적으로 계산한 옮김 계획에 없는 줄임",
+        "장부 대조 asked_items: near 칸에서 물은 문항이 물어야 할 것과 다름: ['F1-q2']",
+        "LEDGER_MISMATCH",
+        "MISSING_ITEMS",
+    }
+    assert meta["carried_items"] == {}
 
 
 # --- (6) 근거 자격 -------------------------------------------------------------------------------------
@@ -681,7 +699,7 @@ def test_a_random_init_run_is_a_rehearsal(tmp_path, f1):
             ["invalid_reasons", "code_dirty"],
             3,
         ),
-        ({"data__split_id": "train"}, ["invalid_reasons"], 3),
+        ({"execution__seeds__world_seed": 7}, ["invalid_reasons"], 3),
     ],
     ids=["no origin", "test code", "no source", "bootstrap", "dirty", "invalid"],
 )
@@ -962,6 +980,70 @@ def test_feed_and_sleep_calls_pair_without_request_hashes(tmp_path, f1, wrong):
     edit_lines(run / "outputs/calls.jsonl", without_hashes)
     relist(run)
     _question_difference(run, f1, "gen", item, "answer" if wrong else None, tier="in")
+
+
+class NullSourceCalls(TransformerAdapter):
+    make_text = False
+
+    def end_feed(self):
+        self._backend.generate("Review the training inputs.", max_new_tokens=8)
+        return super().end_feed()
+
+    def capabilities(self):
+        return replace(super().capabilities(), sleep=True)
+
+    def sleep(self):
+        text = self._backend.generate("Review the retained inputs.", max_new_tokens=8).text
+        made = (GeneratedText(text, generation_index=1),) if self.make_text else ()
+        return replace(self._change(), made=made)
+
+
+@pytest.mark.parametrize(("segment", "made"), [
+    pytest.param("feed", False, id="training"),
+    pytest.param("sleep", False, id="sleep"),
+    pytest.param("sleep", True, id="sleep-with-made"),
+])  # fmt: skip
+def test_a_null_raw_item_or_piece_id_must_be_explicit(tmp_path, f1, monkeypatch, segment, made):
+    monkeypatch.setattr(NullSourceCalls, "make_text", made)
+    harness = Harness(tmp_path, f1, tiers=["in"], adapter=NullSourceCalls)
+    (item,) = harness.asked_in("in")
+
+    def feed(client, tier):
+        harness.feed(client, tier)
+        client.ok("sleep", {"reopen": True})
+        client.ok("end_feed")
+
+    run = harness.play(feed=feed)
+    target = next(
+        row["call_index"] for row in doubles.metrics(tmp_path)
+        if row["row_type"] == "call" and row["segment"] == segment and row["item_or_piece_id"] is None
+    )
+    raw_path = run / "outputs/calls.jsonl"
+
+    def without_hashes(lines):
+        (line,) = [entry for entry in lines if entry["call_index"] == target]
+        assert "item_or_piece_id" in line and line["item_or_piece_id"] is None
+        del line["prompt_sha256"], line["input_sha256"]
+        return lines
+
+    edit_lines(raw_path, without_hashes)
+    relist(run)
+    _question_difference(run, f1, "gen", item, None, tier="in")
+
+    def without_key(lines):
+        line = next(entry for entry in lines if entry["call_index"] == target)
+        assert line.pop("item_or_piece_id") is None
+        return lines
+
+    edit_lines(raw_path, without_key)
+    relist(run)
+    if made:
+        result, meta = scored(run, f1, code=3)
+        assert meta["ledger_checks"]["made_texts"] is False and result["ledger_match"] is False
+        assert any("does not match its raw generation" in reason for reason in result["invalid_reasons"])
+        assert meta["question_match"] is False and meta["evidence_eligible"] is False
+    else:
+        _question_difference(run, f1, "gen", item, "answer", tier="in")
 
 
 class NoLength(TransformerAdapter):
@@ -1605,6 +1687,37 @@ def test_an_unindexed_reask_cannot_supply_the_first_answer(tmp_path, f1, keep):
         "kind": "asked" if keep == "only-reask" else "answer", "item_id": item, "tier": "in"
     }
     assert meta["evidence_eligible"] is False
+
+
+@pytest.mark.parametrize("mode", ["gen", "choice-pmi"])
+def test_mixed_ask_indexes_disqualify_an_unchanged_first_answer(tmp_path, f1, mode):
+    harness = Harness(tmp_path, f1, tiers=["in"], mode=mode)
+    (item,) = harness.asked_in("in")
+
+    def twice(client, item):
+        assert harness.ask(client, item).error is None
+        assert harness.ask(client, item, question="Another question?").error is None
+
+    run = harness.play(ask=twice)
+    _question_difference(run, f1, mode, item, None, tier="in")
+    path = run / "outputs/predictions.jsonl"
+    first_answer = path.read_bytes()
+
+    def drop_later_indexes(rows):
+        calls = [row for row in rows if row["row_type"] == "call" and row["segment"] == "task"]
+        first = [row for row in calls if row["ask_index"] == 1]
+        later = [row for row in calls if row["ask_index"] == 2]
+        assert len(first) == len(later) > 0
+        if mode == "choice-pmi":
+            assert len(first) > 1
+        for row in later:
+            del row["ask_index"]
+        return rows
+
+    _edit_metrics(run, drop_later_indexes)
+    relist(run)
+    assert path.read_bytes() == first_answer
+    _question_difference(run, f1, mode, item, "answer", tier="in")
 
 
 def test_a_later_unavailable_proof_prevents_a_legacy_first_call(tmp_path, f1):

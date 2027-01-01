@@ -4,7 +4,7 @@
 `base`의 요청은 정보와 무관해 같은 문항이면 칸마다 byte까지 같다. 그런 문항은 앞 칸의 예측을 옮기고
 다시 묻지 않는다. 어댑터(`adapter.py`), 채점기, 묶음 실행이 모두 `request_parts`로 요청을 만든다.
 
-`oracle-ctx`는 P0-2에서 arm 모듈이 생길 때 `CARRY_ARMS`에 더한다.
+`oracle-ctx`는 문항별로 선택한 근거가 두 칸에서 같은 요청을 만들 때 옮긴다.
 
 **옮긴 기록**(`carried.jsonl`, run 폴더)은 줄마다 `{item_id, tier, source_tier}`다. 가져온 칸
 (`source_tier`)은 그 문항을 실제로 물은 더 작은 칸이다.
@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -31,7 +31,7 @@ from fcl.contracts.errors import FormatError
 from fcl.contracts.files import Question
 from fcl.contracts.prompt import render_prompt
 
-CARRY_ARMS = ("base",)
+CARRY_ARMS = ("base", "oracle-ctx")
 CARRIED_FILE = "carried.jsonl"
 
 
@@ -83,6 +83,10 @@ class Cell:
     tier: str
     pieces: Sequence
     questions: Sequence[Question]
+    contexts: Mapping[str, Sequence] | None = None
+
+    def parts_for(self, item_id: str) -> Sequence:
+        return self.pieces if self.contexts is None else self.contexts[item_id]
 
 
 @dataclass(frozen=True)
@@ -105,7 +109,10 @@ def _rank(tier: str) -> int:
     return names.index(tier)
 
 
-def plan_carry(arm: str, cells: Sequence[Cell], mode: str, *, chat_template: bool) -> CarryPlan:
+def plan_carry(
+    arm: str, cells: Sequence[Cell], mode: str, *, chat_template: bool,
+    request: Callable[..., bytes] = request_bytes,
+) -> CarryPlan:
     """어느 (문항, 칸)을 어느 칸의 답으로 옮길지 정한다. `cells`는 작은 칸부터다.
 
     요청이 byte로 같을 때만 옮기고, 가져온 칸은 그 문항을 그 요청으로 실제로 물은 가장 작은 칸이다.
@@ -117,13 +124,15 @@ def plan_carry(arm: str, cells: Sequence[Cell], mode: str, *, chat_template: boo
         raise FormatError("cells go from the smallest tier up, each once")
     if arm not in CARRY_ARMS:
         return CarryPlan()
+    if arm == "oracle-ctx" and any(cell.contexts is None for cell in cells):
+        raise FormatError("oracle evidence carry needs verified per-question contexts")
     asked: dict[str, dict[bytes, str]] = {}  # 문항 → 요청 → 실제로 물은 가장 작은 칸
     carried: list[Carried] = []
     reasked: list[str] = []
     for cell in cells:
         requests = {
-            question.item_id: request_bytes(
-                arm, cell.pieces, question, mode, chat_template=chat_template
+            question.item_id: request(
+                arm, cell.parts_for(question.item_id), question, mode, chat_template=chat_template
             )
             for question in cell.questions
         }
@@ -179,7 +188,10 @@ def write_carried(path: str | os.PathLike, records: Iterable[Carried]) -> None:
 
 def read_carried(path: str | os.PathLike) -> list[Carried]:
     """읽지 못하면 OSError가 그대로 올라간다(없으면 FileNotFoundError)."""
-    data = Path(path).read_bytes()
+    return parse_carried(Path(path).read_bytes())
+
+
+def parse_carried(data: bytes) -> list[Carried]:
     if data and not data.endswith(b"\n"):
         raise FormatError("carried: the last line has no newline")
     records = []

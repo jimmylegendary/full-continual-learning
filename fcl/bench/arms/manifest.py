@@ -4,7 +4,8 @@
 썼는지(run manifest의 `model.chat_template_sha256`이 null이 아닌가)만으로 같은 설정을 만든다. hash는
 계약의 `arm_manifest_sha256`으로만 낸다.
 
-두 arm의 설정은 `arm`과 `context` 말고 모두 같다.
+`base`와 `ctx-full`의 설정은 `arm`과 `context` 말고 모두 같다. 다른 arm은 검색,
+요약 또는 진단 선택에 필요한 고정 설정을 arm manifest에 더한다.
 
 최대 출력 40 token, 멈춤 규칙, 재질문 1회, choice-pmi의 사전 문맥과 후보 앞의 구분 글자는 정해 둔
 기본값이고 기반 선택 실험 뒤에 확정한다.
@@ -12,15 +13,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from types import ModuleType
 
-from fcl.bench.arms import base, ctx_full
+from fcl.bench.arms import base, ctx_compact, ctx_full, oracle_ctx, rag
 from fcl.contracts import registry
+from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, SELECTOR_VERSION, check_selection
 from fcl.contracts.errors import FormatError
 from fcl.contracts.prompt import ANSWER_CUE, PROMPT_TEMPLATE_SHA256, RETRY_LIMIT
 from fcl.runtime.manifest import STOP_RULES
 
-ARM_MODULES = {module.NAME: module for module in (base, ctx_full)}
+ARM_MODULES = {base.NAME: base, ctx_full.NAME: ctx_full}
+ARM_MODULES.update(dict.fromkeys(DIAGNOSTIC_ARMS, oracle_ctx))
+ARM_MODULES[rag.NAME] = rag
+ARM_MODULES[ctx_compact.NAME] = ctx_compact
 MAX_NEW_TOKENS = 40
 
 
@@ -38,13 +44,17 @@ def arm_module(arm: str) -> ModuleType:
     return module
 
 
-def arm_settings(arm: str, chat_template: bool) -> dict:
+def arm_settings(
+    arm: str, chat_template: bool, *,
+    diagnostic: Mapping | None = None, tokenizer_sha256: str | None = None,
+) -> dict:
     """답에 영향을 주는 설정 전부. `chat_template`은 backend가 chat template을 적용하는가다."""
     if type(chat_template) is not bool:
         raise FormatError("arm settings: chat_template is a boolean")
-    return {
+    module = arm_module(arm)
+    settings = {
         "arm": arm,
-        "context": arm_module(arm).CONTEXT_SCHEME,
+        "context": module.CONTEXT_SCHEME,
         "prompt_template_sha256": PROMPT_TEMPLATE_SHA256,
         "chat_template_applied": chat_template,
         "max_new_tokens": MAX_NEW_TOKENS,
@@ -56,3 +66,19 @@ def arm_settings(arm: str, chat_template: bool) -> dict:
         "pmi_prior_context": ANSWER_CUE,
         "pmi_option_prefix": "" if chat_template else " ",
     }
+    if module is rag:
+        settings.update(rag.ARM_SETTINGS)
+    if module is ctx_compact:
+        settings.update(ctx_compact.ARM_SETTINGS)
+    if diagnostic is not None:
+        check_selection(arm, diagnostic["k"], diagnostic["fill_tokens"])
+        if tokenizer_sha256 is None:
+            raise FormatError("arm settings: a diagnostic tokenizer hash is required")
+        settings.update(
+            selector_version=SELECTOR_VERSION,
+            seed_policy="world-harness-item-root",
+            token_unit="context-without-special-tokens",
+            diagnostic=dict(diagnostic),
+            tokenizer_sha256=tokenizer_sha256,
+        )
+    return settings
