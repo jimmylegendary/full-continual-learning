@@ -89,6 +89,8 @@ def extract_signature(
     if ref_mean is None and not allow_zero_ref:
         raise FormatError("ref_mean is required")
     reference = _reference(ref_mean)
+    if reference is not None and not allow_zero_ref and torch.count_nonzero(reference).item() == 0:
+        raise FormatError("ref_mean must be non-zero unless allow_zero_ref is true")
 
     if attachment is not None and (
         not isinstance(attachment, Attachment)
@@ -127,7 +129,7 @@ def extract_signature(
 
     ids = torch.tensor(tuple(token_ids), dtype=torch.long, device=next(model.parameters()).device)
     bypass = attachment.bypassed() if attachment is not None else nullcontext()
-    was_training = model.training
+    training_flags = [(module, module.training) for module in modules.values()]
     handles = []
     try:
         model.eval()
@@ -139,7 +141,10 @@ def extract_signature(
     finally:
         for handle in handles:
             handle.remove()
-        model.train(was_training)
+        for module, training in training_flags:
+            module.train(training)
+        for module, training in training_flags:
+            module.training = training
 
     hidden_states = getattr(output, "hidden_states", None)
     last = hidden_states[-1] if isinstance(hidden_states, (list, tuple)) and hidden_states else None
@@ -193,7 +198,7 @@ def _check_name_counts(name_counts: NameCounts) -> None:
         if not isinstance(pair, tuple) or len(pair) != 2:
             raise FormatError("name_counts must contain (name, count) pairs")
         name, count = pair
-        if not isinstance(name, str) or not name.strip() or name <= previous:
+        if type(name) is not str or not name.strip() or name <= previous:
             raise FormatError("name_counts must have non-empty, unique names in sorted order")
         try:
             name.encode("utf-8")

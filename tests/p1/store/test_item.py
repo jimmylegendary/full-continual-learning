@@ -12,6 +12,7 @@ from collections import Counter
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import FrozenInstanceError, asdict, replace
+from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,6 +47,15 @@ OTHER_ROOT = "b2" * 32
 REPO = Path(__file__).resolve().parents[3]
 
 
+class _StringSubclass(str, Enum):
+    ITEM_ID = "ridge-1"
+    LAYER = "resident"
+    NAME = "Cedar"
+    ORIGIN = "formation"
+    ROOT_ID = ROOT
+    PATH = PATH
+
+
 @contextmanager
 def bad_request(match=None):
     with pytest.raises(FormatError, match=match) as caught:
@@ -63,7 +73,7 @@ def item_fields(**changes):
         "version": 3,
         "layer": "resident",
         "key": torch.tensor([1.0, 0.0]),
-        "active_support": ((PATH, (2, 1)),),
+        "active_support": ((PATH, (0, 1, 2, 3)),),
         "name_counts": (("Arden", 2), ("Beren", 1)),
         "stats": SchemaStats(3, 1.5, 0.125, 2, 1),
         "lineage": SchemaLineage(prior_versions=(1, 2), source_root_ids=(ROOT,)),
@@ -200,6 +210,29 @@ def test_item_rejects_noncanonical_or_inconsistent_fields(updates):
         SchemaItem(**item_fields(**updates))
 
 
+@pytest.mark.parametrize(
+    "case", ["item_id", "layer", "name_count", "origin", "root_id", "branch", "support"]
+)
+def test_item_rejects_string_subclasses_in_text_fields(case):
+    with bad_request():
+        changes = {}
+        if case == "item_id":
+            changes["item_id"] = _StringSubclass.ITEM_ID
+        elif case == "layer":
+            changes["layer"] = _StringSubclass.LAYER
+        elif case == "name_count":
+            changes["name_counts"] = ((_StringSubclass.NAME, 1),)
+        elif case == "origin":
+            changes["lineage"] = SchemaLineage(origin=_StringSubclass.ORIGIN)
+        elif case == "root_id":
+            changes["lineage"] = SchemaLineage(source_root_ids=(_StringSubclass.ROOT_ID,))
+        elif case == "branch":
+            changes["branch"] = {_StringSubclass.PATH: branch_state()[PATH]}
+        else:
+            changes["active_support"] = ((_StringSubclass.PATH, (0, 1, 2, 3)),)
+        SchemaItem(**item_fields(**changes))
+
+
 def test_key_tolerance_and_frozen_tensor_free_metadata():
     key = torch.tensor([1.00009, 5.0, 0.0, 5.0], requires_grad=True)[::2]
     item = SchemaItem(**item_fields(key=key))
@@ -287,7 +320,7 @@ def test_content_hash_has_canonical_schema_and_float32_le_matrix_fields():
         "item_id": "ridge-1",
         "version": 3,
         "key": {"sha256": canon.sha256_hex(struct.pack("<2f", 1.0, 0.0)), "length": 2},
-        "active_support": {PATH: [2, 1]},
+        "active_support": {PATH: [0, 1, 2, 3]},
         "name_counts": [["Arden", 2], ["Beren", 1]],
         "branch": [{
             "path": PATH,
@@ -315,7 +348,9 @@ def test_content_hash_binds_shapes_even_when_combined_payload_bytes_match():
     a, b = original.branch()[PATH]
     raw = torch.cat((a.flatten(), b.flatten()))
     reshaped = {PATH: (raw[:40].reshape(RANK, 5), raw[40:].reshape(3, RANK))}
-    reshaped_item = SchemaItem(**item_fields(branch=reshaped))
+    reshaped_item = SchemaItem(
+        **item_fields(branch=reshaped, active_support=((PATH, (0, 1, 2, 3, 4)),))
+    )
     assert reshaped_item.payload_bytes == original.payload_bytes
     assert reshaped_item.content_sha256 != original.content_sha256
 
@@ -328,8 +363,10 @@ def test_content_hash_binds_each_value_path_rank_order_and_parent_field():
     for changes in (
         {"item_id": "ridge-2"}, {"version": 4}, {"key": torch.tensor([0.0, 1.0])},
         {"key": torch.tensor([1.0, -0.0])}, {"key": torch.tensor([1.0, 0.0, 0.0])},
-        {"branch": changed_tensor}, {"branch": renamed, "active_support": ((OTHER_PATH, (2, 1)),)},
-        {"active_support": ((PATH, (1, 2)),)}, {"name_counts": (("Arden", 3), ("Beren", 1))},
+        {"branch": changed_tensor},
+        {"branch": renamed, "active_support": ((OTHER_PATH, (2, 1, 0, 3)),)},
+        {"active_support": ((PATH, (1, 2, 3, 0)),)},
+        {"name_counts": (("Arden", 3), ("Beren", 1))},
         {"stats": replace(original.stats, accepted_count=4)},
         {"stats": replace(original.stats, surprise_mean=1.75)},
         {"stats": replace(original.stats, surprise_m2=0.25)},
@@ -353,12 +390,51 @@ def test_content_hash_preserves_float_values_that_need_an_integer_encoding():
 
 def test_content_hash_independent_of_input_mapping_insertion_order():
     branch = {OTHER_PATH: branch_state()[PATH], **branch_state()}
-    support = {PATH: (2, 1), OTHER_PATH: (0,)}
+    support = {PATH: (2, 1, 0, 3), OTHER_PATH: (0, 1, 2, 3)}
     item = SchemaItem(**item_fields(branch=branch, active_support=support))
     reversed_branch = dict(reversed(tuple(branch.items())))
     other = SchemaItem(**item_fields(branch=reversed_branch, active_support=tuple(sorted(support.items()))))
-    assert (item.active_support, tuple(item.branch())) == (((OTHER_PATH, (0,)), (PATH, (2, 1))), (OTHER_PATH, PATH))
+    assert (item.active_support, tuple(item.branch())) == (
+        ((OTHER_PATH, (0, 1, 2, 3)), (PATH, (2, 1, 0, 3))), (OTHER_PATH, PATH)
+    )
     assert item.content_sha256 == other.content_sha256
+
+
+@pytest.mark.parametrize("width", [32, 96])
+def test_schema_item_requires_full_support_but_extractor_keeps_variable_top_k(tiny_model, width):
+    model = tiny_model(width)
+    reference = torch.linspace(0.1, 0.8, steps=8)
+    _, short_support = extract_signature(
+        model, (1, 2), ref_mean=reference, top_k=1
+    )
+    assert len(short_support) == 2
+    assert all(len(indices) == 1 for _, indices in short_support)
+
+    short_branch = {
+        path: (
+            torch.arange(RANK * width, dtype=torch.float32).reshape(RANK, width),
+            torch.ones(width, RANK),
+        )
+        for path, _ in short_support
+    }
+    with bad_request("support"):
+        SchemaItem(**item_fields(branch=short_branch, active_support=short_support))
+
+    branch = {
+        path: (
+            torch.arange(RANK * width, dtype=torch.float32).reshape(RANK, width),
+            torch.ones(width, RANK),
+        )
+        for path, _ in short_support
+    }
+    required = tuple(range(min(64, width)))
+    full_support = tuple((path, required) for path, _ in short_support)
+    item = SchemaItem(**item_fields(branch=branch, active_support=full_support))
+    assert item.active_support == full_support
+
+    shorter_support = tuple((path, required[:-1]) for path, _ in short_support)
+    with bad_request("support"):
+        SchemaItem(**item_fields(branch=branch, active_support=shorter_support))
 
 
 def test_operational_updates_preserve_content_and_match_placement_contract():
@@ -548,7 +624,34 @@ def test_reference_is_required_by_default(tiny_model):
         raise AssertionError("extraction accepted a missing reference")
     assert not model.forward_modes
     key, support = extract_signature(model, (1, 2), allow_zero_ref=True)
-    explicit, explicit_support = extract_signature(model, (1, 2), ref_mean=[0.0] * 8)
+    with bad_request("ref_mean"):
+        extract_signature(model, (1, 2), ref_mean=[0.0] * 8)
+    explicit, explicit_support = extract_signature(
+        model, (1, 2), ref_mean=[0.0] * 8, allow_zero_ref=True
+    )
+    assert torch.equal(key, explicit) and support == explicit_support
+
+
+@pytest.mark.parametrize("reference", [torch.zeros(8), (0.0,) * 8])
+def test_explicit_zero_reference_is_opt_in_for_tensor_and_sequence(tiny_model, reference):
+    model = tiny_model(32)
+    with bad_request("ref_mean"):
+        extract_signature(model, (1, 2), ref_mean=reference)
+
+    nonzero = torch.linspace(0.1, 0.8, steps=8)
+    default_nonzero, default_support = extract_signature(
+        model, (1, 2), ref_mean=nonzero
+    )
+    flagged_nonzero, flagged_support = extract_signature(
+        model, (1, 2), ref_mean=nonzero, allow_zero_ref=True
+    )
+    assert torch.equal(default_nonzero, flagged_nonzero)
+    assert default_support == flagged_support
+
+    key, support = extract_signature(model, (1, 2), allow_zero_ref=True)
+    explicit, explicit_support = extract_signature(
+        model, (1, 2), ref_mean=reference, allow_zero_ref=True
+    )
     assert torch.equal(key, explicit) and support == explicit_support
 
 
@@ -574,7 +677,7 @@ def test_signature_rejects_zero_center_and_nonfinite_norm(tiny_model):
             parameter.zero_()
     for reference in (torch.zeros(8), torch.full((8,), 1e-13), torch.full((8,), 1e30)):
         with bad_request("norm"):
-            extract_signature(model, [1], ref_mean=reference)
+            extract_signature(model, [1], ref_mean=reference, allow_zero_ref=True)
 
 
 def test_signature_rejects_wrong_detached_and_unrecognized_attachments(tiny_model):
@@ -605,6 +708,31 @@ def test_failed_forward_restores_mode_existing_hooks_and_bypass(tiny_model, trai
         assert dict(first._forward_pre_hooks) == before
         assert not model.layers["10"].mlp.down_proj._forward_pre_hooks
         assert attachment.attached and not attachment._bypass
+
+
+@pytest.mark.parametrize("width", [32, 96])
+@pytest.mark.parametrize("fail_forward", [False, True])
+def test_signature_restores_each_named_module_training_flag(tiny_model, width, fail_forward):
+    model = tiny_model(width).train()
+    model.layers["2"].eval()
+    model.layers["2"].mlp.up_proj.train()
+    before = {name: module.training for name, module in model.named_modules()}
+    assert len(set(before.values())) == 2
+
+    with attach(model) as attachment:
+        model.fail_after_first = fail_forward
+        if fail_forward:
+            with pytest.raises(RuntimeError, match="controlled forward failure"):
+                extract_signature(
+                    model, (1, 2), ref_mean=torch.ones(8), attachment=attachment
+                )
+        else:
+            key, support = extract_signature(
+                model, (1, 2), ref_mean=torch.ones(8), attachment=attachment
+            )
+            assert key.numel() == 8 and len(support) == 2
+
+        assert {name: module.training for name, module in model.named_modules()} == before
 
 
 def test_store_imports_stay_inside_the_learner_boundary():

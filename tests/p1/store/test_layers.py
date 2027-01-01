@@ -10,6 +10,7 @@ import subprocess
 import sys
 import weakref
 from dataclasses import asdict, replace
+from enum import StrEnum
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -19,6 +20,8 @@ import torch
 from safetensors.torch import save
 from torch import nn
 
+import fcl.model.store as store_api
+import fcl.model.store.tiers as tiers_module
 from fcl.contracts.adapter import StateSize
 from fcl.contracts.clock import SegmentClock
 from fcl.contracts.errors import BAD_REQUEST, BUDGET_EXCEEDED, ContractError, FormatError
@@ -48,11 +51,11 @@ from fcl.model.store import (
     SlotLoadRecord,
     StoreMoveEvent,
     StorePolicy,
-    TieredStore,
     deserialize_branch_bytes,
     serialize_branch_bytes,
     to_model_store_record,
 )
+from fcl.model.store.tiers import TieredStore
 
 
 def _item(
@@ -66,7 +69,10 @@ def _item(
         }
     return SchemaItem(
         item_id=item_id, version=version, layer=layer, key=torch.tensor([1.0, 0.0]),
-        name_counts=(("Cedar", 2),), active_support={path: (0,) for path in branch},
+        name_counts=(("Cedar", 2),),
+        active_support={
+            path: tuple(range(min(64, pair[0].shape[1]))) for path, pair in branch.items()
+        },
         branch=branch, stats=SchemaStats(last_used_step=step), lineage=SchemaLineage(),
     )
 
@@ -140,8 +146,8 @@ def test_serialization_is_deterministic_and_bit_exact():
         deserialize_branch_bytes(data, expected_meta=replace(item.meta, payload_bytes=0))
     with _bad_request("content_sha256"):
         deserialize_branch_bytes(data, expected_meta=replace(item.meta, version=2))
-    shaped = _item(branch={"projection": (torch.ones(RANK, 4), torch.ones(3, RANK))})
-    same_size = {"projection": (torch.ones(RANK, 3), torch.ones(4, RANK))}
+    shaped = _item(branch={"projection": (torch.ones(RANK, 96), torch.ones(3, RANK))})
+    same_size = {"projection": (torch.ones(RANK, 95), torch.ones(4, RANK))}
     with _bad_request("content_sha256"):
         deserialize_branch_bytes(serialize_branch_bytes(same_size), expected_meta=shaped.meta)
     with _bad_request():
@@ -241,6 +247,12 @@ def test_register_and_replace_own_one_current_payload(store, initial, destinatio
         previous = store.archive_dir / "item.v1.safetensors"
         history = deserialize_branch_bytes(previous.read_bytes(), expected_meta=old.meta)
         _assert_branch_bits(history, old.branch())
+        live_archived_bytes = (
+            (store.archive_dir / store.archived_relpath("item")).stat().st_size
+            if destination == "archived" else 0
+        )
+        assert store.serialized_bytes_by_layer()["archived"] == live_archived_bytes
+        assert previous.exists()
     with _bad_request("not registered"):
         store.replace_item(_item("absent"))
 
@@ -266,6 +278,51 @@ def test_update_meta_allows_operational_changes_only(store):
     assert store.get_meta("item") == updated
     assert filename.read_bytes() == disk_bytes
     _assert_branch_bits(store.load_branch_copy("item"), item.branch())
+
+
+def test_update_meta_rejects_reversing_lifecycle_marks(store):
+    store.register_item(_item())
+    original = store.get_meta("item")
+    marked = original.with_marks(
+        consolidated_at=SleepIndex(2), revoked=True, replaced_by="next",
+    )
+    store.update_meta("item", marked)
+
+    for reverted in (
+        marked.with_marks(revoked=False),
+        marked.with_marks(consolidated_at=None),
+        marked.with_marks(replaced_by=None),
+        marked.with_marks(replaced_by="other"),
+    ):
+        with _bad_request():
+            store.update_meta("item", reverted)
+        assert store.get_meta("item") == marked
+
+
+def test_tiered_store_is_not_part_of_public_store_api():
+    assert "TieredStore" not in store_api.__all__
+    assert not hasattr(store_api, "TieredStore")
+
+
+def test_tiered_store_rejects_string_subclasses(store):
+    class Text(StrEnum):
+        ITEM = "item"
+        ARCHIVED = "archived"
+
+    with _bad_request("archive directory"):
+        TieredStore(Text.ITEM, store.policy)
+    store.register_item(_item())
+    assert not store.has_item(Text.ITEM)
+    with _bad_request("not registered"):
+        store.get_meta(Text.ITEM)
+    with _bad_request("target store layer"):
+        store.move_layer("item", Text.ARCHIVED)
+    with _bad_request("protect_ids"):
+        store.apply_policy(0, protect_ids=(Text.ITEM,))
+    with _bad_request("protect_ids"):
+        store.apply_policy(0, protect_ids=("item", Text.ITEM))
+    with _bad_request("branch paths"):
+        serialize_branch_bytes({Text.ITEM: (torch.ones(RANK, 4), torch.ones(3, RANK))})
 
 
 def test_archive_directory_rejects_links_traversal_and_non_directories(tmp_path):
@@ -309,6 +366,9 @@ def test_archive_collision_keeps_the_source_and_the_existing_path(store, path_ki
     with _bad_request("archive"):
         store.move_layer("item", "archived", meter=meter)
     with _bad_request("archive"):
+        with store._transaction():
+            store.move_layer("item", "archived", meter=meter)
+    with _bad_request("archive"):
         store.replace_item(item.with_layer("archived"))
     empty_store = TieredStore(store.archive_dir, store.policy)
     with _bad_request("archive"):
@@ -326,6 +386,103 @@ def test_archive_collision_keeps_the_source_and_the_existing_path(store, path_ki
         assert outside.read_bytes() == b"other file"
     if path_kind == "dangling-link":
         assert not outside.exists()
+
+
+def test_archive_destination_preflight_leaves_existing_path_and_item_untouched(store):
+    item = _item()
+    store.register_item(item)
+    destination = store.archive_dir / "item.v1.safetensors"
+    destination.write_bytes(b"existing")
+    before = destination.lstat()
+
+    with _bad_request("archive"):
+        store._check_archive_destination(item.meta)
+
+    assert store.get_meta("item") == item.meta
+    assert store._resident["item"] is not None
+    after = destination.lstat()
+    assert (after.st_dev, after.st_ino, after.st_mode, after.st_size) == (
+        before.st_dev, before.st_ino, before.st_mode, before.st_size,
+    )
+    assert destination.read_bytes() == b"existing"
+
+
+def test_transaction_rolls_back_created_archives_and_policy_state(store):
+    items = (_item("a"), _item("b"))
+    for item in items:
+        store.register_item(item)
+    resident_refs = {item.item_id: store._resident[item.item_id] for item in items}
+    original_error = ContractError(BUDGET_EXCEEDED, "store move limit")
+    calls = 0
+    meter = Mock(spec=["store_move"])
+
+    def fail_second_move(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise original_error
+
+    meter.store_move.side_effect = fail_second_move
+
+    with pytest.raises(ContractError) as caught:
+        with store._transaction():
+            store._apply_policy(5, meter=meter, protect_ids=(), move=store.move_layer)
+
+    assert caught.value is original_error
+    assert all(store.get_meta(item.item_id) is item.meta for item in items)
+    assert all(store._resident[item.item_id] is resident_refs[item.item_id] for item in items)
+    assert store.layer_counts() == {"resident": 2, "lowered": 0, "archived": 0}
+    assert store._last_policy_step == 0
+    assert list(store.archive_dir.iterdir()) == []
+
+
+def test_transaction_defers_archived_source_removal_until_commit(store):
+    store.register_item(_item(layer="archived"))
+    filename = store.archive_dir / store.archived_relpath("item")
+    previous_bytes = filename.read_bytes()
+    previous_stat = filename.stat()
+    original_error = RuntimeError("transaction aborted")
+
+    with pytest.raises(RuntimeError) as caught:
+        with store._transaction():
+            store.move_layer("item", "resident")
+            assert filename.exists()
+            raise original_error
+
+    assert caught.value is original_error
+    assert store.get_meta("item").layer == "archived"
+    assert store.archive_dir / store.archived_relpath("item") == filename
+    restored_stat = filename.stat()
+    assert (restored_stat.st_dev, restored_stat.st_ino) == (
+        previous_stat.st_dev, previous_stat.st_ino,
+    )
+    assert filename.read_bytes() == previous_bytes
+
+    with store._transaction():
+        store.move_layer("item", "resident")
+    assert store.get_meta("item").layer == "resident"
+    assert list(store.archive_dir.iterdir()) == []
+
+
+def test_transaction_preserves_generic_io_error_while_standalone_wraps_it(store, monkeypatch):
+    item = _item()
+    store.register_item(item)
+    original_error = OSError("injected archive I/O error")
+
+    def fail_archive(*args, **kwargs):
+        raise original_error
+
+    monkeypatch.setattr(tiers_module, "_write_archive", fail_archive)
+    with _bad_request("archive"):
+        store.move_layer("item", "archived")
+    with pytest.raises(OSError) as caught:
+        with store._transaction():
+            store.move_layer("item", "archived")
+
+    assert caught.value is original_error
+    assert store.get_meta("item") == item.meta
+    assert store.layer_counts() == {"resident": 1, "lowered": 0, "archived": 0}
+    assert list(store.archive_dir.iterdir()) == []
 
 
 @pytest.mark.parametrize(

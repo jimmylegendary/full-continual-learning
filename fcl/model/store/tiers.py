@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -71,6 +71,10 @@ class StoreMoveEvent:
     wall_ms: float
 
     def __post_init__(self) -> None:
+        if type(self.item_id) is not str or type(self.content_sha256) is not str:
+            raise FormatError("store move identity fields must be exact strings")
+        if type(self.source) is not str or type(self.target) is not str:
+            raise FormatError("store move layers must be exact strings")
         _count("moved_bytes", self.moved_bytes, 1)
         object.__setattr__(self, "wall_ms", _duration("wall_ms", self.wall_ms))
 
@@ -82,7 +86,20 @@ class SlotLoadRecord:
     load_ms: float
 
     def __post_init__(self) -> None:
+        if type(self.item_id) is not str:
+            raise FormatError("slot load item_id must be an exact string")
         object.__setattr__(self, "load_ms", _duration("load_ms", self.load_ms))
+
+
+@dataclass
+class _TierTransaction:
+    resident: dict[str, State]
+    lowered: dict[str, bytes]
+    archived: dict[str, str]
+    metas: dict[str, SchemaItemMeta]
+    last_policy_step: int
+    archive_creations: list[tuple[str, int, int]]
+    archive_removal: tuple[str, int, int] | None
 
 
 def to_model_store_record(
@@ -126,6 +143,8 @@ def _verify_content(state: State, meta: SchemaItemMeta) -> None:
 
 def serialize_branch_bytes(state: State) -> bytes:
     """Encode independent CPU float32 tensors with a fixed pair of keys per projection."""
+    if any(type(path) is not str for path in state):
+        raise FormatError("branch paths must be exact strings")
     owned = clone_state(state)
     _check_nonempty_matrices(owned)
     tensors = {
@@ -166,7 +185,9 @@ _CREATE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 
 
 @contextmanager
-def _archive_directory(path: Path, *, create: bool = False) -> Iterator[int]:
+def _archive_directory(
+    path: Path, *, create: bool = False, preserve_io: bool = False
+) -> Iterator[int]:
     """Walk each component with directory descriptors and refuse symbolic links."""
     try:
         directory = os.open(path.anchor, _DIR_FLAGS)
@@ -187,7 +208,13 @@ def _archive_directory(path: Path, *, create: bool = False) -> Iterator[int]:
             yield directory
         finally:
             os.close(directory)
-    except (OSError, ValueError) as error:
+    except FileExistsError as error:
+        raise FormatError("archive path is inaccessible, unsafe, or already in use") from error
+    except OSError as error:
+        if preserve_io:
+            raise
+        raise FormatError("archive path is inaccessible, unsafe, or already in use") from error
+    except ValueError as error:
         raise FormatError("archive path is inaccessible, unsafe, or already in use") from error
 
 
@@ -211,11 +238,14 @@ def _unlink_if_present(directory: int, filename: str) -> None:
         os.unlink(filename, dir_fd=directory)
 
 
-def _write_archive(directory: int, filename: str, data: bytes, meta: SchemaItemMeta) -> int:
+def _write_archive(
+    directory: int, filename: str, data: bytes, meta: SchemaItemMeta
+) -> tuple[int, int, int]:
     # Finish the rename and verify its bytes in a private staging directory.
     # A hard link publishes that inode atomically and fails on any name collision.
     staging_name = f".archive-{uuid4().hex}"
     published = False
+    ownership: tuple[int, int] | None = None
     try:
         with ExitStack() as cleanup:
             os.mkdir(staging_name, mode=0o700, dir_fd=directory)
@@ -232,19 +262,37 @@ def _write_archive(directory: int, filename: str, data: bytes, meta: SchemaItemM
             os.replace("payload.tmp", filename, src_dir_fd=staging, dst_dir_fd=staging)
             written = _read_file(staging, filename)
             deserialize_branch_bytes(written, expected_meta=meta)
+            entry = _regular_file(staging, filename)
+            ownership = (entry.st_dev, entry.st_ino)
             os.link(
                 filename, filename, src_dir_fd=staging, dst_dir_fd=directory, follow_symlinks=False,
             )
             published = True
         os.fsync(directory)
-    except OSError:
-        if published:
-            os.unlink(filename, dir_fd=directory)
+    except OSError as error:
+        if published and ownership is not None:
+            try:
+                _unlink_if_owned(directory, filename, *ownership)
+            except OSError as cleanup_error:
+                error.add_note(f"archive cleanup also failed: {cleanup_error!r}")
         raise
-    return len(written)
+    if ownership is None:
+        raise FormatError("archive file was not published")
+    return len(written), *ownership
+
+
+def _unlink_if_owned(directory: int, filename: str, device: int, inode: int) -> None:
+    try:
+        entry = os.stat(filename, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if entry.st_dev == device and entry.st_ino == inode:
+        os.unlink(filename, dir_fd=directory)
 
 
 def _archive_filename(meta: SchemaItemMeta) -> str:
+    if type(meta.item_id) is not str:
+        raise FormatError("archive item_id must be an exact string")
     return f"{meta.item_id}.v{meta.version}.safetensors"
 
 
@@ -255,7 +303,10 @@ class TieredStore:
         if type(policy) is not StorePolicy:
             raise FormatError("policy must be StorePolicy")
         try:
-            path = Path(archive_dir)
+            raw_path = os.fspath(archive_dir)
+            if type(raw_path) is not str:
+                raise TypeError("archive directory must resolve to an exact string")
+            path = Path(raw_path)
         except (TypeError, ValueError) as error:
             raise FormatError("invalid archive directory") from error
         if ".." in path.parts:
@@ -268,12 +319,87 @@ class TieredStore:
         self._resident: dict[str, State] = {}
         self._lowered: dict[str, bytes] = {}
         self._archived: dict[str, str] = {}
+        self._transaction_frame: _TierTransaction | None = None
         with _archive_directory(self.archive_dir, create=True):
             pass
 
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """Restore exact tier state and remove only archive files created here on failure."""
+        with self._lock:
+            if self._transaction_frame is not None:
+                raise RuntimeError("nested tier transactions are not supported")
+            frame = _TierTransaction(
+                resident=dict(self._resident), lowered=dict(self._lowered),
+                archived=dict(self._archived), metas=dict(self._metas),
+                last_policy_step=self._last_policy_step,
+                archive_creations=[], archive_removal=None,
+            )
+            self._transaction_frame = frame
+            try:
+                yield
+                self._commit_archive_removals(frame)
+            except BaseException as error:
+                self._resident.clear()
+                self._resident.update(frame.resident)
+                self._lowered.clear()
+                self._lowered.update(frame.lowered)
+                self._archived.clear()
+                self._archived.update(frame.archived)
+                self._metas.clear()
+                self._metas.update(frame.metas)
+                self._last_policy_step = frame.last_policy_step
+                for cleanup_error in self._rollback_archive_creations(frame.archive_creations):
+                    error.add_note(f"archive rollback also failed: {cleanup_error!r}")
+                raise
+            finally:
+                self._transaction_frame = None
+
+    def _rollback_archive_creations(
+        self, created: list[tuple[str, int, int]]
+    ) -> tuple[OSError | FormatError, ...]:
+        failures: list[OSError | FormatError] = []
+        for filename, device, inode in reversed(created):
+            try:
+                with _archive_directory(self.archive_dir, preserve_io=True) as directory:
+                    _unlink_if_owned(directory, filename, device, inode)
+            except (OSError, FormatError) as error:
+                failures.append(error)
+        return tuple(failures)
+
+    def _commit_archive_removals(self, frame: _TierTransaction) -> None:
+        if frame.archive_removal is None:
+            return
+        filename, device, inode = frame.archive_removal
+        removed = False
+        try:
+            with _archive_directory(self.archive_dir, preserve_io=True) as directory:
+                entry = _regular_file(directory, filename)
+                if (entry.st_dev, entry.st_ino) != (device, inode):
+                    raise FormatError("archived source changed during a transaction")
+                os.unlink(filename, dir_fd=directory)
+                removed = True
+        except OSError:
+            if not removed:
+                raise
+
+    def _record_archive_creation(self, filename: str, device: int, inode: int) -> None:
+        if self._transaction_frame is not None:
+            self._transaction_frame.archive_creations.append((filename, device, inode))
+
+    def _defer_archive_removal(self, filename: str) -> None:
+        frame = self._transaction_frame
+        if frame is None:
+            raise RuntimeError("archive removal can only be deferred in a transaction")
+        if frame.archive_removal is not None:
+            raise FormatError("a transaction may promote only one archived item")
+        with _archive_directory(self.archive_dir, preserve_io=True) as directory:
+            entry = _regular_file(directory, filename)
+        frame.archive_removal = (filename, entry.st_dev, entry.st_ino)
+
     def has_item(self, item_id: str) -> bool:
         with self._lock:
-            return isinstance(item_id, str) and item_id in self._metas
+            return type(item_id) is str and item_id in self._metas
 
     def get_meta(self, item_id: str) -> SchemaItemMeta:
         with self._lock:
@@ -316,9 +442,26 @@ class TieredStore:
             deserialize_branch_bytes(data, expected_meta=meta)
             return data, len(data)
         filename = _archive_filename(meta)
-        with _archive_directory(self.archive_dir) as directory:
-            size = _write_archive(directory, filename, data, meta)
+        self._check_archive_destination(meta)
+        with _archive_directory(
+            self.archive_dir, preserve_io=self._transaction_frame is not None
+        ) as directory:
+            size, device, inode = _write_archive(directory, filename, data, meta)
+            self._record_archive_creation(filename, device, inode)
         return filename, size
+
+    def _check_archive_destination(self, meta: SchemaItemMeta) -> None:
+        if type(meta) is not SchemaItemMeta:
+            raise FormatError("archive destination requires SchemaItemMeta")
+        filename = _archive_filename(meta)
+        with _archive_directory(
+            self.archive_dir, preserve_io=self._transaction_frame is not None
+        ) as directory:
+            try:
+                os.stat(filename, dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                return
+        raise FormatError("archive destination already exists")
 
     def _install(
         self, meta: SchemaItemMeta, payload: State | bytes | str, previous: SchemaItemMeta | None
@@ -346,6 +489,8 @@ class TieredStore:
     def register_item(self, item: SchemaItem) -> None:
         if not isinstance(item, SchemaItem):
             raise FormatError("registration requires a SchemaItem")
+        if type(item.item_id) is not str:
+            raise FormatError("schema item item_id must be an exact string")
         with self._lock:
             if self.has_item(item.item_id):
                 raise FormatError("schema item is already registered")
@@ -355,6 +500,8 @@ class TieredStore:
     def replace_item(self, item: SchemaItem) -> None:
         if not isinstance(item, SchemaItem):
             raise FormatError("replacement requires a SchemaItem")
+        if type(item.item_id) is not str:
+            raise FormatError("schema item item_id must be an exact string")
         with self._lock:
             previous = self.get_meta(item.item_id)
             meta = item.meta
@@ -375,6 +522,20 @@ class TieredStore:
             raise FormatError("metadata update requires SchemaItemMeta")
         with self._lock:
             meta = self.get_meta(item_id)
+            previous_lineage = meta.lineage
+            next_lineage = new_meta.lineage
+            if (
+                (previous_lineage.revoked and not next_lineage.revoked)
+                or (
+                    previous_lineage.consolidated_at is not None
+                    and next_lineage.consolidated_at is None
+                )
+                or (
+                    previous_lineage.replaced_by is not None
+                    and next_lineage.replaced_by != previous_lineage.replaced_by
+                )
+            ):
+                raise FormatError("lifecycle marks cannot be reversed")
             updated = replace(
                 meta,
                 stats=replace(
@@ -411,7 +572,7 @@ class TieredStore:
         """Move a payload and charge its destination size. A meter failure leaves it committed."""
         with self._lock:
             meta = self.get_meta(item_id)
-            if not isinstance(target_layer, str) or target_layer not in STORE_LAYERS:
+            if type(target_layer) is not str or target_layer not in STORE_LAYERS:
                 raise FormatError("invalid target store layer")
             if meta.layer == target_layer:
                 return None
@@ -423,7 +584,10 @@ class TieredStore:
             start = time.perf_counter()
             payload, moved_bytes = self._prepare_payload(after, self.load_branch_copy(item_id))
             if meta.layer == "archived":
-                self._remove_archive(item_id)
+                if self._transaction_frame is None:
+                    self._remove_archive(item_id)
+                else:
+                    self._defer_archive_removal(self.archived_relpath(item_id))
             self._install(after, payload, meta)
             event = StoreMoveEvent(
                 item_id, meta.version, meta.content_sha256, meta.layer, target_layer,
@@ -454,15 +618,26 @@ class TieredStore:
         finally:
             del state
 
-    def apply_policy(
-        self, current_step: int, *, meter: Meter | None = None, protect_ids: Collection[str] = ()
+    def _apply_policy(
+        self,
+        current_step: int,
+        *,
+        meter: Meter | None,
+        protect_ids: Collection[str],
+        move: Callable[..., StoreMoveEvent | None],
     ) -> tuple[StoreMoveEvent, ...]:
         """Archive idle items before applying the capacity limit at a nondecreasing step."""
         with self._lock:
             _count("current_step", current_step, self._last_policy_step)
             if any(meta.stats.last_used_step > current_step for meta in self._metas.values()):
                 raise FormatError("current_step precedes a recorded use")
-            protected = frozenset(protect_ids)
+            try:
+                requested_protect_ids = tuple(protect_ids)
+            except TypeError as error:
+                raise FormatError("protect_ids must be a collection of exact strings") from error
+            if any(type(item_id) is not str for item_id in requested_protect_ids):
+                raise FormatError("protect_ids must be a collection of exact strings")
+            protected = frozenset(requested_protect_ids)
             self._last_policy_step = current_step
             candidates = sorted(
                 (meta for meta in self._metas.values() if meta.item_id not in protected),
@@ -472,17 +647,24 @@ class TieredStore:
             for meta in candidates:
                 idle_steps = current_step - meta.stats.last_used_step
                 if meta.layer != "archived" and idle_steps >= self.policy.archive_after_idle:
-                    event = self.move_layer(meta.item_id, "archived", meter=meter)
+                    event = move(meta.item_id, "archived", meter=meter)
                     assert event is not None
                     events.append(event)
             for meta in candidates:
                 if len(self._resident) <= self.policy.k_res:
                     break
                 if meta.item_id in self._resident:
-                    event = self.move_layer(meta.item_id, "lowered", meter=meter)
+                    event = move(meta.item_id, "lowered", meter=meter)
                     assert event is not None
                     events.append(event)
             return tuple(events)
+
+    def apply_policy(
+        self, current_step: int, *, meter: Meter | None = None, protect_ids: Collection[str] = ()
+    ) -> tuple[StoreMoveEvent, ...]:
+        return self._apply_policy(
+            current_step, meter=meter, protect_ids=protect_ids, move=self.move_layer
+        )
 
     def store_bytes_by_layer(self) -> dict[str, int]:
         with self._lock:
@@ -502,7 +684,7 @@ class TieredStore:
             return _regular_file(directory, filename).st_size
 
     def serialized_bytes_by_layer(self) -> dict[str, int]:
-        """Report the physical sizes of live payloads, including raw resident tensors."""
+        """Report live current-version bytes, excluding retained archived version history."""
         with self._lock:
             return {
                 "resident": sum(self._metas[item_id].payload_bytes for item_id in self._resident),

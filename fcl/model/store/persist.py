@@ -22,7 +22,13 @@ from fcl.contracts.vocab import ITEM_ID_PATTERN, SHA256_PATTERN, STORE_LAYERS
 from fcl.model.contracts.clocks import SleepIndex
 from fcl.model.contracts.placement import check_consolidation
 from fcl.model.fast.branch import State, tensor_sha256
-from fcl.model.store.item import SchemaItem, SchemaItemMeta, SchemaLineage, SchemaStats
+from fcl.model.store.item import (
+    SchemaItem,
+    SchemaItemMeta,
+    SchemaLineage,
+    SchemaStats,
+    _canonical_number,
+)
 from fcl.model.store.store import GENESIS_SHA256, ChainEntry, SchemaStore, verify_chain
 from fcl.model.store.tiers import (
     _CREATE_FLAGS,
@@ -59,7 +65,13 @@ _CHAIN_FIELDS = frozenset(field.name for field in fields(ChainEntry))
 
 def _path(value: str | os.PathLike, name: str) -> Path:
     try:
-        result = Path(value)
+        raw = os.fspath(value)
+    except (TypeError, ValueError) as error:
+        raise FormatError(f"invalid {name}") from error
+    if type(raw) is not str:
+        raise FormatError(f"{name} must resolve to a plain string path")
+    try:
+        result = Path(raw)
     except (TypeError, ValueError) as error:
         raise FormatError(f"invalid {name}") from error
     if ".." in result.parts:
@@ -83,6 +95,21 @@ def _integer(value: Any, what: str, minimum: int = 0) -> int:
     return value
 
 
+def _finite_number(value: Any, what: str, *, allow_none: bool = False) -> int | float | None:
+    if value is None and allow_none:
+        return None
+    if type(value) not in (int, float):
+        suffix = " or null" if allow_none else ""
+        raise FormatError(f"{what} must be a finite number{suffix}")
+    try:
+        finite = math.isfinite(float(value))
+    except OverflowError as error:
+        raise FormatError(f"{what} must be finite") from error
+    if not finite:
+        raise FormatError(f"{what} must be finite")
+    return value
+
+
 def _string(value: Any, what: str) -> str:
     if type(value) is not str:
         raise FormatError(f"{what} must be a string")
@@ -94,6 +121,16 @@ def _hash(value: Any, what: str) -> str:
     if re.fullmatch(SHA256_PATTERN, result) is None:
         raise FormatError(f"{what} must be a lowercase SHA-256 value")
     return result
+
+
+def _paths_overlap(left: Path, right: Path) -> bool:
+    left_real = Path(os.path.realpath(left))
+    right_real = Path(os.path.realpath(right))
+    return (
+        left_real == right_real
+        or left_real in right_real.parents
+        or right_real in left_real.parents
+    )
 
 
 def _optional_int(value: Any, what: str, minimum: int = 1) -> int | None:
@@ -126,8 +163,8 @@ def _item_record(meta: SchemaItemMeta, state: State, data: bytes) -> dict[str, A
         "name_counts": [[name, count] for name, count in meta.name_counts],
         "stats": {
             "accepted_count": meta.stats.accepted_count,
-            "surprise_mean": meta.stats.surprise_mean,
-            "surprise_m2": meta.stats.surprise_m2,
+            "surprise_mean": _canonical_number(meta.stats.surprise_mean),
+            "surprise_m2": _canonical_number(meta.stats.surprise_m2),
             "last_used_step": meta.stats.last_used_step,
             "use_count": meta.stats.use_count,
         },
@@ -168,6 +205,12 @@ def save_store(store: SchemaStore, folder: str | os.PathLike) -> Path:
         raise FormatError("save_store requires a SchemaStore")
     target = _path(folder, "snapshot directory")
     with store._lock:
+        try:
+            overlaps_archive = _paths_overlap(target, Path(store.archive_dir))
+        except (OSError, RuntimeError) as error:
+            raise FormatError("snapshot and archive directories cannot be resolved") from error
+        if overlaps_archive:
+            raise FormatError("snapshot and archive directories must not overlap")
         store.verify_chain()
         current_step = store.current_step
         current_sleep = store.current_sleep_index
@@ -261,7 +304,7 @@ def _publish_snapshot(
                 stack.callback(os.close, layer_fd)
             item_records = []
             for meta in metas:
-                state = store.load_branch_copy(meta.item_id)
+                state = store._load_branch_for_persistence(meta.item_id)
                 data = serialize_branch_bytes(state)
                 layer_fd = layer_fds[meta.layer]
                 filename = f"{meta.item_id}.v{meta.version}.safetensors"
@@ -317,6 +360,26 @@ def _chain_entry(value: Any, index: int) -> ChainEntry:
         if len(marks) != 3:
             raise FormatError(f"chain {name} must have three fields")
         converted[name] = tuple(marks)
+    for name in ("before_usage", "after_usage"):
+        usage = record[name]
+        if usage is None:
+            continue
+        usage = _json_list(usage, f"chain {name}")
+        if len(usage) != 2:
+            raise FormatError(f"chain {name} must have two fields")
+        converted[name] = (
+            _integer(usage[0], f"chain {name} use_count"),
+            _integer(usage[1], f"chain {name} last_used_step"),
+        )
+    for name in ("before_source_root_ids", "after_source_root_ids"):
+        roots = record[name]
+        if roots is None:
+            continue
+        roots = _json_list(roots, f"chain {name}")
+        checked_roots = tuple(_hash(root, f"chain {name} root") for root in roots)
+        if checked_roots != tuple(sorted(set(checked_roots))):
+            raise FormatError(f"chain {name} must be sorted and unique")
+        converted[name] = checked_roots
     return ChainEntry(**converted)
 
 
@@ -369,14 +432,10 @@ def _item_record_shape(value: Any, index: int) -> dict[str, Any]:
 
     stats = _check_fields(record["stats"], _STATS_FIELDS, f"item {item_id} stats")
     _integer(stats["accepted_count"], "accepted_count")
-    if stats["surprise_mean"] is not None and type(stats["surprise_mean"]) is not float:
-        raise FormatError("surprise_mean must be a float or null")
-    if type(stats["surprise_m2"]) is not float:
-        raise FormatError("surprise_m2 must be a float")
-    if not math.isfinite(stats["surprise_m2"]) or stats["surprise_m2"] < 0.0:
+    _finite_number(stats["surprise_mean"], "surprise_mean", allow_none=True)
+    surprise_m2 = _finite_number(stats["surprise_m2"], "surprise_m2")
+    if surprise_m2 < 0.0:
         raise FormatError("surprise_m2 must be finite and non-negative")
-    if stats["surprise_mean"] is not None and not math.isfinite(stats["surprise_mean"]):
-        raise FormatError("surprise_mean must be finite")
     _integer(stats["last_used_step"], "last_used_step")
     _integer(stats["use_count"], "use_count")
 
@@ -500,6 +559,11 @@ def _validate_lineage(metas: tuple[SchemaItemMeta, ...], revoked_roots: frozense
             raise FormatError("lineage revoked entries must be archived")
 
 
+def _check_uniform_key_dimension(metas: tuple[SchemaItemMeta, ...]) -> None:
+    if len({len(meta.key) for meta in metas}) > 1:
+        raise FormatError("schema-store key dimensions must be uniform")
+
+
 def _root_entries(root: int) -> tuple[str, ...]:
     try:
         return tuple(os.listdir(root))
@@ -529,7 +593,7 @@ def _read_manifest(root: int) -> dict[str, Any]:
 
 def _archive_target(source: Path, value: str | os.PathLike) -> Path:
     target = _path(value, "archive directory")
-    if source == target or source in target.parents or target in source.parents:
+    if _paths_overlap(source, target):
         raise FormatError("snapshot and archive directories must not overlap")
     return target
 
@@ -544,7 +608,7 @@ def load_store(
     """Validate a snapshot fully before installing archived payloads into a fresh store."""
     source = _path(folder, "snapshot directory")
     archive = _archive_target(source, archive_dir)
-    if not isinstance(device, (str, torch.device)):
+    if type(device) not in (str, torch.device):
         raise FormatError("device must be a valid torch device")
     try:
         # TieredStore owns CPU-canonical payloads. Attachment places mounted copies.
@@ -595,6 +659,7 @@ def load_store(
             raise FormatError("snapshot has missing or extra root paths")
 
         metas = tuple(_meta(item) for item in checked_items)
+        _check_uniform_key_dimension(metas)
         _validate_lineage(metas, revoked_roots)
         effective_sleep = saved_sleep if now_sleep is None else now_sleep
         if effective_sleep.count < saved_sleep.count:
@@ -690,6 +755,8 @@ def handle_store_action(
         raise FormatError("unknown store action")
     _integer(extra_state_bytes, "extra_state_bytes")
     with store._lock:
+        if step is not None:
+            store._validated_step(step)
         if action == "ls":
             if item_id is not None:
                 raise FormatError("ls does not take an item_id")
@@ -708,9 +775,10 @@ def handle_store_action(
                     if meta.lineage.revoked:
                         raise FormatError("a revoked schema item cannot be loaded")
                     if meta.layer != "resident":
-                        store.move_layer(item_id, "resident", step=step, meter=meter)
-                        if store.layer_counts()["resident"] > store.policy.k_res:
-                            store.apply_policy(store.current_step, meter=meter, protect_ids=(item_id,))
+                        with store._transaction():
+                            store.move_layer(item_id, "resident", step=step, meter=meter)
+                            if store.layer_counts()["resident"] > store.policy.k_res:
+                                store.apply_policy(store.current_step, meter=meter, protect_ids=(item_id,))
                 items = (_summary(store.get_meta(item_id)),)
 
         size = StateSize(

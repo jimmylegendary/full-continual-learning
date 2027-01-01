@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from enum import StrEnum
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -11,6 +12,7 @@ import pytest
 import torch
 from torch import nn
 
+import fcl.model.store as store_api
 from fcl.contracts import canon
 from fcl.contracts.errors import BUDGET_EXCEEDED, CLOCK_MISMATCH, ContractError, FormatError
 from fcl.model.contracts import placement
@@ -28,10 +30,10 @@ from fcl.model.store import (
     SchemaStore,
     StoreMoveEvent,
     StorePolicy,
-    TieredStore,
     extract_signature,
     verify_chain,
 )
+from fcl.model.store.tiers import TieredStore, deserialize_branch_bytes
 
 ROOT_A = "a" * 64
 ROOT_B = "b" * 64
@@ -66,12 +68,261 @@ def _item(
         version=1,
         layer=layer,
         key=torch.tensor(key, dtype=torch.float32),
-        active_support={path: (0,) for path in state},
+        active_support={path: tuple(range(min(64, a.shape[1]))) for path, (a, _b) in state.items()},
         name_counts=(("Cedar", 2),),
         stats=SchemaStats(last_used_step=last_used_step),
         lineage=history,
         branch=state,
     )
+
+
+def _width_branch(width: int, *, path: str = "projection") -> State:
+    return {
+        path: (
+            torch.ones(RANK, width, dtype=torch.float32),
+            torch.zeros(3, RANK, dtype=torch.float32),
+        )
+    }
+
+
+def _lifecycle_snapshot(store: SchemaStore) -> dict[str, object]:
+    metas = store.metas()
+    branches = {meta.item_id: store.load_branch_copy(meta.item_id) for meta in metas}
+    candidates = () if not metas else store.search_candidates(metas[0].key, top_k=max(1, len(metas)))
+    files = ()
+    if store.archive_dir.exists():
+        files = tuple(
+            (path.name, path.read_bytes())
+            for path in sorted(store.archive_dir.iterdir())
+            if path.is_file()
+        )
+    return {
+        "metas": metas,
+        "branches": branches,
+        "chain": store.chain,
+        "step": store.current_step,
+        "sleep": store.current_sleep_index,
+        "roots": store.revoked_roots,
+        "layers": store.layer_counts(),
+        "candidates": candidates,
+        "files": files,
+    }
+
+
+def _assert_lifecycle_snapshot(store: SchemaStore, expected: dict[str, object]) -> None:
+    assert store.metas() == expected["metas"]
+    assert store.chain == expected["chain"]
+    assert store.current_step == expected["step"]
+    assert store.current_sleep_index == expected["sleep"]
+    assert store.revoked_roots == expected["roots"]
+    assert store.layer_counts() == expected["layers"]
+    files = ()
+    if store.archive_dir.exists():
+        files = tuple(
+            (path.name, path.read_bytes())
+            for path in sorted(store.archive_dir.iterdir())
+            if path.is_file()
+        )
+    assert files == expected["files"]
+    metas = store.metas()
+    candidates = () if not metas else store.search_candidates(metas[0].key, top_k=max(1, len(metas)))
+    assert candidates == expected["candidates"]
+    expected_branches = expected["branches"]
+    assert set(expected_branches) == {meta.item_id for meta in metas}
+    for item_id, branch in expected_branches.items():
+        _assert_state_bits(store.load_branch_copy(item_id), branch)
+
+
+def _support_for(branch: State) -> dict[str, tuple[int, ...]]:
+    return {
+        path: tuple(range(min(64, a.shape[1])))
+        for path, (a, _b) in branch.items()
+    }
+
+
+def _attachment_item(item_id: str, root: str, attachment: Attachment, *, branch: State | None = None) -> SchemaItem:
+    state = init_branch(BranchSpec(), attachment.matrices, 19) if branch is None else branch
+    return SchemaItem(
+        item_id=item_id,
+        version=1,
+        layer="resident",
+        key=torch.tensor((1.0, 0.0), dtype=torch.float32),
+        active_support=_support_for(state),
+        name_counts=(("Cedar", 1),),
+        stats=SchemaStats(),
+        lineage=SchemaLineage(source_root_ids=(root,)),
+        branch=state,
+    )
+
+
+def _changed_branch(branch: State) -> State:
+    changed = {path: (a.clone(), b.clone()) for path, (a, b) in branch.items()}
+    first = next(iter(changed))
+    changed[first][1][0, 0] = 0.25
+    return changed
+
+
+def _revoke_fixture(tmp_path: Path, attachment: Attachment) -> SchemaStore:
+    store = _store(tmp_path, k_res=10, archive_after_idle=100)
+    store.add_item(_attachment_item("a-direct", ROOT_A, attachment), step=0, apply_ld7=False)
+    store.add_item(_attachment_item("z-direct", ROOT_A, attachment), step=0, apply_ld7=False)
+    store.add_item(_attachment_item("control", ROOT_CONTROL, attachment), step=0, apply_ld7=False)
+    store.consolidate("a-direct", SleepIndex(1), SleepIndex(1), step=1)
+    store.spawn_child(
+        "a-direct", child_id="b-descendant", matrices=attachment.matrices,
+        init_seed=31, step=2, apply_ld7=False,
+    )
+    return store
+
+
+@pytest.mark.parametrize(
+    "input_kind",
+    ("item_id", "commit_root", "child_id", "first_write_root", "revoke_root"),
+)
+def test_string_subclass_inputs_fail_before_lifecycle_changes(tmp_path, input_kind):
+    class ItemName(StrEnum):
+        CHILD = "enum-child"
+        NEW = "enum-new"
+
+    class RootName(StrEnum):
+        SOURCE_A = "a" * 64
+        SOURCE_B = "b" * 64
+
+    store = _store(tmp_path, k_res=10)
+    if input_kind == "item_id":
+        before = _lifecycle_snapshot(store)
+        with pytest.raises(FormatError):
+            item = _item(ItemName.NEW, root=ROOT_A)
+            store.add_item(item, step=0, apply_ld7=False)
+    elif input_kind == "commit_root":
+        store.add_item(_item("item", root=ROOT_A), step=0, apply_ld7=False)
+        before = _lifecycle_snapshot(store)
+        with pytest.raises(FormatError):
+            store.commit_update(
+                "item", new_branch=_changed_branch(store.load_branch_copy("item")),
+                piece_key=(0.0, 1.0), residual_surprise=1.0,
+                piece_names=("Birch",), source_root_id=RootName.SOURCE_B,
+                step=1, apply_ld7=False,
+            )
+    elif input_kind in {"child_id", "first_write_root"}:
+        store.add_item(_item("parent", root=ROOT_A), step=0, apply_ld7=False)
+        store.consolidate("parent", SleepIndex(1), SleepIndex(1), step=1)
+        before = _lifecycle_snapshot(store)
+        matrices = (Matrix("projection", 4, 3),)
+        if input_kind == "child_id":
+            with pytest.raises(FormatError):
+                store.spawn_child(
+                    "parent", child_id=ItemName.CHILD, matrices=matrices,
+                    init_seed=5, step=2, apply_ld7=False,
+                )
+        else:
+            with pytest.raises(FormatError):
+                store.spawn_child(
+                    "parent", child_id="child", matrices=matrices,
+                    init_seed=5, step=2, apply_ld7=False,
+                    first_write=FirstWriteSpec(
+                        _branch(2.0), (0.0, 1.0), 1.0, ("Birch",), RootName.SOURCE_B
+                    ),
+                )
+    else:
+        store.add_item(_item("item", root=ROOT_A), step=0, apply_ld7=False)
+        before = _lifecycle_snapshot(store)
+        with pytest.raises(FormatError):
+            store.revoke_source(RootName.SOURCE_A, step=1)
+    _assert_lifecycle_snapshot(store, before)
+    store.verify_chain()
+
+
+def test_chain_replay_binds_initial_usage_and_source_roots_to_live_metadata(tmp_path):
+    store = _store(tmp_path, k_res=10)
+    seeded = _item(
+        "seeded", root=ROOT_A,
+        last_used_step=2,
+    )
+    store.add_item(seeded, step=2, apply_ld7=False)
+    initial = store.get_meta("seeded")
+    bad_initial_count = replace(initial, stats=replace(initial.stats, use_count=1))
+    bad_initial_step = replace(initial, stats=replace(initial.stats, last_used_step=1))
+    for bad_meta in (bad_initial_count, bad_initial_step):
+        with pytest.raises(FormatError):
+            verify_chain(store.chain, {"seeded": bad_meta}, store.revoked_roots)
+
+    store.record_assimilation_use("seeded", step=3)
+    used = store.get_meta("seeded")
+    with pytest.raises(FormatError):
+        verify_chain(
+            store.chain,
+            {"seeded": replace(used, stats=replace(used.stats, use_count=0))},
+            store.revoked_roots,
+        )
+    with pytest.raises(FormatError):
+        verify_chain(
+            store.chain,
+            {"seeded": _rebuild_item(used, store.load_branch_copy("seeded"), (ROOT_B,))},
+            store.revoked_roots,
+        )
+
+
+def test_add_rejects_future_consolidation_marks_without_publication(tmp_path):
+    store = _store(tmp_path)
+    future = _item(
+        "future", root=ROOT_A,
+        lineage=SchemaLineage(consolidated_at=SleepIndex(2), source_root_ids=(ROOT_A,)),
+    )
+    before = _lifecycle_snapshot(store)
+
+    with pytest.raises(ContractError):
+        store.add_item(future, step=0, apply_ld7=False)
+
+    _assert_lifecycle_snapshot(store, before)
+    assert store.current_sleep_index == SleepIndex(0)
+    store.verify_chain()
+
+
+@pytest.mark.parametrize("width", (32, 96))
+def test_commit_and_first_write_reject_short_support_without_lifecycle_changes(tmp_path, width):
+    store = _store(tmp_path, k_res=10)
+    branch = _width_branch(width)
+    store.add_item(_item("item", root=ROOT_A, branch=branch), step=0, apply_ld7=False)
+    short_support = {"projection": (0,)}
+    before_commit = _lifecycle_snapshot(store)
+
+    with pytest.raises(FormatError):
+        store.commit_update(
+            "item", new_branch=_width_branch(width), piece_key=(1.0, 0.0),
+            residual_surprise=1.0, piece_names=("Birch",), source_root_id=ROOT_B,
+            step=1, active_support=short_support, apply_ld7=False,
+        )
+
+    _assert_lifecycle_snapshot(store, before_commit)
+    store.consolidate("item", SleepIndex(1), SleepIndex(1), step=1)
+    before_spawn = _lifecycle_snapshot(store)
+    first_write = FirstWriteSpec(
+        new_branch=_width_branch(width, path="projection"),
+        piece_key=(1.0, 0.0), residual_surprise=1.0, piece_names=("Birch",),
+        source_root_id=ROOT_B, active_support=short_support,
+    )
+    with pytest.raises(FormatError):
+        store.spawn_child(
+            "item", child_id="child", matrices=(Matrix("projection", width, 3),),
+            init_seed=7, step=2, first_write=first_write, apply_ld7=False,
+        )
+
+    _assert_lifecycle_snapshot(store, before_spawn)
+    store.verify_chain()
+
+
+def test_noop_layer_move_still_validates_step_without_changing_state(tmp_path):
+    store = _store(tmp_path)
+    store.add_item(_item("item", root=ROOT_A, last_used_step=2), step=2, apply_ld7=False)
+    before = _lifecycle_snapshot(store)
+
+    for step in (-1, False, 1):
+        with pytest.raises(FormatError):
+            store.move_layer("item", "resident", step=step)
+
+    _assert_lifecycle_snapshot(store, before)
+    store.verify_chain()
 
 
 def _store(tmp_path: Path, *, k_res: int = 10, archive_after_idle: int = 100) -> SchemaStore:
@@ -115,6 +366,12 @@ def _rehash_chain(entries: tuple[ChainEntry, ...], replacements: dict[str, tuple
             for field in ("before_content_sha256", "after_content_sha256"):
                 if getattr(entry, field) == old_hash:
                     changes[field] = new_hash
+            if hasattr(entry, "before_source_root_ids"):
+                if entry.event == "spawn_child":
+                    changes["after_source_root_ids"] = ()
+                else:
+                    changes["before_source_root_ids"] = ()
+                    changes["after_source_root_ids"] = ()
         candidate = replace(entry, **changes)
         digest = canon.hash_obj(candidate.hash_payload())
         candidate = replace(candidate, entry_sha256=digest)
@@ -143,7 +400,7 @@ def test_commit_isolates_other_layers_and_near_opposite_ema_rolls_back(tmp_path)
             store.commit_update(
                 "target", new_branch=_branch(4.0), piece_key=bad_key, residual_surprise=2.5,
                 piece_names=("Cedar",), source_root_id="e" * 64, step=1,
-                active_support={"projection": (1,)}, apply_ld7=True, meter=meter,
+                    active_support={"projection": (1, 0, 2, 3)}, apply_ld7=True, meter=meter,
             )
         assert store.get_meta("target") == before_target
         assert store.chain == before_chain
@@ -155,11 +412,11 @@ def test_commit_isolates_other_layers_and_near_opposite_ema_rolls_back(tmp_path)
     updated, moves = store.commit_update(
         "target", new_branch=_branch(4.0), piece_key=(0.0, 1.0), residual_surprise=2.5,
         piece_names=("Cedar", "Cedar", "Birch"), source_root_id="e" * 64, step=1,
-        active_support={"projection": (1,)}, apply_ld7=False,
+        active_support={"projection": (1, 0, 2, 3)}, apply_ld7=False,
     )
     assert moves == ()
     assert (updated.version, updated.lineage.prior_versions, updated.name_counts) == (2, (1,), (("Birch", 1), ("Cedar", 4)))
-    assert updated.active_support == (("projection", (1,)),)
+    assert updated.active_support == (("projection", (1, 0, 2, 3)),)
     assert updated.key == pytest.approx((2**-0.5, 2**-0.5))
     assert updated.content_sha256 != before_target.content_sha256
     assert updated.stats.accepted_count == 1 and updated.stats.surprise_mean == 2.5
@@ -294,6 +551,48 @@ def test_child_is_fresh_single_successor_and_first_write_is_atomic(tmp_path):
             store.spawn_child("parent", child_id="second", matrices=matrices, init_seed=74, step=3)
         register.assert_not_called()
     assert store.chain == after_child and store.item_ids() == ("child", "parent")
+    store.verify_chain()
+
+
+def test_child_ld7_failure_rolls_back_prior_archive_and_allows_same_id_retry(tmp_path):
+    store = _store(tmp_path, k_res=1, archive_after_idle=1)
+    store.add_item(_item("a-stale", root=ROOT_A), step=0, apply_ld7=False)
+    store.add_item(_item("parent", root=ROOT_B), step=0, apply_ld7=False)
+    store.consolidate("parent", SleepIndex(1), SleepIndex(1), step=1)
+    collision = store.archive_dir / "parent.v1.safetensors"
+    collision.write_bytes(b"occupied")
+    before = _lifecycle_snapshot(store)
+    import fcl.model.store.tiers as tiers_module
+
+    original_write = tiers_module._write_archive
+    published: list[str] = []
+
+    def record_write(directory, filename, data, meta):
+        result = original_write(directory, filename, data, meta)
+        published.append(filename)
+        return result
+
+    with patch("fcl.model.store.tiers._write_archive", side_effect=record_write):
+        with pytest.raises(FormatError):
+            store.spawn_child(
+                "parent", child_id="retry-child", matrices=(Matrix("projection", 4, 3),),
+                init_seed=17, step=2, apply_ld7=True,
+            )
+    assert published == ["a-stale.v1.safetensors"]
+    _assert_lifecycle_snapshot(store, before)
+    assert not store.has_item("retry-child")
+    store.verify_chain()
+
+    collision.unlink()
+    child, moves = store.spawn_child(
+        "parent", child_id="retry-child", matrices=(Matrix("projection", 4, 3),),
+        init_seed=17, step=2, apply_ld7=True,
+    )
+    assert child.item_id == "retry-child"
+    assert tuple(event.item_id for event in moves) == ("a-stale", "parent")
+    assert store.get_meta("a-stale").layer == "archived"
+    assert store.get_meta("parent").lineage.replaced_by == "retry-child"
+    assert store.get_meta("parent").layer == "archived"
     store.verify_chain()
 
 
@@ -433,37 +732,128 @@ def test_direct_revoke_moves_all_layers_and_unknown_roots_are_recorded_once(tmp_
         verify_chain(store.chain, mapping, frozenset((ROOT_A, ROOT_B, "f" * 64)))
 
 
-def test_revoke_rolls_back_pre_move_failures_and_keeps_committed_meter_failures(tmp_path):
+def test_revoke_preflight_and_meter_failures_restore_every_store_surface(tmp_path):
     store = _store(tmp_path / "pre", k_res=10)
     store.add_item(_item("retry", root=ROOT_A), step=0, apply_ld7=False)
     collision = store.archive_dir / "retry.v1.safetensors"
     collision.write_bytes(b"occupied")
+    before_collision = _lifecycle_snapshot(store)
     with pytest.raises(FormatError):
         store.revoke_source(ROOT_A, step=1)
-    assert store.get_meta("retry").layer == "resident"
-    assert not store.get_meta("retry").lineage.revoked
-    assert tuple(entry.event for entry in store.chain) == ("add", "revoke_root")
+    _assert_lifecycle_snapshot(store, before_collision)
     store.verify_chain()
     collision.unlink()
     revoked, moves = store.revoke_source(ROOT_A, step=2)
     assert revoked == ("retry",) and len(moves) == 1
+    assert store.revoke_source(ROOT_A, step=3) == ((), ())
     store.verify_chain()
 
     charged = _store(tmp_path / "meter", k_res=10)
     charged.add_item(_item("charged", root=ROOT_B), step=0, apply_ld7=False)
+    injected_error = ContractError(BUDGET_EXCEEDED, "limit")
 
     class _FailingMeter:
         def store_move(self, **_fields):
-            raise ContractError(BUDGET_EXCEEDED, "limit")
+            raise injected_error
 
+    before_meter = _lifecycle_snapshot(charged)
     with pytest.raises(ContractError) as budget:
         charged.revoke_source(ROOT_B, step=1, meter=_FailingMeter())
-    assert budget.value.code == BUDGET_EXCEEDED
-    assert charged.get_meta("charged").layer == "archived"
-    assert charged.get_meta("charged").lineage.revoked
-    assert tuple(entry.event for entry in charged.chain[-2:]) == ("revoke", "move")
+    assert budget.value is injected_error
+    _assert_lifecycle_snapshot(charged, before_meter)
     charged.verify_chain()
-    assert charged.revoke_source(ROOT_B, step=2) == ((), ())
+    revoked, moves = charged.revoke_source(ROOT_B, step=2)
+    assert revoked == ("charged",) and len(moves) == 1
+    assert charged.revoke_source(ROOT_B, step=3) == ((), ())
+    charged.verify_chain()
+
+
+@pytest.mark.parametrize("failure_kind", ("collision", "meter"))
+def test_revoke_failure_preserves_direct_descendant_and_control_items(tmp_path, failure_kind):
+    model = _tiny_model()
+    with attach(model, init_seed=21) as attachment:
+        store = _revoke_fixture(tmp_path, attachment)
+        collision = None
+        meter_calls: list[object] = []
+        injected_error = ContractError(BUDGET_EXCEEDED, "limit")
+
+        class _CountingMeter:
+            def store_move(self, **fields):
+                meter_calls.append(fields)
+                if failure_kind == "meter":
+                    raise injected_error
+
+        meter = _CountingMeter()
+        if failure_kind == "collision":
+            collision = store.archive_dir / "b-descendant.v1.safetensors"
+            collision.write_bytes(b"occupied")
+        before = _lifecycle_snapshot(store)
+        expected_error = FormatError if failure_kind == "collision" else ContractError
+        with pytest.raises(expected_error) as failure:
+            store.revoke_source(ROOT_A, step=3, meter=meter)
+        if failure_kind == "collision":
+            assert meter_calls == []
+        else:
+            assert failure.value is injected_error
+            assert len(meter_calls) == 1
+        _assert_lifecycle_snapshot(store, before)
+        store.verify_chain()
+
+        store.save(tmp_path / "snapshot")
+        restored = SchemaStore.load(
+            tmp_path / "snapshot", archive_dir=tmp_path / "restored-archive"
+        )
+        restored.verify_chain()
+        assert restored.metas() == store.metas()
+
+        if collision is not None:
+            collision.unlink()
+        state = store.load_branch_copy("z-direct")
+        committed, _moves = store.commit_update(
+            "z-direct", new_branch=_changed_branch(state), piece_key=(0.0, 1.0),
+            residual_surprise=1.0, piece_names=("Cedar",),
+            source_root_id=ROOT_B, step=4, apply_ld7=False,
+        )
+        assert committed.version == 2
+        with store.mount_to_slot(attachment, "z-direct"):
+            assert full_logits(model, (2, 8, 13, 4)).shape[-1] == 19
+        store.verify_chain()
+
+
+def test_revoke_rolls_back_prior_archives_after_a_later_move_fails(tmp_path):
+    model = _tiny_model()
+    with attach(model, init_seed=23) as attachment:
+        store = _revoke_fixture(tmp_path, attachment)
+        before = _lifecycle_snapshot(store)
+        import fcl.model.store.tiers as tiers_module
+
+        original_replace = tiers_module.os.replace
+        injected_error = OSError("injected archive write failure")
+        calls = 0
+
+        def _fail_second_publish(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise injected_error
+            return original_replace(*args, **kwargs)
+
+        with patch("fcl.model.store.tiers.os.replace", side_effect=_fail_second_publish):
+            with pytest.raises(OSError) as failure:
+                store.revoke_source(ROOT_A, step=3)
+        assert calls == 2
+        assert failure.value is injected_error
+        _assert_lifecycle_snapshot(store, before)
+        store.verify_chain()
+        state = store.load_branch_copy("z-direct")
+        committed, _moves = store.commit_update(
+            "z-direct", new_branch=_changed_branch(state), piece_key=(0.0, 1.0),
+            residual_surprise=1.0, piece_names=("Cedar",),
+            source_root_id=ROOT_B, step=4, apply_ld7=False,
+        )
+        assert committed.version == 2
+        with store.mount_to_slot(attachment, "z-direct"):
+            assert full_logits(model, (2, 8, 13, 4)).shape[-1] == 19
 
 
 def test_chain_detects_middle_swap_tail_and_unlogged_mark_changes(tmp_path):
@@ -505,6 +895,28 @@ def test_chain_detects_middle_swap_tail_and_unlogged_mark_changes(tmp_path):
         verify_chain(store.chain[:-1], live, store.revoked_roots)
 
 
+def test_live_chain_rejects_trimmed_use_and_rehashed_commit_root(tmp_path):
+    used = _store(tmp_path / "used", k_res=10)
+    used.add_item(_item("item", root=ROOT_A), step=0, apply_ld7=False)
+    used.record_assimilation_use("item", step=0)
+    used._chain = used.chain[:-1]
+    with pytest.raises(FormatError):
+        used.verify_chain()
+
+    committed = _store(tmp_path / "committed", k_res=10)
+    committed.add_item(_item("item", root=ROOT_A), step=0, apply_ld7=False)
+    committed.commit_update(
+        "item", new_branch=_changed_branch(committed.load_branch_copy("item")),
+        piece_key=(0.0, 1.0), residual_surprise=1.0, piece_names=("Birch",),
+        source_root_id=ROOT_B, step=1, apply_ld7=False,
+    )
+    entry = replace(committed.chain[-1], root_id=ROOT_C, entry_sha256=GENESIS_SHA256)
+    forged = replace(entry, entry_sha256=canon.hash_obj(entry.hash_payload()))
+    committed._chain = committed.chain[:-1] + (forged,)
+    with pytest.raises(FormatError):
+        committed.verify_chain()
+
+
 def test_matching_is_stable_across_physical_archive_directories_and_checks_all_dimensions(tmp_path):
     first = _store(tmp_path / "first", k_res=10)
     second = _store(tmp_path / "second", k_res=10)
@@ -527,13 +939,18 @@ def test_matching_is_stable_across_physical_archive_directories_and_checks_all_d
 
     mixed = _store(tmp_path / "mixed", k_res=10)
     mixed.add_item(_item("small-dim"), step=0, apply_ld7=False)
-    mixed.add_item(
-        _item("large-dim", root=ROOT_A, key=(1.0, 0.0, 0.0), value=2.0),
-        step=0, apply_ld7=False,
-    )
-    mixed.revoke_source(ROOT_A, step=1)
+    before_mixed_add = _lifecycle_snapshot(mixed)
     with pytest.raises(FormatError):
-        mixed.search_candidates((1.0, 0.0), top_k=1)
+        mixed.add_item(
+            _item("large-dim", root=ROOT_A, key=(1.0, 0.0, 0.0), value=2.0),
+            step=0, apply_ld7=False,
+        )
+    _assert_lifecycle_snapshot(mixed, before_mixed_add)
+    mixed.add_item(_item("revoked", root=ROOT_A, key=(0.0, 1.0)), step=0, apply_ld7=False)
+    mixed.revoke_source(ROOT_A, step=1)
+    assert mixed.search_candidates((1.0, 0.0), top_k=1) == (("small-dim", 1.0),)
+    with pytest.raises(FormatError):
+        mixed.search_candidates((1.0, 0.0, 0.0), top_k=1)
     with pytest.raises(FormatError):
         first.search_candidates((1.0, 0.0), top_k=True)
     assert not hasattr(first, "tiers")
@@ -559,12 +976,17 @@ class _TinyBlock(nn.Module):
 
 
 class _TinyModel(nn.Module):
-    def __init__(self):
+    def __init__(self, *, hidden_size=32, intermediate_size=96, num_layers=2):
         super().__init__()
-        self.config = SimpleNamespace(hidden_size=32, intermediate_size=96, num_hidden_layers=2)
-        self.embedding = nn.Embedding(19, 32)
-        self.layers = nn.ModuleList(_TinyBlock(32, 96) for _ in range(2))
-        self.readout = nn.Linear(32, 19, bias=False)
+        self.config = SimpleNamespace(
+            hidden_size=hidden_size, intermediate_size=intermediate_size,
+            num_hidden_layers=num_layers,
+        )
+        self.embedding = nn.Embedding(19, hidden_size)
+        self.layers = nn.ModuleList(
+            _TinyBlock(hidden_size, intermediate_size) for _ in range(num_layers)
+        )
+        self.readout = nn.Linear(hidden_size, 19, bias=False)
 
     def forward(self, *, input_ids, use_cache=False, output_hidden_states=False):
         hidden = self.embedding(input_ids)
@@ -581,10 +1003,90 @@ class _TinyModel(nn.Module):
         )
 
 
-def _tiny_model() -> _TinyModel:
+def _tiny_model(*, hidden_size=32, intermediate_size=96, num_layers=2) -> _TinyModel:
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(43)
-        return _TinyModel().cpu().eval()
+        return _TinyModel(
+            hidden_size=hidden_size, intermediate_size=intermediate_size, num_layers=num_layers
+        ).cpu().eval()
+
+
+@pytest.mark.parametrize("num_layers", (1, 2))
+@pytest.mark.parametrize("operation", ("commit", "spawn"))
+@pytest.mark.parametrize(
+    "layout_change", ("shrunk_b", "same_bytes_different_shape", "renamed_path")
+)
+def test_update_paths_preserve_actual_cpu_projection_layouts(
+    tmp_path, num_layers, operation, layout_change
+):
+    model = _tiny_model(num_layers=num_layers)
+    with attach(model, init_seed=37) as attachment:
+        store = _store(tmp_path, k_res=10)
+        item_id = "parent" if operation == "spawn" else "item"
+        store.add_item(_attachment_item(item_id, ROOT_A, attachment), step=0, apply_ld7=False)
+        if operation == "spawn":
+            store.consolidate(item_id, SleepIndex(1), SleepIndex(1), step=1)
+        original = store.load_branch_copy(item_id)
+        path = next(iter(original))
+        a, b = original[path]
+        if layout_change == "shrunk_b":
+            candidate = dict(original)
+            candidate[path] = (a.clone(), b[:-1].contiguous())
+        elif layout_change == "same_bytes_different_shape":
+            candidate = dict(original)
+            candidate[path] = (
+                torch.cat((a.clone(), torch.zeros(RANK, 1)), dim=1).contiguous(),
+                b[:-1].contiguous(),
+            )
+        else:
+            candidate = dict(original)
+            pair = candidate.pop(path)
+            candidate["layers.9.mlp.down_proj"] = pair
+
+        before = _lifecycle_snapshot(store)
+        support = _support_for(candidate)
+        with pytest.raises(FormatError):
+            if operation == "commit":
+                store.commit_update(
+                    item_id, new_branch=candidate, piece_key=(0.0, 1.0),
+                    residual_surprise=1.0, piece_names=("Birch",),
+                    source_root_id=ROOT_B, step=2, active_support=support,
+                    apply_ld7=False,
+                )
+            else:
+                first_write = FirstWriteSpec(
+                    new_branch=candidate, piece_key=(0.0, 1.0),
+                    residual_surprise=1.0, piece_names=("Birch",),
+                    source_root_id=ROOT_B, active_support=support,
+                )
+                candidate_matrices = tuple(
+                    Matrix(name, a.shape[1], b.shape[0])
+                    for name, (a, b) in candidate.items()
+                )
+                store.spawn_child(
+                    item_id, child_id="child", matrices=candidate_matrices,
+                    init_seed=37, step=2, first_write=first_write, apply_ld7=False,
+                )
+        _assert_lifecycle_snapshot(store, before)
+        store.verify_chain()
+
+        if operation == "commit":
+            mount_id = item_id
+        else:
+            valid_first_write = FirstWriteSpec(
+                new_branch=original, piece_key=(0.0, 1.0), residual_surprise=1.0,
+                piece_names=("Birch",), source_root_id=ROOT_B,
+                active_support=_support_for(original),
+            )
+            retried, _moves = store.spawn_child(
+                item_id, child_id="child", matrices=attachment.matrices,
+                init_seed=37, step=2, first_write=valid_first_write, apply_ld7=False,
+            )
+            assert retried.item_id == "child"
+            mount_id = "child"
+        with store.mount_to_slot(attachment, mount_id):
+            assert full_logits(model, (2, 8, 13, 4)).shape[-1] == 19
+        store.verify_chain()
 
 
 def _base_snapshot(model: nn.Module):
@@ -693,10 +1195,14 @@ def test_cpu_write_commit_child_mount_question_probe_and_control_revocation(tmp_
         assert store.get_meta("control").lineage.revoked is False
         with store.mount_to_slot(attachment, "control"):
             control_question_after = full_logits(model, question)
+        archived_parent_path = store.archive_dir / store.archived_relpath("parent")
+        archived_parent_bits = deserialize_branch_bytes(
+            archived_parent_path.read_bytes(), expected_meta=store.get_meta("parent")
+        )
         parent_zero_bit_diffs = sum(
             bit_differences(a, b)
             for path in committed_parent_bits
-            for a, b in zip(committed_parent_bits[path], store.load_branch_copy("parent")[path], strict=True)
+            for a, b in zip(committed_parent_bits[path], archived_parent_bits[path], strict=True)
         )
         control_zero_bit_diffs = sum(
             bit_differences(a, b)
@@ -735,3 +1241,54 @@ def test_validated_snapshot_has_no_public_tier_handle_and_replays_live_mapping(t
     assert not hasattr(restored, "tiers")
     assert verify_chain(restored.chain, {meta.item_id: meta for meta in restored.metas()}, restored.revoked_roots) is None
     assert restored.verify_chain() is None
+
+
+def test_backing_tier_mutators_need_authority_and_revoked_copy_stays_private(tmp_path):
+    model = _tiny_model()
+    with attach(model, init_seed=29) as attachment:
+        store = _store(tmp_path / "primary")
+        item = _attachment_item("item", ROOT_A, attachment)
+        store.add_item(item, step=0, apply_ld7=False)
+        backing = store._tiers
+        original = store.get_meta("item")
+        replacement = SchemaItem.from_meta(original, store.load_branch_copy("item"))
+        before = _lifecycle_snapshot(store)
+
+        with pytest.raises(FormatError):
+            backing.register_item(_attachment_item("rogue", ROOT_B, attachment))
+        with pytest.raises(FormatError):
+            backing.replace_item(replacement)
+        with pytest.raises(FormatError):
+            backing.update_meta("item", original.with_marks(consolidated_at=SleepIndex(1)))
+        with pytest.raises(FormatError):
+            backing.move_layer("item", "lowered")
+        with pytest.raises(FormatError):
+            backing.apply_policy(0)
+        with pytest.raises(FormatError):
+            with backing.mount_to_slot(attachment, "item"):
+                pytest.fail("direct backing mount bypassed store authority")
+        _assert_lifecycle_snapshot(store, before)
+
+        other = _store(tmp_path / "other")
+        first_authority = store._SchemaStore__tier_authority
+        with pytest.raises(FormatError):
+            other._tiers.register_item(item, _authority=first_authority)
+        assert other.item_ids() == ()
+
+        store.revoke_source(ROOT_A, step=1)
+        with pytest.raises(FormatError):
+            store.load_branch_copy("item")
+        _assert_state_bits(store._load_branch_for_persistence("item"), item.branch())
+        with patch.object(Attachment, "using", autospec=True) as using:
+            with pytest.raises(FormatError):
+                with store.mount_to_slot(attachment, "item"):
+                    pytest.fail("revoked item mounted")
+            using.assert_not_called()
+
+        revoked = store.get_meta("item")
+        store._tiers._metas["item"] = revoked.with_marks(revoked=False)
+        with patch.object(Attachment, "using", autospec=True) as using:
+            with pytest.raises(FormatError):
+                with store.mount_to_slot(attachment, "item"):
+                    pytest.fail("forged lifecycle marks mounted")
+            using.assert_not_called()

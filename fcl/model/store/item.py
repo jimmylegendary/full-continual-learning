@@ -107,7 +107,7 @@ class SchemaStats:
 
 
 def _check_text(name: str, value: object, pattern: str) -> None:
-    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+    if type(value) is not str or not re.fullmatch(pattern, value):
         raise FormatError(f"invalid {name}")
 
 
@@ -123,7 +123,7 @@ class SchemaLineage:
     replaced_by: str | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.origin, str) or self.origin not in ("formation", "script_reply", "child"):
+        if type(self.origin) is not str or self.origin not in ("formation", "script_reply", "child"):
             raise FormatError("invalid lineage origin")
         if self.origin == "child":
             _check_text("parent_item_id", self.parent_item_id, ITEM_ID_PATTERN)
@@ -169,7 +169,7 @@ def _check_item_fields(item_id: str, version: int, stats: SchemaStats, lineage: 
 
 
 def _check_path(path: str) -> None:
-    if not isinstance(path, str) or not path.strip():
+    if type(path) is not str or not path.strip():
         raise FormatError("module paths must be non-empty strings")
     try:
         path.encode("utf-8")
@@ -289,6 +289,9 @@ def _content_hash(
     if branch.keys() != {path for path, _ in support}:
         raise FormatError("active_support must cover the branch's projection paths")
     for path, indices in support:
+        expected = min(_SUPPORT_LIMIT, branch[path][0].shape[1])
+        if len(indices) != expected:
+            raise FormatError(f"active_support must contain {expected} indices at {path}")
         if max(indices) >= branch[path][0].shape[1]:
             raise FormatError(f"support index is out of range at {path}")
 
@@ -363,7 +366,7 @@ class SchemaItemMeta:
 
     def __post_init__(self) -> None:
         _check_item_fields(self.item_id, self.version, self.stats, self.lineage)
-        if not isinstance(self.layer, str) or self.layer not in STORE_LAYERS:
+        if type(self.layer) is not str or self.layer not in STORE_LAYERS:
             raise FormatError("invalid store layer")
         _count("payload_bytes", self.payload_bytes)
         _check_text("content_sha256", self.content_sha256, SHA256_PATTERN)

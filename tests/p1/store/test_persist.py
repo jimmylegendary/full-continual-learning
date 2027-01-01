@@ -9,6 +9,7 @@ import sys
 import textwrap
 from copy import deepcopy
 from dataclasses import asdict, replace
+from enum import StrEnum
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -33,12 +34,15 @@ from fcl.model.store import (
     SchemaStats,
     SchemaStore,
     StorePolicy,
-    TieredStore,
     extract_signature,
     handle_store_action,
     load_store,
     save_store,
 )
+from fcl.model.store.item import compute_content_sha256
+from fcl.model.store.tiers import TieredStore, deserialize_branch_bytes
+import fcl.model.store.item as item_module
+from fcl.model.store.store import GENESIS_SHA256
 import fcl.model.store.persist as persist
 
 
@@ -84,7 +88,9 @@ def _item(
         version=1,
         layer=layer,
         key=torch.tensor(key, dtype=torch.float32),
-        active_support={path: (0, 2) for path in branch},
+        active_support={
+            path: tuple(range(min(64, pair[0].shape[1]))) for path, pair in branch.items()
+        },
         name_counts=names,
         stats=stats or SchemaStats(),
         lineage=lineage or SchemaLineage(source_root_ids=(root,)),
@@ -212,6 +218,60 @@ def _chain_record(entry) -> dict:
     return {**entry.hash_payload(), "entry_sha256": entry.entry_sha256}
 
 
+def _rechain_manifest(manifest: dict) -> None:
+    previous = GENESIS_SHA256
+    for index, entry in enumerate(manifest["chain"], start=1):
+        entry["seq"] = index
+        entry["prev_sha256"] = previous
+        entry.pop("entry_sha256", None)
+        entry["entry_sha256"] = canon.hash_obj(entry)
+        previous = entry["entry_sha256"]
+    manifest["chain_length"] = len(manifest["chain"])
+    manifest["chain_head_sha256"] = previous
+
+
+def _archive_files(store: SchemaStore) -> dict[str, bytes]:
+    return {
+        path.relative_to(store.archive_dir).as_posix(): path.read_bytes()
+        for path in store.archive_dir.rglob("*")
+        if path.is_file()
+    }
+
+
+def _snapshot_state_copy(store: SchemaStore, item_id: str) -> State:
+    meta = store.get_meta(item_id)
+    if not meta.lineage.revoked:
+        return store.load_branch_copy(item_id)
+    path = store.archive_dir / store.archived_relpath(item_id)
+    return deserialize_branch_bytes(path.read_bytes(), expected_meta=meta)
+
+
+def _content_hash_for(meta, branch: State, *, key=None, support=None) -> str:
+    return compute_content_sha256(
+        item_id=meta.item_id,
+        version=meta.version,
+        key=meta.key_tensor() if key is None else key,
+        active_support=meta.active_support if support is None else support,
+        name_counts=meta.name_counts,
+        branch=branch,
+        stats=meta.stats,
+        lineage=meta.lineage,
+    )
+
+
+def _store_fingerprint(store: SchemaStore) -> dict:
+    return {
+        "items": [_meta_record(meta) for meta in store.metas()],
+        "states": {
+            item_id: _state_bits(store.load_branch_copy(item_id)) for item_id in store.item_ids()
+        },
+        "layers": store.layer_counts(),
+        "step": store.current_step,
+        "chain": [_chain_record(entry) for entry in store.chain],
+        "archive": _archive_files(store),
+    }
+
+
 def _meta_record(meta) -> dict:
     lineage = meta.lineage
     return {
@@ -257,7 +317,10 @@ def _snapshot_fingerprint(store: SchemaStore) -> dict:
     store.verify_chain()
     return {
         "items": [_meta_record(meta) for meta in store.metas()],
-        "states": {item_id: _state_bits(store.load_branch_copy(item_id)) for item_id in store.item_ids()},
+        "states": {
+            meta.item_id: _state_bits(_snapshot_state_copy(store, meta.item_id))
+            for meta in store.metas()
+        },
         "layers": store.layer_counts(),
         "policy": asdict(store.policy),
         "candidates": list(store.search_candidates(store.get_meta("anchor").key, top_k=8)),
@@ -284,6 +347,326 @@ def test_manifest_preserves_welford_m2(tmp_path):
     actual = restored.get_meta("alpha").stats
     assert actual == before
     assert actual.surprise_m2 == written["stats"]["surprise_m2"]
+
+
+def test_save_rejects_path_str_subclass(tmp_path):
+    class Text(StrEnum):
+        PATH = str(tmp_path / "enum-snapshot")
+
+    store = _simple_store(tmp_path)
+    with pytest.raises(FormatError):
+        save_store(store, Text.PATH)
+    assert not (tmp_path / "enum-snapshot").exists()
+
+
+def test_load_rejects_device_str_subclass(tmp_path):
+    class DeviceName(StrEnum):
+        CPU = "cpu"
+
+    store = _simple_store(tmp_path)
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    archive = tmp_path / "unused" / "enum-runtime"
+    with pytest.raises(FormatError):
+        load_store(folder, device=DeviceName.CPU, archive_dir=archive)
+    assert not archive.exists() and not archive.parent.exists()
+
+
+def test_load_parses_replayable_usage_and_source_root_fields(tmp_path):
+    store = SchemaStore(tmp_path / "source", StorePolicy(4, 20))
+    store.add_item(_item("alpha", root=ROOT_A), step=0, apply_ld7=False)
+    store.record_assimilation_use("alpha", step=1)
+    store.record_assimilation_use("alpha", step=1)
+    store.commit_update(
+        "alpha", new_branch=_branch(2.0), piece_key=(0.0, 1.0), residual_surprise=1.0,
+        piece_names=("Topic",), source_root_id=ROOT_B, step=2, apply_ld7=False,
+    )
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+
+    manifest = _manifest(folder)
+    use_entries = [entry for entry in manifest["chain"] if entry["event"] == "use"]
+    assert use_entries[0]["before_usage"] == [0, 0]
+    assert use_entries[0]["after_usage"] == [1, 1]
+    assert use_entries[1]["before_usage"] == [1, 1]
+    assert use_entries[1]["after_usage"] == [2, 1]
+    commit = next(entry for entry in manifest["chain"] if entry["event"] == "commit")
+    assert commit["before_source_root_ids"] == [ROOT_A]
+    assert commit["after_source_root_ids"] == [ROOT_A, ROOT_B]
+
+    restored = load_store(folder, archive_dir=tmp_path / "runtime")
+    restored_uses = [entry for entry in restored.chain if entry.event == "use"]
+    assert restored_uses[0].before_usage == (0, 0)
+    assert restored_uses[0].after_usage == (1, 1)
+    assert type(restored_uses[0].before_usage) is tuple
+    restored_commit = next(entry for entry in restored.chain if entry.event == "commit")
+    assert restored_commit.before_source_root_ids == (ROOT_A,)
+    assert restored_commit.after_source_root_ids == (ROOT_A, ROOT_B)
+    restored.verify_chain()
+
+
+@pytest.mark.parametrize(("field", "invalid"), [("use_count", 0), ("last_used_step", 0)])
+def test_load_rejects_usage_stats_that_disagree_with_add_event(tmp_path, monkeypatch, field, invalid):
+    store = SchemaStore(tmp_path / "source", StorePolicy(4, 20))
+    store.add_item(
+        _item("alpha", root=ROOT_A, stats=SchemaStats(last_used_step=2, use_count=3)),
+        step=2,
+        apply_ld7=False,
+    )
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    manifest = _manifest(folder)
+    _first_item(manifest, "alpha")["stats"][field] = invalid
+    _write_manifest(folder, manifest)
+    _reject_unrestored_snapshot(folder, tmp_path / "unused" / "runtime", monkeypatch)
+
+
+def test_load_rejects_truncated_same_step_usage_tail_after_rehash(tmp_path, monkeypatch):
+    store = SchemaStore(tmp_path / "source", StorePolicy(4, 20))
+    store.add_item(_item("alpha", root=ROOT_A), step=1, apply_ld7=False)
+    store.record_assimilation_use("alpha", step=1)
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    manifest = _manifest(folder)
+    assert manifest["chain"][-1]["event"] == "use"
+    assert _first_item(manifest, "alpha")["stats"]["use_count"] == 1
+    manifest["chain"].pop()
+    _rechain_manifest(manifest)
+    _write_manifest(folder, manifest)
+    _reject_unrestored_snapshot(folder, tmp_path / "unused" / "runtime", monkeypatch)
+
+
+def test_load_rejects_rehashed_commit_with_forged_source_root(tmp_path, monkeypatch):
+    store = SchemaStore(tmp_path / "source", StorePolicy(4, 20))
+    store.add_item(_item("alpha", root=ROOT_A), step=0, apply_ld7=False)
+    store.commit_update(
+        "alpha", new_branch=_branch(2.0), piece_key=(0.0, 1.0), residual_surprise=1.0,
+        piece_names=("Topic",), source_root_id=ROOT_B, step=1, apply_ld7=False,
+    )
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    manifest = _manifest(folder)
+    commit = next(entry for entry in manifest["chain"] if entry["event"] == "commit")
+    commit["root_id"] = ROOT_C
+    _rechain_manifest(manifest)
+    _write_manifest(folder, manifest)
+    _reject_unrestored_snapshot(folder, tmp_path / "unused" / "runtime", monkeypatch)
+
+
+@pytest.mark.parametrize("direction", ["equal", "inside", "contains", "alias"])
+def test_save_rejects_snapshot_archive_overlap_before_writing(tmp_path, direction):
+    archive = tmp_path / "archive"
+    store = SchemaStore(archive, StorePolicy(4, 20))
+    store.add_item(_item("alpha", root=ROOT_A), step=0, apply_ld7=False)
+    assert _archive_files(store) == {}
+    alias = tmp_path / "archive-alias"
+    if direction == "alias":
+        alias.symlink_to(archive, target_is_directory=True)
+    target = {
+        "equal": archive,
+        "inside": archive / "nested-snapshot",
+        "contains": archive.parent,
+        "alias": alias,
+    }[direction]
+    with pytest.raises(FormatError, match="overlap"):
+        save_store(store, target)
+    assert _archive_files(store) == {}
+    assert not (target / persist.STORE_MANIFEST_NAME).exists()
+
+
+def test_snapshot_survives_later_archive_move(tmp_path):
+    store = _simple_store(tmp_path)
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    before_archive = _archive_files(store)
+    before_files = {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+    store.move_layer("alpha", "archived", step=5)
+    assert _archive_files(store) != before_archive
+    after_files = {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+    assert after_files == before_files
+    restored = load_store(folder, archive_dir=tmp_path / "runtime")
+    assert restored.item_ids() == store.item_ids()
+
+
+@pytest.mark.parametrize(
+    ("samples", "expected_mean", "expected_m2"),
+    [((0.0, 1e12), 5e11, 5e23), ((1e23,), 1e23, 0.0)],
+)
+def test_large_welford_stats_round_trip_and_next_sample_match(tmp_path, samples, expected_mean, expected_m2):
+    store = SchemaStore(tmp_path / "source", StorePolicy(4, 20))
+    store.add_item(_item("alpha", root=ROOT_A), step=0, apply_ld7=False)
+    for step, surprise in enumerate(samples, start=1):
+        expected, _moves = store.commit_update(
+            "alpha",
+            new_branch=_branch(1.0 + step * 0.5),
+            piece_key=(1.0, 0.0) if step == 1 else (0.0, 1.0),
+            residual_surprise=surprise,
+            piece_names=("Topic",) if step == 1 else ("Place",),
+            source_root_id=ROOT_B if step == 1 else ROOT_C,
+            step=step,
+            apply_ld7=False,
+        )
+    assert expected.stats.surprise_mean == expected_mean
+    assert expected.stats.surprise_m2 == expected_m2
+
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    written = _first_item(_manifest(folder), "alpha")["stats"]
+    assert type(written["surprise_mean"]) is int
+    assert written["surprise_mean"] == int(expected.stats.surprise_mean)
+    assert type(written["surprise_m2"]) is int
+    assert written["surprise_m2"] == int(expected.stats.surprise_m2)
+    restored = load_store(folder, archive_dir=tmp_path / "runtime")
+    actual = restored.get_meta("alpha")
+    assert actual.stats == expected.stats
+    assert actual.content_sha256 == expected.content_sha256
+    assert actual.stats.surprise_mean == expected_mean and actual.stats.surprise_m2 == expected_m2
+
+    next_kwargs = {
+        "new_branch": _branch(3.0),
+        "piece_key": (0.6, 0.8),
+        "residual_surprise": 3e12,
+        "piece_names": ("Topic", "Place"),
+        "source_root_id": ROOT_D,
+        "step": len(samples) + 1,
+        "apply_ld7": False,
+    }
+    original_after, _ = store.commit_update("alpha", **next_kwargs)
+    restored_after, _ = restored.commit_update("alpha", **next_kwargs)
+    assert restored_after.stats == original_after.stats
+    assert restored_after.content_sha256 == original_after.content_sha256
+    assert restored.chain == store.chain
+
+
+def test_store_rejects_short_support_at_item_boundary():
+    branch = _branch()
+    with pytest.raises(FormatError, match="support"):
+        SchemaItem(
+            item_id="short",
+            version=1,
+            layer="resident",
+            key=torch.tensor((1.0, 0.0), dtype=torch.float32),
+            active_support={path: (0,) for path in branch},
+            name_counts=(("Topic", 1),),
+            stats=SchemaStats(),
+            lineage=SchemaLineage(source_root_ids=(ROOT_A,)),
+            branch=branch,
+        )
+
+
+def test_load_rejects_short_support_with_recomputed_content_and_chain(tmp_path, monkeypatch):
+    store = _simple_store(tmp_path)
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    manifest = _manifest(folder)
+    item = _first_item(manifest, "alpha")
+    meta = store.get_meta("alpha")
+    branch = store.load_branch_copy("alpha")
+    support = tuple((path, (indices[0],)) for path, indices in meta.active_support)
+    item["active_support"] = [[path, list(indices)] for path, indices in support]
+    with monkeypatch.context() as old_support_policy:
+        old_support_policy.setattr(item_module, "_SUPPORT_LIMIT", 1)
+        content_hash = _content_hash_for(meta, branch, support=support)
+    item["content_sha256"] = content_hash
+    add = next(
+        entry for entry in manifest["chain"]
+        if entry["event"] == "add" and entry["item_id"] == "alpha"
+    )
+    add["after_content_sha256"] = content_hash
+    _rechain_manifest(manifest)
+    _write_manifest(folder, manifest)
+    _reject_unrestored_snapshot(folder, tmp_path / "unused" / "runtime", monkeypatch)
+
+
+def test_save_uses_private_copy_for_revoked_snapshot_payload(tmp_path, monkeypatch):
+    store = _revoked_store(tmp_path)
+    source_payload = next(iter(_archive_files(store).values()))
+
+    def public_copy_forbidden(_item_id):
+        raise AssertionError("save_store called the public revoked-item copy API")
+
+    monkeypatch.setattr(store, "load_branch_copy", public_copy_forbidden)
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    item = _first_item(_manifest(folder), "revoked")
+    assert _payload_path(folder, item).read_bytes() == source_payload
+
+    restored = load_store(folder, archive_dir=tmp_path / "runtime")
+    with pytest.raises(FormatError):
+        restored.load_branch_copy("revoked")
+    internal = restored._load_branch_for_persistence("revoked")
+    assert tensor_sha256(internal) == item["tensor_sha256"]
+
+
+@pytest.mark.parametrize("fail_on_call", [1, 2])
+def test_load_budget_failure_restores_target_policy_and_archived_payload(tmp_path, fail_on_call):
+    store = SchemaStore(tmp_path / "archive", StorePolicy(k_res=1, archive_after_idle=20))
+    store.add_item(_item("target", root=ROOT_A, layer="archived"), step=0, apply_ld7=False)
+    store.add_item(
+        _item("keeper", root=ROOT_B, layer="resident", key=(0.0, 1.0)),
+        step=0,
+        apply_ld7=False,
+    )
+    before = _store_fingerprint(store)
+    budget_error = ContractError(BUDGET_EXCEEDED, "store movement budget reached")
+
+    class Meter:
+        calls = 0
+
+        def store_move(self, **_kwargs):
+            self.calls += 1
+            if self.calls == fail_on_call:
+                raise budget_error
+
+    meter = Meter()
+    with pytest.raises(ContractError) as caught:
+        handle_store_action(store, "load", "target", meter=meter, step=1)
+    assert caught.value is budget_error
+    assert _store_fingerprint(store) == before
+    store.verify_chain()
+
+
+@pytest.mark.parametrize(
+    ("action", "item_id"),
+    [("ls", None), ("show", "alpha"), ("offload", "beta"), ("offload", "gamma"), ("load", "alpha")],
+)
+@pytest.mark.parametrize("invalid_step", [-1, True, 1.5, 3])
+def test_noop_store_actions_reject_invalid_explicit_step(tmp_path, action, item_id, invalid_step):
+    store = _simple_store(tmp_path)
+    before = _store_fingerprint(store)
+    with pytest.raises(FormatError):
+        handle_store_action(store, action, item_id, step=invalid_step)
+    assert _store_fingerprint(store) == before
+
+
+def test_load_rejects_mixed_key_dimensions_before_archive_creation(tmp_path, monkeypatch):
+    store = _simple_store(tmp_path)
+    folder = tmp_path / "snapshot"
+    save_store(store, folder)
+    manifest = _manifest(folder)
+    item = _first_item(manifest, "beta")
+    meta = store.get_meta("beta")
+    branch = store.load_branch_copy("beta")
+    key = torch.tensor((1.0, 0.0, 0.0), dtype=torch.float32)
+    content_hash = _content_hash_for(meta, branch, key=key)
+    item["key"] = key.tolist()
+    item["content_sha256"] = content_hash
+    add = next(
+        entry for entry in manifest["chain"]
+        if entry["event"] == "add" and entry["item_id"] == "beta"
+    )
+    add["after_content_sha256"] = content_hash
+    _rechain_manifest(manifest)
+    _write_manifest(folder, manifest)
+    _reject_unrestored_snapshot(folder, tmp_path / "unused" / "runtime", monkeypatch)
 
 
 def test_round_trip_preserves_layers_marks_roots_clocks_policy_chain_digest_and_tensors(tmp_path):
@@ -318,7 +701,10 @@ def test_round_trip_preserves_layers_marks_roots_clocks_policy_chain_digest_and_
     assert _snapshot_fingerprint(restored) == before
     assert restored.archive_dir == runtime
     for item_id in store.item_ids():
-        _same_state_bits(restored.load_branch_copy(item_id), store.load_branch_copy(item_id))
+        _same_state_bits(
+            _snapshot_state_copy(restored, item_id),
+            _snapshot_state_copy(store, item_id),
+        )
     assert set(restored.store_bytes_by_layer()) == set(STORE_LAYERS)
 
 
@@ -679,8 +1065,8 @@ def test_manifest_parser_rejects_rounded_json_numbers(tmp_path, monkeypatch):
     folder = tmp_path / "snapshot"
     manifest_path = save_store(store, folder)
     raw = manifest_path.read_bytes()
-    assert raw.count(b'"surprise_mean":2.0') == 1
-    manifest_path.write_bytes(raw.replace(b'"surprise_mean":2.0', b'"surprise_mean":2.0000000000000001'))
+    assert raw.count(b'"surprise_mean":2') == 1
+    manifest_path.write_bytes(raw.replace(b'"surprise_mean":2', b'"surprise_mean":2.0000000000000001'))
     _reject_unrestored_snapshot(folder, tmp_path / "unused" / "runtime", monkeypatch)
 
 
