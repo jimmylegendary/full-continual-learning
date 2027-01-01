@@ -202,6 +202,66 @@
 | LD-1 ~ LD-25 | 이 문서가 더한 설계 결정. LD-17부터는 검토 반영 때 더했다 | §3.10 |
 | EXP-n, RUN-n | 실험, 실행 묶음 | 없음 |
 
+### 1.7 용어와 혼동 금지
+
+이 절의 결론: 세 경우의 판정, store의 층, 여섯 시계, 근거의 출처를 가리키는 낱말의 뜻을 계약 코드(`fcl/model/contracts/terms.py`)가 고정한다. 아래 두 표의 글은 그 코드의 글과 같다.
+
+| 용어 | 코드 이름 | 뜻 | 근거 |
+| --- | --- | --- | --- |
+| schema | 없음 | context별로 떼어 저장한 빠른 가지의 변화량(A와 B). 한 번에 하나만 활성 slot에 올린다. | 21-p1-melete-mvp.md 3.4절, 1.5절; 20-melete-core.md 2절(CORE-4), 6.3절, 9절(「P1 상세 계획이 원문과 다르게 가는 점」) |
+| schema store | 없음 | schema를 두고 늘리고 내리고 다시 가져다 쓰는 곳. 항목은 지우지 않고 세 층 사이를 옮긴다. | 20-melete-core.md 2절(CORE-4), 3절; 21-p1-melete-mvp.md 3.4절 |
+| context switch | 없음 | 주어진 context에 맞는 schema를 찾고 동화, 조절, 형성 가운데 하나로 가는 과정. | 20-melete-core.md 2절(CORE-5), 3절 |
+| 동화 | assimilate | 맞는 schema를 찾았고 더할 정보가 없다. schema를 그대로 써서 추론한다. | 20-melete-core.md 2절(CORE-5), 3절; 21-p1-melete-mvp.md 3.2절, 3.4절, 3.5절, 3.9절 |
+| 조절 | accommodate | 맞는 schema를 찾았고 더할 정보가 있다. 그 schema를 online update한다. | 20-melete-core.md 2절(CORE-5), 3절; 21-p1-melete-mvp.md 3.5절; 18-poc-nonparametric.md 3.9절 |
+| 형성 | form | 맞는 schema를 찾지 못했다. 잘 모른다고 밝히고, 가장 비슷한 schema로 추론해 되묻고, 학습할 기회를 얻어 새 schema를 만든다. | 20-melete-core.md 2절(CORE-5), 3절; 21-p1-melete-mvp.md 3.5절 |
+| 되묻기 | 없음 | 형성에서 내는 응답. 잘 모른다는 표시, 가장 비슷한 schema에 근거한 추정, 확인 질문의 세 요소를 갖는다. | 20-melete-core.md 2절(CORE-5); 09-roadmap.md 5절 P1의 「성립하는 보장」 (10); 21-p1-melete-mvp.md 3.5절 |
+| 정답 표지 | 없음 | 생성기가 조각과 질문에 붙이는 평가자의 표지. 학습자의 판정의 정답이라고 말할 수 없다. | 18-poc-nonparametric.md 3.9절 |
+| 활성 slot | 없음 | schema 하나의 변화량을 복사해 올려 추론과 쓰기에 쓰는 자리. 하나뿐이다. | 21-p1-melete-mvp.md 3.4절, 3.5절 |
+| 올리기 | 없음 | 텐서를 활성 slot에 복사하는 일. 기반 가중치에 합치지 않는다. | 21-p1-melete-mvp.md 3.4절 |
+| 층 이동 | 없음 | 항목을 상주, 내린 것, 보관 사이에서 옮기는 일. 옮겨도 항목의 version과 내용 hash가 그대로다(이 계약이 정한 것). | 21-p1-melete-mvp.md 3.4절, 2.2절(MP-L0-2: 왕복 뒤 텐서 bytes의 hash와 출력이 같다) |
+| 상주 | resident | runtime의 활성 영역에 있는 항목의 층. | 21-p1-melete-mvp.md 3.4절 |
+| 내린 것 | lowered | 활성 영역 밖의 host 메모리에 있는 항목의 층. | 21-p1-melete-mvp.md 3.4절 |
+| 보관 | archived | 디스크에 있는 항목의 층. | 21-p1-melete-mvp.md 3.4절 |
+| Sleep | 없음 | store 항목(store가 있는 Melete 군)이나 빠른 상태(HOPE 군과 store가 없는 `mel-nostore`)를 teacher로 두고, 그것을 올리지 않은 student에 느린 수준의 low-rank expert를 더해 증류하는 일. store는 지우지 않는다. | 21-p1-melete-mvp.md 3.7절, 3.2절(표의 Sleep 행) |
+| 공고화 표시 | 없음 | Sleep 뒤의 항목에 다는 표시(Sleep version). 표시가 있는 항목은 읽기 전용이다. | 21-p1-melete-mvp.md 3.4절(계보의 「Sleep version과 공고화 표시」), 3.7절의 「뒤처리」 |
+| 경험 | 없음 | 외부에서 받은 서로 다른 관측의 수. 같은 조각을 다시 읽어도 늘지 않는다. | 07-state-and-storage.md 1절; 18-poc-nonparametric.md 5.3절의 「외부 고유 경험 N」; source_ledger.py 모듈 설명 |
+| root | 없음 | 관측 하나의 출처. 조각의 piece_id와 글의 내용 hash로 가리킨다. | 07-state-and-storage.md 1절; 18-poc-nonparametric.md 2.1절, 2.3절; canon.py root_id; store.py CALLER_KEYS; state_store.py 모듈 설명(bundle manifest v0의 표) |
+| 재전송 | 없음 | 이미 받은 것과 piece_id와 글이 같은 입력을 다시 받는 일. 같은 root이고 경험이 늘지 않는다. | 09-roadmap.md 5절 P1의 P1-T01, 5절 P1의 「성립하는 보장」 (1); canon.py root_id |
+| token 위치 | 없음 | 실제 token sequence에서의 위치. recursion이 올라도 늘지 않는다. | 07-state-and-storage.md 1절, 3절 |
+| recursion index | 없음 | 같은 관측에 대한 내부 계산의 깊이. 0에서 시작하고 한 번 더 계산할 때마다 1 오른다. | 07-state-and-storage.md 1절, 3절; 16-ideal-blueprint.md 5절의 FL-2, 5절의 FL-3; 20-melete-core.md 4절; 21-p1-melete-mvp.md 3.2절, 4.3절 |
+| optimizer step | 없음 | 실제로 한 update의 수. forward의 수가 아니다. | 07-state-and-storage.md 1절 |
+| sleep 시계 | 없음 | 이 state의 계보에서 끝난 Sleep의 횟수. | 09-roadmap.md 5절 P1의 「성립하는 보장」 (2)와 P1-T01; 21-p1-melete-mvp.md 3.7절 |
+| wall time | 없음 | 실제로 걸린 시간. 단조 시계로 재고, 단조 값은 한 프로세스의 것끼리만 뺀다. | 07-state-and-storage.md 1절; 18-poc-nonparametric.md 5.1절(e2e 시간의 행); clock.py 모듈 설명 |
+| 관측 | observed | 사용자가 넣은 조각. 근거 root로 세는 것은 이것뿐이다. | 07-state-and-storage.md 2절; 18-poc-nonparametric.md 7.1절(V0-24) |
+| 파생 | derived | 관측도 생성도 아닌 표시. 검색 색인, agent 작업 디렉터리의 구조, 사례 record에 붙는다. | 18-poc-nonparametric.md 2.3절의 저장 단위 표; 07-state-and-storage.md 7절(「증거 계보와 색인 재구축」의 제안 문단) |
+| 생성 | generated | 모델이 만든 글(요약, 노트, 추상화 문장). 학습 신호로 쓸 수 있지만 관측으로 올리지 않고 독립 근거로 세지 않는다. | 07-state-and-storage.md 2절; 18-poc-nonparametric.md 7.1절(V0-24) |
+| replay | 없음 | 이미 받은 조각을 다시 읽는 일. 새 경험이 아니다. | 16-ideal-blueprint.md 2.4절; 21-p1-melete-mvp.md 3.7절; 09-roadmap.md 5절 P1의 「성립하는 보장」 (2)와 (5) |
+
+| 이름 | 섞지 않는 둘 | 막는 검사 |
+| --- | --- | --- |
+| loop-not-experience | 같은 입력의 내부 계산 / 새 경험 | clocks.check_transition |
+| replay-not-experience | replay나 Sleep / 새 경험 | clocks.check_transition |
+| loop-not-token | recursion이 오르는 것 / token 위치가 움직이는 것(수가 늘거나 sequence id가 바뀜) | clocks.check_transition |
+| recursion-not-observation | recursion의 깊이 / 관측 횟수 | clocks.check_transition, clocks.Clocks |
+| forward-not-optimizer | update 없는 forward / optimizer step | clocks.check_transition |
+| optimizer-not-sleep | update 한 번(optimizer step) / Sleep 한 번이 끝난 것(sleep 시계) | clocks.check_transition |
+| wall-not-count | 시간 / loop 수나 다른 수 | clocks.Clocks, clocks.ticks |
+| wall-across-processes | 한 프로세스의 단조 시계의 점 / clock_id가 다르거나 거꾸로 간 점(resume만 clock_id가 달라야 하고 그때는 단조 값이 작아도 된다) | clocks.check_transition, clocks.elapsed_ms |
+| token-position-not-cost | 한 sequence에서의 token 위치 / 장부의 token 합 같은 맨 정수나 다른 sequence의 위치 | clocks.ticks, clocks.Clocks |
+| layer-not-version | store 층을 옮기는 것 / 항목의 version이나 내용 hash가 바뀌는 것 | placement.check_move |
+| layer-not-active | store 층 / 활성 slot에 올라 있음 | placement.Placement |
+| consolidation-not-future | 항목의 공고화 표시 / 지금의 sleep 시계보다 뒤의 번호 | placement.check_consolidation |
+| resend-not-root | 같은 입력의 재전송 / 새 root | source.Evidence.receive |
+| same-id-not-same-root | piece_id가 같고 글이 다른 조각 / 먼저 받은 조각과 같은 root | source.Evidence.receive |
+| generated-not-observed | 모델이 만든 글이나 파생물 / 관측 root | source.Evidence.receive |
+| internal-not-evidence | observe가 아닌 원인에서 근거 목록에 더하거나 바꾼 root(check_evidence가 막는다)와, replay 자료나 생성물의 계보에 적은 받은 적 없는 root(check_used_roots가 막는다) / 근거 root | source.check_evidence, source.check_used_roots |
+
+문서끼리 다르게 적은 곳과 이 계약이 정한 것은 `python -m fcl.model.contracts.terms`가 용어마다 낸다.
+
+- level clock: CMS 기억마다의 주기다. P1의 기본 구성에 중간 수준 가지가 없고, docs/21 9.1절의 계약 작업이 드는 시계 여섯에 없다.
+- schema version: 금지하는 혼동이 「항상 최신이 가장 적합함」이다. 고르는 규칙의 문제라 타입으로 거부할 입력이 없다.
+- parameter/representation version: 금지하는 혼동이 「shape가 같으면 호환됨」이다. 시험대의 REVISION_MISMATCH와 뒤의 상태 계약이 맡는다.
+
 ## 2. 메커니즘의 증명
 
 이 절의 결론: 「메커니즘의 증명」은 L0 동작의 주장 전부와 L1 인과의 사전 명세 주장이 PASS인 상태로 정의한다. context switch의 주장은 이름 문자열이 없는 「단서가 어려운 칸」에서 문자열 라우터를 넘어야 한다. system 1/2의 주장은 같은 평균 계산에서 거꾸로 배정한 대조를 넘어야 하고, 넘지 못하면 「구성 확인」으로만 보고한다. 학습한 군의 이득은 바깥 loop 학습만으로 얻는 바닥 위의 값으로 센다. L2(효용의 첫 판독)는 결과 상태만 보고하고 L3(원인의 탐색)은 탐색 기록이다. L1을 어느 등급으로 판정할지는 결정 후보 D-79다. 이 정의는 이 계획의 설계 결정(MD-1203-11)을 2026-12-03의 독립 기술 검토에 맞춰 고친 것이다. 모두 PROPOSAL이며 사용자가 정한 것이 아니다.
@@ -240,6 +300,8 @@
 | MP-L0-7 | context switch(형성) | L0 | 형성이나 답 불가로 판정된 입력의 응답 형식을 검사한다 | 세 요소의 존재, evaluator의 보류 정규식 일치 | 형식 C: 100%(틀과 slot으로 만들므로 구성상 성립해야 한다) | 응답 틀의 버그다 | mel-full, mel-nostore |
 | MP-L0-8 | Sleep | L0 | Sleep 전후의 state version, 항목의 공고화 표시, Sleep 전 state의 복원 | 계보 필드, 표시, 복원 뒤의 출력 | 형식 C: 계보가 남고 Sleep 전 state를 복원하면 출력이 같다 | 계보 누락이다. 계약 FAIL | hope, mel-full, 보장 (11) |
 | MP-L0-9 | 공통 | L0 | 모든 결과의 재현 수준 태그, 원장 합계 대 보고서 합계, 예산 위반 run | 태그 누락 수, 합계 차이, INVALID 처리 | 형식 C: 누락 0, 차이 0, 위반 run은 INVALID | 보고 생성기의 버그다 | 모든 arm |
+
+시험마다 값을 어느 파일의 어느 칸에서 읽는지와 아직 자리가 없는 값은 `fcl/model/contracts/l0.py`에 있다(`python -m fcl.model.contracts.l0`). 아홉 모두 NOT RUN이다.
 
 **L1 인과 (봉인 세계, 사전 명세)**
 
@@ -998,7 +1060,7 @@ P0의 시험 재료는 [data-spec.md](/home/jimmy/repos/full-continual-learning/
 
 ### 6.4 arm 표
 
-`hope-`·`mel-` arm의 정의는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1의 정의표가 소유한다. 아래는 그 표와의 대응과 이 문서의 구현 요지다. 「새 arm 제안」과 「정의 보완 제안」은 2026-12-03에 docs/09의 정의표에 반영됐다(CP-9 ~ CP-11, CP-19). 셋째 칸은 반영 전(2026-12-02판) 정의표와의 대응이다. `oracle-ctx`는 P0 문서의 진단 arm이다.
+`hope-`·`mel-` arm의 정의는 [09-roadmap.md](/home/jimmy/repos/full-continual-learning/docs/09-roadmap.md) §5 P1의 정의표가 소유한다. 아래는 그 표와의 대응과 이 문서의 구현 요지다. 「새 arm 제안」과 「정의 보완 제안」은 2026-12-03에 docs/09의 정의표에 반영됐다(CP-9 ~ CP-11, CP-19). 셋째 칸은 반영 전(2026-12-02판) 정의표와의 대응이다. `oracle-ctx`는 P0 문서의 진단 arm이다. 지금 정의한 arm의 정의와 설정의 칸은 `fcl/model/contracts/arms.py`가 hash로 고정한다(`python -m fcl.model.contracts.arms`).
 
 | arm | 군 | docs/09 정의표와의 대응 | 이 문서의 구현(요지) | 무엇을 가르나 | 쓰는 실험 |
 |---|---|---|---|---|---|
@@ -1169,6 +1231,8 @@ experiments/p1/runs/<run_id>/
   manifest.json     실행 전에 쓰고 봉인한다(sha256을 ledger에)
   events.jsonl      append-only 사건(시작, step 요약, checkpoint, 재개, 오염 표시, 종료)
   metrics.jsonl     학습 곡선, 호출별 시간과 token 수, 경우별 계산
+  model_records.jsonl  모델 쪽 군의 기록: arm의 정의, 조각마다의 판정과 쓰기, store의 이동, Sleep, 질문
+  placeholder.json     군의 자리가 비어 있다는 표지. 이 파일이 있는 run은 결과가 아니다
   outputs/          원시 출력(질문별 prompt hash, 출력 token id, 문자열, 상위 log-prob)의 hash와 경로 규칙
   result.json       채점기의 출력(원시 출력만 읽어 만든다)
   DONE              종료 상태와 출력 hash 목록
@@ -1178,6 +1242,7 @@ experiments/p1/seals/<id>.json 판정 기준의 봉인
 ```
 
 - 결과표의 모든 숫자는 run id를 가리킨다. ledger는 줄을 더하기만 한다. INVALID와 FAILED run도 지우지 않는다(base-env-compute.md E10-1).
+- `model_records.jsonl`의 줄과 칸은 `fcl/model/contracts/records.py`가, 줄끼리의 규칙과 `metrics.jsonl`과의 대조는 `fcl/model/contracts/record_checks.py`가 정한다. 두 모듈을 `python -m`으로 부르면 규칙과 한계를 평문으로 낸다. 합계는 언제나 `metrics.jsonl`에서 낸다.
 - 인스턴스에서 회수한 checkpoint, 원시 출력, store 항목 같은 큰 산출물은 host의 큰 디스크에 두고 저장소에는 hash와 경로 규칙만 둔다. host 루트 디스크에 두는 것은 phase당 5GB 이하로 한다(base-env-compute.md E6-3).
 
 ## 8. 제품: UJ1, CLI, 중간 점검, 종료 gate
