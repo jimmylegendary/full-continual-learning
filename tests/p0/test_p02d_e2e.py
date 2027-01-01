@@ -452,4 +452,3 @@ def test_rag_and_compact_sessions_restore_replace_retract_and_ask(
     run = runs / start["run_id"]
     assert records.read_done(run)["status"] == "OK"
     assert read_json(run / "manifest.json")["execution"]["arm"] == arm
-
