@@ -114,7 +114,7 @@ def add_arguments(own: argparse.ArgumentParser) -> None:
     own.add_argument("--world-dir", required=True, type=Path, help="세계 폴더")
     own.add_argument("--seal-file", type=Path, help="sealed 세계의 봉인 파일")
     own.add_argument("--expected-seal", metavar="SHA256", help="봉인 파일의 기대 hash")
-    own.add_argument("--group", default="transformer", help="군. 기본값이고 지금 되는 것은 transformer")
+    own.add_argument("--group", default="transformer", help="군. 기본값은 transformer이고 가용성은 등록표에서 정한다")
     own.add_argument("--arms", required=True, help="arm을 쉼표로 이은 것")
     own.add_argument("--oracle-k", help="oracle-ctx+k의 k 값. 쉼표로 이을 수 있다")
     own.add_argument("--oracle-fill-tokens", help="oracle-ctx-fill의 목표 길이. 쉼표로 이을 수 있다")

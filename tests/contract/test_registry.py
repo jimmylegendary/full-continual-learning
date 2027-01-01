@@ -44,12 +44,20 @@ def test_transformer_is_a_string_path():
     assert path == "fcl.bench.arms.adapter:TransformerAdapter"
 
 
-@pytest.mark.parametrize("group", ["hope", "melete"])
+@pytest.mark.parametrize("group", ["melete"])
 def test_later_groups_say_when(group):
     for call in (registry.group_adapter_path, registry.load_group_adapter):
         with pytest.raises(ContractError, match="P1부터") as caught:
             call(group)
         assert caught.value.code == "GROUP_NOT_AVAILABLE"
+
+
+def test_hope_is_registered_as_a_lazily_loaded_adapter():
+    assert registry.group_adapter_path("hope") == "fcl.model.groups.hope:HopeAdapter"
+    adapter = registry.load_group_adapter("hope")
+    assert (adapter.__module__, adapter.__name__) == ("fcl.model.groups.hope", "HopeAdapter")
+    registry.check_arm("hope", "hope-nosleep")
+    assert registry.PLANNED_GROUPS == {"melete": "P1"}
 
 
 @pytest.mark.parametrize("group", ["", "mamba", "Transformer", "transformer "])
@@ -165,14 +173,15 @@ def test_each_arm_says_from_which_phase_on_it_can_be_there():
     }
     expected = dict.fromkeys(TRANSFORMER_NOW)
     expected |= dict.fromkeys(TRANSFORMER_P0_2, "P0-2")
-    expected |= dict.fromkeys((*TRANSFORMER_P1, *HOPE_ARMS, *MELETE_ARMS), "P1")
+    expected |= dict.fromkeys((*TRANSFORMER_P1, "hope", *MELETE_ARMS), "P1")
+    expected["hope-nosleep"] = None
     assert phases == expected
 
 
 @pytest.mark.parametrize(
     "group, arm",
     [("transformer", a) for a in (*TRANSFORMER_P0_2, *TRANSFORMER_P1)]
-    + [("hope", a) for a in HOPE_ARMS]
+    + [("hope", "hope")]
     + [("melete", a) for a in MELETE_ARMS],
 )
 def test_closed_arms_are_unavailable(group, arm):

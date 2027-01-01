@@ -1,12 +1,12 @@
 """사용자 여정 UJ1 가운데 ①·②·④·⑪을 실제 명령으로 처음부터 끝까지 돈다(docs/21-p1-melete-mvp.md 8.1절).
 
     python -m experiments.p1.uj1.run_uj1 --model-dir <폴더> --base local:<모델 id>[@<revision>] \\
-        --out <새 폴더> [--tokenizer <폴더>] [--arms base,ctx-full,hope,mel-full] [--device cpu]
+        --out <새 폴더> [--tokenizer <폴더>] [--arms base,ctx-full,hope,hope-nosleep,mel-full] [--device cpu]
 
 arm마다 `fcl script`의 process 둘이다. 첫 process가 세션을 열고(①), 조각을 넣고(②), 질문 하나를 묻고(④),
 저장하고 중단한다(⑪). 새 process가 이어받아 복원하고, 같은 질문을 다시 묻고, 그 칸의 과제를 모두 묻고
-닫는다(⑪). 모든 arm의 세션이 끝난 뒤에 arm마다 채점하고(`fcl report`) 원장에 줄을 붙인다
-(`fcl-eval ledger append`). 시험대의 명령은 자식 process로만 부른다.
+닫는다(⑪). hope-nosleep은 이어받은 뒤 한 조각을 철회·교체하고 feed를 닫아 과제를 묻는다. 모든 arm의
+세션이 끝난 뒤에 arm마다 채점하고 원장에 줄을 붙인다. 시험대의 명령은 자식 process로만 부른다.
 
 세계는 dev-A의 첫 seed 하나이고 렌더링은 obs, 칸은 in이다. ④에서 묻는 것은 그 칸의 첫 문항이다. 그것이 새
 개체의 질문인지는 정답 쪽 파일에만 있어, 모든 실행이 끝난 뒤에 읽어 결과에 적는다.
@@ -35,6 +35,7 @@ sys.dont_write_bytecode = True  # 코드 폴더에 파일이 생기면 그 run�
 
 import argparse  # noqa: E402
 import contextlib  # noqa: E402
+import hashlib  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
@@ -54,7 +55,10 @@ from fcl.contracts.errors import (  # noqa: E402
     ContractError,
     FormatError,
 )
+from fcl.contracts.canon import root_id  # noqa: E402
 from fcl.model.data_ext.worlds import MadeWorld, make_world  # noqa: E402
+from fcl.model.contracts.record_checks import check_against_ledger  # noqa: E402
+from fcl.model.contracts.records import RECORDS_FILE, parse_records  # noqa: E402
 from fcl.model.groups.binding import identify_run, registry_state  # noqa: E402
 from fcl.model.groups.placeholder import MARKER_FILE  # noqa: E402
 
@@ -65,15 +69,17 @@ ROOT = Path(__file__).resolve().parents[3]  # 이 스크립트가 든 저장소(
 PARTITION, SEED = "dev-A", 1_000_000
 RENDERING, TIER = "obs", "in"
 SNAPSHOT = "kept"
+REPLACEMENT_TEXT = "A red cube rests on the wooden table."
 GROUP_OF_ARM: Mapping[str, str] = {
     "base": "transformer", "ctx-full": "transformer",
-    "hope": "hope", "mel-full": "melete",
+    "hope": "hope", "hope-nosleep": "hope", "mel-full": "melete",
 }  # fmt: skip
 
 PASS, FAIL, NOT_RUN, PLACEHOLDER = "PASS", "FAIL", "NOT RUN", "PLACEHOLDER"
 CHECKS = (
     "pid-changed", "state-restored", "answer-kept", "run-ok", "scored", "ledger-verified",
 )  # fmt: skip
+HOPE_CHECKS = (*CHECKS, "source-rebuilt", "model-records-matched")
 PLACEHOLDER_CHECK = "placeholder-seen"
 # 다시 물은 뒤의 답이 달라도 raw_text는 같다(처음 생성한 글이다). 그래서 다섯을 모두 견준다
 ANSWER_FIELDS = ("item_id", "raw_text", "retry_texts", "answer_line", "response_kind")
@@ -117,9 +123,111 @@ def pid_changed(script: int, start: int | None, resume: int | None) -> Check:
     return _judged(holds, f"start {start}, resume {resume}, script {script}")
 
 
-def state_restored(saved: str | None, restored: str | None) -> Check:
-    """`save`가 알린 state digest와 새 process의 `restore`가 알린 것이 같은가."""
-    return _judged(saved is not None and saved == restored, f"save {saved}, restore {restored}")
+def state_restored(
+    saved: str | None,
+    restored: str | None,
+    *,
+    saved_snapshot: str | None = None,
+    saved_bundle: str | None = None,
+    suspended: Mapping | None = None,
+    resumed: Mapping | None = None,
+    explicit: Mapping | None = None,
+    suspend_event: Mapping | None = None,
+    resume_event: Mapping | None = None,
+    restore_events: Sequence[Mapping] | None = None,
+    done_after_suspend: bool | None = None,
+) -> Check:
+    """저장·중단·자동 복원·명시적 복원이 같은 저장본을 가리키는가."""
+    basic = saved is not None and saved == restored
+    details_given = any(
+        value is not None
+        for value in (
+            saved_snapshot, saved_bundle, suspended, resumed, explicit, suspend_event,
+            resume_event, restore_events, done_after_suspend,
+        )
+    )
+    if not details_given:
+        return _judged(basic, f"save {saved}, restore {restored}")
+    same = basic and saved_snapshot == SNAPSHOT and isinstance(saved_bundle, str)
+    same = same and isinstance(suspended, Mapping) and suspended.get("run_state") == "SUSPENDED"
+    same = same and isinstance(resumed, Mapping) and isinstance(explicit, Mapping)
+    if same:
+        same = same and isinstance(suspend_event, Mapping) and (
+            suspend_event.get("snapshot") == saved_snapshot
+            and suspend_event.get("bundle_sha256") == saved_bundle
+            and suspend_event.get("state_digest") == saved
+        )
+        same = same and resumed.get("snapshot") == saved_snapshot and resumed.get("state_digest") == saved
+        same = same and explicit.get("snapshot") == saved_snapshot and explicit.get("state_digest") == saved
+        same = same and isinstance(resume_event, Mapping) and (
+            resume_event.get("snapshot") == saved_snapshot
+            and resume_event.get("bundle_sha256") == saved_bundle
+        )
+        same = same and isinstance(restore_events, Sequence) and len(restore_events) == 2
+        if same:
+            same = all(
+                isinstance(found, Mapping)
+                and found.get("snapshot") == saved_snapshot
+                and found.get("bundle_sha256") == saved_bundle
+                and found.get("state_digest") == saved
+                for found in restore_events
+            )
+    same = same and done_after_suspend is False
+    return _judged(
+        same,
+        f"save {saved}, restored {restored}; snapshot/bundle and suspend/resume/restore "
+        f"{'match' if same else 'differ'}",
+    )
+
+
+def _result(record: Mapping | None) -> Mapping | None:
+    """`fcl script` 줄의 결과. 없거나 객체가 아니면 None이다."""
+    found = (record or {}).get("result") if isinstance(record, Mapping) else None
+    return found if isinstance(found, Mapping) else None
+
+
+def _line_codes(records: Sequence[Mapping | None]) -> list[int | None]:
+    return [record.get("exit_code") if isinstance(record, Mapping) else None for record in records]
+
+
+def _lines_succeeded(records: Sequence[Mapping | None]) -> bool:
+    return bool(records) and all(
+        isinstance(record, Mapping)
+        and record.get("exit_code") == 0
+        and record.get("error") is None
+        for record in records
+    )
+
+
+def _tasks_succeeded(result: Mapping | None, item_ids: Sequence[str]) -> bool:
+    answers = result.get("answers") if isinstance(result, Mapping) else None
+    return (
+        isinstance(answers, list)
+        and len(answers) == len(item_ids)
+        and [answer.get("item_id") for answer in answers if isinstance(answer, Mapping)] == list(item_ids)
+        and all(
+            isinstance(answer, Mapping)
+            and answer.get("response_kind") != "unavailable"
+            and all(name in answer for name in ANSWER_FIELDS)
+            for answer in answers
+        )
+    )
+
+
+def _one_event(events: Sequence[Mapping], name: str) -> Mapping | None:
+    found = [row for row in events if row.get("event") == name]
+    return found[0] if len(found) == 1 else None
+
+
+def _jsonl(path: Path) -> list[dict]:
+    """개행으로 끝나는 JSONL 파일을 읽는다."""
+    data = path.read_bytes()
+    if data and not data.endswith(b"\n"):
+        raise ValueError("incomplete JSONL")
+    rows = [json.loads(line) for line in data.splitlines()]
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError("JSONL rows are objects")
+    return rows
 
 
 def answer_kept(first: Mapping | None, again: Mapping | None) -> Check:
@@ -133,37 +241,125 @@ def answer_kept(first: Mapping | None, again: Mapping | None) -> Check:
     return _judged(not different, f"다른 칸: {', '.join(different) or '없음'}")
 
 
-def run_ok(codes: Sequence[int | None], done: Mapping | None) -> Check:
+def run_ok(
+    codes: Sequence[int | None],
+    done: Mapping | None,
+    *,
+    line_codes: Sequence[int | None] | None = None,
+    expected_run_id: str | None = None,
+    expected_world_hash: str | None = None,
+    manifest: Mapping | None = None,
+    flow_ok: bool | None = None,
+) -> Check:
     """세션의 process 둘이 0으로 끝났고(한도를 넘겨 끝낸 것은 null이다) DONE이 OK인가."""
     if done is None:
         return Check(FAIL, f"DONE이 없다(종료 코드 {list(codes)})")
+    good = list(codes) == [0, 0] and done.get("status") == "OK"
+    if line_codes is not None:
+        good = good and bool(line_codes) and all(code == 0 for code in line_codes)
+    if expected_run_id is not None:
+        good = good and done.get("run_id") == expected_run_id
+        good = good and isinstance(manifest, Mapping) and manifest.get("run_id") == expected_run_id
+    if expected_world_hash is not None:
+        good = good and isinstance(manifest, Mapping) and (
+            manifest.get("data", {}).get("world_sha256") == expected_world_hash
+        )
+    if flow_ok is not None:
+        good = good and flow_ok
     return _judged(
-        list(codes) == [0, 0] and done.get("status") == "OK",
-        f"종료 코드 {list(codes)}, DONE {done.get('status')}: {done.get('reason')}",
+        good,
+        f"종료 코드 {list(codes)}, DONE {done.get('status')}: {done.get('reason')}"
+        + ("; script/result sequence matches" if line_codes is not None else ""),
     )
 
 
-def scored(code: int | None, result: Mapping | None) -> Check:
+def scored(
+    code: int | None,
+    result: Mapping | None,
+    *,
+    meta: Mapping | None = None,
+    item_ids: Sequence[str] | None = None,
+) -> Check:
     """채점의 종료 코드가 0이고 INVALID의 사유가 없고 장부가 맞는가."""
     if not isinstance(result, Mapping):
         return Check(FAIL, f"채점 결과가 없거나 형식이 잘못됨(종료 코드 {code})")
     reasons, matched = result.get("invalid_reasons"), result.get("ledger_match")
     if not isinstance(reasons, list) or type(matched) is not bool:
         return Check(FAIL, f"채점 결과의 invalid_reasons 또는 ledger_match 형식이 잘못됨(종료 코드 {code})")
-    return _judged(
-        code == 0 and reasons == [] and matched is True,
-        f"종료 코드 {code}, invalid_reasons {reasons}, ledger_match {matched}",
-    )
+    good = code == 0 and reasons == [] and matched is True
+    why = f"종료 코드 {code}, invalid_reasons {reasons}, ledger_match {matched}"
+    if meta is not None or item_ids is not None:
+        if not isinstance(meta, Mapping):
+            return Check(FAIL, f"score_meta 형식이 잘못됨(종료 코드 {code})")
+        expected = {
+            "code_dirty": False,
+            "weights_origin": "random-init",
+            "rehearsal": True,
+            "interim": False,
+            "question_match": True,
+            "stream_match": False,
+            "evidence_eligible": False,
+        }
+        differences = [name for name, value in expected.items() if meta.get(name) != value]
+        difference = meta.get("stream_difference")
+        if (
+            not isinstance(difference, Mapping)
+            or difference.get("kind") != "rebuild"
+            or difference.get("tier") != TIER
+        ):
+            differences.append("stream_difference")
+        blockers = meta.get("evidence_blockers")
+        if not isinstance(blockers, list) or not {"weights_origin", "stream_match"}.issubset(blockers):
+            differences.append("evidence_blockers")
+        if item_ids is not None:
+            tiers = result.get("tiers")
+            in_tier = tiers.get(TIER) if isinstance(tiers, Mapping) else None
+            by_type = in_tier.get("by_type") if isinstance(in_tier, Mapping) else None
+            if not isinstance(by_type, Mapping):
+                differences.append("in tier")
+            else:
+                counts = [row.get("n") for row in by_type.values() if isinstance(row, Mapping)]
+                if len(counts) != len(by_type) or any(type(count) is not int or count < 0 for count in counts):
+                    differences.append("in question count format")
+                elif sum(counts) != len(item_ids):
+                    differences.append("in question count")
+            items = result.get("items")
+            if (
+                not isinstance(items, list)
+                or len(items) != len(item_ids)
+                or any(not isinstance(row, Mapping) for row in items)
+                or {row.get("item_id") for row in items if isinstance(row, Mapping)} != set(item_ids)
+            ):
+                differences.append("in question rows")
+            if result.get("status") != "NOT RUN" or result.get("grade") != 0:
+                differences.append("result grade/status")
+        good = good and not differences
+        why += f", score_meta differences {differences or 'none'}"
+    return _judged(good, why)
 
 
 def ledger_verified(
-    appended: int | None, verified: int | None, run_ids: Sequence[str], run_id: str
+    appended: int | None,
+    verified: int | None,
+    run_ids: Sequence[str],
+    run_id: str,
+    *,
+    require_head: bool = False,
+    head: str | None = None,
+    row: Mapping | None = None,
+    expected_row: Mapping | None = None,
 ) -> Check:
     """줄을 붙인 것과 사슬의 확인이 0으로 끝났고 이 run의 줄이 하나 있는가."""
     rows = run_ids.count(run_id)
+    good = appended == 0 and verified == 0 and rows == 1
+    if require_head:
+        good = good and isinstance(head, str) and bool(_HEAD.fullmatch(f"끝 hash: {head}"))
+    if expected_row is not None:
+        good = good and isinstance(row, Mapping) and all(row.get(name) == value for name, value in expected_row.items())
     return _judged(
-        appended == 0 and verified == 0 and rows == 1,
-        f"종료 코드 append {appended}, verify {verified}, 이 run의 줄 {rows}개",
+        good,
+        f"종료 코드 append {appended}, verify {verified}, 이 run의 줄 {rows}개"
+        + (f", row fields {'match' if row is not None and expected_row is not None and all(row.get(k) == v for k, v in expected_row.items()) else 'differ'}" if expected_row is not None else ""),
     )
 
 
@@ -201,18 +397,251 @@ def placeholder_seen(
     )
 
 
-def refused_start(record: Mapping | None, expected: str) -> Check:
+def refused_start(
+    record: Mapping | None,
+    expected: str,
+    *,
+    script_exit: int | None = None,
+) -> Check:
     """`session start`가 예상한 코드로 거부됐으면 NOT RUN이다."""
-    error = (record or {}).get("error")
+    if not isinstance(record, Mapping):
+        return Check(FAIL, f"session start의 {expected} 거부 응답이 없다")
+    error = record.get("error")
     if error is None:
         return Check(FAIL, f"session start의 {expected} 거부 응답이 없다")
-    status = NOT_RUN if error["code"] == expected else FAIL
+    matches = error.get("code") == expected
+    if script_exit is not None:
+        matches = matches and record.get("expected") is True and script_exit == 0
+    elif "expected" in record:
+        matches = matches and record.get("expected") is True
+    status = NOT_RUN if matches else FAIL
     return Check(status, f"session start: {error['code']}: {error['message']}")
+
+
+def _source_rebuilt(
+    state_dir: Path,
+    run_dir: Path,
+    *,
+    piece_ids: Sequence[str],
+    root_a: str,
+    root_b: str,
+    root_c: str,
+    k_w: int,
+) -> Check:
+    """SourceLedger·events·model records의 두 rebuild가 같은 live root를 썼는가."""
+    try:
+        source = _jsonl(state_dir / "source_ledger.jsonl")
+        events = _jsonl(run_dir / "events.jsonl")
+        records = parse_records((run_dir / RECORDS_FILE).read_bytes())
+        count = len(piece_ids)
+        if count < 2 or type(k_w) is not int or k_w < 1:
+            return Check(FAIL, "source/rebuild 입력 개수 또는 k_w가 올바르지 않음")
+        initial = source[:count]
+        if len(initial) != count or any(row.get("action") != "add" for row in initial):
+            return Check(FAIL, f"source ledger: 처음 {count}개 행이 add가 아님")
+        roots = []
+        for place, row in enumerate(initial):
+            if row.get("origin") != "observed" or row.get("piece_id") != piece_ids[place]:
+                return Check(FAIL, f"source ledger: add 행 {place + 1}의 ID가 다름")
+            if root_id(row.get("piece_id"), row.get("text")) != row.get("root_id"):
+                return Check(FAIL, f"source ledger: add 행 {place + 1}의 root가 다름")
+            roots.append(row["root_id"])
+        if len(set(roots)) != count or roots[:2] != [root_a, root_b]:
+            return Check(FAIL, "source ledger: A/B root 순서 또는 고유성이 다름")
+        if root_c in roots or root_a == root_b or root_b == root_c:
+            return Check(FAIL, "source ledger: 교체 root가 기존 root와 겹침")
+        operations = source[count:]
+        if len(operations) != 2:
+            return Check(FAIL, f"source ledger: 예상한 2개 변경 대신 {len(operations)}개")
+        retract, replace = operations
+        if (retract.get("action"), retract.get("root_id")) != ("retract", root_a):
+            return Check(FAIL, f"source ledger: 철회 행 {count + 1}이 다름")
+        if (
+            replace.get("action"), replace.get("replaces"), replace.get("root_id")
+        ) != ("replace", root_b, root_c):
+            return Check(FAIL, f"source ledger: 교체 행 {count + 2}가 다름")
+        replacement_piece_id = initial[1].get("piece_id")
+        if (
+            replace.get("piece_id") != replacement_piece_id
+            or replace.get("text") != REPLACEMENT_TEXT
+            or root_id(replace.get("piece_id"), replace.get("text")) != root_c
+        ):
+            return Check(FAIL, f"source ledger: 교체 행 {count + 2}의 piece/text/root가 다름")
+
+        rebuild_events = [row for row in events if row.get("event") == "rebuild"]
+        expected_a = [root for root in roots if root != root_a]
+        expected_c = [root_c if root == root_b else root for root in expected_a]
+        event_shape = [
+            (row.get("reason"), row.get("root_id"), row.get("count"))
+            for row in rebuild_events
+        ]
+        if event_shape != [
+            ("source_retract", root_a, count - 1),
+            ("source_replace", root_b, count - 1),
+        ]:
+            return Check(FAIL, "events: rebuild order, root, or live count differs")
+
+        pieces = [row for row in records if row["record_type"] == "piece"]
+        rebuilds = [row for row in records if row["record_type"] == "rebuild"]
+        feed_ends = [row for row in records if row["record_type"] == "feed-end"]
+        if len(pieces) != count or len(rebuilds) != 2 or len(feed_ends) != 2:
+            return Check(FAIL, "model records: piece, rebuild, or feed-end count differs")
+        if [row["piece_id"] for row in pieces] != list(piece_ids):
+            return Check(FAIL, "model records: piece order differs")
+        if [row["root_id"] for row in pieces] != roots:
+            return Check(FAIL, "model records: piece roots differ")
+        for place, (record, root_set, removed, added) in enumerate(
+            zip(rebuilds, (expected_a, expected_c), (root_a, root_b), (None, root_c), strict=True),
+            start=1,
+        ):
+            writes = record.get("writes")
+            if (
+                record.get("root_id") != removed
+                or record.get("replacement_root_id") != added
+                or not isinstance(writes, list)
+                or len(writes) != 1
+                or writes[0].get("source_root_ids") != root_set
+                or writes[0].get("steps") != k_w * (count - 1)
+            ):
+                return Check(FAIL, f"model records: rebuild {place} root set or step count differs")
+            expected_experience = count if place == 1 else count + 1
+            if record["clocks"].get("experience") != expected_experience:
+                return Check(FAIL, f"model records: rebuild {place} experience clock differs")
+            if record["clocks"].get("sleep") != 0:
+                return Check(FAIL, f"model records: rebuild {place} Sleep clock is not zero")
+        if feed_ends[0]["clocks"].get("experience") != count:
+            return Check(FAIL, "model records: first feed-end experience clock differs")
+        if feed_ends[1]["clocks"].get("experience") != count + 1:
+            return Check(FAIL, "model records: reopened feed-end experience clock differs")
+        if any(row["clocks"].get("sleep") != 0 for row in records):
+            return Check(FAIL, "model records: Sleep clock is not zero")
+        if [row["seq"] for row in records] != list(range(1, len(records) + 1)):
+            return Check(FAIL, "model records: seq is not continuous")
+        return Check(
+            PASS,
+            f"source add {count}, retract/replace 2; rebuild events/records 2; feed-end 2; "
+            f"live after each rebuild {count - 1}; k_w {k_w}",
+        )
+    except Exception as error:
+        code = error.code if isinstance(error, ContractError) else type(error).__name__
+        return Check(FAIL, f"source/model records check failed ({code})")
+
+
+def _model_records_matched(
+    run_dir: Path,
+    item_ids: Sequence[str] | None = None,
+    first_answer: Mapping | None = None,
+) -> Check:
+    """DONE seal, defined run identity, event/questions and recorded metrics agree."""
+    try:
+        done = _json_file(run_dir / "DONE")
+        if not isinstance(done, Mapping) or not isinstance(done.get("outputs"), Mapping):
+            return Check(FAIL, "DONE outputs are absent or malformed")
+        data = (run_dir / RECORDS_FILE).read_bytes()
+        if done["outputs"].get(RECORDS_FILE) != hashlib.sha256(data).hexdigest():
+            return Check(FAIL, "DONE model-record hash differs")
+        rows = parse_records(data)
+        metrics = ledger.parse_metrics((run_dir / "metrics.jsonl").read_bytes())
+        check_against_ledger(rows, metrics)
+        identity = identify_run(run_dir)
+        if (identity.group, identity.arm, identity.kind) != ("hope", "hope-nosleep", "defined"):
+            return Check(FAIL, "run identity is not the defined hope-nosleep arm")
+        if (run_dir / "placeholder.json").exists():
+            return Check(FAIL, "defined run has a placeholder marker")
+        if not rows or rows[0]["record_type"] != "arm":
+            return Check(FAIL, "model records have no leading arm row")
+        if rows[0]["manifest"].get("name") != "hope-nosleep":
+            return Check(FAIL, "model arm record names another arm")
+
+        events = _jsonl(run_dir / "events.jsonl")
+        asked = [row for row in events if row.get("event") == "asked"]
+        event_ids = [row.get("item_id") for row in asked]
+        question_ids = [row["item_id"] for row in rows if row["record_type"] == "question"]
+        if event_ids != question_ids:
+            return Check(FAIL, "asked events and model question order differ")
+        if item_ids is not None:
+            expected_ids = list(item_ids)
+            if not expected_ids or event_ids != [expected_ids[0], expected_ids[0], *expected_ids, *expected_ids]:
+                return Check(FAIL, "asked event sequence does not cover both tasks and repeated item")
+            generated = {
+                (row.get("item_or_piece_id"), row.get("ask_index"))
+                for row in metrics
+                if row.get("row_type") == "call"
+                and row.get("segment") == "task"
+                and not row.get("probe")
+                and row.get("call_kind") == "generate"
+            }
+            indices: dict[str, int] = {}
+            required = set()
+            for item_id in event_ids:
+                indices[item_id] = indices.get(item_id, 0) + 1
+                required.add((item_id, indices[item_id]))
+            if not required.issubset(generated):
+                return Check(FAIL, "a question request has no generate call")
+            predictions = _jsonl(run_dir / scoring.PREDICTIONS_FILE)
+            reasks = _jsonl(run_dir / "outputs" / "reasks.jsonl")
+            prediction_ids = [row.get("item_id") for row in predictions]
+            if (
+                len(predictions) != len(expected_ids)
+                or set(prediction_ids) != set(expected_ids)
+                or any(row.get("tier") != TIER or row.get("response_kind") == "unavailable" for row in predictions)
+                or len(reasks) != len(expected_ids) + 2
+                or any(row.get("tier") != TIER or row.get("answer", {}).get("response_kind") == "unavailable" for row in reasks)
+            ):
+                return Check(FAIL, "predictions/reasks counts or response kinds differ")
+            if not reasks or reasks[0].get("item_id") != expected_ids[0] or reasks[0].get("ask_index") != 2:
+                return Check(FAIL, "the first repeated request is not ask_index 2")
+            second_event = asked[1] if len(asked) > 1 else {}
+            if reasks[0].get("state_digest") != second_event.get("state_digest"):
+                return Check(FAIL, "ask_index 2 state digest differs from its event")
+            by_id = {row.get("item_id"): row for row in predictions}
+            prediction = by_id.get(expected_ids[0], {})
+            repeated = reasks[0].get("answer", {})
+            fields = ("raw_text", "retry_texts", "response_kind")
+            if any(prediction.get(name) != repeated.get(name) for name in fields):
+                return Check(FAIL, "first prediction and ask_index 2 answer differ")
+            if isinstance(first_answer, Mapping) and any(
+                prediction.get(name) != first_answer.get(name) for name in fields
+            ):
+                return Check(FAIL, "first script answer and prediction differ")
+            last_feed_close = max(
+                (index for index, row in enumerate(events) if row.get("event") == "segment-close" and row.get("segment") == "feed"),
+                default=-1,
+            )
+            feed_close_count = sum(
+                row.get("event") == "segment-close" and row.get("segment") == "feed"
+                for row in events
+            )
+            if (
+                feed_close_count != 2
+                or not asked
+                or last_feed_close < 0
+                or max(index for index, row in enumerate(events) if row.get("event") == "asked") <= last_feed_close
+            ):
+                return Check(FAIL, "last question event is before the final feed close")
+            feed_rows = [
+                index for index, row in enumerate(metrics)
+                if row.get("row_type") == "segment" and row.get("segment") == "feed"
+            ]
+            task_rows = [
+                index for index, row in enumerate(metrics)
+                if row.get("row_type") == "segment" and row.get("segment") == "task"
+            ]
+            if len(feed_rows) != 2 or not task_rows or max(feed_rows) >= max(task_rows):
+                return Check(FAIL, "task segment does not follow the final feed segment")
+        return Check(PASS, f"DONE hash and model/metrics/question records match ({len(rows)} rows)")
+    except Exception as error:
+        code = error.code if isinstance(error, ContractError) else type(error).__name__
+        return Check(FAIL, f"model-record check failed ({code})")
 
 
 def names_of(arm: str) -> tuple[str, ...]:
     """그 arm의 항목."""
-    return (*CHECKS, PLACEHOLDER_CHECK) if arm == "mel-full" else CHECKS
+    if arm == "mel-full":
+        return (*CHECKS, PLACEHOLDER_CHECK)
+    if arm == "hope-nosleep":
+        return HOPE_CHECKS
+    return CHECKS
 
 
 def status_of(arm: str, checks: Mapping[str, Check]) -> str:
@@ -328,6 +757,20 @@ def _json_file(path: Path) -> dict | None:
     return found if isinstance(found, dict) else None
 
 
+def _sha256(path: Path) -> str | None:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _safe_records(run_dir: Path) -> list[dict]:
+    try:
+        return parse_records((run_dir / RECORDS_FILE).read_bytes())
+    except (ContractError, OSError, ValueError):
+        return []
+
+
 class Journey:
     def __init__(self, plan: Plan):
         self.plan, self.out = plan, plan.out
@@ -337,6 +780,8 @@ class Journey:
         self.commands: list[dict] = []
         self.seen: dict[str, dict] = {arm: {} for arm in plan.arms}  # arm마다 모은 사실
         self.head: str | None = None  # 원장의 끝 hash
+        self.append_heads: dict[str, str | None] = {}
+        self.ledger_rows: list[dict] = []
 
     # 자리
 
@@ -381,6 +826,7 @@ class Journey:
             {
                 "argv": [self.mask(word) for word in argv],
                 "exit_code": record and record.get("exit_code"),  # null은 돌지 않은 줄이다
+                "expected": record and record.get("expected"),
                 "error": record and record.get("error") and {
                     name: self.mask(text) for name, text in record["error"].items()
                 },
@@ -402,6 +848,11 @@ class Journey:
 
     def sessions(self, arm: str, world: MadeWorld, item: str) -> None:
         """①②④⑪을 process 둘로 돈다. 첫 process가 실패하면 둘째는 돌지 않는다."""
+        seen = self.seen[arm]
+        seen["world_hash"] = world.world_sha256
+        if arm == "hope-nosleep":
+            self.hope_sessions(world, item)
+            return
         on = ("--state", self.out / "state" / arm)
         questions = world.folder / files.QUESTION_FILES["gen"]
         ask = ("ask", *on, "--set", questions, "--item", item, "--trace")
@@ -413,9 +864,9 @@ class Journey:
             ("save", *on, "--snapshot", SNAPSHOT),
             ("session", "stop", *on),
         ])  # fmt: skip
-        seen = self.seen[arm]
         seen["answer"], seen["saved"] = _answer(rows[3]), _digest(rows[4])
         seen["codes"] = [first.code]
+        seen["line_codes"] = _line_codes(rows)
         if first.code != 0:
             return
         second, rows = self.script(arm, "second", [
@@ -427,14 +878,193 @@ class Journey:
             ("session", "stop", *on),
         ])  # fmt: skip
         seen["codes"].append(second.code)
+        seen["line_codes"].extend(_line_codes(rows))
         seen["restored"], seen["again"] = _digest(rows[1]), _answer(rows[3])
+
+    def hope_sessions(self, world: MadeWorld, item: str) -> None:
+        """HOPE의 ①②④⑪ 및 철회·교체 경로를 두 개의 fcl script로 실행한다."""
+        plan = self.plan
+        arm = "hope-nosleep"
+        seen = self.seen[arm]
+        on = ("--state", self.out / "state" / arm)
+        questions = world.folder / files.QUESTION_FILES["gen"]
+        ask = ("ask", *on, "--set", questions, "--item", item, "--trace")
+        close = ("experience", "close", *on)
+        cut = files.read_cuts(world.folder / files.CUTS_FILE)[RENDERING][TIER]
+        item_ids = tuple(cut["item_ids"])
+        piece_count = cut["pieces"]
+        seen.update(item_ids=item_ids, piece_count=piece_count)
+
+        first, rows = self.script(arm, "first", [
+            (*self.opening(arm, world), "--mode", "gen"),
+            ("experience", "add", *on, "--session-file", world.folder / files.STREAM_FILES[RENDERING]),
+            close, ask,
+            ("save", *on, "--snapshot", SNAPSHOT),
+            ("session", "stop", *on),
+        ])  # fmt: skip
+        seen["answer"] = _answer(rows[3])
+        save_result = _result(rows[4])
+        seen["saved"] = _digest(rows[4])
+        seen["saved_snapshot"] = save_result.get("snapshot") if save_result else None
+        seen["saved_bundle"] = save_result.get("bundle_sha256") if save_result else None
+        seen["codes"] = [first.code]
+        seen["line_codes"] = _line_codes(rows)
+        seen["done_after_suspend"] = (self.run_dir(arm) / "DONE").exists()
+        start_result = _result(rows[0])
+        add_result = _result(rows[1])
+        stop_result = _result(rows[5])
+        seen["first_stop"] = stop_result
+        pieces = add_result.get("pieces") if add_result else None
+        served_w = start_result.get("served_w") if start_result else None
+        seen["served_w"] = served_w
+        if first.code != 0 or not _lines_succeeded(rows) or first.code is None:
+            seen["first_flow_ok"] = False
+            return
+        if (
+            not isinstance(start_result, Mapping)
+            or not isinstance(add_result, Mapping)
+            or add_result.get("added") != piece_count
+            or not isinstance(pieces, list)
+            or len(pieces) != piece_count
+            or type(served_w) is not int
+            or not 2 <= served_w
+            or not isinstance(save_result, Mapping)
+            or seen["saved_snapshot"] != SNAPSHOT
+            or not isinstance(seen["saved_bundle"], str)
+            or not isinstance(seen["saved"], str)
+            or not isinstance(stop_result, Mapping)
+            or stop_result.get("run_state") != "SUSPENDED"
+            or start_result.get("run_id") != self.run_id(arm)
+            or stop_result.get("run_id") != self.run_id(arm)
+            or "done" in stop_result
+            or (self.run_dir(arm) / "DONE").exists()
+        ):
+            seen["first_flow_ok"] = False
+            return
+        roots = [piece.get("root_id") for piece in pieces if isinstance(piece, Mapping)]
+        piece_ids = [piece.get("piece_id") for piece in pieces if isinstance(piece, Mapping)]
+        if (
+            len(roots) != piece_count
+            or len(piece_ids) != piece_count
+            or not all(isinstance(value, str) and value for value in roots + piece_ids)
+            or len(set(roots)) != piece_count
+            or len(set(piece_ids)) != piece_count
+        ):
+            seen["first_flow_ok"] = False
+            return
+        stream = files.read_stream(world.folder / files.STREAM_FILES[RENDERING])
+        by_piece = {piece.piece_id: piece for piece in stream[:piece_count]}
+        if any(piece_id not in by_piece for piece_id in piece_ids):
+            seen["first_flow_ok"] = False
+            return
+        expected_roots = [root_id(piece_id, by_piece[piece_id].text) for piece_id in piece_ids]
+        if roots != expected_roots:
+            seen["first_flow_ok"] = False
+            return
+        root_a, root_b = roots[:2]
+        replacement_root = root_id(piece_ids[1], REPLACEMENT_TEXT)
+        if replacement_root in roots or by_piece[piece_ids[1]].text == REPLACEMENT_TEXT:
+            seen["first_flow_ok"] = False
+            return
+        token_count = TokenCounter(plan.model).count(REPLACEMENT_TEXT)
+        if not 2 <= token_count <= served_w:
+            seen["first_flow_ok"] = False
+            return
+        seen.update(
+            roots=roots, piece_ids=piece_ids, root_a=root_a, root_b=root_b,
+            root_c=replacement_root, first_flow_ok=True,
+        )
+        suspend_event = self._events(arm)
+        suspends = [row for row in suspend_event if row.get("event") == "suspend"]
+        if len(suspends) != 1:
+            seen["first_flow_ok"] = False
+            return
+        seen["suspend_event"] = suspends[0]
+        if (
+            suspends[0].get("snapshot") != seen["saved_snapshot"]
+            or suspends[0].get("bundle_sha256") != seen["saved_bundle"]
+            or suspends[0].get("state_digest") != seen["saved"]
+        ):
+            seen["first_flow_ok"] = False
+            return
+        replacement = self.out / "scripts" / "hope-nosleep-replacement.txt"
+        replacement.write_bytes(REPLACEMENT_TEXT.encode("utf-8"))
+        if replacement.read_bytes() != REPLACEMENT_TEXT.encode("utf-8"):
+            seen["first_flow_ok"] = False
+            return
+
+        second, rows = self.script(arm, "second", [
+            ("session", "resume", *on, "--run", self.run_dir(arm), "--model-dir", plan.model,
+             "--on-stop", "close"),
+            ("restore", *on, "--snapshot", SNAPSHOT),
+            close, ask,
+            ("task", *on, "--set", questions),
+            ("source", "retract", *on, "--root", root_a),
+            ("source", "replace", *on, "--root", root_b, "--file", replacement),
+            close,
+            ("task", *on, "--set", questions),
+            ("session", "stop", *on),
+        ])  # fmt: skip
+        seen["codes"].append(second.code)
+        seen["line_codes"] = [*seen["line_codes"], *_line_codes(rows)]
+        resume_result = _result(rows[0])
+        seen["resume_run_id"] = resume_result.get("run_id") if resume_result else None
+        seen["resume_restored"] = resume_result.get("restored") if resume_result else None
+        explicit_result = _result(rows[1])
+        seen["explicit_restored"] = explicit_result
+        seen["restored"] = _digest(rows[1])
+        seen["closed_after_restore"] = _digest(rows[2])
+        seen["again"] = _answer(rows[3])
+        seen["second_stop"] = _result(rows[9])
+        retract_result = _result(rows[5])
+        replace_result = _result(rows[6])
+        seen["rebuild_cli_ok"] = (
+            isinstance(retract_result, Mapping)
+            and retract_result.get("retracted_root_id") == root_a
+            and retract_result.get("pieces") == piece_count - 1
+            and isinstance(replace_result, Mapping)
+            and replace_result.get("retracted_root_id") == root_b
+            and replace_result.get("root_id") == replacement_root
+            and replace_result.get("pieces") == piece_count - 1
+        )
+        seen["tasks_ok"] = _tasks_succeeded(_result(rows[4]), item_ids) and _tasks_succeeded(
+            _result(rows[8]), item_ids
+        )
+        events = self._events(arm)
+        seen["resume_event"] = _one_event(events, "resume")
+        seen["restore_events"] = [row for row in events if row.get("event") == "restore"]
+        final_stop = seen["second_stop"]
+        seen["flow_ok"] = (
+            second.code == 0
+            and _lines_succeeded(rows)
+            and seen.get("first_flow_ok") is True
+            and seen.get("rebuild_cli_ok") is True
+            and seen.get("closed_after_restore") == seen.get("saved")
+            and seen["tasks_ok"]
+            and seen["resume_run_id"] == self.run_id(arm)
+            and isinstance(final_stop, Mapping)
+            and final_stop.get("run_id") == self.run_id(arm)
+            and final_stop.get("run_state") == "OK"
+            and isinstance(final_stop.get("done"), Mapping)
+            and final_stop["done"].get("status") == "OK"
+        )
+
+    def _events(self, arm: str) -> list[dict]:
+        try:
+            return _jsonl(self.run_dir(arm) / "events.jsonl")
+        except Exception:
+            return []
 
     def unavailable(self, arm: str, world: MadeWorld, expected: str) -> Check:
         """실제 명령이 예상한 코드로 거부하는지 본다."""
-        _, (record,) = self.script(
+        ended, (record,) = self.script(
             arm, "start", [self.opening(arm, world)], refused=expected
         )
-        found = refused_start(record, expected)
+        found = refused_start(record, expected, script_exit=ended.code)
+        if ended.code is None:
+            found = Check(FAIL, f"session start script timed out; expected {expected}")
+        if self.run_dir(arm).exists() or (self.out / "state" / arm).exists():
+            found = Check(FAIL, f"session start refusal {expected} left run/state output")
         return Check(found.status, self.mask(found.why))
 
     # 채점과 원장
@@ -442,16 +1072,40 @@ class Journey:
     def score(self, arm: str, world: MadeWorld) -> None:
         run, seen = self.run_dir(arm), self.seen[arm]
         oracle = ("--oracle-dir", world.folder / "oracle")
-        seen["scored_with"] = self.command(arm, "fcl", "report", "--run", run, *oracle, "--json").code
+        if arm == "hope-nosleep":
+            scored_command = self.command(
+                arm, "fcl-eval", "score", "--run-dir", run, *oracle, "--mode", "gen",
+            )
+        else:
+            scored_command = self.command(arm, "fcl", "report", "--run", run, *oracle, "--json")
+        seen["scored_with"] = scored_command.code
         try:
             seen["result"] = scoring.read_result(run / scoring.RESULT_FILE)
         except (ContractError, OSError):
             return
+        if arm == "hope-nosleep":
+            seen["score_meta"] = _json_file(run / "score_meta.json")
+            should_append = scored(
+                scored_command.code, seen["result"],
+                meta=seen["score_meta"], item_ids=seen.get("item_ids"),
+            ).status == PASS
+        else:
+            should_append = (
+                scored_command.code == 0
+                and isinstance(seen["result"], Mapping)
+                and seen["result"].get("invalid_reasons") == []
+                and seen["result"].get("ledger_match") is True
+            )
+        if not should_append:
+            return
         added = self.command(
-            arm, "fcl-eval", "ledger", "append", "--run-dir", run, *oracle, "--ledger", self.ledger,
+            arm, "fcl-eval", "ledger", "append", "--run-dir", run, *oracle,
+            "--ledger", self.ledger, "--phase", "P0",
         )  # fmt: skip
         seen["appended"] = added.code
-        if told := _HEAD.search(added.stdout):
+        told = _HEAD.search(added.stdout)
+        self.append_heads[self.run_id(arm)] = told[1] if told else None
+        if told:
             self.head = told[1]
 
     @property
@@ -461,12 +1115,15 @@ class Journey:
     def verify(self) -> tuple[int | None, list[str]]:
         """(사슬의 확인의 종료 코드, 원장의 줄마다의 run id). 끝 줄은 밖에 적어 둔 끝 hash로 본다."""
         if not self.ledger.exists():
+            self.ledger_rows = []
             return None, []
         head = () if self.head is None else ("--expected-head", self.head)
         ended = self.command(None, "fcl-eval", "ledger", "verify", "--ledger", self.ledger, *head)
         try:
-            return ended.code, [row["run_id"] for row in ledger.verify_ledger(self.ledger.read_bytes())]
+            self.ledger_rows = ledger.verify_ledger(self.ledger.read_bytes())
+            return ended.code, [row["run_id"] for row in self.ledger_rows]
         except ContractError:
+            self.ledger_rows = []
             return ended.code, []
 
     # 판정
@@ -483,22 +1140,83 @@ class Journey:
 
     def judge(self, arm: str, verified: tuple[int | None, list[str]], asked: int) -> dict[str, Check]:
         seen, pids = self.seen[arm], self.pids(arm)
-        done, result = _json_file(self.run_dir(arm) / "DONE"), seen.get("result")
+        run = self.run_dir(arm)
+        done, result = _json_file(run / "DONE"), seen.get("result")
+        manifest = _json_file(run / "manifest.json")
+        restore_facts = {}
+        if arm == "hope-nosleep":
+            restore_facts = {
+                "saved_snapshot": seen.get("saved_snapshot"),
+                "saved_bundle": seen.get("saved_bundle"),
+                "suspended": seen.get("first_stop"),
+                "resumed": seen.get("resume_restored"),
+                "explicit": seen.get("explicit_restored"),
+                "suspend_event": seen.get("suspend_event"),
+                "resume_event": seen.get("resume_event"),
+                "restore_events": seen.get("restore_events"),
+                "done_after_suspend": seen.get("done_after_suspend"),
+            }
         found = {
             "pid-changed": pid_changed(os.getpid(), pids["start"], pids["resume"]),
-            "state-restored": state_restored(seen.get("saved"), seen.get("restored")),
+            "state-restored": state_restored(seen.get("saved"), seen.get("restored"), **restore_facts),
             "answer-kept": answer_kept(seen.get("answer"), seen.get("again")),
-            "run-ok": run_ok(seen["codes"], done),
-            "scored": scored(seen.get("scored_with"), result),
-            "ledger-verified": ledger_verified(seen.get("appended"), *verified, self.run_id(arm)),
+            "run-ok": run_ok(
+                seen.get("codes", []), done,
+                line_codes=seen.get("line_codes", []),
+                expected_run_id=self.run_id(arm),
+                expected_world_hash=seen.get("world_hash"),
+                manifest=manifest,
+                flow_ok=seen.get("flow_ok", False) if arm == "hope-nosleep" else None,
+            ),
+            "scored": scored(
+                seen.get("scored_with"), result,
+                meta=seen.get("score_meta") if arm == "hope-nosleep" else None,
+                item_ids=seen.get("item_ids") if arm == "hope-nosleep" else None,
+            ),
+            "ledger-verified": self._ledger_check(arm, verified),
         }
+        if arm == "hope-nosleep":
+            records = _safe_records(run)
+            arm_manifest = records[0].get("manifest", {}) if records else {}
+            found["source-rebuilt"] = _source_rebuilt(
+                self.out / "state" / arm, run,
+                piece_ids=seen.get("piece_ids", ()),
+                root_a=seen.get("root_a", ""),
+                root_b=seen.get("root_b", ""),
+                root_c=seen.get("root_c", ""),
+                k_w=arm_manifest.get("k_w") if isinstance(arm_manifest, Mapping) else 0,
+            )
+            found["model-records-matched"] = _model_records_matched(
+                run, seen.get("item_ids"), seen.get("answer")
+            )
         if PLACEHOLDER_CHECK in names_of(arm):
             try:
-                kind = identify_run(self.run_dir(arm)).kind
+                kind = identify_run(run).kind
             except (ContractError, OSError, ValueError):
                 kind = None
             found[PLACEHOLDER_CHECK] = placeholder_seen(kind, result, done, asked)
         return {name: Check(check.status, self.mask(check.why)) for name, check in found.items()}
+
+    def _ledger_check(self, arm: str, verified: tuple[int | None, list[str]]) -> Check:
+        run_id = self.run_id(arm)
+        row = next((entry for entry in self.ledger_rows if entry.get("run_id") == run_id), None)
+        expected = None
+        if arm == "hope-nosleep":
+            run = self.run_dir(arm)
+            expected = {
+                "phase": "P0",
+                "status": "OK",
+                "group": "hope",
+                "arm": "hope-nosleep",
+                "tiers": TIER,
+                "manifest_sha256": _sha256(run / "manifest.json"),
+                "metrics_sha256": _sha256(run / "metrics.jsonl"),
+                "result_sha256": _sha256(run / scoring.RESULT_FILE),
+            }
+        return ledger_verified(
+            self.seen[arm].get("appended"), *verified, run_id,
+            require_head=True, head=self.append_heads.get(run_id), row=row, expected_row=expected,
+        )
 
     # 전체
 
@@ -507,10 +1225,16 @@ class Journey:
         self.out.mkdir(parents=True)
         self.note(None, ["python", "-c", _LOOK], plan.look, 0.0)
         world = make_world(PARTITION, SEED, plan.counter, self.out / "world")
-        cell = files.read_cuts(world.folder / files.CUTS_FILE)[RENDERING][TIER]["item_ids"]
+        cell = files.read_cuts(world.folder / files.CUTS_FILE)[RENDERING][TIER]
+        item_ids = tuple(cell["item_ids"])
+        piece_count = cell["pieces"]
 
         fixed: dict[str, Check] = {}  # 돌지 않은 arm의 모든 항목
+        if piece_count < 2 or not item_ids:
+            fixed.update({arm: Check(FAIL, "obs/in에는 조각 2개와 문항 1개 이상이 필요함") for arm in plan.arms})
         for arm in plan.arms:
+            if arm in fixed:
+                continue
             if GROUP_OF_ARM[arm] != "transformer":
                 try:
                     state = registry_state()
@@ -523,7 +1247,10 @@ class Journey:
                 if arm == "hope":
                     fixed[arm] = self.unavailable(arm, world, ARM_NOT_AVAILABLE)
                     continue
-            self.sessions(arm, world, cell[0])
+                if arm == "mel-full" and state == "hope-only":
+                    fixed[arm] = self.unavailable(arm, world, GROUP_NOT_AVAILABLE)
+                    continue
+            self.sessions(arm, world, item_ids[0])
         ran = [arm for arm in plan.arms if arm not in fixed]
         for arm in ran:
             self.score(arm, world)
@@ -534,7 +1261,7 @@ class Journey:
             if arm in fixed:
                 checks, pids = dict.fromkeys(names_of(arm), fixed[arm]), None
             else:
-                checks = self.judge(arm, verified, len(cell))
+                checks = self.judge(arm, verified, len(item_ids))
                 pids = {"script": os.getpid(), **self.pids(arm)}
             arms[arm] = {
                 "group": GROUP_OF_ARM[arm],
@@ -543,7 +1270,7 @@ class Journey:
                 "pids": pids,
                 "run_id": None if arm in fixed else self.run_id(arm),
             }
-        asked_type, asked_subtype = _kind_of(world, cell[0])
+        asked_type, asked_subtype = _kind_of(world, item_ids[0]) if item_ids else (None, None)
         rehearsal, model = self.facts(ran)
         record = {
             "schema_version": SCHEMA_VERSION,
@@ -554,7 +1281,7 @@ class Journey:
             "world": {
                 "partition": world.partition, "seed": world.seed, "world_id": world.world_id,
                 "world_sha256": world.world_sha256, "rendering": RENDERING, "tier": TIER,
-                "questions": len(cell), "asked_item": cell[0], "asked_type": asked_type,
+                "questions": len(item_ids), "asked_item": item_ids[0] if item_ids else None, "asked_type": asked_type,
                 "asked_subtype": asked_subtype,
             },
             "arms": arms,
@@ -631,7 +1358,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--base", required=True, help="local:<모델 id>[@<revision>]")
     parser.add_argument("--out", required=True, type=Path, help="아직 없는 폴더")
     parser.add_argument("--tokenizer", type=Path, help="tokenizer.json의 폴더. 기본값은 모델 폴더")
-    parser.add_argument("--arms", default=",".join(GROUP_OF_ARM), help="쉼표로 이은 arm. 기본값은 넷 전부")
+    parser.add_argument(
+        "--arms", default=",".join(GROUP_OF_ARM),
+        help="쉼표로 이은 arm. 기본값은 base,ctx-full,hope,hope-nosleep,mel-full",
+    )
     parser.add_argument("--device", default="cpu", help="기본값 cpu")
     return parser
 

@@ -65,7 +65,7 @@ _IDLE = "마지막 명령 뒤 이 시간(초)이 지나면 session stop과 같�
 
 
 def _start(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--group", required=True, help="군. 지금은 transformer")
+    parser.add_argument("--group", required=True, help="군. 가용성은 등록표에서 정한다")
     _model(parser)
     parser.add_argument(
         "--arm", required=True,
