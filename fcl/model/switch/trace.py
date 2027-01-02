@@ -9,7 +9,7 @@ import re
 import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
-from dataclasses import fields, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,8 +31,9 @@ from fcl.model.contracts.clocks import (
 from fcl.model.contracts.records import encode_record
 from fcl.contracts.vocab import ITEM_ID_PATTERN, SHA256_PATTERN
 from fcl.model.store.persist import load_store, save_store
+from fcl.model.store.store import GENESIS_SHA256
 from fcl.model.switch.decision import SignatureBinding, SwitchBundle
-from fcl.model.switch.experience import WriteOutcome
+from fcl.model.switch.experience import PartExperience, WriteOutcome
 from fcl.model.switch.formation import prepare_probes
 from fcl.model.switch.question import SwitchConfig, SwitchEngine as QuestionEngine
 from fcl.model.switch.signals import _signature_layout, verify_store_binding
@@ -94,11 +95,16 @@ _SIGNATURE_FIELDS = (
 _BUNDLE_FIELDS = frozenset({
     *_THRESHOLD_CONFIG_FIELDS,
     "thresholds_version",
+    "bundle_sha256",
     "store_state_sha256",
     "store_digest_sha256",
+    "baseline_chain_length",
+    "baseline_chain_head_sha256",
+    "baseline_store_step",
     "routes",
     "completed",
     "next_item",
+    "next_buffer",
 })
 
 
@@ -157,6 +163,20 @@ def _sum_tflop_ranges(engine: SwitchEngine, ranges: Sequence[tuple[int, int]]) -
     return math.fsum(amounts)
 
 
+@dataclass
+class _PendingPieceEvidence:
+    piece_id: str | None
+    root_id: str
+    part_count: int
+    segment_key: tuple[str, int]
+    input_index: int | None
+    completed_parts: dict[int, PartExperience] = field(default_factory=dict)
+    call_ranges: dict[int, list[tuple[int, int]]] = field(default_factory=dict)
+    loads: dict[int, list[Any]] = field(default_factory=dict)
+    writes: dict[int, list[WriteOutcome]] = field(default_factory=dict)
+    stages: dict[int, list[Any]] = field(default_factory=dict)
+
+
 def _write_steps(rows: Sequence[Mapping]) -> int:
     return sum(
         row["steps"]
@@ -211,15 +231,21 @@ def _switch_payload(engine: SwitchEngine, store_state_sha256: str) -> dict:
         }
         for (root_id, part), value in sorted(engine._completed.items())
     ]
-    return {
+    payload = {
         **_signature_payload(signature),
         "num_layers": signature.num_layers,
+        "baseline_chain_length": engine._baseline_chain_length,
+        "baseline_chain_head_sha256": engine._baseline_chain_head_sha256,
+        "baseline_store_step": engine._baseline_store_step,
         "store_state_sha256": store_state_sha256,
         "store_digest_sha256": canon.hash_obj(engine.bundle.store.digest_part()),
         "routes": routes,
         "completed": completed,
         "next_item": engine._next_item,
+        "next_buffer": engine._next_buffer,
     }
+    payload["bundle_sha256"] = canon.hash_obj(payload)
+    return payload
 
 
 def _file_bytes(path: Path, name: str) -> bytes:
@@ -296,8 +322,13 @@ class SwitchEngine(QuestionEngine):
         self._record_seq = 1
         self._last_feed_end: tuple[str, int] | None = None
         self._pending_end_feed: dict | None = None
+        self._pending_piece_evidence: dict[str, _PendingPieceEvidence] = {}
         self._token_sequence_id = _TRACE_SEQUENCE
         self._token_index = 0
+        chain = self.bundle.store.chain
+        self._baseline_chain_length = len(chain)
+        self._baseline_chain_head_sha256 = chain[-1].entry_sha256 if chain else GENESIS_SHA256
+        self._baseline_store_step = self.bundle.store.current_step
         self._initial_roots = self._store_roots()
         self._known_roots = set(self._initial_roots)
         self._arm_manifest = self._make_arm_manifest()
@@ -600,6 +631,251 @@ class SwitchEngine(QuestionEngine):
         pending["writes"].extend(writes)
         pending["loads"].extend(loads)
 
+    def _feed_key(self) -> tuple[str, int] | None:
+        segment = self.clock.current
+        if segment.closed or segment.name != "feed":
+            return None
+        return segment.start.clock_id, segment.seq
+
+    def _cancel_active_input_reservation(self, root_id: str) -> None:
+        context = self.meter.context
+        if context.root_id != root_id or context.input_index is None:
+            return
+        segment = self.clock.current
+        pending = self._pending_piece_evidence.get(root_id)
+        if (
+            segment.name == "feed"
+            and pending is not None
+            and pending.segment_key == (segment.start.clock_id, segment.seq)
+            and pending.input_index == context.input_index
+        ):
+            return
+        if segment.name == "feed" and segment.n_inputs == context.input_index:
+            segment.n_inputs -= 1
+
+    def _prepare_piece_retry(self, piece: SourcePiece) -> None:
+        pending = self._pending_piece_evidence.get(piece.root_id)
+        if pending is None:
+            active = next(iter(self._pending_piece_evidence.values()), None)
+            if active is not None:
+                self._cancel_active_input_reservation(piece.root_id)
+                raise FormatError("retry the unfinished input before feeding another root")
+            return
+        current_key = self._feed_key()
+        context = self.meter.context
+        if pending.piece_id != piece.piece_id or current_key != pending.segment_key:
+            self._cancel_active_input_reservation(piece.root_id)
+            raise FormatError("unfinished input must be retried with the same source in its feed segment")
+        if context.root_id is not None and context.root_id != piece.root_id:
+            self._cancel_active_input_reservation(context.root_id)
+            raise FormatError("metered input root does not match the unfinished source")
+        if pending.input_index is None or context.input_index is None:
+            return
+        if context.input_index == pending.input_index:
+            return
+        segment = self.clock.current
+        if context.input_index == pending.input_index + 1 and segment.n_inputs == context.input_index:
+            segment.n_inputs = pending.input_index
+            self.meter.context = replace(context, input_index=pending.input_index)
+            return
+        raise FormatError("the unfinished input reservation cannot be reused")
+
+    def _pending_for_parts(
+        self, piece_id: str | None, root_id: str, part_count: int,
+    ) -> _PendingPieceEvidence:
+        segment_key = self._feed_key()
+        if segment_key is None:
+            raise FormatError("unfinished input evidence requires an open feed segment")
+        context = self.meter.context
+        return _PendingPieceEvidence(
+            piece_id=piece_id,
+            root_id=root_id,
+            part_count=part_count,
+            segment_key=segment_key,
+            input_index=context.input_index if context.root_id == root_id else None,
+        )
+
+    def _accumulate_piece_attempt(self, pending: _PendingPieceEvidence, parts) -> None:
+        for part in parts:
+            number = part.call_span.part
+            if number is None:
+                continue
+            if part.call_span.stop > part.call_span.start:
+                pending.call_ranges.setdefault(number, []).append(
+                    (part.call_span.start, part.call_span.stop)
+                )
+            pending.loads.setdefault(number, []).extend(part.loads)
+            pending.writes.setdefault(number, []).extend(part.writes)
+            pending.stages.setdefault(number, []).extend(part.call_span.stages)
+            if (pending.root_id, number) in self._completed:
+                pending.completed_parts[number] = part
+
+    def _piece_attempt_has_evidence(self, change) -> bool:
+        trace = change.trace
+        return bool(
+            any(part.call_span.stop > part.call_span.start for part in trace.get("parts", ()))
+            or trace.get("writes") or trace.get("loads") or trace.get("replies")
+            or trace.get("store_moves")
+        )
+
+    def _single_part_rollback_is_recordable(self, change, part_count: int) -> bool:
+        return part_count == 1 and any(
+            part.rolled_back and any(write.steps > 0 for write in part.writes)
+            for part in change.trace.get("parts", ())
+        )
+
+    def _join_pending_piece(self, change, pending: _PendingPieceEvidence):
+        parts = []
+        for number in range(1, pending.part_count + 1):
+            original = pending.completed_parts[number]
+            ranges = pending.call_ranges.get(number, [])
+            tflop = _sum_tflop_ranges(self, ranges)
+            start = min((one[0] for one in ranges), default=original.call_span.start)
+            stop = max((one[1] for one in ranges), default=original.call_span.stop)
+            span = replace(
+                original.call_span,
+                start=start,
+                stop=stop,
+                stages=tuple(pending.stages.get(number, ())),
+            )
+            judge = original.judge
+            if judge is not None:
+                judge = replace(judge, tflop=tflop)
+            parts.append(replace(
+                original,
+                judge=judge,
+                rolled_back=any(not write.kept for write in pending.writes.get(number, ())),
+                call_span=span,
+                tflop=tflop,
+                writes=tuple(pending.writes.get(number, ())),
+                loads=tuple(pending.loads.get(number, ())),
+                store_moves=(),
+            ))
+        trace = dict(change.trace)
+        trace["parts"] = tuple(parts)
+        trace["judged"] = tuple(part.judge for part in parts if part.judge is not None)
+        trace["call_span"] = tuple(part.call_span for part in parts)
+        trace["disposition"] = None if not parts else parts[-1].disposition
+        trace["route_id"] = None if not parts else parts[-1].route_id
+        trace["answer_status"] = None if not parts else parts[-1].answer_status
+        trace["rolled_back"] = any(part.rolled_back for part in parts)
+        trace["tflop"] = (
+            None if any(part.tflop is None for part in parts)
+            else math.fsum(part.tflop for part in parts)
+        )
+        trace["writes"] = tuple(write for part in parts for write in part.writes)
+        trace["loads"] = tuple(load for part in parts for load in part.loads)
+        trace["replies"] = tuple(reply for part in parts for reply in part.replies)
+        trace["store_moves"] = ()
+        return replace(change, trace=trace)
+
+    def _record_piece_attempt(
+        self, change, *, piece_id: str | None, root_id: str, start: int, stop: int,
+    ) -> bool:
+        part_count = self._last_input_part_count
+        parts = tuple(change.trace.get("parts", ()))
+        if type(part_count) is not int or part_count < 1:
+            self._record_change(
+                change, piece_id=piece_id, root_id=root_id, start=start, stop=stop,
+            )
+            return any(
+                part.judge is not None or part.writes or part.loads or part.replies
+                or part.store_moves or part.answer_status is not None
+                for part in parts
+            )
+        if piece_id is None and any(part.answer_status == "unattributed" for part in parts):
+            self._record_change(
+                change, piece_id=piece_id, root_id=root_id, start=start, stop=stop,
+            )
+            return True
+        complete = all((root_id, number) in self._completed for number in range(1, part_count + 1))
+        if complete or self._single_part_rollback_is_recordable(change, part_count):
+            pending = self._pending_piece_evidence.get(root_id)
+            if pending is None:
+                self._record_change(
+                    change, piece_id=piece_id, root_id=root_id, start=start, stop=stop,
+                )
+                return bool(parts)
+            self._accumulate_piece_attempt(pending, parts)
+            if self._single_part_rollback_is_recordable(change, part_count):
+                for part in parts:
+                    if part.call_span.part is not None:
+                        pending.completed_parts[part.call_span.part] = part
+            if len(pending.completed_parts) != pending.part_count:
+                self._append_moves(tuple(change.trace.get("store_moves", ())))
+                raise FormatError("a completed retry did not cover every part of the unfinished input")
+            self._append_moves(tuple(change.trace.get("store_moves", ())))
+            joined = self._join_pending_piece(change, pending)
+            ranges = [
+                interval
+                for number in range(1, pending.part_count + 1)
+                for interval in pending.call_ranges.get(number, ())
+            ]
+            self._record_change(
+                joined,
+                piece_id=piece_id,
+                root_id=root_id,
+                start=start,
+                stop=stop,
+                piece_call_ranges=ranges,
+            )
+            del self._pending_piece_evidence[root_id]
+            return True
+
+        pending = self._pending_piece_evidence.get(root_id)
+        if pending is None:
+            if not self._piece_attempt_has_evidence(change):
+                return False
+            pending = self._pending_for_parts(piece_id, root_id, part_count)
+            self._pending_piece_evidence[root_id] = pending
+        elif pending.piece_id != piece_id or pending.part_count != part_count:
+            raise FormatError("retry source does not match its unfinished evidence")
+        self._accumulate_piece_attempt(pending, parts)
+        self._append_moves(tuple(change.trace.get("store_moves", ())))
+        return True
+
+    def _settle_zero_step_pending(self) -> None:
+        if not self._pending_piece_evidence:
+            return
+        current_key = self._feed_key()
+        pending_values = tuple(self._pending_piece_evidence.values())
+        if current_key is None or any(pending.segment_key != current_key for pending in pending_values):
+            raise FormatError("unfinished input evidence is not in the active feed segment")
+        if self._pending_end_feed is not None and self._pending_end_feed["segment_key"] != current_key:
+            raise FormatError("unfinished input evidence is in a different feed segment")
+        if any(
+            pending.part_count > 1
+            and (pending.completed_parts or any(pending.writes.values()))
+            for pending in pending_values
+        ):
+            raise FormatError("retry the unfinished document before ending its feed")
+        for pending in pending_values:
+            ranges = [
+                interval for intervals in pending.call_ranges.values() for interval in intervals
+            ]
+            loads = [load for values in pending.loads.values() for load in values]
+            writes = [write for values in pending.writes.values() for write in values]
+            if self._pending_end_feed is None:
+                self._pending_end_feed = {
+                    "segment_key": pending.segment_key,
+                    "call_ranges": ranges,
+                    "writes": writes,
+                    "loads": loads,
+                }
+            else:
+                end_feed = self._pending_end_feed
+                end_feed["call_ranges"].extend(ranges)
+                end_feed["writes"].extend(writes)
+                end_feed["loads"].extend(loads)
+            segment = self.clock.current
+            if (
+                pending.input_index is not None
+                and self._feed_key() == pending.segment_key
+                and segment.n_inputs == pending.input_index
+            ):
+                segment.n_inputs -= 1
+            del self._pending_piece_evidence[pending.root_id]
+
     def _record_change(
         self,
         change,
@@ -610,6 +886,7 @@ class SwitchEngine(QuestionEngine):
         stop: int,
         end_feed: bool = False,
         segment_key: tuple[str, int] | None = None,
+        piece_call_ranges: Sequence[tuple[int, int]] | None = None,
     ) -> None:
         trace = change.trace
         parts = tuple(trace.get("parts", ()))
@@ -667,11 +944,16 @@ class SwitchEngine(QuestionEngine):
             "writes": [_write_record(write) for part in parts for write in part.writes],
             "loads": [_load_record(load) for part in parts for load in part.loads],
             "replies": [reply.reply.text for part in parts for reply in part.replies],
-            "tflop": self._tflop_for(start, stop),
+            "tflop": (
+                self._tflop_for(start, stop)
+                if piece_call_ranges is None
+                else _sum_tflop_ranges(self, piece_call_ranges)
+            ),
         })
 
     def feed_piece(self, piece: SourcePiece, *, buffer_id: str | None = None):
         with self._lock, self.bundle.store._lock:
+            self._prepare_piece_retry(piece)
             self.last_change = None
             start = self.meter.next_call_index
             rows_before = len(self._observe_rows())
@@ -684,17 +966,21 @@ class SwitchEngine(QuestionEngine):
                         change = self._recover_unreported_steps(
                             change, start, self.meter.next_call_index, rows_before,
                         )
-                        self._record_change(
+                        retained = self._record_piece_attempt(
                             change,
                             piece_id=None if piece.kind == "user-answer" else piece.piece_id,
                             root_id=piece.root_id,
                             start=start,
                             stop=self.meter.next_call_index,
                         )
+                        if not retained:
+                            self._cancel_active_input_reservation(piece.root_id)
                     except Exception as trace_error:
                         error.add_note(f"could not assemble switch records: {trace_error}")
+                else:
+                    self._cancel_active_input_reservation(piece.root_id)
                 raise
-            self._record_change(
+            self._record_piece_attempt(
                 change,
                 piece_id=None if piece.kind == "user-answer" else piece.piece_id,
                 root_id=piece.root_id,
@@ -705,6 +991,7 @@ class SwitchEngine(QuestionEngine):
 
     def end_feed(self):
         with self._lock, self.bundle.store._lock:
+            self._settle_zero_step_pending()
             self.last_change = None
             start = self.meter.next_call_index
             rows_before = len(self._observe_rows())
@@ -747,6 +1034,13 @@ class SwitchEngine(QuestionEngine):
         ask_index: int | None = None,
     ) -> Answer:
         with self._lock, self.bundle.store._lock:
+            if self._pending_piece_evidence:
+                segment_key = self._feed_key()
+                if any(
+                    pending.segment_key == segment_key
+                    for pending in self._pending_piece_evidence.values()
+                ):
+                    raise FormatError("retry the unfinished input before asking during its feed")
             answer = super().ask(question, mode, tier=tier, ask_index=ask_index)
             trace = answer.trace
             candidates = [
@@ -818,7 +1112,11 @@ def save_bundle(engine: SwitchEngine, target_dir: str | os.PathLike) -> Path:
         raise FormatError("bundle and active archive directories must not overlap")
     target.parent.mkdir(parents=True, exist_ok=True)
     with engine._lock, engine.bundle.store._lock:
-        if engine.pending_buffers or engine._pending_end_feed is not None:
+        if (
+            engine.pending_buffers
+            or engine._pending_end_feed is not None
+            or engine._pending_piece_evidence
+        ):
             raise FormatError("only a closed store can be saved")
         verify_store_binding(engine.bundle.store, engine.config.signature, engine.bundle.binding)
         temporary = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
@@ -845,6 +1143,13 @@ def save_bundle(engine: SwitchEngine, target_dir: str | os.PathLike) -> Path:
 def _check_snapshot_record(value: Any, config: SwitchConfig) -> dict:
     if not isinstance(value, dict) or set(value) != _BUNDLE_FIELDS:
         raise FormatError("switch snapshot has missing or extra fields")
+    if (
+        type(value["bundle_sha256"]) is not str
+        or re.fullmatch(SHA256_PATTERN, value["bundle_sha256"]) is None
+        or canon.hash_obj({key: item for key, item in value.items() if key != "bundle_sha256"})
+        != value["bundle_sha256"]
+    ):
+        raise FormatError("switch bundle metadata digest mismatch")
     expected = {
         **_signature_payload(config.signature),
         "num_layers": config.signature.num_layers,
@@ -856,8 +1161,19 @@ def _check_snapshot_record(value: Any, config: SwitchConfig) -> dict:
     for name in ("store_state_sha256", "store_digest_sha256"):
         if type(value[name]) is not str or re.fullmatch(SHA256_PATTERN, value[name]) is None:
             raise FormatError(f"switch snapshot {name} is invalid")
+    if (
+        type(value["baseline_chain_length"]) is not int
+        or value["baseline_chain_length"] < 0
+        or type(value["baseline_chain_head_sha256"]) is not str
+        or re.fullmatch(SHA256_PATTERN, value["baseline_chain_head_sha256"]) is None
+        or type(value["baseline_store_step"]) is not int
+        or value["baseline_store_step"] < 0
+    ):
+        raise FormatError("switch snapshot baseline state is invalid")
     if type(value["next_item"]) is not int or value["next_item"] < 1:
         raise FormatError("switch snapshot next_item must be positive")
+    if type(value["next_buffer"]) is not int or value["next_buffer"] < 1:
+        raise FormatError("switch snapshot next_buffer must be positive")
     if not isinstance(value["routes"], list) or not isinstance(value["completed"], list):
         raise FormatError("switch snapshot routes and completed must be lists")
     return value
@@ -925,6 +1241,173 @@ def _restore_completed(store, values: list):
     return completed
 
 
+def _validate_switch_history(store, routes: dict[str, str], completed: dict, value: dict) -> None:
+    chain = store.chain
+    baseline_length = value["baseline_chain_length"]
+    if baseline_length > len(chain):
+        raise FormatError("switch snapshot baseline chain length exceeds the store chain")
+    baseline_head = chain[baseline_length - 1].entry_sha256 if baseline_length else GENESIS_SHA256
+    if baseline_head != value["baseline_chain_head_sha256"]:
+        raise FormatError("switch snapshot baseline chain head does not match the store chain")
+    baseline_step = value["baseline_store_step"]
+    if (
+        baseline_step > store.current_step
+        or (baseline_length and chain[baseline_length - 1].step > baseline_step)
+    ):
+        raise FormatError("switch snapshot baseline store step is inconsistent")
+    if any(completion.store_step < baseline_step for completion in completed.values()):
+        raise FormatError("switch completion predates the baseline store step")
+
+    completion_steps = {completion.store_step for completion in completed.values()}
+    expected_step_count = store.current_step - baseline_step
+    observed_step_count = sum(
+        1 for step in completion_steps if baseline_step < step <= store.current_step
+    )
+    if observed_step_count != expected_step_count:
+        raise FormatError("switch snapshot is missing completed observation steps")
+
+    root_parts: dict[str, list[int]] = {}
+    groups: dict[str, list[tuple[str, int, Any]]] = {}
+    for (root_id, part), completion in completed.items():
+        root_parts.setdefault(root_id, []).append(part)
+        if completion.buffer_id is not None:
+            groups.setdefault(completion.buffer_id, []).append((root_id, part, completion))
+    for parts in root_parts.values():
+        if any(actual != expected for expected, actual in enumerate(sorted(parts), 1)):
+            raise FormatError("switch completed part numbers are not contiguous")
+
+    suffix = chain[baseline_length:]
+    expected_routes: dict[str, str] = {}
+    matched_buffers: set[str] = set()
+    buffer_item_creation: dict[str, tuple[str, int, int]] = {}
+    created_events = []
+    for entry in suffix:
+        if entry.event in {"add", "spawn_child"}:
+            created_events.append(entry)
+            if entry.event == "add":
+                roots = set(entry.after_source_root_ids or ())
+                if not roots:
+                    raise FormatError("switch formation add has no source roots")
+                candidates = []
+                for buffer_id, rows in groups.items():
+                    rows_for_item = [
+                        (root_id, part, completion)
+                        for root_id, part, completion in rows
+                        if completion.item_id == entry.item_id
+                        and completion.version == entry.after_version
+                    ]
+                    if (
+                        rows_for_item
+                        and len(rows_for_item) == len(rows)
+                        and {root_id for root_id, _part, _completion in rows_for_item} == roots
+                        and all(
+                            completion.store_step <= entry.step
+                            for _root, _part, completion in rows_for_item
+                        )
+                    ):
+                        candidates.append((buffer_id, rows_for_item))
+                if len(candidates) != 1:
+                    raise FormatError("switch formation add does not match one completed buffer")
+                buffer_id, rows_for_item = candidates[0]
+                if buffer_id in matched_buffers:
+                    raise FormatError("switch completed buffer matches multiple formation adds")
+                match = re.fullmatch(r"buffer-([1-9][0-9]*)", buffer_id)
+                if match is None:
+                    raise FormatError("switch formation buffer ID is invalid")
+                expected_route = f"route-{match.group(1)}"
+                if routes.get(entry.item_id) != expected_route:
+                    raise FormatError("switch formation route does not match its buffer")
+                expected_routes[entry.item_id] = expected_route
+                matched_buffers.add(buffer_id)
+                buffer_item_creation[buffer_id] = (entry.item_id, entry.after_version, entry.step)
+            else:
+                meta = store.get_meta(entry.item_id)
+                parent_id = meta.lineage.parent_item_id
+                if parent_id is None:
+                    raise FormatError("switch child item has no parent")
+                expected_route = routes.get(parent_id, f"item-{parent_id}")
+                if routes.get(entry.item_id) != expected_route:
+                    raise FormatError("switch child route does not inherit its parent route")
+                expected_routes[entry.item_id] = expected_route
+
+        if entry.event in {"commit", "spawn_child"}:
+            matches = [
+                completion
+                for (root_id, _part), completion in completed.items()
+                if root_id == entry.root_id
+                and completion.store_step == entry.step
+                and completion.item_id == entry.item_id
+                and completion.version == entry.after_version
+                and completion.buffer_id is None
+            ]
+            if len(matches) != 1:
+                raise FormatError("switch publication does not match one completed root slot")
+        elif entry.event == "use":
+            matches = [
+                completion
+                for completion in completed.values()
+                if completion.store_step == entry.step
+                and completion.item_id == entry.item_id
+                and completion.version == entry.after_version
+                and completion.buffer_id is None
+            ]
+            if not matches:
+                raise FormatError("switch use does not match a completed item/version/step slot")
+
+    if set(groups) != matched_buffers:
+        raise FormatError("switch completed buffers do not match store formation adds")
+    if set(routes) != set(expected_routes):
+        raise FormatError("switch routes do not match completed formation and child items")
+
+    version_history: dict[str, set[tuple[int, int]]] = {}
+    for entry in chain:
+        if entry.event in {"add", "spawn_child", "commit"}:
+            version_history.setdefault(entry.item_id, set()).add((entry.after_version, entry.step))
+    for (_root_id, _part), completion in completed.items():
+        if completion.item_id is None:
+            continue
+        present_by_step = any(
+            version == completion.version and step <= completion.store_step
+            for version, step in version_history.get(completion.item_id, ())
+        )
+        if not present_by_step and completion.buffer_id is not None:
+            creation = buffer_item_creation.get(completion.buffer_id)
+            present_by_step = bool(
+                creation is not None
+                and creation[0] == completion.item_id
+                and creation[1] == completion.version
+                and creation[2] >= completion.store_step
+            )
+        if not present_by_step:
+            raise FormatError("switch completion references an item version absent at its store step")
+
+    created_ids = {entry.item_id for entry in created_events}
+    baseline_ids = set(store.item_ids()) - created_ids
+    item_counter = 1
+    for entry in created_events:
+        while f"schema-{item_counter}" in baseline_ids:
+            item_counter += 1
+        if entry.item_id != f"schema-{item_counter}":
+            raise FormatError("switch item allocator does not match store publications")
+        item_counter += 1
+    if value["next_item"] != item_counter:
+        raise FormatError("switch next_item does not match store publications")
+
+    buffer_numbers = sorted(
+        int(match.group(1))
+        for buffer_id in groups
+        if (match := re.fullmatch(r"buffer-([1-9][0-9]*)", buffer_id)) is not None
+    )
+    buffer_counter = 1
+    for number in buffer_numbers:
+        if number != buffer_counter:
+            raise FormatError("switch buffer allocator does not match completed buffers")
+        buffer_counter += 1
+    if value["next_buffer"] != buffer_counter:
+        raise FormatError("switch next_buffer does not match completed buffers")
+    # Formation route IDs share the same sequence as buffer IDs.
+
+
 def load_bundle(
     source_dir: str | os.PathLike,
     backend: TorchBackend,
@@ -980,6 +1463,7 @@ def load_bundle(
             raise FormatError("restored store digest does not match the switch snapshot")
         routes = _restore_routes(store, value["routes"])
         completed = _restore_completed(store, value["completed"])
+        _validate_switch_history(store, routes, completed, value)
         binding = SignatureBinding(
             **{name: value[name] for name in _SIGNATURE_FIELDS},
             store_digest_sha256=digest,
@@ -1000,13 +1484,11 @@ def load_bundle(
             for item in completed.values()
             if item.buffer_id is not None and item.item_id is not None
         }
-        highest_buffer = max((
-            int(match.group(1))
-            for buffer_id in engine._closed_buffers
-            if (match := re.fullmatch(r"buffer-([1-9][0-9]*)", buffer_id)) is not None
-        ), default=0)
-        engine._next_buffer = highest_buffer + 1
+        engine._next_buffer = value["next_buffer"]
         engine._next_item = value["next_item"]
+        engine._baseline_chain_length = value["baseline_chain_length"]
+        engine._baseline_chain_head_sha256 = value["baseline_chain_head_sha256"]
+        engine._baseline_store_step = value["baseline_store_step"]
         engine._initial_roots = engine._store_roots()
         engine._known_roots = set(engine._initial_roots)
         engine._records.clear()

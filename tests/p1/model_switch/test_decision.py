@@ -12,8 +12,10 @@ import pytest
 import torch
 
 from fcl.contracts.adapter import LowRankDelta, SourcePiece
+from fcl.contracts.clock import SegmentClock
 from fcl.contracts.canon import hash_obj, root_id, sha256_hex
-from fcl.contracts.errors import BAD_REQUEST, BUDGET_EXCEEDED, ContractError, FormatError
+from fcl.contracts.errors import BAD_REQUEST, BUDGET_EXCEEDED, LEDGER_MISMATCH, ContractError, FormatError
+from fcl.contracts.meter import MeterRecorder
 from fcl.model.contracts.clocks import SleepIndex
 from fcl.model.contracts.judging import JudgeTrace
 from fcl.model.fast.attach import attach
@@ -348,6 +350,70 @@ def test_ordinary_top_assimilates_on_equal_thresholds_and_skips_followers(
     assert all(load.version == 1 and load.load_ms >= 0 for load in result.loads)
     assert store_state(runtime.store) == before
     assert runtime.backend._deltas.names == ()
+
+
+def test_candidate_validation_call_records_load_duration(
+    switch_runtime, switch_signature, observation, measured_branches,
+):
+    runtime = switch_runtime
+    part, signals = observation
+    _, best, _ = measured_branches
+    binding = new_binding(runtime, switch_signature)
+    add(runtime, signals, "first", branch=best[1])
+    fit = runtime.store.search_candidates(signals.key)[0][1]
+    judge = engine(
+        runtime, switch_signature, bind_fixture_commits(runtime, binding),
+        tau_f=fit, tau_g=best[0], tau_z=nearest_rank(reference_losses(best[2], part.token_ids)),
+    )
+    start = len(runtime.rows)
+
+    result = judge.decide(part)
+
+    (load,) = result.loads
+    stage = next(value for value in result.call_span.stages if value.stage == "early")
+    (row,) = runtime.observe_calls(stage.start, stage.stop)
+    assert row["call_kind"] == "train"
+    assert row["ext"]["load_ms"] == pytest.approx(load.load_ms)
+    rows = assert_calls(runtime, start, ["train", "train"])
+    raw = runtime.raw[-1]
+    assert (raw["call_kind"], raw["n_forward"], raw["n_backward"]) == (
+        rows[-1]["call_kind"], rows[-1]["n_forward"], rows[-1]["n_backward"],
+    )
+
+
+def test_empty_baseline_stage_is_rejected(switch_runtime, switch_signature, observation, monkeypatch):
+    runtime = switch_runtime
+    part, signals = observation
+    before = len(runtime.rows), len(runtime.raw)
+    monkeypatch.setattr(decision, "extract_baseline_signals", lambda *_args: signals)
+
+    with pytest.raises(ContractError) as caught:
+        engine(runtime, switch_signature, None).decide(part)
+
+    assert caught.value.code == LEDGER_MISMATCH
+    assert (len(runtime.rows), len(runtime.raw)) == before
+
+
+@pytest.mark.parametrize("mismatch", ["recorder", "clock"])
+def test_engine_rejects_meter_clock_mismatch_before_model_calls(
+    switch_runtime, switch_signature, mismatch,
+):
+    runtime = switch_runtime
+    valid = engine(runtime, switch_signature, None)
+    other_clock = SegmentClock("unrelated")
+    if mismatch == "recorder":
+        meter, clock = MeterRecorder(runtime.clock, lambda _row: None, runtime.meter.context), runtime.clock
+    else:
+        meter, clock = runtime.meter, other_clock
+    before = len(runtime.rows), len(runtime.raw)
+
+    with pytest.raises(FormatError):
+        SwitchEngine(
+            runtime.backend, valid.config, valid.bundle,
+            meter=meter, clock=clock, observe_calls=runtime.observe_calls,
+        )
+
+    assert (len(runtime.rows), len(runtime.raw)) == before
 
 
 def test_gain_matches_actual_improving_delta(switch_runtime, switch_signature, observation, measured_branches):

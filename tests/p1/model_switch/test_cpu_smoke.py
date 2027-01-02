@@ -167,9 +167,9 @@ def _close_segment(runtime):
     runtime._metrics.append(runtime.clock.close())
 
 
-def _feed(engine, runtime, piece):
+def _feed(engine, runtime, piece, *, buffer_id=None):
     with runtime.meter.feeding(piece.root_id, piece.piece_id):
-        change = engine.feed_piece(piece)
+        change = engine.feed_piece(piece, buffer_id=buffer_id)
         runtime.meter.state(change.size)
     return change
 
@@ -848,6 +848,263 @@ def test_two_part_doc_keeps_same_root_and_part_order(switch_runtime, switch_sign
     parsed = parse_records(b"".join(encode_record(record) for record in records))
     record = next(value for value in parsed if value["record_type"] == "piece")
     assert [value["part"] for value in record["judged"]] == [1, 2], "record preserves two-part order"
+    check_records(parsed)
+    check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
+
+
+def test_document_commit_does_not_stale_store_binding(switch_runtime, switch_signature, tmp_path):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=3)
+    engine = _engine(runtime, config)
+    piece = SourcePiece(
+        canon.root_id("doc-commit", "\n\n".join([CORPUS[0]] * 3 + [CORPUS[1]])),
+        "doc",
+        "\n\n".join([CORPUS[0]] * 3 + [CORPUS[1]]),
+        "doc-commit",
+    )
+    records = list(engine.drain_records())
+
+    change = _feed(engine, runtime, piece)
+
+    assert [part.part for part in change.trace["judged"]] == [1, 2, 3, 4], "document judgments stay contiguous across a commit"
+    assert all(part.root_id == piece.root_id for part in change.trace["judged"]), "each document judgment keeps the source root"
+    assert runtime.store.item_count >= 1, "the third part commits before the fourth part is judged"
+    records.extend(engine.drain_records())
+    flushed = _end_feed(engine, runtime, state=True)
+    assert all(write.kept for write in flushed.trace["writes"]), "the final pending document buffer commits"
+    records.extend(engine.drain_records())
+    _close_segment(runtime)
+
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
+    document_record = next(record for record in parsed if record["record_type"] == "piece")
+    assert [trace["part"] for trace in document_record["judged"]] == [1, 2, 3, 4], "the closed record retains every document part"
+    check_records(parsed)
+    check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
+
+
+def test_interrupted_document_retries_only_unfinished_parts(switch_runtime, switch_signature, tmp_path, monkeypatch):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=3)
+    engine = _engine(runtime, config)
+    text = "\n\n".join([CORPUS[0]] * 3 + [CORPUS[1]])
+    piece = SourcePiece(canon.root_id("doc-resume", text), "doc", text, "doc-resume")
+    records = list(engine.drain_records())
+    original_observe = engine._observe
+    error = ContractError(BUDGET_EXCEEDED, "document paused")
+
+    def interrupt_final_part(part, work):
+        if part.part == 4:
+            raise error
+        return original_observe(part, work)
+
+    monkeypatch.setattr(engine, "_observe", interrupt_final_part)
+    with pytest.raises(ContractError) as raised:
+        _feed(engine, runtime, piece)
+    assert raised.value is error, "the interrupted request preserves its original error"
+    assert [part.judge.part for part in engine.last_change.trace["parts"] if part.judge is not None] == [1, 2, 3], "completed parts remain visible after interruption"
+    assert sum(root == piece.root_id for root, _part in engine._completed) == 3, "completed parts are retained for retry"
+    failed_records = list(engine.drain_records())
+    assert not any(record.get("record_type") == "piece" and record.get("root_id") == piece.root_id for record in failed_records), "an incomplete document is not closed as a piece record"
+    records.extend(failed_records)
+    reserved_inputs = runtime.clock.current.n_inputs
+    prior_calls = sum(row["row_type"] == "call" for row in runtime.rows)
+    with pytest.raises(FormatError, match="unfinished input"):
+        _feed(engine, runtime, _piece(CORPUS[2], "interleaved-root"))
+    assert runtime.clock.current.n_inputs == reserved_inputs, "rejected interleaving recycles its unused input reservation"
+    assert sum(row["row_type"] == "call" for row in runtime.rows) == prior_calls, "rejected interleaving performs no model calls"
+    with pytest.raises(FormatError, match="unfinished document"):
+        engine.end_feed()
+    assert runtime.clock.current.n_inputs == reserved_inputs, "blocked feed close preserves the retry reservation"
+    prior_step = runtime.store.current_step
+    prior_write_rows = sum(row["row_type"] == "write" for row in runtime.rows)
+
+    monkeypatch.setattr(engine, "_observe", original_observe)
+    retried = _feed(engine, runtime, piece)
+
+    assert [part.part for part in retried.trace["judged"]] == [4], "retry judges only the unfinished part"
+    assert runtime.store.current_step == prior_step + 1, "retry advances the store clock once"
+    assert sum(row["row_type"] == "write" for row in runtime.rows) <= prior_write_rows + config.k_w, "retry does not retrain completed parts"
+    records.extend(engine.drain_records())
+    flushed = _end_feed(engine, runtime, state=True)
+    assert all(write.kept for write in flushed.trace["writes"]), "the remaining buffer commits at feed end"
+    records.extend(engine.drain_records())
+    _close_segment(runtime)
+
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
+    document_records = [record for record in parsed if record["record_type"] == "piece" and record["root_id"] == piece.root_id]
+    assert len(document_records) == 1, "a resumed document has one closed piece record"
+    assert [trace["part"] for trace in document_records[0]["judged"]] == [1, 2, 3, 4], "the closed record joins conserved and retried parts in order"
+    check_records(parsed)
+    check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
+
+
+@pytest.mark.parametrize("failure_kind", ("nonfinite", "budget"))
+def test_zero_step_abort_keeps_root_retryable_and_ledger_exact(
+    switch_runtime, switch_signature, tmp_path, monkeypatch, failure_kind,
+):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=-1.0, tau_g=-1_000_000.0, delta=10.0, m=1)
+    engine = _engine(runtime, config)
+    records = list(engine.drain_records())
+    original = _piece(CORPUS[0], "initial-root")
+    _feed(engine, runtime, original)
+    records.extend(engine.drain_records())
+    retry_piece = _piece(CORPUS[0], "retry-root")
+    root_key = (retry_piece.root_id, 1)
+    error = ContractError(BUDGET_EXCEEDED, "first probe stopped")
+
+    if failure_kind == "nonfinite":
+        cross_entropy = torch.nn.functional.cross_entropy
+        monkeypatch.setattr(
+            torch.nn.functional,
+            "cross_entropy",
+            lambda *args, **kwargs: cross_entropy(*args, **kwargs) * math.nan,
+        )
+        with pytest.raises(ContractError):
+            _feed(engine, runtime, retry_piece)
+        monkeypatch.setattr(torch.nn.functional, "cross_entropy", cross_entropy)
+    else:
+        loglik = runtime.backend.loglik
+        monkeypatch.setattr(runtime.backend, "loglik", lambda *args, **kwargs: (_ for _ in ()).throw(error))
+        with pytest.raises(ContractError) as raised:
+            _feed(engine, runtime, retry_piece)
+        assert raised.value is error, "the early budget error object is preserved"
+        monkeypatch.setattr(runtime.backend, "loglik", loglik)
+
+    assert root_key not in engine._completed, "a zero-step abort leaves the root available for retry"
+    failed_records = list(engine.drain_records())
+    assert not any(record.get("record_type") == "piece" and record.get("root_id") == retry_piece.root_id for record in failed_records), "a zero-step abort is not projected as a closed piece"
+    assert not failed_records, "a zero-step abort does not publish partial records"
+
+    retried = _feed(engine, runtime, retry_piece)
+    assert retried.trace["writes"], "retry performs the still-needed accommodation write"
+    assert root_key in engine._completed, "the successful retry completes the root"
+    records.extend(engine.drain_records())
+    _end_feed(engine, runtime, state=True)
+    records.extend(engine.drain_records())
+    _close_segment(runtime)
+
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
+    retry_records = [record for record in parsed if record["record_type"] == "piece" and record["root_id"] == retry_piece.root_id]
+    assert len(retry_records) == 1 and retry_records[0]["writes"], "the retry has one honest write record"
+    check_records(parsed)
+    check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
+
+
+@pytest.mark.parametrize("failure_kind", ("nonfinite", "budget"))
+def test_terminal_zero_step_abort_records_only_valid_evidence(
+    switch_runtime, switch_signature, tmp_path, monkeypatch, failure_kind,
+):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=-1.0, tau_g=-1_000_000.0, delta=10.0, m=1)
+    engine = _engine(runtime, config)
+    records = list(engine.drain_records())
+    _feed(engine, runtime, _piece(CORPUS[0], "initial-terminal"))
+    records.extend(engine.drain_records())
+    piece = _piece(CORPUS[0], "terminal-root")
+    root_key = (piece.root_id, 1)
+    error = ContractError(BUDGET_EXCEEDED, "terminal first probe stopped")
+
+    if failure_kind == "nonfinite":
+        cross_entropy = torch.nn.functional.cross_entropy
+        monkeypatch.setattr(
+            torch.nn.functional,
+            "cross_entropy",
+            lambda *args, **kwargs: cross_entropy(*args, **kwargs) * math.nan,
+        )
+    else:
+        loglik = runtime.backend.loglik
+        monkeypatch.setattr(runtime.backend, "loglik", lambda *args, **kwargs: (_ for _ in ()).throw(error))
+
+    try:
+        with runtime.meter.feeding(piece.root_id, piece.piece_id):
+            engine.feed_piece(piece)
+    except ContractError as caught:
+        if failure_kind == "budget":
+            assert caught is error, "terminal budget failure preserves its original exception"
+    assert engine.last_change is not None, "terminal failure retains attempt evidence"
+    assert engine.last_change.trace["writes"] == (), "terminal zero-step evidence has no invented write"
+    assert root_key not in engine._completed, "terminal zero-step evidence leaves the root available"
+    records.extend(engine.drain_records())
+
+    _end_feed(engine, runtime, state=True)
+    records.extend(engine.drain_records())
+    _close_segment(runtime)
+
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
+    check_records(parsed)
+    check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
+
+
+def test_overlong_ambiguous_answer_is_rejected_before_completion(
+    switch_runtime, switch_signature,
+):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=3)
+    engine = _engine(runtime, config)
+    _feed(engine, runtime, _piece(CORPUS[0], "person-a"))
+    _feed(engine, runtime, _piece(CORPUS[1], "person-b"))
+    assert tuple(buffer.buffer_id for buffer in engine.pending_buffers) == ("buffer-1", "buffer-2"), "two independent openings remain available"
+    text = "very " * 1000
+    answer = SourcePiece(canon.root_id(None, text), "user-answer", text, None)
+    assert len(runtime.backend.encode(text, template=True)) > runtime.backend.spec.served_w, "ambiguous fixture exceeds the served context"
+
+    with pytest.raises(FormatError, match="exceeds the served context"):
+        _feed(engine, runtime, answer)
+    assert (answer.root_id, 1) not in engine._completed, "an overlong ambiguous answer is not marked complete"
+
+
+def test_overlong_late_answer_is_rejected_before_completion(
+    switch_runtime, switch_signature,
+):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=3)
+    engine = _engine(runtime, config)
+    _feed(engine, runtime, _piece(CORPUS[0], "late-source"))
+    _end_feed(engine, runtime, state=True)
+    assert engine.route_for("schema-1") == "route-1", "the finished buffer remains attributable by its id"
+    text = "very " * 1000 + "perhaps"
+    answer = SourcePiece(canon.root_id(None, text), "user-answer", text, None)
+    assert len(runtime.backend.encode(text, template=True)) > runtime.backend.spec.served_w, "late fixture exceeds the served context"
+
+    with pytest.raises(FormatError, match="exceeds the served context"):
+        with runtime.meter.feeding(answer.root_id, answer.piece_id):
+            engine.feed_piece(answer, buffer_id="buffer-1")
+    assert (answer.root_id, 1) not in engine._completed, "an overlong late answer is not marked complete"
+
+
+def test_unattributed_answer_allows_later_explicit_attribution(
+    switch_runtime, switch_signature, tmp_path,
+):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=3)
+    engine = _engine(runtime, config)
+    records = list(engine.drain_records())
+
+    _feed(engine, runtime, _piece(CORPUS[0], "person-a"))
+    records.extend(engine.drain_records())
+    _feed(engine, runtime, _piece(CORPUS[1], "person-b"))
+    records.extend(engine.drain_records())
+    assert tuple(buffer.buffer_id for buffer in engine.pending_buffers) == ("buffer-1", "buffer-2"), "two independent openings remain available"
+
+    answer_text = "Mina and Ivo were on the pier."
+    answer = SourcePiece(canon.root_id(None, answer_text), "user-answer", answer_text, None)
+    unmatched = _feed(engine, runtime, answer)
+    assert unmatched.trace["answer_status"] == "unattributed", "ambiguous answer remains available for attribution"
+    assert (answer.root_id, 1) not in engine._completed, "unattributed answer does not consume its root"
+    records.extend(engine.drain_records())
+
+    matched = _feed(engine, runtime, answer, buffer_id="buffer-1")
+    assert matched.trace["answer_status"] == "matched", "a later explicit buffer id attributes the same answer"
+    assert any(write.kept for write in matched.trace["writes"]), "explicit attribution commits the selected buffer"
+    assert (answer.root_id, 1) in engine._completed, "explicit attribution completes the answer root"
+    records.extend(engine.drain_records())
+    flushed = _end_feed(engine, runtime, state=True)
+    assert all(write.kept for write in flushed.trace["writes"]), "the other pending buffer still commits"
+    records.extend(engine.drain_records())
+
+    _close_segment(runtime)
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
     check_records(parsed)
     check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
 

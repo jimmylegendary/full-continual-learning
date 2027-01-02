@@ -28,7 +28,7 @@ from fcl.model.switch.decision import (
     _q90,
     attach_candidate_delta,
 )
-from fcl.model.switch.reply import MAX_NEW_TOKENS, OpeningReply, opening_reply
+from fcl.model.switch.reply import MAX_NEW_TOKENS, OpeningReply, checked_logprob_vector, opening_reply
 from fcl.model.switch.signals import (
     PiecePart,
     _check_length,
@@ -171,6 +171,7 @@ class SwitchEngine(DecisionEngine):
         self._next_buffer = 1
         self._next_item = 1
         self.last_change: StateChange | None = None
+        self._last_input_part_count: int | None = None
 
     @property
     def pending_buffers(self) -> tuple[formation.FormationBuffer, ...]:
@@ -184,6 +185,8 @@ class SwitchEngine(DecisionEngine):
     def feed_piece(self, piece: SourcePiece, *, buffer_id: str | None = None) -> StateChange:
         """Accept an observation, preflight a whole document, or attribute a user answer."""
         with self._lock, self.bundle.store._lock:
+            self.last_change = None
+            self._last_input_part_count = None
             with self._request(None if piece.kind == "user-answer" else piece.piece_id, piece.root_id) as works:
                 for value in (piece.piece_id, buffer_id):
                     if value is not None and (type(value) is not str or not re.fullmatch(ITEM_ID_PATTERN, value)):
@@ -191,11 +194,14 @@ class SwitchEngine(DecisionEngine):
                 if piece.root_id in self.bundle.store.revoked_roots:
                     raise FormatError("a revoked source cannot be observed")
                 if piece.kind == "user-answer":
+                    self._last_input_part_count = 1
                     self._feed_answer(piece, buffer_id, works)
                 else:
                     if buffer_id is not None:
                         raise FormatError("a buffer ID can only accompany a user answer")
-                    for part in split_piece_parts(piece, self.backend, self.backend.spec.served_w):
+                    parts = split_piece_parts(piece, self.backend, self.backend.spec.served_w)
+                    self._last_input_part_count = len(parts)
+                    for part in parts:
                         if (part.root_id, part.part) not in self._completed:
                             with self._work(works, part) as work:
                                 self._observe(part, work)
@@ -230,12 +236,6 @@ class SwitchEngine(DecisionEngine):
             raise
         else:
             self.last_change = self._change(piece_id, root_id, works)
-        finally:
-            self.bundle = replace(
-                self.bundle, binding=replace(
-                    self.bundle.binding, store_digest_sha256=canon.hash_obj(store.digest_part()),
-                ),
-            )
 
     @contextmanager
     def _work(self, works: list[_Work], part: PiecePart | None = None) -> Iterator[_Work]:
@@ -306,6 +306,15 @@ class SwitchEngine(DecisionEngine):
                 None if meta is None else meta.version,
             )
 
+    def _refresh_store_binding(self) -> None:
+        self.bundle = replace(
+            self.bundle,
+            binding=replace(
+                self.bundle.binding,
+                store_digest_sha256=canon.hash_obj(self.bundle.store.digest_part()),
+            ),
+        )
+
     def _advance_observation_clock(self, step: int) -> None:
         # The request holds the store lock when advancing its observation clock.
         store = self.bundle.store
@@ -313,15 +322,20 @@ class SwitchEngine(DecisionEngine):
 
     def _new_buffer(self) -> formation.FormationBuffer:
         number = self._next_buffer
-        self._next_buffer += 1
         return formation.FormationBuffer(f"buffer-{number}", f"route-{number}")
 
     def _new_item_id(self) -> str:
+        number = self._next_item
         while True:
-            item_id = f"schema-{self._next_item}"
-            self._next_item += 1
+            item_id = f"schema-{number}"
             if not self.bundle.store.has_item(item_id):
                 return item_id
+            number += 1
+
+    def _advance_item_counter(self, item_id: str) -> None:
+        match = re.fullmatch(r"schema-([1-9][0-9]*)", item_id)
+        if match is not None:
+            self._next_item = max(self._next_item, int(match.group(1)) + 1)
 
     def _observe(self, part: PiecePart, work: _Work) -> None:
         store = self.bundle.store
@@ -359,6 +373,8 @@ class SwitchEngine(DecisionEngine):
             member = formation.FormationMember.from_signals(part, decision.baseline)
             buffer = buffer.append(member)
             self._buffers[buffer.buffer_id] = buffer
+            if opened:
+                self._next_buffer += 1
             work.opened_buffer = opened
             work.buffer_id, work.route_id = buffer.buffer_id, buffer.route_id
             work.disposition = "form_pending"
@@ -382,7 +398,10 @@ class SwitchEngine(DecisionEngine):
                     work.loads.append(load)
                     with self.meter.tagged(load_ms=load.load_ms):
                         result = backend.generate(prompt, max_new_tokens=MAX_NEW_TOKENS, token_logprobs=True)
-                return result.text if 0 < len(result.token_ids) <= MAX_NEW_TOKENS else ""
+                logprobs = checked_logprob_vector(result)
+                if not logprobs or not 0 < len(result.token_ids) <= MAX_NEW_TOKENS:
+                    return ""
+                return result.text
 
             if not candidate.consolidated:
                 generate = estimate
@@ -396,6 +415,8 @@ class SwitchEngine(DecisionEngine):
             raise FormatError("a user answer needs text")
         if canon.root_id(piece.piece_id, piece.text) != piece.root_id:
             raise FormatError("root_id must identify the user answer")
+        token_ids = self.backend.encode(piece.text, template=True)
+        _check_length(token_ids, self.backend.spec.served_w)
         if (piece.root_id, 1) in self._completed:
             return
         part = PiecePart(None, piece.root_id, 1, piece.text, ())
@@ -408,20 +429,19 @@ class SwitchEngine(DecisionEngine):
             if buffer is None and not seeded:
                 work.answer_status = "unattributed"
                 work.disposition = "form_pending"
-                self._complete(work)
                 return
             if seeded:
                 buffer = self._new_buffer()
             assert buffer is not None
             work.answer_status = "seed" if seeded else "matched"
-            token_ids = self.backend.encode(piece.text, template=True)
-            _check_length(token_ids, self.backend.spec.served_w)
             with self.meter.tagged(case="form", loop_count=0, depth=0):
                 with self._stage(work, "answer"):
                     signals = extract_baseline_signals(self.backend, self.config.signature, token_ids)
                 member = formation.FormationMember.from_signals(part, signals, is_answer=True)
                 buffer = buffer.append(member)
                 self._buffers[buffer.buffer_id] = buffer
+                if seeded:
+                    self._next_buffer += 1
                 work.buffer_id, work.route_id = buffer.buffer_id, buffer.route_id
                 self._complete(work)
                 self._flush(buffer, work)
@@ -490,6 +510,9 @@ class SwitchEngine(DecisionEngine):
             state, batches, steps=config.k_w, eta=config.eta * scale, work=work,
             target_id=None if child else item_id,
         )
+        if trained.diverged and trained.steps == 0:
+            work.rolled_back = True
+            raise ContractError(INTERNAL, "accommodation diverged before an optimizer update")
         if not accepted:
             work.rolled_back = True
             roots = set(old.lineage.source_root_ids)
@@ -515,17 +538,24 @@ class SwitchEngine(DecisionEngine):
                 step=work.store_step, first_write=update, apply_ld7=False,
             )
             assert work.route_id is not None
-            self._routes[meta.item_id] = work.route_id
-            self._complete(work, meta)
             parent = store.get_meta(item_id)
             if parent.version != old.version or parent.content_sha256 != old.content_sha256:
                 raise ContractError(LEDGER_MISMATCH, "child publication changed its parent's content")
+            if meta != store.get_meta(meta.item_id):
+                raise ContractError(LEDGER_MISMATCH, "child publication did not return the stored item")
+            self._advance_item_counter(meta.item_id)
+            self._refresh_store_binding()
+            self._routes[meta.item_id] = work.route_id
+            self._complete(work, meta)
         else:
             meta, _ = store.commit_update(
                 item_id, new_branch=update.new_branch, piece_key=update.piece_key,
                 residual_surprise=update.residual_surprise, piece_names=update.piece_names,
                 source_root_id=update.source_root_id, step=work.store_step, apply_ld7=False,
             )
+            if meta != store.get_meta(item_id):
+                raise ContractError(LEDGER_MISMATCH, "update publication did not return the stored item")
+            self._refresh_store_binding()
             self._complete(work, meta)
         self._kept(work, meta, trained.steps)
         self._apply_policy(work)
@@ -560,6 +590,8 @@ class SwitchEngine(DecisionEngine):
         meta, _ = store.add_item(item, step=work.store_step, apply_ld7=False)
         if meta != store.get_meta(item.item_id):
             raise ContractError(LEDGER_MISMATCH, "formation publication did not return the stored item")
+        self._advance_item_counter(meta.item_id)
+        self._refresh_store_binding()
         del self._buffers[buffer.buffer_id]
         self._closed_buffers[buffer.buffer_id] = meta.item_id
         self._routes[meta.item_id] = buffer.route_id

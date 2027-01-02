@@ -10,8 +10,8 @@ import pytest
 import torch
 
 from fcl.contracts import canon, matching
-from fcl.contracts.adapter import Question
-from fcl.contracts.errors import BAD_REQUEST, INTERNAL, UNSUPPORTED_OP, ContractError
+from fcl.contracts.adapter import Generation, Question, SourcePiece
+from fcl.contracts.errors import BAD_REQUEST, INTERNAL, UNSUPPORTED_OP, ContractError, FormatError
 from fcl.contracts.matching import extract_answer_line
 from fcl.contracts.prompt import render_prompt, render_retry
 from fcl.contracts.scoring import Prediction, RunState, match_prediction
@@ -19,11 +19,19 @@ from fcl.model.contracts.ask_reply import check_reply, parse_reply
 from fcl.model.contracts.clocks import SleepIndex
 from fcl.model.fast.branch import BranchSpec, down_projections, init_branch
 from fcl.model.store import SchemaItem, SchemaLineage, SchemaStats
+from fcl.model.switch.decision import SwitchBundle as ExperienceBundle
+from fcl.model.switch.experience import SwitchConfig as ExperienceConfig, SwitchEngine as ExperienceEngine
 from fcl.model.switch.question import SwitchBundle, SwitchConfig, SwitchEngine
-from fcl.model.switch.signals import extract_question_signature, verify_store_binding
+from fcl.model.switch.signals import extract_baseline_signals, extract_question_signature, verify_store_binding
 
 QUESTION_TEXT = "What color was the badge?"
 PROBE_PAIRS = (
+    ("The door was open.", "blue"),
+    ("The tray was empty.", "A small lamp"),
+    ("The boat was waiting.", "the pier"),
+    ("The floor was clean.", "four shells by the hall"),
+)
+OPENING_PROBES = (
     ("The door was open.", "blue"),
     ("The tray was empty.", "A small lamp"),
     ("The boat was waiting.", "the pier"),
@@ -117,6 +125,34 @@ def _engine(
         runtime.backend,
         config,
         SwitchBundle(runtime.store, binding),
+        meter=runtime.meter,
+        clock=runtime.clock,
+        observe_calls=runtime.observe_calls,
+        observe_rows=lambda: runtime.rows,
+    )
+
+
+def _experience_engine(runtime, signature, binding):
+    config = ExperienceConfig(
+        signature=signature,
+        tau_f=1.01,
+        tau_g=0.0,
+        tau_z=1000.0,
+        default_mean=0.0,
+        default_std=1.0,
+        probe_pairs=OPENING_PROBES,
+        probe_sha256=canon.hash_obj([list(pair) for pair in OPENING_PROBES]),
+        k_w=1,
+        eta=0.1,
+        z_ref=10.0,
+        delta=1.0,
+        n_f=1,
+        m=2,
+    )
+    return ExperienceEngine(
+        runtime.backend,
+        config,
+        ExperienceBundle(runtime.store, binding),
         meter=runtime.meter,
         clock=runtime.clock,
         observe_calls=runtime.observe_calls,
@@ -451,6 +487,33 @@ def test_answer_confidence_threshold_is_inclusive(switch_runtime, switch_signatu
     assert answer.trace["confidence"] == pytest.approx(engine.config.tau_a)
 
 
+def test_task_tier_mismatch_is_rejected_while_feed_tier_is_preserved(
+    switch_runtime, switch_signature,
+):
+    runtime = switch_runtime
+    question = _question()
+    binding = _initial_binding(runtime, switch_signature)
+    key = _key(runtime, switch_signature, question)
+    _put_candidate(runtime, key, "rank-a", "Mina")
+    engine = _engine(runtime, switch_signature, _finish_binding(runtime, binding), tau_a=-1.0)
+
+    with _forced_texts(runtime, [("violet", 5.0)]):
+        answer = engine.ask(question, tier="far", ask_index=5)
+
+    (attempt,) = answer.trace["attempts"]
+    assert (attempt["tier"], attempt["ask_index"]) == ("far", 5)
+    runtime.clock.close()
+    runtime.clock.open("task", "near")
+    before = len(runtime.rows), len(runtime.raw)
+    meter_context = runtime.meter.context
+
+    with pytest.raises(FormatError):
+        engine.ask(question, tier="other", ask_index=6)
+
+    assert (len(runtime.rows), len(runtime.raw)) == before
+    assert runtime.meter.context == meter_context
+
+
 def test_empty_logprob_vector_stays_null_and_none_is_internal(switch_runtime, switch_signature, monkeypatch):
     runtime = switch_runtime
     question = _question()
@@ -480,6 +543,61 @@ def test_empty_logprob_vector_stays_null_and_none_is_internal(switch_runtime, sw
         with pytest.raises(ContractError) as caught:
             engine.ask(question, tier="near", ask_index=9)
     assert caught.value.code == INTERNAL
+
+
+@pytest.mark.parametrize(
+    "generated",
+    [
+        Generation("violet", (1,), 4, (-0.5, -0.3)),
+        Generation("violet", (1,), 4, (0.1,)),
+    ],
+    ids=("extra-values", "positive-value"),
+)
+def test_confidence_rejects_oversized_or_positive_logprobs(generated):
+    with pytest.raises(ContractError) as caught:
+        SwitchEngine._confidence(generated)
+
+    assert caught.value.code == INTERNAL
+
+
+@pytest.mark.parametrize(
+    ("raw_text", "missing_vector"),
+    [("violet\n", False), ("violet", True)],
+    ids=("trailing-newline", "missing-vector"),
+)
+def test_opening_rejects_noncanonical_text_and_missing_vector(
+    switch_runtime, switch_signature, monkeypatch, raw_text, missing_vector,
+):
+    runtime = switch_runtime
+    text = "Ivo moved the crate into the hall."
+    piece = SourcePiece(canon.root_id("piece-1", text), "obs", text, "piece-1")
+    binding = _initial_binding(runtime, switch_signature)
+    token_ids = runtime.backend.encode(text, template=True)
+    signals = extract_baseline_signals(runtime.backend, switch_signature, token_ids)
+    _put_candidate(runtime, signals.key, "rank-a", "Mina")
+    binding = _finish_binding(runtime, binding)
+    engine = _experience_engine(runtime, switch_signature, binding)
+    original_generate = runtime.backend.generate
+
+    def altered_generate(*args, **kwargs):
+        result = original_generate(*args, **kwargs)
+        return replace(
+            result,
+            text=raw_text,
+            token_logprobs=None if missing_vector else result.token_logprobs,
+        )
+
+    monkeypatch.setattr(runtime.backend, "generate", altered_generate)
+    if missing_vector:
+        with runtime.meter.feeding(piece.root_id, piece.piece_id):
+            with pytest.raises(ContractError) as caught:
+                engine.feed_piece(piece)
+        assert caught.value.code == INTERNAL
+    else:
+        with runtime.meter.feeding(piece.root_id, piece.piece_id):
+            change = engine.feed_piece(piece)
+        (opening,) = change.trace["replies"]
+        assert opening.reply.kind == "askback"
 
 
 @pytest.mark.parametrize("bad", ["none", "nonfinite"], ids=("none", "nonfinite"))

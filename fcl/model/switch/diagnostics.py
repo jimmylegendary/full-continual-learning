@@ -32,7 +32,7 @@ _SIGNALS: tuple[SignalName, ...] = ("f", "G", "z")
 _STRATA = frozenset({"name-removal", "neighbour", "remaining"})
 _BOUNDARY_KINDS = frozenset({"switch", "return"})
 _QUANTILES = (0.10, 0.25, 0.50, 0.75, 0.90)
-DIAGNOSTICS_RULE_VERSION = "melete-diagnostics/v1"
+DIAGNOSTICS_RULE_VERSION = "switch-diagnostics/v2"
 
 
 def _field(value: Any, name: str, default: Any = None) -> Any:
@@ -124,12 +124,21 @@ class SignalRow:
     case: str | None = None
     predicted_case: str | None = None
     ordinal: int | None = None
+    context_pair: tuple[str, str] | None = None
 
     def __post_init__(self) -> None:
         if self.signal not in _SIGNALS:
             raise FormatError("signal must be f, G, or z")
         if self.m < 1 or type(self.m) is not int:
             raise FormatError("m must be a positive integer")
+        if self.case is not None and self.case not in ("form", "accommodate", "assimilate", "none"):
+            raise FormatError("case must be form, accommodate, assimilate, or none")
+        if self.context_pair is not None and (
+            not isinstance(self.context_pair, tuple)
+            or len(self.context_pair) != 2
+            or any(type(value) is not str or not value for value in self.context_pair)
+        ):
+            raise FormatError("context_pair must contain two non-empty context IDs")
         _finite_optional(self.signal, self.value, fit=self.signal == "f")
         if (self.value is None) != (self.status != "OK"):
             raise FormatError("a null value needs a non-OK status and a finite value needs OK")
@@ -147,6 +156,9 @@ class ProjectionResult:
     label_join_status: str
     label_join_reason: str | None = None
     doc_label_join_status: str = "NOT RUN"
+    trace_join_status: str = "NOT RUN"
+    trace_join_reason: str | None = None
+    missing_trace_piece_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -171,6 +183,16 @@ class AucResult:
     auc: float | None
     status: str
     reason: str | None = None
+
+
+def _empty_auc_result(signal: SignalName, *, stratum: str, panel: str, reason: str) -> AucResult:
+    return AucResult(
+        signal=signal, stratum=stratum, panel=panel, world_hash=None, variant_hash=None,
+        n_positive=0, n_negative=0, finite_positive=0, finite_negative=0,
+        missing_positive=0, missing_negative=0, wins=0, ties=0, losses=0,
+        missing_reasons=(), missing_positive_reasons=(), missing_negative_reasons=(), auc=None,
+        status="NOT RUN", reason=reason,
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -428,21 +450,199 @@ def context_labels_from_records(records: Sequence[Mapping[str, Any]]) -> tuple[C
     return context_labels(records)
 
 
-def _trace_for(traces: Mapping[str, Any] | Sequence[Any] | None, observation: LearnerObservation, index: int) -> Any | None:
+def _has_field(value: Any, name: str) -> bool:
+    return name in value if isinstance(value, Mapping) else hasattr(value, name)
+
+
+def _identity_field(value: Any, name: str) -> tuple[bool, Any]:
+    if isinstance(value, Mapping):
+        return (name in value, value.get(name))
+    return (hasattr(value, name), getattr(value, name, None))
+
+
+def _trace_values(
+    traces: Mapping[Any, Any] | Sequence[Any] | None,
+    observations: Sequence[LearnerObservation],
+) -> tuple[tuple[Any | None, ...], str, str | None, tuple[str, ...]]:
+    """Align a trace row for every input; omitted mapping keys are explicit gaps."""
     if traces is None:
-        return None
+        missing = tuple(row.piece_id for row in observations)
+        return (tuple(None for _ in observations), "NOT RUN", "traces were not supplied", missing)
     if isinstance(traces, Mapping):
-        return traces.get((observation.piece_id, observation.part), traces.get(observation.piece_id))
-    if index >= len(traces):
+        aligned: list[Any | None] = [None] * len(observations)
+        assigned: set[int] = set()
+        by_piece: dict[str, list[int]] = defaultdict(list)
+        by_identity: dict[tuple[str, int], list[int]] = defaultdict(list)
+        for index, row in enumerate(observations):
+            by_piece[row.piece_id].append(index)
+            by_identity[(row.piece_id, row.part)].append(index)
+        for key, value in traces.items():
+            if type(key) is str:
+                indexes = by_piece.get(key, [])
+            elif (
+                isinstance(key, tuple) and len(key) == 2
+                and type(key[0]) is str and type(key[1]) is int
+            ):
+                indexes = by_identity.get(key, [])
+            else:
+                raise FormatError("trace mapping keys must be piece IDs or (piece ID, part) pairs")
+            if len(indexes) != 1:
+                raise FormatError("trace mapping key is unknown or ambiguous")
+            index = indexes[0]
+            if index in assigned:
+                raise FormatError("trace mapping assigns more than one row to an observation")
+            assigned.add(index)
+            aligned[index] = value
+        missing = tuple(
+            row.piece_id for index, row in enumerate(observations)
+            if index not in assigned or aligned[index] is None
+        )
+        status = "PARTIAL" if missing else "OK"
+        reason = "one or more keyed trace rows were omitted" if missing else None
+    else:
+        if isinstance(traces, (str, bytes, bytearray)) or not isinstance(traces, Sequence):
+            raise FormatError("traces must be a sequence, a keyed mapping, or null")
+        if len(traces) != len(observations):
+            raise FormatError("trace sequence must contain one row per observation")
+        aligned = list(traces)
+        missing = tuple(
+            row.piece_id for row, trace in zip(observations, aligned, strict=True) if trace is None
+        )
+        status = "PARTIAL" if missing else "OK"
+        reason = "one or more trace rows were explicitly omitted" if missing else None
+
+    minimal_seen = False
+    for observation, trace in zip(observations, aligned, strict=True):
+        if trace is None:
+            continue
+        minimal_seen |= _validate_trace_identity(trace, observation)
+    if not missing and minimal_seen:
+        status, reason = "MINIMAL", "identity-free minimal fixture trace rows"
+    return tuple(aligned), status, reason, missing
+
+
+def _validate_trace_identity(trace: Any, observation: LearnerObservation) -> bool:
+    """Check every available identity on a trace row, including nested parts."""
+    if isinstance(trace, Mapping) and "fixture_kind" in trace:
+        if trace.get("fixture_kind") != "minimal":
+            raise FormatError("trace fixture_kind is not recognized")
+        if any(_has_field(trace, name) for name in ("piece_id", "root_id", "part", "judge", "call_span", "parts")):
+            raise FormatError("minimal fixture trace cannot also contain runtime identity fields")
+        return True
+
+    def checked_fields(value: Any, *, expected_part: int | None) -> dict[str, Any]:
+        checked = {}
+        for name in ("piece_id", "root_id", "part"):
+            present, item = _identity_field(value, name)
+            if not present or item is None:
+                continue
+            if name == "piece_id":
+                if type(item) is not str or item != observation.piece_id:
+                    raise FormatError("trace piece_id does not match its observation")
+            elif name == "root_id":
+                if type(item) is not str or (
+                    observation.root_id is not None and item != observation.root_id
+                ):
+                    raise FormatError("trace root_id does not match its observation")
+            elif type(item) is not int or item < 1 or (
+                expected_part is not None and item != expected_part
+            ):
+                raise FormatError("trace part does not match its observation")
+            checked[name] = item
+        return checked
+
+    def merge_fields(target: dict[str, Any], source: Mapping[str, Any], *, part: bool = True) -> None:
+        for name, value in source.items():
+            if name == "part" and not part:
+                continue
+            previous = target.get(name)
+            if previous is not None and previous != value:
+                raise FormatError(f"trace {name} identities disagree")
+            target[name] = value
+
+    parts_present, parts = _identity_field(trace, "parts")
+    outer = checked_fields(trace, expected_part=observation.part)
+    if not parts_present:
+        span_present, span = _identity_field(trace, "call_span")
+        if span_present:
+            span_fields = checked_fields(span, expected_part=observation.part)
+            if "part" not in span_fields:
+                raise FormatError("trace call span is missing part identity")
+            merge_fields(outer, span_fields)
+        judge_present, judge = _identity_field(trace, "judge")
+        if judge_present and judge is not None:
+            judge_fields = checked_fields(judge, expected_part=observation.part)
+            merge_fields(outer, judge_fields)
+        if "piece_id" not in outer or "part" not in outer:
+            raise FormatError("trace row needs actual piece and part identities")
+        return False
+
+    if isinstance(parts, (str, bytes, bytearray)) or not isinstance(parts, Sequence):
+        raise FormatError("trace parts must be a sequence")
+    nested_numbers: set[int] = set()
+    for nested in parts:
+        nested_fields = checked_fields(nested, expected_part=None)
+        span_present, span = _identity_field(nested, "call_span")
+        if span_present:
+            span_fields = checked_fields(span, expected_part=None)
+            if "part" not in span_fields:
+                raise FormatError("trace call span is missing part identity")
+            merge_fields(nested_fields, span_fields)
+        judge_present, judge = _identity_field(nested, "judge")
+        if judge_present and judge is not None:
+            merge_fields(nested_fields, checked_fields(judge, expected_part=None))
+        if "part" not in nested_fields:
+            raise FormatError("nested trace row needs a part identity")
+        if nested_fields["part"] in nested_numbers:
+            raise FormatError("trace repeats a part identity")
+        nested_numbers.add(nested_fields["part"])
+        merge_fields(outer, nested_fields, part=False)
+    if observation.part not in nested_numbers:
+        raise FormatError("trace does not contain the observed part")
+    if observation.rendering == "obs" and nested_numbers != {observation.part}:
+        raise FormatError("observation trace contains an extra part")
+    if "piece_id" not in outer:
+        raise FormatError("trace row has no piece identity")
+    return False
+
+
+def _trace_part(trace: Any, observation: LearnerObservation) -> Any:
+    if trace is None:
         return None
-    return traces[index]
+    parts_present, parts = _identity_field(trace, "parts")
+    if not parts_present:
+        return trace
+    matches = []
+    for part in parts:
+        span_present, span = _identity_field(part, "call_span")
+        part_number = _field(span, "part") if span_present else _field(part, "part")
+        if part_number is None:
+            judge = _field(part, "judge")
+            part_number = _field(judge, "part")
+        if part_number == observation.part:
+            matches.append(part)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _trace_piece_id(trace: Any) -> str | None:
+    present, piece_id = _identity_field(trace, "piece_id")
+    if present and type(piece_id) is str:
+        return piece_id
+    judge = _judge(trace)
+    present, piece_id = _identity_field(judge, "piece_id")
+    return piece_id if present and type(piece_id) is str else None
 
 
 def _judge(trace: Any) -> Any | None:
     if trace is None:
         return None
     if isinstance(trace, Mapping):
-        return trace.get("judge", trace)
+        if "judge" in trace:
+            return trace.get("judge")
+        parts = trace.get("parts")
+        if isinstance(parts, Sequence) and not isinstance(parts, (str, bytes, bytearray)) and len(parts) == 1:
+            return _judge(parts[0])
+        return trace
     return getattr(trace, "judge", trace)
 
 
@@ -573,6 +773,7 @@ def project_observations(
         item if item.ordinal is not None else replace(item, ordinal=index + 1)
         for index, item in enumerate(obs_unindexed)
     )
+    trace_rows, trace_join_status, trace_join_reason, missing_trace_piece_ids = _trace_values(traces, obs)
     identities = [(item.rendering, item.piece_id, item.part) for item in obs]
     if len(set(identities)) != len(identities):
         raise FormatError("observations contain a duplicate rendering/piece_id/part")
@@ -614,7 +815,8 @@ def project_observations(
     doc_traces: list[tuple[str, int, Any]] = []
 
     for input_index, item in enumerate(obs):
-        trace = _trace_for(traces, item, input_index)
+        trace = trace_rows[input_index]
+        part_trace = _trace_part(trace, item)
         if item.rendering == "doc":
             doc_traces.append((item.piece_id, item.part, trace))
             continue
@@ -633,14 +835,14 @@ def project_observations(
             stratum = candidates[0]
         if stratum not in _STRATA:
             raise FormatError("stratum must be name-removal, neighbour, or remaining")
-        judge = _judge(trace)
+        judge = _judge(part_trace)
         external_selected = None if selected_ids is None else selected_ids.get(item.piece_id)
         external_stage = None if stages is None else stages.get(item.piece_id)
-        selected_id, inferred_stage = _selected_stage(trace, judge, external_selected)
+        selected_id, inferred_stage = _selected_stage(part_trace, judge, external_selected)
         stage = external_stage if external_stage is not None else inferred_stage
         route_id = None if route_ids is None else route_ids.get(item.piece_id)
         if route_id is None:
-            route_id = _trace_value(trace, "route_id")
+            route_id = _trace_value(part_trace, "route_id")
         case = None if judge is None else _trace_value(judge, "case")
         reason = None
         if local_index in neutral_set:
@@ -655,7 +857,12 @@ def project_observations(
         )
         evidence_rows.append(row)
         if case in ("form", "accommodate", "assimilate"):
-            judge_values.append(Judged(piece_id=item.piece_id, case=case))
+            piece_id = _trace_piece_id(part_trace) or _trace_piece_id(trace)
+            if piece_id is None and isinstance(trace, Mapping) and trace.get("fixture_kind") == "minimal":
+                piece_id = item.piece_id
+            if piece_id is None:
+                raise FormatError("judged trace is missing its actual piece_id")
+            judge_values.append(Judged(piece_id=piece_id, case=case))
         else:
             missing_judged = True
         label_case = _label_case(label)
@@ -666,7 +873,7 @@ def project_observations(
         else:
             panel = "main"
         for signal in _SIGNALS:
-            value = _value_from_trace(trace, judge, signal) if judge is not None else None
+            value = _value_from_trace(part_trace, judge, signal) if judge is not None else None
             selected_for_signal = selected_id if signal != "f" else (
                 _trace_value(_trace_value(judge, "candidates", ())[0], "item_id")
                 if judge is not None and _trace_value(judge, "candidates", ()) else None
@@ -674,7 +881,7 @@ def project_observations(
             stage_for_signal = stage if signal != "f" else "rank1"
             status, missing_reason = (
                 ("OK", None) if value is not None
-                else ("MISSING", _signal_missing_reason(trace, judge, signal, stage, selected_id))
+                else ("MISSING", _signal_missing_reason(part_trace, judge, signal, stage, selected_id))
             )
             output_rows.append(SignalRow(
                 run_id=run_id, split=split, world_hash=world_hash, variant_hash=variant_hash,
@@ -695,7 +902,8 @@ def project_observations(
         neutral_piece_ids=tuple(scored_obs[index].piece_id for index in neutral_idx),
         after_form_piece_ids=tuple(scored_obs[index].piece_id for index in after_idx),
         doc_traces=tuple(doc_traces), label_join_status=join_status, label_join_reason=join_reason,
-        doc_label_join_status="NOT RUN",
+        doc_label_join_status="NOT RUN", trace_join_status=trace_join_status,
+        trace_join_reason=trace_join_reason, missing_trace_piece_ids=missing_trace_piece_ids,
     )
 
 
@@ -764,6 +972,11 @@ def signal_auc(rows: Sequence[SignalRow], signal: SignalName | None = None) -> A
         signal = selected[0].signal if selected else "f"
     if any(row.signal != signal for row in selected):
         raise FormatError("signal_auc cannot combine signal columns")
+    group_fields = (
+        "run_id", "split", "rendering", "tier", "m", "stratum", "panel", "world_hash", "variant_hash",
+    )
+    if len({tuple(getattr(row, name) for name in group_fields) for row in selected}) > 1:
+        raise FormatError("signal_auc rows must share one diagnostic group")
     if not selected:
         return AucResult(
             signal=signal, stratum="all", panel="main", world_hash=None, variant_hash=None,
@@ -781,10 +994,9 @@ def signal_auc(rows: Sequence[SignalRow], signal: SignalName | None = None) -> A
             missing_reasons=(), missing_positive_reasons=(), missing_negative_reasons=(), auc=None,
             status="NOT RUN", reason="excluded diagnostic rows are not an AUC panel",
         )
-    key_values = {(row.stratum, row.panel, row.world_hash, row.variant_hash) for row in selected}
-    if len(key_values) != 1:
-        raise FormatError("signal_auc rows must share world, variant, stratum, and panel")
-    stratum, panel, world_hash, variant_hash = next(iter(key_values))
+    stratum, panel, world_hash, variant_hash = (
+        selected[0].stratum, selected[0].panel, selected[0].world_hash, selected[0].variant_hash,
+    )
     pos_rows = [row for row in selected if row.case is not None and _positive(signal, row.case)]
     neg_rows = [row for row in selected if row.case is not None and row.case != "none" and not _positive(signal, row.case)]
     if len(pos_rows) + len(neg_rows) != len(selected):
@@ -825,7 +1037,7 @@ def signal_auc(rows: Sequence[SignalRow], signal: SignalName | None = None) -> A
 def _row_identity(row: SignalRow) -> tuple[Any, ...]:
     return (
         row.run_id, row.split, row.rendering, row.world_hash, row.variant_hash, row.piece_id,
-        row.part, row.signal, row.panel, row.stratum, row.m,
+        row.part, row.signal, row.panel, row.stratum, row.m, row.context_pair,
     )
 
 
@@ -1420,12 +1632,56 @@ def calibrate_question_dev_a(
     The array form is a deterministic row-level fallback for already-recorded
     confidence and answer outcomes.
     """
+    array_args = (answer_confidences, answerable, answer_correct, unknown, hold_appropriate)
+    has_array_inputs = any(value is not None for value in array_args)
+    if answer_replay is not None and has_array_inputs:
+        raise FormatError("choose answer_replay or recorded answer arrays, not both")
+    if answer_replay is not None:
+        if not callable(answer_replay):
+            raise FormatError("answer_replay must be callable")
+        if answer_confidence_values is None:
+            raise FormatError("answer_replay needs fixed answer_confidence_values for tau_a ranks")
+        replay_confidences = tuple(
+            None if value is None else _finite_optional("answer confidence", value)
+            for value in answer_confidence_values
+        )
+    else:
+        if answer_confidence_values is not None:
+            raise FormatError("answer_confidence_values requires answer_replay")
+        replay_confidences = ()
+    checked_arrays: tuple[tuple[float | None, ...], tuple[bool, ...], tuple[bool, ...],
+                          tuple[bool, ...], tuple[bool, ...]] | None = None
+    if has_array_inputs:
+        if any(value is None for value in array_args):
+            raise FormatError("answer threshold calibration needs all five answer inputs")
+        assert answer_confidences is not None and answerable is not None and answer_correct is not None
+        assert unknown is not None and hold_appropriate is not None
+        arrays = (tuple(answer_confidences), tuple(answerable), tuple(answer_correct),
+                  tuple(unknown), tuple(hold_appropriate))
+        if len({len(values) for values in arrays}) != 1:
+            raise FormatError("answer threshold calibration arrays must have equal length")
+        confidence_values, answerable_values, correct_values, unknown_values, hold_values = arrays
+        for name, values in (("answerable", answerable_values), ("answer_correct", correct_values),
+                             ("unknown", unknown_values), ("hold_appropriate", hold_values)):
+            if any(type(value) is not bool for value in values):
+                raise FormatError(f"{name} values must be bool")
+        if any(answer_is_known and unknown_is_known for answer_is_known, unknown_is_known in
+               zip(answerable_values, unknown_values, strict=True)):
+            raise FormatError("answer rows cannot be both answerable and unknown")
+        checked_arrays = (
+            tuple(None if value is None else _finite_optional("answer confidence", value)
+                  for value in confidence_values),
+            answerable_values, correct_values, unknown_values, hold_values,
+        )
+
     if len(f_q_scores) != len(matched_gold):
         raise FormatError("f_q_scores and matched_gold must have equal length")
     for index, value in enumerate(matched_gold):
         if type(value) is not bool:
             raise FormatError(f"matched_gold[{index}] must be bool")
     normalized = [_finite_optional("f_q", value) for value in f_q_scores]
+    if any(value is not None and not -1.0 <= value <= 1.0 for value in normalized):
+        raise FormatError("f_q scores must be within the cosine range [-1, 1]")
     finite_scores = [value for value in normalized if value is not None]
     if not finite_scores or len(set(matched_gold)) < 2:
         return QuestionCalibration(
@@ -1445,23 +1701,18 @@ def calibrate_question_dev_a(
     tau_f_q = max(threshold for score, threshold in ranked if score == best_f1)
     tau_a = None
     balanced = None
-    array_args = (answer_confidences, answerable, answer_correct, unknown, hold_appropriate)
-    has_array_inputs = any(value is not None for value in array_args)
-    if answer_replay is not None and has_array_inputs:
-        raise FormatError("choose answer_replay or recorded answer arrays, not both")
     choices: list[tuple[float, float]] = []
     if answer_replay is not None:
-        if answer_confidence_values is None:
-            raise FormatError("answer_replay needs fixed answer_confidence_values for tau_a ranks")
         answer_thresholds = tuple(sorted({
-            nearest_rank([_finite_optional("answer confidence", value) for value in answer_confidence_values
-                          if value is not None], p)
+            nearest_rank([value for value in replay_confidences if value is not None], p)
             for p in _QUANTILES
-        })) if any(value is not None for value in answer_confidence_values) else ()
+        })) if any(value is not None for value in replay_confidences) else ()
         for threshold in answer_thresholds:
             outcomes = tuple(answer_replay(tau_f_q, threshold))
             if any(not isinstance(row, QuestionAnswerOutcome) for row in outcomes):
                 raise FormatError("answer_replay must return QuestionAnswerOutcome values")
+            if any(row.answerable and row.unknown for row in outcomes):
+                raise FormatError("answer rows cannot be both answerable and unknown")
             answer_rows = [row for row in outcomes if row.answerable]
             unknown_rows = [row for row in outcomes if row.unknown]
             if not answer_rows or not unknown_rows:
@@ -1469,35 +1720,23 @@ def calibrate_question_dev_a(
             answer_score = sum(row.answered_correct and not row.held for row in answer_rows) / len(answer_rows)
             unknown_score = sum(row.held and row.hold_appropriate for row in unknown_rows) / len(unknown_rows)
             choices.append(((answer_score + unknown_score) / 2, threshold))
-    elif has_array_inputs:
-        if any(value is None for value in array_args):
-            raise FormatError("answer threshold calibration needs all five answer inputs")
-        assert answer_confidences is not None and answerable is not None and answer_correct is not None
-        assert unknown is not None and hold_appropriate is not None
-        if not (len(answer_confidences) == len(answerable) == len(answer_correct) == len(unknown) == len(hold_appropriate)):
-            raise FormatError("answer threshold calibration arrays must have equal length")
-        for name, values in (("answerable", answerable), ("answer_correct", answer_correct),
-                             ("unknown", unknown), ("hold_appropriate", hold_appropriate)):
-            if any(type(value) is not bool for value in values):
-                raise FormatError(f"{name} values must be bool")
-        valid_scores = [
-            _finite_optional("answer confidence", value)
-            for value in answer_confidences if value is not None
-        ]
+    elif checked_arrays is not None:
+        confidence_values, answerable_values, correct_values, unknown_values, hold_values = checked_arrays
+        valid_scores = [value for value in confidence_values if value is not None]
         answer_thresholds = tuple(sorted({nearest_rank(valid_scores, p) for p in _QUANTILES})) if valid_scores else ()
         for threshold in answer_thresholds:
-            held = [confidence is None or confidence < threshold for confidence in answer_confidences]
-            answer_rows = [index for index, yes in enumerate(answerable) if yes]
-            unknown_rows = [index for index, yes in enumerate(unknown) if yes]
+            held = [confidence is None or confidence < threshold for confidence in confidence_values]
+            answer_rows = [index for index, yes in enumerate(answerable_values) if yes]
+            unknown_rows = [index for index, yes in enumerate(unknown_values) if yes]
             if not answer_rows or not unknown_rows:
                 continue
-            answer_score = sum(not held[index] and answer_correct[index] for index in answer_rows) / len(answer_rows)
-            unknown_score = sum(held[index] and hold_appropriate[index] for index in unknown_rows) / len(unknown_rows)
+            answer_score = sum(not held[index] and correct_values[index] for index in answer_rows) / len(answer_rows)
+            unknown_score = sum(held[index] and hold_values[index] for index in unknown_rows) / len(unknown_rows)
             choices.append(((answer_score + unknown_score) / 2, threshold))
     if choices:
         balanced = max(score for score, _ in choices)
         tau_a = max(threshold for score, threshold in choices if score == balanced)
-    has_answer_calibration = answer_replay is not None or has_array_inputs
+    has_answer_calibration = answer_replay is not None or checked_arrays is not None
     status = "OK" if tau_a is not None or not has_answer_calibration else "PARTIAL"
     reason = None if status == "OK" else "answerable or unknown class lacks eligible calibration rows"
     return QuestionCalibration(
@@ -2051,7 +2290,7 @@ def _neighbour_row(value: Any) -> dict[str, Any]:
     if kind not in ("structure-shared-cell", "structure", "entity"):
         raise FormatError("unknown neighbour pair kind")
     if not isinstance(contexts, (tuple, list)) or len(contexts) != 2 or any(
-        type(context) is not str for context in contexts
+        type(context) is not str or not context for context in contexts
     ):
         raise FormatError("neighbour pair needs two context IDs")
     if value.get("table_at") != "initial" or type(later_first) is not str:
@@ -2300,6 +2539,7 @@ def neighbour_panel(
                         selected_id=None if candidate is None else candidate.item_id,
                         case=positive_case if side == "same" else negative_case,
                         ordinal=search.step,
+                        context_pair=contexts,
                     ))
             paired_values[(search.world_hash, search.variant_hash, search.piece_id,
                            search.step, pair["kind"], contexts)] = values
@@ -2309,12 +2549,21 @@ def neighbour_panel(
         signal_subset = [row for row in signal_rows if row.signal == signal]
         for kind in sorted(pair_by_kind):
             kind_rows = [row for row in signal_subset if row.stratum == kind]
-            aucs.append((kind, aggregate_auc([replace(row, stratum="all") for row in kind_rows]).pooled))
+            if kind_rows:
+                result = aggregate_auc([replace(row, stratum="all") for row in kind_rows]).pooled
+            else:
+                result = _empty_auc_result(
+                    signal, stratum=kind, panel="neighbours", reason="no eligible pair samples",
+                )
+            aucs.append((kind, result))
         pooled_rows = [
             replace(row, stratum="all") for row in signal_subset
             if row.stratum == "structure-shared-cell"
         ]
-        aucs.append(("pooled", aggregate_auc(pooled_rows).pooled))
+        pooled_result = aggregate_auc(pooled_rows).pooled if pooled_rows else _empty_auc_result(
+            signal, stratum="pooled", panel="neighbours", reason="no eligible pair samples",
+        )
+        aucs.append(("pooled", pooled_result))
 
     paired = []
     for kind in sorted(pair_by_kind):
@@ -2729,12 +2978,17 @@ def _script_metric(
         bool(_field(row, "opened_buffer", False))
         for row in trace.events if _field(row, "trigger") == "obs"
     )
+    opening_events = tuple(
+        row for row in trace.events
+        if _field(row, "trigger") == "obs" and bool(_field(row, "opened_buffer", False))
+    )
     opening_replies = 0
     join_replies = 0
     commits: Counter[str] = Counter()
     commit_lags = []
     late_duplicates = 0
     early_seed = 0
+    early_seed_openings = 0
     unknown_routes = 0
     unattributed_commits = 0
     route_events = []
@@ -2746,6 +3000,51 @@ def _script_metric(
             target_first[row["context"]] = min(target_first.get(row["context"], row["after"]), row["after"])
     first_target = min(
         target_first.values(), default=None,
+    )
+    opening_target_positions = tuple(
+        (_field(row, "piece_id"), row["after"])
+        for row in sorted(steps.values(), key=lambda value: value["after"])
+        if row["context"] in target_contexts
+        and row["after"] == target_first.get(row["context"])
+    )
+    opening_targets = tuple(piece_id for piece_id, _after in opening_target_positions)
+    opening_marks_present = any(_has_field(row, "opens_buffer") for row in steps.values())
+    marked_openings = tuple(
+        _field(row, "piece_id") for row in sorted(steps.values(), key=lambda value: value["after"])
+        if _field(row, "opens_buffer", False) is True
+    )
+    if any(
+        _has_field(row, "opens_buffer") and type(_field(row, "opens_buffer")) is not bool
+        for row in steps.values()
+    ):
+        raise FormatError("oracle opens_buffer values must be booleans")
+    if opening_marks_present and marked_openings != opening_targets:
+        raise FormatError("oracle opening steps must match the first observations of fresh contexts")
+    opened_positions = tuple(
+        (_field(row, "piece_id"), _field(row, "after")) for row in opening_events
+    )
+    opened_counts = Counter(opened_positions)
+    opening_matched_positions = tuple(
+        position for position in opening_target_positions if opened_counts[position] > 0
+    )
+    opening_missing_positions = tuple(
+        position for position in opening_target_positions if opened_counts[position] == 0
+    )
+    seen_opened: Counter[Any] = Counter()
+    opening_unexpected_positions = []
+    for position in opened_positions:
+        if position not in opening_target_positions or seen_opened[position] > 0:
+            opening_unexpected_positions.append(position)
+        seen_opened[position] += 1
+    opening_matched = tuple(piece_id for piece_id, _after in opening_matched_positions)
+    opening_missing = tuple(piece_id for piece_id, _after in opening_missing_positions)
+    opening_unexpected = tuple(piece_id for piece_id, _after in opening_unexpected_positions)
+    step_by_after = {row["after"]: row for row in steps.values()}
+    warmup_openings = sum(
+        type(_field(event, "after")) is int
+        and _field(step_by_after.get(_field(event, "after"), {}), "context") is not None
+        and _field(step_by_after.get(_field(event, "after"), {}), "context") not in target_contexts
+        for event in opening_events
     )
     per_context_obs: Counter[str] = Counter()
     m_index: dict[str, int] = {}
@@ -2799,9 +3098,10 @@ def _script_metric(
             late_duplicates += len(kept_writes)
         if (
             kind == "ask" and trigger == "answer" and _field(event, "answer_status") == "seed"
-            and first_target is not None and after < first_target
+            and first_target is not None and type(after) is int and after < first_target
         ):
             early_seed += len(kept_writes)
+            early_seed_openings += int(bool(_field(event, "opened_buffer", False)))
         for write in kept_writes:
             sources = tuple(_field(write, "source_root_ids", ()) or ())
             contexts = {context_by_root[root] for root in sources if root in context_by_root}
@@ -2880,6 +3180,19 @@ def _script_metric(
     return {
         "script_id": script_id, "script": kind, "status": "OK",
         "opening_count": opens, "opening_expected_count": len(fresh),
+        "opening_target_piece_ids": opening_targets,
+        "opening_target_positions": opening_target_positions,
+        "opening_matched_piece_ids": opening_matched,
+        "opening_matched_positions": opening_matched_positions,
+        "opening_missing_piece_ids": opening_missing,
+        "opening_missing_positions": opening_missing_positions,
+        "opening_unexpected_piece_ids": opening_unexpected,
+        "opening_unexpected_positions": tuple(opening_unexpected_positions),
+        "opening_target_count": len(opening_targets),
+        "opening_matched_count": len(opening_matched),
+        "opening_missing_count": len(opening_missing),
+        "opening_unexpected_count": len(opening_unexpected_positions),
+        "warmup_opening_count": warmup_openings,
         "opening_reply_count": opening_replies,
         "join_reply_count": join_replies, "root_isolation_violations": isolation_violations,
         "commit_counts_by_trigger": tuple(sorted(commits.items())),
@@ -2894,7 +3207,8 @@ def _script_metric(
         "question_unmatched_count": sum(
             row["status"] in ("unmatched_oracle", "not_observed") for row in question_outcomes
         ),
-        "ask_early_seed_commits": early_seed, "route_unknown_count": unknown_routes,
+        "ask_early_seed_commits": early_seed, "ask_early_seed_openings": early_seed_openings,
+        "route_unknown_count": unknown_routes,
         "unattributed_commit_count": unattributed_commits,
         "cutoff_censored_count": (
             max(0, len(learner) - trace.cutoff_w) if trace.cutoff_w is not None else 0

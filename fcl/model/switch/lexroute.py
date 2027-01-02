@@ -124,6 +124,25 @@ def extract_lexical_names(text: str, *, word_list: WordListSnapshot | None = Non
     return tuple(sorted(names))
 
 
+def _root_wordlist_provenance(
+    values: Mapping[tuple[str, str], str] | None,
+) -> dict[tuple[str, str], str]:
+    if values is None:
+        return {}
+    if not isinstance(values, Mapping):
+        raise FormatError("stored word-list provenance must be a mapping")
+    result = {}
+    for identity, digest in values.items():
+        if (
+            not isinstance(identity, tuple) or len(identity) != 2
+            or any(type(value) is not str or not value for value in identity)
+            or type(digest) is not str or _SHA256.fullmatch(digest) is None
+        ):
+            raise FormatError("stored word-list provenance has an invalid identity or digest")
+        result[identity] = digest
+    return result
+
+
 @dataclass(frozen=True, kw_only=True)
 class LexicalRankedCandidate:
     item_id: str
@@ -137,6 +156,9 @@ class LexicalRankedCandidate:
 class LexicalRouting:
     mode: NameMode
     full_comparison_status: Literal["ready", "NOT RUN"]
+    full_comparison_reason: Literal[
+        "complete", "missing_word_list", "missing_root_provenance", "word_list_mismatch", "no_candidates",
+    ]
     wordlist_version: str | None
     wordlist_sha256: str | None
     input_names: tuple[str, ...]
@@ -151,6 +173,7 @@ class LexicalRouting:
         return {
             "mode": self.mode,
             "full_comparison_status": self.full_comparison_status,
+            "full_comparison_reason": self.full_comparison_reason,
             "wordlist_version": self.wordlist_version,
             "wordlist_sha256": self.wordlist_sha256,
             "input_names": self.input_names,
@@ -178,6 +201,7 @@ def rank_lexical_candidates(
     cosine_fits: Mapping[str, float] | None = None,
     stored_name_tokens_by_item: Mapping[str, Iterable[str]] | None = None,
     stored_name_tokens_by_root: Mapping[tuple[str, str], Iterable[str]] | None = None,
+    stored_name_wordlist_sha256_by_root: Mapping[tuple[str, str], str] | None = None,
     revoked_roots: Iterable[str] = (),
 ) -> LexicalRouting:
     """Rank live item metadata by distinct lexical overlap, recency, then id."""
@@ -218,6 +242,7 @@ def rank_lexical_candidates(
             if any(type(value) is not str or _WORD.fullmatch(value.casefold()) is None for value in tokens):
                 raise FormatError("stored lexical tokens must each be one alphabetic token")
             rooted_extra[identity] = frozenset(value.casefold() for value in tokens)
+    rooted_wordlist_sha256 = _root_wordlist_provenance(stored_name_wordlist_sha256_by_root)
     revoked = frozenset(revoked_roots)
     if any(type(root_id) is not str for root_id in revoked):
         raise FormatError("revoked root IDs must be strings")
@@ -244,7 +269,36 @@ def rank_lexical_candidates(
         eligible.append((meta, fit))
 
     mode: NameMode = "wordlist" if word_list is not None else "capitalized_only"
-    status: Literal["ready", "NOT RUN"] = "ready" if word_list is not None else "NOT RUN"
+    status: Literal["ready", "NOT RUN"] = "NOT RUN"
+    reason: Literal[
+        "complete", "missing_word_list", "missing_root_provenance", "word_list_mismatch", "no_candidates",
+    ] = "missing_word_list"
+    if word_list is not None:
+        if not eligible:
+            reason = "no_candidates"
+        else:
+            status, reason = "ready", "complete"
+            for meta, _fit in eligible:
+                live_roots = tuple(
+                    root_id for root_id in meta.lineage.source_root_ids if root_id not in revoked
+                )
+                if live_roots:
+                    if meta.item_id in extra:
+                        status, reason = "NOT RUN", "missing_root_provenance"
+                        break
+                    for root_id in live_roots:
+                        identity = (meta.item_id, root_id)
+                        if identity not in rooted_extra or identity not in rooted_wordlist_sha256:
+                            status, reason = "NOT RUN", "missing_root_provenance"
+                            break
+                        if rooted_wordlist_sha256.get(identity) != word_list.sha256:
+                            status, reason = "NOT RUN", "word_list_mismatch"
+                            break
+                    if reason != "complete":
+                        break
+                elif meta.item_id not in extra:
+                    status, reason = "NOT RUN", "missing_root_provenance"
+                    break
     if not eligible:
         fallback: NameFallback = "empty_store"
         ranked: list[LexicalRankedCandidate] = []
@@ -301,6 +355,7 @@ def rank_lexical_candidates(
         input_names=input_names,
         fallback=fallback,
         candidates=tuple(ranked),
+        full_comparison_reason=reason,
     )
 
 
@@ -332,6 +387,7 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
         word_list: WordListSnapshot | None = None,
         stored_name_tokens_by_item: Mapping[str, Iterable[str]] | None = None,
         stored_name_tokens_by_root: Mapping[tuple[str, str], Iterable[str]] | None = None,
+        stored_name_wordlist_sha256_by_root: Mapping[tuple[str, str], str] | None = None,
     ) -> None:
         if word_list is not None and not isinstance(word_list, WordListSnapshot):
             raise FormatError("word_list must be a WordListSnapshot or None")
@@ -339,6 +395,9 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
         self._last_lexical_route: LexicalRouting | None = None
         self._stored_name_tokens_by_item: dict[str, set[str]] = {}
         self._stored_name_tokens_by_root: dict[tuple[str, str], set[str]] = {}
+        self._stored_name_wordlist_sha256_by_root = _root_wordlist_provenance(
+            stored_name_wordlist_sha256_by_root
+        )
         self._pending_name_tokens_by_part: dict[tuple[str, int], set[str]] = {}
         if stored_name_tokens_by_item is not None:
             if not isinstance(stored_name_tokens_by_item, Mapping):
@@ -378,6 +437,31 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
     def last_lexical_route(self) -> LexicalRouting | None:
         return self._last_lexical_route
 
+    def _record_root_names(
+        self,
+        item_id: str,
+        root_id: str,
+        names: Iterable[str],
+        *,
+        covered_parts: frozenset[tuple[str, int]],
+    ) -> None:
+        identity = (item_id, root_id)
+        existed = identity in self._stored_name_tokens_by_root
+        previous_sha256 = self._stored_name_wordlist_sha256_by_root.get(identity)
+        self._stored_name_tokens_by_root.setdefault(identity, set()).update(names)
+        current_sha256 = None if self.word_list is None else self.word_list.sha256
+        if not existed:
+            prior_part_uncovered = any(
+                completion.item_id == item_id
+                and (completed_root, completed_part) not in covered_parts
+                for (completed_root, completed_part), completion in self._completed.items()
+                if completed_root == root_id
+            )
+            if current_sha256 is not None and not prior_part_uncovered:
+                self._stored_name_wordlist_sha256_by_root[identity] = current_sha256
+        elif previous_sha256 != current_sha256:
+            self._stored_name_wordlist_sha256_by_root.pop(identity, None)
+
     def _all_lexical_candidates(self, text: str, key) -> tuple[LexicalRouting, dict[str, float]]:
         store = self.bundle.store
         raw = store.search_candidates(key, top_k=max(1, store.item_count))
@@ -390,6 +474,7 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
             cosine_fits=fits,
             stored_name_tokens_by_item=self._stored_name_tokens_by_item,
             stored_name_tokens_by_root=self._stored_name_tokens_by_root,
+            stored_name_wordlist_sha256_by_root=self._stored_name_wordlist_sha256_by_root,
             revoked_roots=store.revoked_roots,
         )
         return route, fits
@@ -400,7 +485,14 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
         stamp = self.clock.stamp()
         call_start = self.meter.next_call_index
         baseline = extract_baseline_signals(self.backend, config.signature, part.token_ids)
-        stages = [CallStage("baseline", None, call_start, self.meter.next_call_index)]
+        baseline_stage = CallStage("baseline", None, call_start, self.meter.next_call_index)
+        self._validated_call_stage(
+            baseline_stage,
+            clock_id=stamp["clock_id"],
+            segment_seq=stamp["segment_seq"],
+            expected_calls=1,
+        )
+        stages = [baseline_stage]
         route, fits = self._all_lexical_candidates(part.text, baseline.key)
         self._last_lexical_route = route
         selected_id = route.selected_item_id
@@ -513,7 +605,10 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
         if work.disposition == "accommodate":
             for write in work.writes:
                 if write.kept and write.item_id is not None:
-                    self._stored_name_tokens_by_root.setdefault((write.item_id, part.root_id), set()).update(names)
+                    self._record_root_names(
+                        write.item_id, part.root_id, names,
+                        covered_parts=frozenset({(part.root_id, part.part)}),
+                    )
         if work.disposition != "form_commit":
             self._pending_name_tokens_by_part.pop(identity, None)
 
@@ -553,7 +648,12 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
             for member in buffer.members:
                 names = set(extract_lexical_names(member.text, word_list=self.word_list))
                 names.update(self._pending_name_tokens_by_part.get((member.root_id, member.part), ()))
-                self._stored_name_tokens_by_root.setdefault((write.item_id, member.root_id), set()).update(names)
+                self._record_root_names(
+                    write.item_id,
+                    member.root_id,
+                    names,
+                    covered_parts=frozenset((value.root_id, value.part) for value in buffer.members),
+                )
                 self._pending_name_tokens_by_part.pop((member.root_id, member.part), None)
 
     def _ask(self, question: Question, tier: str | None, ask_index: int | None) -> Answer:

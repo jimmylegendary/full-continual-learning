@@ -7,9 +7,10 @@ child selection to accommodate and formation to form_pending or form_commit.
 A separate rolled_back flag records a refused write.
 
 The question API takes a Question through ask and returns an Answer with the
-ordered generation attempts in its trace. save(directory) publishes the
-bundle, and load(directory) returns a verified SwitchBundle. Operation failures
-use ContractError.
+ordered generation attempts in its trace. The public trace API publishes bundles
+with save_bundle(directory), which returns a Path, and restores them with
+load_bundle(...), which returns a verified SwitchEngine. Operation failures use
+ContractError.
 """
 
 from __future__ import annotations
@@ -114,6 +115,15 @@ class CallSpan:
 
 @dataclass(frozen=True)
 class DecisionResult:
+    """Measured candidate evidence and the final route for one piece part.
+
+    ``loaded_item_id`` names the mounted candidate adopted by an assimilation or
+    accommodation decision. ``loads`` records every candidate mount made while
+    deciding, including validation mounts that were detached and not selected.
+    Formation leaves ``loaded_item_id`` empty, and a consolidated baseline
+    shortcut can select a candidate without mounting its branch.
+    """
+
     piece_id: str | None
     root_id: str
     part: int
@@ -221,6 +231,10 @@ class SwitchEngine:
         clock: SegmentClock,
         observe_calls: CallObserver,
     ) -> None:
+        if getattr(backend, "_meter", None) is not meter:
+            raise FormatError("backend and switch engine must share one meter recorder")
+        if getattr(meter, "_clock", None) is not clock:
+            raise FormatError("meter recorder and switch engine must share one segment clock")
         self.backend = backend
         self.config = config
         self.bundle = replace(
@@ -237,12 +251,80 @@ class SwitchEngine:
             verify_store_binding(store, self.config.signature, self.bundle.binding)
             return self._decide(part)
 
+    def _validated_call_rows(
+        self,
+        start: int,
+        stop: int,
+        *,
+        clock_id: str,
+        segment_seq: int,
+        expected_calls: int | None = None,
+    ) -> tuple[Mapping, ...]:
+        if type(start) is not int or type(stop) is not int or start < 1 or stop < start:
+            raise ContractError(LEDGER_MISMATCH, "a model call span has invalid bounds")
+        width = stop - start
+        if expected_calls is not None and width != expected_calls:
+            raise ContractError(LEDGER_MISMATCH, "a required model call stage is empty or oversized")
+        try:
+            rows = tuple(self.observe_calls(start, stop))
+        except (TypeError, ValueError) as error:
+            raise ContractError(LEDGER_MISMATCH, "a model call span has no readable meter rows") from error
+        if len(rows) != width or any(
+            not isinstance(row, Mapping)
+            or row.get("row_type") != "call"
+            or type(row.get("call_index")) is not int
+            or row.get("call_index") != index
+            or type(row.get("clock_id")) is not str
+            or row.get("clock_id") != clock_id
+            or type(row.get("segment_seq")) is not int
+            or row.get("segment_seq") != segment_seq
+            for index, row in enumerate(rows, start)
+        ):
+            raise ContractError(LEDGER_MISMATCH, "a model call span does not match its meter rows")
+        return rows
+
+    def _validated_call_stage(
+        self,
+        stage: CallStage,
+        *,
+        clock_id: str,
+        segment_seq: int,
+        expected_calls: int | None = None,
+    ) -> tuple[Mapping, ...]:
+        """Return the meter rows for a stage after checking its range and clock identity."""
+        if not isinstance(stage, CallStage):
+            raise ContractError(LEDGER_MISMATCH, "a model call stage is malformed")
+        rows = self._validated_call_rows(
+            stage.start,
+            stage.stop,
+            clock_id=clock_id,
+            segment_seq=segment_seq,
+            expected_calls=expected_calls,
+        )
+        if stage.stage == "baseline" and any(
+            row.get("call_kind") != "train"
+            or type(row.get("n_forward")) is not int
+            or row.get("n_forward") != 1
+            or type(row.get("n_backward")) is not int
+            or row.get("n_backward") != 0
+            for row in rows
+        ):
+            raise ContractError(LEDGER_MISMATCH, "the baseline stage must record one no-grad full forward")
+        return rows
+
     def _decide(self, part: PiecePart) -> DecisionResult:
         config, store = self.config, self.bundle.store
         stamp = self.clock.stamp()
         start = self.meter.next_call_index
         baseline = extract_baseline_signals(self.backend, config.signature, part.token_ids)
-        stages = [CallStage("baseline", None, start, self.meter.next_call_index)]
+        baseline_stage = CallStage("baseline", None, start, self.meter.next_call_index)
+        self._validated_call_stage(
+            baseline_stage,
+            clock_id=stamp["clock_id"],
+            segment_seq=stamp["segment_seq"],
+            expected_calls=1,
+        )
+        stages = [baseline_stage]
         raw = store.search_candidates(baseline.key, top_k=3)
         candidates = tuple(Candidate(item_id, fit) for item_id, fit in raw)
         metas = tuple(store.get_meta(candidate.item_id) for candidate in candidates)
@@ -261,7 +343,8 @@ class SwitchEngine:
             first_call = self.meter.next_call_index
             with attach_candidate_delta(self.backend, store, candidate.item_id, candidate.version) as load:
                 loads.append(load)
-                losses = forward_token_losses(self.backend, baseline.token_ids)
+                with self.meter.tagged(load_ms=load.load_ms):
+                    losses = forward_token_losses(self.backend, baseline.token_ids)
             stages.append(CallStage(stage, candidate.item_id, first_call, self.meter.next_call_index))
             gain = (baseline.ell_0 - losses).mean().item()
             if not math.isfinite(gain):
@@ -330,12 +413,11 @@ class SwitchEngine:
         return finish("form", best if best is not None else evidence[0])
 
     def _span_tflop(self, span: CallSpan) -> float | None:
-        rows = self.observe_calls(span.start, span.stop)
-        if len(rows) != span.stop - span.start or any(
-            row["row_type"] != "call" or row["call_index"] != index
-            or row["clock_id"] != span.clock_id or row["segment_seq"] != span.segment_seq
-            for index, row in enumerate(rows, span.start)
-        ):
-            raise ContractError(LEDGER_MISMATCH, "the decision call span does not match its meter rows")
+        rows = self._validated_call_rows(
+            span.start,
+            span.stop,
+            clock_id=span.clock_id,
+            segment_seq=span.segment_seq,
+        )
         estimates = [row["tflop_est"] for row in rows]
         return None if None in estimates else math.fsum(estimates)

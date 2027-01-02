@@ -13,6 +13,7 @@ from torch.nn import functional
 from fcl.contracts import canon
 from fcl.contracts.adapter import Score, SourcePiece, StateChange
 from fcl.contracts.errors import BUDGET_EXCEEDED, INTERNAL, ContractError, FormatError
+from fcl.contracts.files import Question
 from fcl.model.contracts.ask_reply import check_reply
 from fcl.model.contracts.clocks import SleepIndex
 from fcl.model.fast.attach import attach
@@ -22,8 +23,11 @@ from fcl.model.store import SchemaItem, SchemaLineage, SchemaStats, SchemaStore,
 from fcl.model.switch import decision, formation
 from fcl.model.switch.decision import SwitchBundle, attach_candidate_delta
 from fcl.model.switch.experience import SwitchConfig, SwitchEngine
+from fcl.model.switch.lexroute import LexicalSwitchEngine, WordListSnapshot
+from fcl.model.switch.question import SwitchConfig as QuestionSwitchConfig
 from fcl.model.switch.reply import make_reply
 from fcl.model.switch.signals import PiecePart, extract_baseline_signals, forward_token_losses, verify_store_binding
+from fcl.model.switch.trace import SwitchEngine as TraceSwitchEngine, canonicalize_config
 
 A = "Mina left a blue lamp on the shelf."
 B = "Ivo moved the crate into the hall."
@@ -110,6 +114,279 @@ def assert_writes(runtime, start, *, forwards, steps):
 def assert_binding(engine):
     expected = verify_store_binding(engine.bundle.store, engine.config.signature, engine.bundle.binding)
     assert expected == engine.bundle.binding
+
+
+def _bundle_config(signature, *, tau_f=0.95, tau_g=-1.0, tau_z=1000.0, m=1):
+    return canonicalize_config(QuestionSwitchConfig(
+        signature=signature,
+        tau_f=tau_f,
+        tau_g=tau_g,
+        tau_z=tau_z,
+        default_mean=0.0,
+        default_std=1.0,
+        probe_pairs=PROBES,
+        probe_sha256=canon.hash_obj([list(pair) for pair in PROBES]),
+        k_w=2,
+        eta=0.15,
+        z_ref=10.0,
+        delta=10.0,
+        n_f=2,
+        m=m,
+        tau_f_q=-1.0,
+        tau_a=-0.05,
+    ))
+
+
+def _trace_engine(runtime, config, binding):
+    return TraceSwitchEngine(
+        runtime.backend,
+        config,
+        SwitchBundle(runtime.store, binding),
+        meter=runtime.meter,
+        clock=runtime.clock,
+        observe_calls=runtime.observe_calls,
+        observe_rows=lambda: runtime.rows,
+    )
+
+
+def _closed_bundle(runtime, signature, target):
+    config = _bundle_config(signature)
+    engine = _trace_engine(
+        runtime, config, verify_store_binding(runtime.store, config.signature, None),
+    )
+    piece = source(A, "bundle-input")
+    with runtime.meter.feeding(piece.root_id, piece.piece_id):
+        change = engine.feed_piece(piece)
+        runtime.meter.state(change.size)
+    assert engine.pending_buffers == ()
+    engine.save_bundle(target)
+    payload = canon.parse_json((target / "switch.json").read_bytes())
+    assert payload["completed"] and payload["routes"]
+    return config, target
+
+
+def _write_bundle_snapshot(path, payload, *, rehash=True):
+    if rehash and "bundle_sha256" in payload:
+        payload["bundle_sha256"] = canon.hash_obj({
+            key: value for key, value in payload.items() if key != "bundle_sha256"
+        })
+    path.write_bytes(canon.json_bytes(payload) + b"\n")
+
+
+def _assert_bundle_refused_before_use(runtime, config, bundle_dir, tmp_path, monkeypatch):
+    lookups, forwards = [], []
+    original_search = SchemaStore.search_candidates
+
+    def watch_search(store, *args, **kwargs):
+        lookups.append((args, kwargs))
+        return original_search(store, *args, **kwargs)
+
+    archive_target = tmp_path / "restored-archive"
+    rows_before, raw_before = len(runtime.rows), len(runtime.raw)
+    rejected = False
+    with monkeypatch.context() as patch:
+        patch.setattr(SchemaStore, "search_candidates", watch_search)
+        handle = runtime.backend._model.register_forward_hook(
+            lambda *_args: forwards.append(True)
+        )
+        try:
+            TraceSwitchEngine.load_bundle(
+                bundle_dir,
+                runtime.backend,
+                config,
+                meter=runtime.meter,
+                clock=runtime.clock,
+                observe_calls=runtime.observe_calls,
+                observe_rows=lambda: runtime.rows,
+                archive_dir=archive_target,
+            )
+        except FormatError:
+            rejected = True
+        finally:
+            handle.remove()
+    assert (
+        rejected,
+        tuple(lookups),
+        tuple(forwards),
+        len(runtime.rows) - rows_before,
+        len(runtime.raw) - raw_before,
+        archive_target.exists(),
+    ) == (True, (), (), 0, 0, False)
+
+
+def test_bundle_rejects_dropped_completion_before_use(
+    switch_runtime, switch_signature, tmp_path, monkeypatch,
+):
+    runtime = switch_runtime
+    config, bundle_dir = _closed_bundle(runtime, switch_signature, tmp_path / "bundle")
+    snapshot_path = bundle_dir / "switch.json"
+    payload = canon.parse_json(snapshot_path.read_bytes())
+    payload["completed"] = []
+    _write_bundle_snapshot(snapshot_path, payload)
+
+    _assert_bundle_refused_before_use(runtime, config, bundle_dir, tmp_path, monkeypatch)
+
+
+def test_bundle_rejects_future_completion_version_before_use(
+    switch_runtime, switch_signature, tmp_path, monkeypatch,
+):
+    runtime = switch_runtime
+    config, bundle_dir = _closed_bundle(runtime, switch_signature, tmp_path / "bundle")
+    snapshot_path = bundle_dir / "switch.json"
+    payload = canon.parse_json(snapshot_path.read_bytes())
+    payload["completed"][0]["version"] = 999
+    _write_bundle_snapshot(snapshot_path, payload)
+
+    _assert_bundle_refused_before_use(runtime, config, bundle_dir, tmp_path, monkeypatch)
+
+
+def test_bundle_rejects_changed_route_before_use(
+    switch_runtime, switch_signature, tmp_path, monkeypatch,
+):
+    runtime = switch_runtime
+    config, bundle_dir = _closed_bundle(runtime, switch_signature, tmp_path / "bundle")
+    snapshot_path = bundle_dir / "switch.json"
+    payload = canon.parse_json(snapshot_path.read_bytes())
+    payload["routes"][0]["route_id"] = "route-2"
+    _write_bundle_snapshot(snapshot_path, payload)
+
+    _assert_bundle_refused_before_use(runtime, config, bundle_dir, tmp_path, monkeypatch)
+
+
+def test_bundle_rejects_missing_routes_before_use(
+    switch_runtime, switch_signature, tmp_path, monkeypatch,
+):
+    runtime = switch_runtime
+    config, bundle_dir = _closed_bundle(runtime, switch_signature, tmp_path / "bundle")
+    snapshot_path = bundle_dir / "switch.json"
+    payload = canon.parse_json(snapshot_path.read_bytes())
+    payload["routes"] = []
+    _write_bundle_snapshot(snapshot_path, payload)
+
+    _assert_bundle_refused_before_use(runtime, config, bundle_dir, tmp_path, monkeypatch)
+
+
+def test_bundle_rejects_stale_metadata_hash_for_assimilated_root(
+    switch_runtime, switch_signature, tmp_path, monkeypatch,
+):
+    runtime = switch_runtime
+    config = _bundle_config(switch_signature)
+    binding = verify_store_binding(runtime.store, config.signature, None)
+    stored = put(runtime, signals(runtime, switch_signature, A), "baseline", names=(("Mina", 1),))
+    binding = replace(binding, store_digest_sha256=canon.hash_obj(runtime.store.digest_part()))
+    engine = _trace_engine(runtime, config, binding)
+    piece = source(A, "assimilated-observation")
+    with runtime.meter.feeding(piece.root_id, piece.piece_id):
+        change = engine.feed_piece(piece)
+        runtime.meter.state(change.size)
+    assert change.trace["disposition"] == "assimilate"
+    assert piece.root_id not in runtime.store.get_meta(stored.item_id).lineage.source_root_ids
+
+    bundle_dir = tmp_path / "bundle"
+    engine.save_bundle(bundle_dir)
+    snapshot_path = bundle_dir / "switch.json"
+    payload = canon.parse_json(snapshot_path.read_bytes())
+    payload["completed"][0]["root_id"] = canon.root_id("different-observation", "Other text.")
+    _write_bundle_snapshot(snapshot_path, payload, rehash=False)
+
+    _assert_bundle_refused_before_use(runtime, config, bundle_dir, tmp_path, monkeypatch)
+
+
+def test_existing_root_without_word_list_provenance_is_not_fully_compared(
+    switch_runtime, switch_signature,
+):
+    runtime = switch_runtime
+    binding = verify_store_binding(runtime.store, switch_signature, None)
+    stored_text = "Nacre rested beside the silver bowl."
+    stored = put(
+        runtime,
+        signals(runtime, switch_signature, stored_text),
+        "preexisting",
+        names=(("Nacre", 1),),
+    )
+    binding = replace(binding, store_digest_sha256=canon.hash_obj(runtime.store.digest_part()))
+    word_list = WordListSnapshot.from_words(
+        "frequency-v1", ("beside", "kept", "the", "was", "where"),
+    )
+    config = QuestionSwitchConfig(
+        signature=switch_signature,
+        tau_f=-1.0,
+        tau_g=-1.0,
+        tau_z=1000.0,
+        default_mean=0.0,
+        default_std=1.0,
+        probe_pairs=PROBES,
+        probe_sha256=canon.hash_obj([list(pair) for pair in PROBES]),
+        n_f=2,
+        m=2,
+        k_w=2,
+        eta=0.15,
+        z_ref=10.0,
+        delta=10.0,
+        tau_f_q=0.0,
+        tau_a=0.0,
+    )
+    engine = LexicalSwitchEngine(
+        runtime.backend,
+        config,
+        SwitchBundle(runtime.store, binding),
+        meter=runtime.meter,
+        clock=runtime.clock,
+        observe_calls=runtime.observe_calls,
+        observe_rows=lambda: runtime.rows,
+        word_list=word_list,
+    )
+    assert stored.lineage.source_root_ids
+    assert not engine._stored_name_tokens_by_root
+
+    answer_result = engine.ask(Question("lexical-check", "Where was nacre kept?", None))
+
+    route = engine.last_lexical_route
+    assert route is not None
+    assert route.fallback == "name_intersection"
+    assert route.candidates[0].item_id == "preexisting"
+    assert route.full_comparison_status == "NOT RUN"
+    assert route.full_comparison_reason == "missing_root_provenance"
+    assert answer_result.trace["lexroute"]["full_comparison_reason"] == "missing_root_provenance"
+
+    root_id = stored.lineage.source_root_ids[0]
+    aggregate_engine = LexicalSwitchEngine(
+        runtime.backend,
+        config,
+        SwitchBundle(runtime.store, binding),
+        meter=runtime.meter,
+        clock=runtime.clock,
+        observe_calls=runtime.observe_calls,
+        observe_rows=lambda: runtime.rows,
+        word_list=word_list,
+        stored_name_tokens_by_item={"preexisting": ("nacre",)},
+        stored_name_tokens_by_root={("preexisting", root_id): ("nacre",)},
+        stored_name_wordlist_sha256_by_root={("preexisting", root_id): word_list.sha256},
+    )
+    aggregate_answer = aggregate_engine.ask(Question("aggregate-check", "Where was nacre kept?", None))
+    aggregate_route = aggregate_answer.trace["lexroute"]
+    assert aggregate_route["full_comparison_status"] == "NOT RUN"
+    assert aggregate_route["full_comparison_reason"] == "missing_root_provenance"
+
+    changed_word_list = WordListSnapshot.from_words(
+        "frequency-v2", ("beside", "kept", "the", "was", "where"),
+    )
+    mismatched_engine = LexicalSwitchEngine(
+        runtime.backend,
+        config,
+        SwitchBundle(runtime.store, binding),
+        meter=runtime.meter,
+        clock=runtime.clock,
+        observe_calls=runtime.observe_calls,
+        observe_rows=lambda: runtime.rows,
+        word_list=changed_word_list,
+        stored_name_tokens_by_root={("preexisting", root_id): ("nacre",)},
+        stored_name_wordlist_sha256_by_root={("preexisting", root_id): word_list.sha256},
+    )
+    mismatch_answer = mismatched_engine.ask(Question("version-check", "Where was nacre kept?", None))
+    mismatch_route = mismatch_answer.trace["lexroute"]
+    assert mismatch_route["full_comparison_status"] == "NOT RUN"
+    assert mismatch_route["full_comparison_reason"] == "word_list_mismatch"
 
 
 def q90(values):

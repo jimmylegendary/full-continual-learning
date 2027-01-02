@@ -81,7 +81,14 @@ def _label(piece_id: str, context: str, case: str) -> ContextLabel:
 
 def _trace(case: str, *, fit: float | None = None, gain: float | None = None,
            surprise: float | None = None) -> dict:
-    return {"case": case, "fit": fit, "gain": gain, "surprise": surprise}
+    """Build a minimal synthetic trace fixture without measured row identities."""
+    return {
+        "fixture_kind": "minimal",
+        "case": case,
+        "fit": fit,
+        "gain": gain,
+        "surprise": surprise,
+    }
 
 
 def _signal_row(
@@ -165,6 +172,215 @@ def test_context_label_projection_keeps_new_context_as_form():
     )
     assert projected.evidence[1].label.case.case == "form"
     assert projected.evidence[0].label.context != projected.evidence[1].label.context
+
+
+def _runtime_projection_fixture(runtime, signature):
+    from tests.p1.model_switch.test_cpu_smoke import _config, _engine, _feed
+
+    engine = _engine(
+        runtime,
+        _config(signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=3),
+    )
+    pieces = tuple(
+        SourcePiece(root_id(piece_id, text), "obs", text, piece_id)
+        for piece_id, text in (
+            ("trace-one", "Mina saw a folded note by the gate."),
+            ("trace-two", "Ivo carried a small box to the pier."),
+        )
+    )
+    traces = tuple(_feed(engine, runtime, piece).trace for piece in pieces)
+    observations = tuple(
+        LearnerObservation(
+            piece_id=piece.piece_id,
+            root_id=piece.root_id,
+            part=1,
+            text=piece.text,
+            ordinal=index,
+        )
+        for index, piece in enumerate(pieces, 1)
+    )
+    labels = (
+        _label("trace-one", "trace-context", "form"),
+        _label("trace-two", "trace-context", "assimilate"),
+    )
+    return observations, labels, traces
+
+
+def _project_runtime_fixture(observations, labels, traces):
+    return project_observations(
+        "world-trace", "variant-trace", observations, labels, traces, m=3,
+    )
+
+
+def test_projection_joins_actual_trace_ids_and_reports_explicit_missing_rows(
+    switch_runtime, switch_signature,
+):
+    observations, labels, traces = _runtime_projection_fixture(switch_runtime, switch_signature)
+    complete = _project_runtime_fixture(observations, labels, traces)
+
+    assert complete.trace_join_status == "OK"
+    assert complete.missing_trace_piece_ids == ()
+    assert tuple(row.trace["piece_id"] for row in complete.evidence) == ("trace-one", "trace-two")
+    assert tuple(row.trace["root_id"] for row in complete.evidence) == tuple(
+        row.root_id for row in observations
+    )
+
+    partial = _project_runtime_fixture(observations, labels, (traces[0], None))
+    missing_rows = tuple(row for row in partial.signal_rows if row.piece_id == "trace-two")
+
+    assert (partial.trace_join_status, partial.missing_trace_piece_ids,
+            partial.label_join_status, partial.score) == ("PARTIAL", ("trace-two",), "NOT RUN", None)
+    assert len(missing_rows) == 3
+    assert all((row.value, row.status, row.reason) == (None, "MISSING", "missing_trace")
+               for row in missing_rows)
+
+
+def test_projection_marks_identity_free_trace_data_as_minimal_fixture():
+    observations = (_obs("minimal-one", 1), _obs("minimal-two", 2))
+    labels = (
+        _label("minimal-one", "minimal-context", "form"),
+        _label("minimal-two", "minimal-context", "assimilate"),
+    )
+    traces = {
+        "minimal-one": _trace("form", fit=0.9),
+        "minimal-two": _trace("assimilate", fit=0.8, gain=0.3, surprise=2.0),
+    }
+    projected = project_observations(
+        "world-minimal", "variant-minimal", observations, labels, traces, m=3,
+    )
+
+    assert projected.trace_join_status == "MINIMAL"
+    assert projected.missing_trace_piece_ids == ()
+    assert projected.label_join_status == "OK"
+
+
+def test_projection_rejects_partially_identified_minimal_fixture():
+    observations = (_obs("partial-one", 1), _obs("partial-two", 2))
+    labels = (
+        _label("partial-one", "partial-context", "form"),
+        _label("partial-two", "partial-context", "assimilate"),
+    )
+    traces = {
+        "partial-one": {**_trace("form", fit=0.9), "piece_id": "partial-one"},
+        "partial-two": _trace("assimilate", fit=0.8, gain=0.3, surprise=2.0),
+    }
+
+    with pytest.raises(FormatError):
+        project_observations(
+            "world-partial", "variant-partial", observations, labels, traces, m=3,
+        )
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ("reverse", "mapping-key", "root", "extra", "duplicate", "nested-span", "nested-judge"),
+)
+def test_projection_rejects_trace_identity_mismatches_and_bad_row_sets(
+    switch_runtime, switch_signature, mutation,
+):
+    observations, labels, traces = _runtime_projection_fixture(switch_runtime, switch_signature)
+    related = ()
+    if mutation == "reverse":
+        invalid = tuple(reversed(traces))
+    elif mutation == "mapping-key":
+        invalid = {"trace-one": traces[1], "trace-two": traces[0]}
+    elif mutation == "root":
+        invalid = ({**traces[0], "root_id": sha256_hex(b"different-root")}, traces[1])
+    elif mutation == "extra":
+        invalid = traces + (traces[0],)
+    elif mutation == "duplicate":
+        invalid = (traces[0], traces[0])
+    elif mutation == "nested-span":
+        trace = traces[0]
+        part = trace["parts"][0]
+        bad_span = replace(part.call_span, root_id=sha256_hex(b"different-span-root"))
+        bad_part = replace(part, call_span=bad_span)
+        invalid = ({**trace, "parts": (bad_part,)}, traces[1])
+        extra_span = replace(part.call_span, part=2)
+        extra_judge = None if part.judge is None else replace(part.judge, part=2)
+        extra_part = replace(part, call_span=extra_span, judge=extra_judge)
+        related = (
+            ({**trace, "part": 2}, traces[1]),
+            ({**trace, "parts": (part, extra_part)}, traces[1]),
+        )
+    else:
+        trace = traces[0]
+        part = trace["parts"][0]
+        assert part.judge is not None
+        bad_judge = replace(part.judge, piece_id="other-piece", root_id=sha256_hex(b"different-judge-root"))
+        bad_part = replace(part, judge=bad_judge)
+        invalid = ({**trace, "parts": (bad_part,)}, traces[1])
+
+    for row_set in (invalid, *related):
+        with pytest.raises(FormatError):
+            _project_runtime_fixture(observations, labels, row_set)
+
+
+def test_projection_rejects_truncated_trace_sequences():
+    observations = (_obs("short-one", 1), _obs("short-two", 2))
+    labels = (
+        _label("short-one", "short-context", "form"),
+        _label("short-two", "short-context", "assimilate"),
+    )
+    with pytest.raises(FormatError):
+        project_observations(
+            "world-short", "variant-short", observations, labels,
+            (_trace("form", fit=0.9),), m=3,
+        )
+
+
+def test_projection_checks_identity_on_unscored_document_trace(switch_runtime, switch_signature):
+    from tests.p1.model_switch.test_cpu_smoke import _config, _engine, _feed
+
+    engine = _engine(
+        switch_runtime,
+        _config(switch_signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=3),
+    )
+    observation_piece = SourcePiece(
+        root_id("visible-piece", "Mina left a small folded note."),
+        "obs", "Mina left a small folded note.", "visible-piece",
+    )
+    document_text = "Mina found the note.\n\nIvo placed it by the lamp."
+    document_piece = SourcePiece(
+        root_id("document-piece", document_text), "doc", document_text, "document-piece",
+    )
+    observation_trace = _feed(engine, switch_runtime, observation_piece).trace
+    document_trace = _feed(engine, switch_runtime, document_piece).trace
+    observations = (
+        LearnerObservation(
+            piece_id="visible-piece", root_id=observation_piece.root_id, part=1,
+            text=observation_piece.text, rendering="obs", ordinal=1,
+        ),
+        LearnerObservation(
+            piece_id="document-piece", root_id=document_piece.root_id, part=1,
+            text=document_piece.text, rendering="doc",
+        ),
+    )
+    valid = project_observations(
+        "world-document", "variant-document", observations,
+        (_label("visible-piece", "document-context", "form"),),
+        (observation_trace, document_trace), m=3,
+    )
+    bad_document = {**document_trace, "root_id": sha256_hex(b"different-document-root")}
+
+    assert valid.trace_join_status == "OK" and len(valid.doc_traces) == 1
+    with pytest.raises(FormatError):
+        project_observations(
+            "world-document", "variant-document", observations,
+            (_label("visible-piece", "document-context", "form"),),
+            (observation_trace, bad_document), m=3,
+        )
+    assert len(document_trace["parts"]) == 2
+    second_part = document_trace["parts"][1]
+    bad_second_span = replace(second_part.call_span, root_id=sha256_hex(b"different-later-root"))
+    bad_second_part = replace(second_part, call_span=bad_second_span)
+    bad_later_part = {**document_trace, "parts": (document_trace["parts"][0], bad_second_part)}
+    with pytest.raises(FormatError):
+        project_observations(
+            "world-document", "variant-document", observations,
+            (_label("visible-piece", "document-context", "form"),),
+            (observation_trace, bad_later_part), m=3,
+        )
 
 
 def test_full_stream_ordinal_excludes_neutral_and_second_through_m():
@@ -277,6 +493,163 @@ def test_auc_aggregate_deduplicates_cumulative_tier_prefix():
             world_auc.wins, world_auc.auc, aggregate.eligible_world_count) == (3, 2, 1, 2, 1.0, 1)
 
 
+def test_neighbour_panel_keeps_context_pair_identity_in_all_three_auc_columns():
+    observations = tuple(
+        _obs(f"pair-piece-{index}", index, f"Test {context} observation {index}.")
+        for index, context in enumerate("ABCAB", 1)
+    )
+    labels = tuple(
+        _label(row.piece_id, context, "form" if index < 3 else "assimilate")
+        for index, (row, context) in enumerate(zip(observations, "ABCAB", strict=True), 1)
+    )
+    evidence = tuple(
+        diagnostics.ObsEvidence(
+            world_hash="world-pair", variant_hash="variant-pair",
+            observation=row, label=label, trace=None,
+        )
+        for row, label in zip(observations, labels, strict=True)
+    )
+    pair_rows = tuple(
+        {
+            "kind": "structure-shared-cell",
+            "contexts": ("A", context),
+            "later_first_piece": observations[index - 1].piece_id,
+            "table_at": "initial",
+        }
+        for index, context in ((2, "B"), (3, "C"))
+    )
+
+    def run_search(observation: LearnerObservation) -> NeighbourSearch:
+        live_items = tuple(
+            LiveItemProvenance(
+                item_id=context,
+                created_step=index,
+                source_root_ids=(observations[index - 1].root_id,),
+                root_commit_steps=((observations[index - 1].root_id, index),),
+                last_used_step=index,
+            )
+            for index, context in enumerate("ABC", 1)
+            if index < observation.ordinal
+        )
+        candidates = tuple(
+            RankedNeighbourCandidate(
+                rank=rank,
+                item_id=item.item_id,
+                committed_step=item.created_step,
+                live_roots=item.source_root_ids,
+                root_commit_steps=item.root_commit_steps,
+                fit=1.0 - 0.2 * rank,
+                gain=float(rank),
+                surprise=float(rank),
+                stage="late",
+            )
+            for rank, item in enumerate(live_items, 1)
+        )
+        return NeighbourSearch(
+            world_hash="world-pair", variant_hash="variant-pair",
+            piece_id=observation.piece_id, step=observation.ordinal,
+            live_items=live_items, candidates=candidates,
+        )
+
+    panel = neighbour_panel(pair_rows, evidence, observations, run_search)
+    pooled = {row.signal: row for kind, row in panel.aucs if kind == "pooled"}
+    positive_rows = tuple(
+        row for row in panel.signal_rows
+        if row.signal == "f" and row.case == "accommodate"
+    )
+
+    assert {
+        signal: (row.n_positive, row.n_negative, row.wins, row.ties, row.losses, row.status)
+        for signal, row in pooled.items()
+    } == {
+        "f": (3, 3, 5, 3, 1, "OK"),
+        "G": (3, 3, 1, 3, 5, "OK"),
+        "z": (3, 3, 5, 3, 1, "OK"),
+    }
+    assert {signal: row.auc for signal, row in pooled.items()} == {
+        "f": pytest.approx(13 / 18),
+        "G": pytest.approx(5 / 18),
+        "z": pytest.approx(13 / 18),
+    }
+    assert {row.signal: row.pairs for row in panel.paired} == {
+        "f": 3, "G": 3, "z": 3,
+    }
+    assert len({(row.piece_id, row.context_pair) for row in positive_rows}) == 3
+
+
+def test_neighbour_panel_preserves_signal_and_pair_kind_for_empty_auc_groups():
+    observations = tuple(
+        _obs(f"empty-piece-{index}", index, f"Test {context} observation {index}.")
+        for index, context in enumerate("ABC", 1)
+    )
+    labels = tuple(
+        _label(row.piece_id, context, "form" if index < 3 else "assimilate")
+        for index, (row, context) in enumerate(zip(observations, "ABC", strict=True), 1)
+    )
+    evidence = tuple(
+        diagnostics.ObsEvidence(
+            world_hash="world-empty", variant_hash="variant-empty",
+            observation=row, label=label, trace=None,
+        )
+        for row, label in zip(observations, labels, strict=True)
+    )
+    pair_rows = tuple(
+        {
+            "kind": "structure-shared-cell",
+            "contexts": ("A", context),
+            "later_first_piece": observations[index - 1].piece_id,
+            "table_at": "initial",
+        }
+        for index, context in ((2, "B"), (3, "C"))
+    )
+
+    def run_search(observation: LearnerObservation) -> NeighbourSearch:
+        live_items = tuple(
+            LiveItemProvenance(
+                item_id=context,
+                created_step=index,
+                source_root_ids=(observations[index - 1].root_id,),
+                root_commit_steps=((observations[index - 1].root_id, index),),
+                last_used_step=index,
+            )
+            for index, context in enumerate("ABC", 1)
+            if index < observation.ordinal
+        )
+        candidates = tuple(
+            RankedNeighbourCandidate(
+                rank=rank,
+                item_id=item.item_id,
+                committed_step=item.created_step,
+                live_roots=item.source_root_ids,
+                root_commit_steps=item.root_commit_steps,
+                fit=1.0 - 0.2 * rank,
+                gain=float(rank),
+                surprise=float(rank),
+                stage="late",
+            )
+            for rank, item in enumerate(live_items, 1)
+        )
+        return NeighbourSearch(
+            world_hash="world-empty", variant_hash="variant-empty",
+            piece_id=observation.piece_id, step=observation.ordinal,
+            live_items=live_items, candidates=candidates,
+        )
+
+    panel = neighbour_panel(pair_rows, evidence, observations, run_search)
+
+    per_kind = tuple((kind, row) for kind, row in panel.aucs if kind != "pooled")
+    pooled = tuple(row for kind, row in panel.aucs if kind == "pooled")
+    assert tuple((kind, row.signal, row.stratum, row.status, row.reason)
+                 for kind, row in per_kind) == tuple(
+                     ("structure-shared-cell", signal, "structure-shared-cell",
+                      "NOT RUN", "no eligible pair samples")
+                     for signal in ("f", "G", "z")
+                 )
+    assert tuple((row.signal, row.stratum, row.status, row.reason) for row in pooled) == tuple(
+        (signal, "pooled", "NOT RUN", "no eligible pair samples") for signal in ("f", "G", "z")
+    )
+
+
 def test_signal_null_zero_and_nonfinite_are_distinct():
     rows = (
         _signal_row(signal="G", case="accommodate", value=0.0, piece_id="zero-positive"),
@@ -296,6 +669,68 @@ def test_signal_null_zero_and_nonfinite_are_distinct():
 
     assert (result.finite_positive, result.missing_positive, result.ties, result.auc) == (1, 1, 1, 0.5)
     assert rejected == [True, True, True]
+
+
+@pytest.mark.parametrize("field,value", (
+    ("run_id", "run-b"),
+    ("split", "dev-B"),
+    ("rendering", "doc"),
+    ("tier", "2"),
+    ("m", 4),
+))
+def test_signal_auc_rejects_rows_from_another_metric_group(field, value):
+    first = _signal_row(signal="G", case="assimilate", value=0.0, piece_id="group-a")
+
+    with pytest.raises(FormatError):
+        second = replace(first, piece_id="group-b", **{field: value})
+        signal_auc((first, second), "G")
+
+
+def test_signal_auc_rejects_unrecognized_context_case():
+    first = _signal_row(signal="G", case="assimilate", value=0.0, piece_id="case-a")
+
+    with pytest.raises(FormatError):
+        second = replace(first, piece_id="case-b", case="wrong")
+        signal_auc((first, second), "G")
+
+
+def test_question_calibration_rejects_f_q_scores_outside_cosine_range():
+    for value in (-99.0, -1.000001, 1.000001, 99.0):
+        with pytest.raises(FormatError):
+            calibrate_question_dev_a((value, 0.5), (False, True))
+    endpoints = calibrate_question_dev_a((-1.0, 1.0), (False, True))
+    assert endpoints.tau_f_q == 1.0
+
+
+def test_question_calibration_rejects_overlapping_answer_classes():
+    common = ((0.1, 0.8), (False, True))
+    def replay(_tau_f_q, _tau_a):
+        return (
+            QuestionAnswerOutcome(
+                answerable=True, unknown=True, answered_correct=True,
+                held=False, hold_appropriate=True,
+            ),
+        )
+
+    with pytest.raises(FormatError):
+        calibrate_question_dev_a(
+            *common, answer_confidence_values=(0.2,), answer_replay=replay,
+        )
+    with pytest.raises(FormatError):
+        calibrate_question_dev_a(
+            *common,
+            answer_confidences=(0.2,),
+            answerable=(True,),
+            answer_correct=(True,),
+            unknown=(True,),
+            hold_appropriate=(True,),
+        )
+    with pytest.raises(FormatError):
+        calibrate_question_dev_a(
+            (None,), (False,),
+            answer_confidences=(0.2,), answerable=(True,), answer_correct=(True,),
+            unknown=(True,), hold_appropriate=(True,),
+        )
 
 
 def test_cue_pairing_uses_base_piece_identity_and_neighbour_t1_provenance():
@@ -1102,6 +1537,97 @@ def test_formation_scripts_replay_return_mixed_and_ask_with_m_and_w_sensitivity(
         ("obs", "ask-1"), ("question", "ask-question"), ("reply", None),
         ("question", "ask-question"), ("obs", "ask-2"), ("question", "ask-question"),
     ) for sequence in ask_event_sequences)
+
+
+def test_formation_opening_targets_distinguish_warmup_from_fresh_open_and_seed():
+    learner = tuple(
+        {"seq": index, "piece_id": f"opening-{index}", "text": context}
+        for index, context in enumerate("AAABA", 1)
+    )
+    oracle = (
+        {"kind": "header", "script_id": "opening-script", "script": "ask",
+         "m": 3, "fresh": ("B",)},
+        *tuple(
+            {
+                "kind": "step", "piece_id": row["piece_id"], "context": row["text"],
+                "after": index, "opens_buffer": index == 4,
+                "boundary": ("open", "none", "none", "switch", "return")[index - 1],
+            }
+            for index, row in enumerate(learner, 1)
+        ),
+    )
+    script = {
+        "script_id": "opening-script",
+        "header": {"script_id": "opening-script", "script": "ask", "m": 3},
+        "learner": learner,
+        "oracle": oracle,
+        "question_texts": {},
+    }
+
+    def score(opening_at: int, *, opened_piece_id: str | None = None):
+        events = tuple(
+            {
+                "trigger": "obs", "after": row["seq"],
+                "piece_id": opened_piece_id if row["seq"] == opening_at and opened_piece_id is not None
+                else row["piece_id"],
+                "root_id": f"root-{row['seq']}", "route_id": row["text"],
+                "opened_buffer": row["seq"] == opening_at,
+                "reply_count": int(row["seq"] == opening_at),
+            }
+            for row in learner
+        ) + ({
+            "trigger": "answer", "after": 1, "root_id": "seed-root", "route_id": "seed-route",
+            "answer_status": "seed", "opened_buffer": True, "reply_count": 1,
+            "disposition": "form_commit",
+            "writes": ({"kept": True, "disposition": "form_commit", "source_root_ids": ("root-1",)},),
+        },)
+        panel = formation_script_panel(
+            (script,),
+            lambda *_args, **_kwargs: ScriptTrace(events=events, complete=True),
+            m_values=(), w_values=(),
+        )
+        return panel
+
+    warmup_runs = score(1)
+    fresh_runs = score(4)
+    wrong_position_runs = score(3, opened_piece_id="opening-4")
+
+    assert warmup_runs.runs != fresh_runs.runs
+    warmup_open = warmup_runs.runs[0]
+    fresh_open = fresh_runs.runs[0]
+
+    assert (warmup_open["opening_count"], warmup_open["opening_expected_count"],
+            fresh_open["opening_count"], fresh_open["opening_expected_count"]) == (1, 1, 1, 1)
+    assert (warmup_open["opening_target_piece_ids"],
+            warmup_open["opening_target_positions"],
+            warmup_open["opening_matched_piece_ids"],
+            warmup_open["opening_matched_positions"],
+            warmup_open["opening_missing_piece_ids"],
+            warmup_open["opening_missing_positions"],
+            warmup_open["opening_unexpected_piece_ids"],
+            warmup_open["warmup_opening_count"]) == (
+                ("opening-4",), (("opening-4", 4),), (), (),
+                ("opening-4",), (("opening-4", 4),), ("opening-1",), 1,
+            )
+    assert (fresh_open["opening_target_piece_ids"],
+            fresh_open["opening_target_positions"],
+            fresh_open["opening_matched_piece_ids"],
+            fresh_open["opening_matched_positions"],
+            fresh_open["opening_missing_piece_ids"],
+            fresh_open["opening_missing_positions"],
+            fresh_open["opening_unexpected_piece_ids"],
+            fresh_open["warmup_opening_count"]) == (
+                ("opening-4",), (("opening-4", 4),),
+                ("opening-4",), (("opening-4", 4),), (), (), (), 0,
+            )
+    wrong_position_open = wrong_position_runs.runs[0]
+    assert (wrong_position_open["opening_matched_positions"],
+            wrong_position_open["opening_missing_positions"],
+            wrong_position_open["opening_unexpected_positions"]) == (
+                (), (("opening-4", 4),), (("opening-4", 3),),
+            )
+    assert (warmup_open["ask_early_seed_commits"], fresh_open["ask_early_seed_commits"],
+            warmup_open["ask_early_seed_openings"], fresh_open["ask_early_seed_openings"]) == (1, 1, 1, 1)
 
 
 def test_tiny_formation_adapter_records_live_write_route_and_question_calls(

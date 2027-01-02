@@ -5,9 +5,8 @@ from __future__ import annotations
 import math
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING
 
-from fcl.contracts.adapter import Answer
+from fcl.contracts.adapter import Answer, Generation
 from fcl.contracts.canon import sha256_hex
 from fcl.contracts.errors import BAD_REQUEST, INTERNAL, UNSUPPORTED_OP, ContractError, FormatError
 from fcl.contracts.files import Question
@@ -17,10 +16,8 @@ from fcl.model.contracts.ask_reply import AskReply, check_reply
 from fcl.model.switch.decision import CallSpan, SwitchBundle, attach_candidate_delta
 from fcl.model.switch.experience import SwitchConfig as ExperienceSwitchConfig
 from fcl.model.switch.experience import SwitchEngine as ExperienceSwitchEngine
+from fcl.model.switch.reply import checked_logprob_vector
 from fcl.model.switch.signals import extract_question_signature, verify_store_binding
-
-if TYPE_CHECKING:
-    from fcl.runtime.backend.torch_backend import Generation
 
 __all__ = ("SwitchBundle", "SwitchConfig", "SwitchEngine")
 
@@ -88,6 +85,8 @@ class SwitchEngine(ExperienceSwitchEngine):
         with self._lock, store._lock:
             verify_store_binding(store, self.config.signature, self.bundle.binding)
             segment = self.clock.current
+            if segment.name == "task" and tier is not None and tier != segment.tier:
+                raise FormatError("tier does not match the active task segment")
             effective_tier = tier if tier is not None else getattr(segment, "tier", None)
             active_ask_index = self.meter.context.ask_index
             if (
@@ -314,18 +313,7 @@ class SwitchEngine(ExperienceSwitchEngine):
 
     @staticmethod
     def _confidence(result: Generation) -> tuple[float | None, tuple[float, ...]]:
-        values = result.token_logprobs
-        if values is None:
-            raise ContractError(INTERNAL, "generation did not return token log-probabilities")
-        try:
-            if any(
-                type(value) not in (int, float) or not math.isfinite(value)
-                for value in values
-            ):
-                raise ContractError(INTERNAL, "generation returned invalid token log-probabilities")
-        except OverflowError as error:
-            raise ContractError(INTERNAL, "generation returned invalid token log-probabilities") from error
-        valid = tuple(float(value) for value in values)
+        valid = checked_logprob_vector(result)
         if not isinstance(result.text, str):
             raise ContractError(INTERNAL, "generation returned text that is not a string")
         if not valid or not result.text.strip():
