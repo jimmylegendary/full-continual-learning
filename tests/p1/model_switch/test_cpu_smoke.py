@@ -9,6 +9,8 @@ import inspect
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
@@ -18,7 +20,7 @@ import torch
 from fcl.contracts import canon
 from fcl.contracts.adapter import SourcePiece
 from fcl.contracts.clock import SegmentClock
-from fcl.contracts.errors import BUDGET_EXCEEDED, ContractError, FormatError
+from fcl.contracts.errors import BAD_REQUEST, BUDGET_EXCEEDED, INTERNAL, ContractError, FormatError
 from fcl.contracts.files import ItemRecord, Nearest, Question
 from fcl.contracts.ledger import parse_metrics
 from fcl.contracts.meter import MeterContext, MeterRecorder
@@ -32,10 +34,11 @@ from fcl.model.fast.attach import attach
 from fcl.model.fast.branch import BranchSpec, down_projections, init_branch
 from fcl.model.fast.write import write_steps
 from fcl.model.store import SchemaItem, SchemaLineage, SchemaStats, SchemaStore, StorePolicy, count_names
+from fcl.model.switch import formation as formation_module
 from fcl.model.switch import trace as trace_module
 from fcl.model.switch.question import SwitchBundle, SwitchConfig
 from fcl.model.switch.signals import extract_baseline_signals, verify_store_binding
-from tests.p1.model_switch.conftest import CORPUS
+from tests.p1.model_switch.conftest import CORPUS, switch_runtime as runtime_fixture
 
 
 PROBES = (
@@ -938,6 +941,481 @@ def test_interrupted_document_retries_only_unfinished_parts(switch_runtime, swit
     check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
 
 
+@pytest.mark.parametrize("resolution", ("close", "retry", "explicit_state"))
+@pytest.mark.parametrize(
+    "failure_point",
+    ("formation_probe", "formation_write_step", "accommodation_write_step"),
+)
+def test_interrupted_terminal_write_preserves_input_and_actual_cost(
+    switch_runtime, switch_signature, tmp_path, monkeypatch, failure_point, resolution,
+):
+    runtime = switch_runtime
+    is_accommodation = failure_point == "accommodation_write_step"
+    config = _config(
+        switch_signature,
+        tau_f=0.95,
+        tau_z=-1.0 if is_accommodation else 100.0,
+        tau_g=-1_000_000.0 if is_accommodation else -1.0,
+        delta=10.0,
+        m=1 if is_accommodation else 3,
+    )
+    engine = _engine(runtime, config)
+    records = list(engine.drain_records())
+    if is_accommodation:
+        _feed(engine, runtime, _piece(CORPUS[0], "write-seed"))
+        records.extend(engine.drain_records())
+        piece = _piece(CORPUS[0], "accommodation-interrupted")
+    else:
+        text = "\n\n".join((CORPUS[0],) * 3)
+        piece = SourcePiece(canon.root_id("formation-interrupted", text), "doc", text, "formation-interrupted")
+
+    added_parts = []
+    append_member = formation_module.FormationBuffer.append
+
+    def count_append(buffer, member):
+        if member.root_id == piece.root_id:
+            added_parts.append(member.part)
+        return append_member(buffer, member)
+
+    monkeypatch.setattr(formation_module.FormationBuffer, "append", count_append)
+    error = ContractError(BUDGET_EXCEEDED, f"{failure_point} stopped")
+    if failure_point == "formation_probe":
+        original_loglik = runtime.backend.loglik
+        probe_calls = 0
+
+        def stop_first_probe(*args, **kwargs):
+            nonlocal probe_calls
+            probe_calls += 1
+            if probe_calls == 1:
+                raise error
+            return original_loglik(*args, **kwargs)
+
+        monkeypatch.setattr(runtime.backend, "loglik", stop_first_probe)
+    else:
+        original_write_step = runtime.meter.write_step
+        write_calls = 0
+
+        def stop_after_first_write(call_kind, *, steps=1):
+            nonlocal write_calls
+            original_write_step(call_kind, steps=steps)
+            write_calls += 1
+            if write_calls == 1:
+                raise error
+
+        monkeypatch.setattr(runtime.meter, "write_step", stop_after_first_write)
+
+    start = len(runtime.rows)
+    if resolution == "explicit_state":
+        with runtime.meter.feeding(piece.root_id, piece.piece_id):
+            try:
+                engine.feed_piece(piece)
+            except ContractError as caught:
+                assert caught is error
+                failed = engine.last_change
+                assert failed is not None
+                before_state_records = list(engine.drain_records())
+                assert not any(
+                    row.get("record_type") == "piece" and row.get("root_id") == piece.root_id
+                    for row in before_state_records
+                ), "the exception does not publish a piece before its caller records state"
+                records.extend(before_state_records)
+                runtime.meter.state(failed.size)
+                if not is_accommodation:
+                    calls_before_recheck = runtime.meter.next_call_index
+                    engine.feed_piece(piece)
+                    assert runtime.meter.next_call_index == calls_before_recheck, (
+                        "the explicitly metered document recheck is a no-op"
+                    )
+                    records.extend(engine.drain_records())
+            else:
+                pytest.fail("the injected interruption must escape feed_piece")
+        failure_change = failed
+    else:
+        with pytest.raises(ContractError) as raised:
+            _feed(engine, runtime, piece)
+        assert raised.value is error
+        failure_change = engine.last_change
+        assert failure_change is not None
+        failed_records = list(engine.drain_records())
+        assert not any(
+            row.get("record_type") == "piece" and row.get("root_id") == piece.root_id
+            for row in failed_records
+        ), "the exception does not publish a piece before retry or feed close"
+        records.extend(failed_records)
+
+    if failure_point == "formation_probe":
+        assert failure_change.trace["writes"] == (), "a pre-step probe failure has no invented write"
+    else:
+        assert any(
+            not write.kept and write.steps == 1 for write in failure_change.trace["writes"]
+        ), "actual post-step failures retain an honest kept=False write"
+    failed_spans = tuple(part.call_span for part in failure_change.trace["parts"])
+    failed_calls = [
+        row for row in runtime.rows[start:]
+        if row["row_type"] == "call"
+        and any(span.start <= row["call_index"] < span.stop for span in failed_spans)
+    ]
+    assert failed_calls and sum(row["n_forward"] for row in failed_calls) > 0
+    target_input_index = runtime.clock.current.n_inputs
+    assert target_input_index == (2 if is_accommodation else 1)
+    assert runtime.store.item_ids() == (("schema-1",) if is_accommodation else ()), (
+        "a failed write does not publish or advance a store item"
+    )
+    if is_accommodation:
+        assert runtime.store.get_meta("schema-1").version == 1
+        assert piece.root_id not in runtime.store.get_meta("schema-1").lineage.source_root_ids
+    else:
+        (buffer,) = engine.pending_buffers
+        assert tuple(member.part for member in buffer.members) == (1, 2, 3), (
+            "the interrupted final flush retains each already-observed member once"
+        )
+
+    if resolution == "close":
+        _end_feed(engine, runtime, state=True)
+        end_records = list(engine.drain_records())
+        records.extend(end_records)
+        assert not any(
+            row["row_type"] == "state" and row.get("input_index") == target_input_index
+            for row in runtime.rows
+        ), "feed close cancels the unmatched input reservation instead of numbering its state"
+        assert any(row["record_type"] == "feed-end" and row["tflop"] > 0 for row in end_records), (
+            "feed-end carries the interrupted request cost"
+        )
+        if failure_point != "formation_probe":
+            assert any(
+                not write["kept"] for row in end_records if row["record_type"] == "feed-end"
+                for write in row["writes"]
+            ), "feed-end preserves the actual failed write as kept=False"
+        assert runtime.clock.current.n_inputs == (1 if is_accommodation else 0)
+    elif resolution == "retry":
+        assert runtime.clock.current.n_inputs == target_input_index
+        retried = _feed(engine, runtime, piece)
+        assert runtime.clock.current.n_inputs == target_input_index
+        assert [row["input_index"] for row in runtime.rows if row["row_type"] == "state"][-1] == target_input_index, (
+            "a metered retry reuses the failed input reservation"
+        )
+        assert retried.trace["writes"]
+        if not is_accommodation:
+            assert retried.trace["judged"] == (), "retry flushes the existing members without rejudging"
+            assert runtime.store.current_step == 3
+            assert not engine.pending_buffers
+        records.extend(engine.drain_records())
+        _end_feed(engine, runtime, state=True)
+        records.extend(engine.drain_records())
+    else:
+        if is_accommodation:
+            retried = _feed(engine, runtime, piece)
+            assert retried.trace["writes"]
+        else:
+            assert runtime.clock.current.n_inputs == target_input_index
+            assert not engine.last_change.trace["writes"], "same-piece document recheck is a no-op"
+        records.extend(engine.drain_records())
+        _end_feed(engine, runtime, state=True)
+        records.extend(engine.drain_records())
+        numbered = [
+            row for row in runtime.rows
+            if row["row_type"] == "state" and row.get("root_id") == piece.root_id
+        ]
+        assert len(numbered) == (2 if is_accommodation else 1), (
+            "explicit failure state and retry produce one doc state or two accommodation states"
+        )
+
+    target_records = [
+        row for row in records
+        if row.get("record_type") == "piece" and row.get("root_id") == piece.root_id
+    ]
+    if resolution == "close":
+        assert not target_records, "a terminal close charges the partial input to feed-end"
+    elif resolution == "explicit_state" and is_accommodation:
+        assert len(target_records) == 2, "the metered accommodation retry has failure and success piece records"
+        assert any(not write["kept"] for write in target_records[0]["writes"]), (
+            "the first accommodation piece keeps its failed update evidence"
+        )
+    else:
+        assert len(target_records) == 1, "a retried input has exactly one final piece record"
+        expected_parts = (1,) if is_accommodation else (1, 2, 3)
+        assert tuple(row["part"] for row in target_records[0]["judged"]) == expected_parts
+        if failure_point != "formation_probe":
+            assert any(not write["kept"] for write in target_records[0]["writes"]), (
+                "the retry record preserves the actual failed write as kept=False"
+            )
+
+    assert added_parts == ([] if is_accommodation else [1, 2, 3])
+    _close_segment(runtime)
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
+    check_records(parsed)
+    check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
+
+
+@pytest.mark.parametrize("resolution", ("close", "retry", "explicit_state"))
+def test_two_part_m1_document_keeps_first_formation_once(
+    switch_runtime, switch_signature, tmp_path, monkeypatch, resolution,
+):
+    runtime = switch_runtime
+    config = _config(
+        switch_signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=1,
+    )
+    engine = _engine(runtime, config)
+    text = f"{CORPUS[0]}\n\n{CORPUS[1]}"
+    piece = SourcePiece(canon.root_id("two-part-formation", text), "doc", text, "two-part-formation")
+    error = ContractError(BUDGET_EXCEEDED, "second formation probe stopped")
+    original_loglik = runtime.backend.loglik
+    loglik_calls = 0
+
+    def stop_ninth_loglik(*args, **kwargs):
+        nonlocal loglik_calls
+        loglik_calls += 1
+        if loglik_calls == 9:
+            raise error
+        return original_loglik(*args, **kwargs)
+
+    monkeypatch.setattr(runtime.backend, "loglik", stop_ninth_loglik)
+    row_start = len(runtime.rows)
+    with runtime.meter.feeding(piece.root_id, piece.piece_id):
+        try:
+            engine.feed_piece(piece)
+        except ContractError as caught:
+            assert caught is error
+            failed = engine.last_change
+            assert failed is not None
+            if resolution == "explicit_state":
+                before_state_records = list(engine.drain_records())
+                assert not any(
+                    row.get("record_type") == "piece" and row.get("root_id") == piece.root_id
+                    for row in before_state_records
+                ), "the interrupted document has no piece before explicit state"
+                runtime.meter.state(failed.size)
+                calls_before_recheck = runtime.meter.next_call_index
+                engine.feed_piece(piece)
+                assert runtime.meter.next_call_index == calls_before_recheck, (
+                    "same-piece recheck after explicit state adds no model work"
+                )
+                records = before_state_records + list(engine.drain_records())
+            else:
+                records = list(engine.drain_records())
+                assert not any(
+                    row.get("record_type") == "piece" and row.get("root_id") == piece.root_id
+                    for row in records
+                ), "the interrupted document is not prematurely finalized"
+        else:
+            pytest.fail("the ninth backend loglik call must interrupt the second formation probe")
+
+    assert loglik_calls == 9, "the failure occurs at the second formation's first real probe"
+    first_meta = runtime.store.get_meta("schema-1")
+    assert first_meta.version == 1 and first_meta.lineage.source_root_ids == (piece.root_id,)
+    first_kept = [
+        write for write in failed.trace["writes"]
+        if write.item_id == "schema-1" and write.kept
+    ]
+    assert len(first_kept) == 1 and first_kept[0].steps == config.n_f, (
+        "the first formation is already committed once with its real optimizer steps"
+    )
+    before_retry_write_steps = sum(
+        row["steps"] for row in runtime.rows[row_start:] if row["row_type"] == "write"
+    )
+    assert before_retry_write_steps == config.n_f
+    (pending,) = engine.pending_buffers
+    assert tuple((member.part, member.root_id) for member in pending.members) == ((2, piece.root_id),), (
+        "only the interrupted second formation remains buffered"
+    )
+
+    if resolution == "close":
+        _end_feed(engine, runtime, state=True)
+        records.extend(engine.drain_records())
+        assert runtime.clock.current.n_inputs == 0, "terminal close cancels the failed input reservation"
+        assert not any(
+            row["row_type"] == "state" and row.get("input_index") == 1 for row in runtime.rows
+        ), "terminal close emits no numbered state for the interrupted document"
+    elif resolution == "retry":
+        retried = _feed(engine, runtime, piece)
+        assert runtime.clock.current.n_inputs == 1
+        assert retried.trace["writes"], "retry finishes the second formation flush"
+        assert retried.trace["judged"] == ()
+        assert not engine.pending_buffers
+        records.extend(engine.drain_records())
+        _end_feed(engine, runtime, state=True)
+        records.extend(engine.drain_records())
+    else:
+        _end_feed(engine, runtime, state=True)
+        records.extend(engine.drain_records())
+
+    assert runtime.store.get_meta("schema-1") == first_meta, (
+        "the previously kept formation remains unchanged across close or retry"
+    )
+    first_write_records = [
+        write for record in records
+        for write in record.get("writes", ())
+        if write.get("item_id") == "schema-1" and write.get("kept")
+    ]
+    assert len(first_write_records) == 1 and first_write_records[0]["steps"] == config.n_f, (
+        "record projection keeps the first formation exactly once"
+    )
+    if resolution != "close":
+        document_records = [
+            record for record in records
+            if record.get("record_type") == "piece" and record.get("root_id") == piece.root_id
+        ]
+        assert len(document_records) == 1
+        assert tuple((row["part"], row["case"]) for row in document_records[0]["judged"]) == (
+            (1, "form"), (2, "form"),
+        ), "the completed record keeps both formation decisions once and in order"
+
+    _close_segment(runtime)
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
+    check_records(parsed)
+    check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
+
+
+def test_unfinished_document_rejects_an_observation_retry_before_work(
+    switch_runtime, switch_signature, switch_model_dir, tmp_path, monkeypatch,
+):
+    runtime = switch_runtime
+    config = _config(
+        switch_signature, tau_f=0.95, tau_z=-1.0, tau_g=-1_000_000.0, delta=10.0, m=1,
+    )
+    seed = _piece(CORPUS[0], "shape-seed")
+    text = f"{CORPUS[0]}\n\n{CORPUS[1]}"
+    document = SourcePiece(canon.root_id("shape-document", text), "doc", text, "shape-document")
+    engine = _engine(runtime, config)
+    _feed(engine, runtime, seed)
+    error = ContractError(BUDGET_EXCEEDED, "first document probe stopped")
+
+    def halt_probe(*_args, **_kwargs):
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.backend, "loglik", halt_probe)
+        with pytest.raises(ContractError) as raised:
+            _feed(engine, runtime, document)
+    assert raised.value is error
+
+    lookups = []
+    forwards = []
+    search = runtime.store.search_candidates
+
+    def watch_lookup(*args, **kwargs):
+        lookups.append(True)
+        return search(*args, **kwargs)
+
+    def reserved_state():
+        return (
+            runtime.clock.current.n_inputs, runtime.store.current_step,
+            canon.hash_obj(runtime.store.digest_part()), tuple(runtime.store.chain),
+            dict(engine._completed), tuple(id(buffer) for buffer in engine.pending_buffers),
+            deepcopy(engine._pending_piece_evidence),
+            runtime.meter.next_call_index, len(runtime.rows), len(runtime.raw),
+        )
+
+    before = reserved_state()
+    hook = runtime.backend._model.register_forward_pre_hook(lambda *_args: forwards.append(True))
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime.store, "search_candidates", watch_lookup)
+            with pytest.raises(FormatError) as raised:
+                _feed(engine, runtime, replace(document, kind="obs"))
+    finally:
+        hook.remove()
+    assert raised.value.code == BAD_REQUEST
+    assert not lookups and not forwards, "mismatched rendering is rejected before lookup or model forward"
+    assert reserved_state() == before, "rejection preserves the store, completion, buffer and input reservation"
+
+    def finish_and_restore(run, learner, suffix):
+        _end_feed(learner, run, state=True)
+        records = learner.drain_records()
+        (piece_record,) = [
+            row for row in records if row["record_type"] == "piece" and row["root_id"] == document.root_id
+        ]
+        bundle_path = learner.save_bundle(tmp_path / f"{suffix}-bundle")
+        counts = len(run.rows), len(run.raw)
+        restored = trace_module.SwitchEngine.load_bundle(
+            bundle_path, run.backend, config, meter=run.meter, clock=run.clock,
+            observe_calls=run.observe_calls, observe_rows=lambda: run.rows,
+            archive_dir=tmp_path / f"{suffix}-restored",
+        )
+        assert restored.bundle.store.digest_part() == run.store.digest_part()
+        assert restored._completed == learner._completed
+        assert restored.feed_piece(document).trace["judged"] == ()
+        assert (len(run.rows), len(run.raw)) == counts
+        _close_segment(run)
+        check_records(records)
+        check_against_ledger(records, [dict(row) for row in run.rows])
+        return (
+            [(row["part"], row["case"]) for row in piece_record["judged"]],
+            [(meta.item_id, meta.version) for meta in restored.bundle.store.metas()],
+        )
+
+    _feed(engine, runtime, document)
+    resumed = finish_and_restore(runtime, engine, "resumed")
+    with contextmanager(runtime_fixture.__wrapped__)(switch_model_dir, tmp_path / "control") as control:
+        control_engine = _engine(control, config)
+        _feed(control_engine, control, seed)
+        _feed(control_engine, control, document)
+        uninterrupted = finish_and_restore(control, control_engine, "uninterrupted")
+
+    assert resumed == uninterrupted == (
+        [(1, "accommodate"), (2, "form")], [("schema-1", 2), ("schema-2", 1)],
+    )
+
+
+def test_interrupted_verification_keeps_mount_and_metered_stage_on_retry(
+    switch_runtime, switch_signature, monkeypatch,
+):
+    runtime = switch_runtime
+    config = _config(
+        switch_signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=1,
+    )
+    engine = _engine(runtime, config)
+    _feed(engine, runtime, _piece(CORPUS[0], "mount-seed"))
+    piece = _piece(CORPUS[0], "mount-retry")
+    error = ContractError(BUDGET_EXCEEDED, "verification budget stopped")
+    autograd = runtime.backend.autograd
+    blocks = 0
+
+    @contextmanager
+    def stop_after_verification(call_kind):
+        nonlocal blocks
+        blocks += 1
+        with autograd(call_kind) as model:
+            yield model
+        if blocks == 2:
+            raise error
+
+    start = runtime.meter.next_call_index
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.backend, "autograd", stop_after_verification)
+        with pytest.raises(ContractError) as raised:
+            _feed(engine, runtime, piece)
+    assert raised.value is error
+    stop = runtime.meter.next_call_index
+    baseline, verification = runtime.observe_calls(start, stop)
+    assert baseline["ext"] is None and verification["n_forward"] == 1
+    failed = engine.last_change.trace
+    assert len(failed["loads"]) == 1, "interrupted verification retains the candidate mount"
+    first_load = failed["loads"][0]
+    assert verification["ext"] == {"load_ms": first_load.load_ms}
+    (span,) = failed["call_span"]
+    assert [(stage.stage, stage.start, stage.stop) for stage in span.stages] == [
+        ("baseline", start, start + 1), ("early", start + 1, stop),
+    ]
+
+    retry = _feed(engine, runtime, piece)
+    (second_load,) = retry.trace["loads"]
+    retry_rows = runtime.observe_calls(stop, runtime.meter.next_call_index)
+    assert len(retry_rows) == 2 and retry_rows[1]["ext"] == {"load_ms": second_load.load_ms}
+    _end_feed(engine, runtime, state=True)
+    records = engine.drain_records()
+    (joined,) = [
+        record for record in records if record["record_type"] == "piece" and record["root_id"] == piece.root_id
+    ]
+    assert [(load["item_id"], load["version"], load["load_ms"]) for load in joined["loads"]] == [
+        (load.item_id, load.version, load.load_ms) for load in (first_load, second_load)
+    ]
+    assert joined["tflop"] == pytest.approx(sum(row["tflop_est"] for row in (baseline, verification, *retry_rows)))
+    _close_segment(runtime)
+    check_records(records)
+    check_against_ledger(records, [dict(row) for row in runtime.rows])
+
+
 @pytest.mark.parametrize("failure_kind", ("nonfinite", "budget"))
 def test_zero_step_abort_keeps_root_retryable_and_ledger_exact(
     switch_runtime, switch_signature, tmp_path, monkeypatch, failure_kind,
@@ -1016,12 +1494,13 @@ def test_terminal_zero_step_abort_records_only_valid_evidence(
         loglik = runtime.backend.loglik
         monkeypatch.setattr(runtime.backend, "loglik", lambda *args, **kwargs: (_ for _ in ()).throw(error))
 
-    try:
+    expected_code = INTERNAL if failure_kind == "nonfinite" else BUDGET_EXCEEDED
+    with pytest.raises(ContractError) as caught:
         with runtime.meter.feeding(piece.root_id, piece.piece_id):
             engine.feed_piece(piece)
-    except ContractError as caught:
-        if failure_kind == "budget":
-            assert caught is error, "terminal budget failure preserves its original exception"
+    assert caught.value.code == expected_code, "terminal failure has the expected contract error code"
+    if failure_kind == "budget":
+        assert caught.value is error, "terminal budget failure preserves its original exception"
     assert engine.last_change is not None, "terminal failure retains attempt evidence"
     assert engine.last_change.trace["writes"] == (), "terminal zero-step evidence has no invented write"
     assert root_key not in engine._completed, "terminal zero-step evidence leaves the root available"

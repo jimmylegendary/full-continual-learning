@@ -35,6 +35,7 @@ from fcl.model.switch.decision import (
     CandidateEvidence,
     DecisionResult,
     SwitchBundle,
+    _DecisionAttempt,
     _surprise,
     attach_candidate_delta,
     forward_token_losses,
@@ -479,7 +480,7 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
         )
         return route, fits
 
-    def _decide(self, part) -> DecisionResult:
+    def _decide(self, part, attempt: _DecisionAttempt) -> DecisionResult:
         """Use one lexical winner and measure its actual gain and surprisal."""
         config, store = self.config, self.bundle.store
         stamp = self.clock.stamp()
@@ -492,14 +493,14 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
             segment_seq=stamp["segment_seq"],
             expected_calls=1,
         )
-        stages = [baseline_stage]
+        attempt.stages.append(baseline_stage)
         route, fits = self._all_lexical_candidates(part.text, baseline.key)
         self._last_lexical_route = route
         selected_id = route.selected_item_id
         if selected_id is None:
             span = CallSpan(
                 stamp["clock_id"], stamp["segment_seq"], part.root_id, part.part,
-                call_start, self.meter.next_call_index, tuple(stages),
+                call_start, self.meter.next_call_index, tuple(attempt.stages),
             )
             return DecisionResult(
                 piece_id=part.piece_id,
@@ -531,7 +532,6 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
             fit,
             meta.lineage.consolidated_at is not None,
         )
-        loads = []
         disposition = "form"
         loaded = False
 
@@ -543,11 +543,9 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
             else:
                 disposition = "accommodate_child"
         else:
-            first_call = self.meter.next_call_index
-            with attach_candidate_delta(self.backend, store, selected_id, meta.version) as load:
-                loads.append(load)
-                losses = forward_token_losses(self.backend, baseline.token_ids)
-            stages.append(CallStage("early", selected_id, first_call, self.meter.next_call_index))
+            with self._verification_mount(attempt, selected_id, meta.version, "early") as load:
+                with self.meter.tagged(load_ms=load.load_ms):
+                    losses = forward_token_losses(self.backend, baseline.token_ids)
             gain = (baseline.ell_0 - losses).mean().item()
             if not math.isfinite(gain):
                 raise FormatError("candidate gain must be finite")
@@ -563,7 +561,7 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
 
         span = CallSpan(
             stamp["clock_id"], stamp["segment_seq"], part.root_id, part.part,
-            call_start, self.meter.next_call_index, tuple(stages),
+            call_start, self.meter.next_call_index, tuple(attempt.stages),
         )
         return DecisionResult(
             piece_id=part.piece_id,
@@ -581,7 +579,7 @@ class LexicalSwitchEngine(QuestionSwitchEngine):
             disposition=disposition,
             selected_item_id=selected_id,
             candidate_evidence=(evidence,),
-            loads=tuple(loads),
+            loads=tuple(attempt.loads),
             call_span=span,
             baseline=baseline,
         )

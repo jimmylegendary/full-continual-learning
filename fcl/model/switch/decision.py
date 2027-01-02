@@ -19,7 +19,7 @@ import math
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from threading import RLock
 from typing import TYPE_CHECKING, Literal
 
@@ -98,6 +98,12 @@ class CallStage:
     item_id: str | None
     start: int
     stop: int
+
+
+@dataclass
+class _DecisionAttempt:
+    stages: list[CallStage] = field(default_factory=list)
+    loads: list[SlotLoadRecord] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -246,10 +252,13 @@ class SwitchEngine:
         self._lock = RLock()
 
     def decide(self, part: PiecePart) -> DecisionResult:
+        return self._decide_with_attempt(part, _DecisionAttempt())
+
+    def _decide_with_attempt(self, part: PiecePart, attempt: _DecisionAttempt) -> DecisionResult:
         store = self.bundle.store
         with self._lock, store._lock:
             verify_store_binding(store, self.config.signature, self.bundle.binding)
-            return self._decide(part)
+            return self._decide(part, attempt)
 
     def _validated_call_rows(
         self,
@@ -312,7 +321,22 @@ class SwitchEngine:
             raise ContractError(LEDGER_MISMATCH, "the baseline stage must record one no-grad full forward")
         return rows
 
-    def _decide(self, part: PiecePart) -> DecisionResult:
+    @contextmanager
+    def _verification_mount(
+        self, attempt: _DecisionAttempt, item_id: str, version: int, stage: Literal["early", "late"],
+    ) -> Iterator[SlotLoadRecord]:
+        start = self.meter.next_call_index
+        with attach_candidate_delta(self.backend, self.bundle.store, item_id, version) as load:
+            attempt.loads.append(load)
+            index = len(attempt.stages)
+            call_stage = CallStage(stage, item_id, start, start)
+            attempt.stages.append(call_stage)
+            try:
+                yield load
+            finally:
+                attempt.stages[index] = replace(call_stage, stop=self.meter.next_call_index)
+
+    def _decide(self, part: PiecePart, attempt: _DecisionAttempt) -> DecisionResult:
         config, store = self.config, self.bundle.store
         stamp = self.clock.stamp()
         start = self.meter.next_call_index
@@ -324,7 +348,7 @@ class SwitchEngine:
             segment_seq=stamp["segment_seq"],
             expected_calls=1,
         )
-        stages = [baseline_stage]
+        attempt.stages.append(baseline_stage)
         raw = store.search_candidates(baseline.key, top_k=3)
         candidates = tuple(Candidate(item_id, fit) for item_id, fit in raw)
         metas = tuple(store.get_meta(candidate.item_id) for candidate in candidates)
@@ -336,16 +360,12 @@ class SwitchEngine:
             )
             for candidate, meta in zip(candidates, metas, strict=True)
         ]
-        loads = []
 
         def verify(index: int, stage: Literal["early", "late"]) -> CandidateEvidence:
             candidate = evidence[index]
-            first_call = self.meter.next_call_index
-            with attach_candidate_delta(self.backend, store, candidate.item_id, candidate.version) as load:
-                loads.append(load)
+            with self._verification_mount(attempt, candidate.item_id, candidate.version, stage) as load:
                 with self.meter.tagged(load_ms=load.load_ms):
                     losses = forward_token_losses(self.backend, baseline.token_ids)
-            stages.append(CallStage(stage, candidate.item_id, first_call, self.meter.next_call_index))
             gain = (baseline.ell_0 - losses).mean().item()
             if not math.isfinite(gain):
                 raise FormatError("candidate gain must be finite")
@@ -359,7 +379,7 @@ class SwitchEngine:
         ) -> DecisionResult:
             span = CallSpan(
                 stamp["clock_id"], stamp["segment_seq"], part.root_id, part.part,
-                start, self.meter.next_call_index, tuple(stages),
+                start, self.meter.next_call_index, tuple(attempt.stages),
             )
             return DecisionResult(
                 piece_id=part.piece_id,
@@ -377,7 +397,7 @@ class SwitchEngine:
                 disposition=disposition,
                 selected_item_id=None if selected is None else selected.item_id,
                 candidate_evidence=tuple(evidence),
-                loads=tuple(loads),
+                loads=tuple(attempt.loads),
                 call_span=span,
                 baseline=baseline,
             )

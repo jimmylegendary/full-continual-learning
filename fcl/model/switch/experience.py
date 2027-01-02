@@ -17,6 +17,7 @@ from fcl.model.fast.branch import BranchSpec, State, init_branch
 from fcl.model.store import FirstWriteSpec, SchemaItemMeta, SlotLoadRecord, StoreMoveEvent, count_names
 from fcl.model.switch import formation
 from fcl.model.switch.decision import (
+    _DecisionAttempt,
     CallObserver,
     CallSpan,
     CallStage,
@@ -126,6 +127,17 @@ class PartExperience:
 
 
 @dataclass(frozen=True)
+class _PiecePreflight:
+    kind: str
+    parts: tuple[PiecePart, ...]
+    answer_token_ids: tuple[int, ...] | None = None
+
+    @property
+    def part_count(self) -> int:
+        return 1 if self.kind == "user-answer" else len(self.parts)
+
+
+@dataclass(frozen=True)
 class _Completion:
     store_step: int
     buffer_id: str | None
@@ -138,6 +150,7 @@ class _Work:
     span: ExperienceSpan
     store_step: int
     decision: DecisionResult | None = None
+    decision_attempt: _DecisionAttempt = field(default_factory=_DecisionAttempt)
     disposition: Disposition | None = None
     route_id: str | None = None
     buffer_id: str | None = None
@@ -168,10 +181,10 @@ class SwitchEngine(DecisionEngine):
         self._closed_buffers: dict[str, str] = {}
         self._routes: dict[str, str] = {}
         self._completed: dict[tuple[str, int], _Completion] = {}
+        self._pending_form_flush: dict[tuple[str, int], str] = {}
         self._next_buffer = 1
         self._next_item = 1
         self.last_change: StateChange | None = None
-        self._last_input_part_count: int | None = None
 
     @property
     def pending_buffers(self) -> tuple[formation.FormationBuffer, ...]:
@@ -182,31 +195,66 @@ class SwitchEngine(DecisionEngine):
         with self._lock:
             return self._routes.get(item_id, f"item-{item_id}")
 
+    def _preflight_piece(self, piece: SourcePiece, buffer_id: str | None = None) -> _PiecePreflight:
+        for value in (piece.piece_id, buffer_id):
+            if value is not None and (type(value) is not str or not re.fullmatch(ITEM_ID_PATTERN, value)):
+                raise FormatError("invalid piece or buffer ID")
+        if piece.root_id in self.bundle.store.revoked_roots:
+            raise FormatError("a revoked source cannot be observed")
+        if piece.kind == "user-answer":
+            if not isinstance(piece.text, str) or not piece.text.strip():
+                raise FormatError("a user answer needs text")
+            if canon.root_id(piece.piece_id, piece.text) != piece.root_id:
+                raise FormatError("root_id must identify the user answer")
+            token_ids = tuple(self.backend.encode(piece.text, template=True))
+            _check_length(token_ids, self.backend.spec.served_w)
+            return _PiecePreflight(piece.kind, (), token_ids)
+        if buffer_id is not None:
+            raise FormatError("a buffer ID can only accompany a user answer")
+        return _PiecePreflight(
+            piece.kind,
+            tuple(split_piece_parts(piece, self.backend, self.backend.spec.served_w)),
+        )
+
     def feed_piece(self, piece: SourcePiece, *, buffer_id: str | None = None) -> StateChange:
         """Accept an observation, preflight a whole document, or attribute a user answer."""
         with self._lock, self.bundle.store._lock:
-            self.last_change = None
-            self._last_input_part_count = None
-            with self._request(None if piece.kind == "user-answer" else piece.piece_id, piece.root_id) as works:
-                for value in (piece.piece_id, buffer_id):
-                    if value is not None and (type(value) is not str or not re.fullmatch(ITEM_ID_PATTERN, value)):
-                        raise FormatError("invalid piece or buffer ID")
-                if piece.root_id in self.bundle.store.revoked_roots:
-                    raise FormatError("a revoked source cannot be observed")
-                if piece.kind == "user-answer":
-                    self._last_input_part_count = 1
-                    self._feed_answer(piece, buffer_id, works)
-                else:
-                    if buffer_id is not None:
-                        raise FormatError("a buffer ID can only accompany a user answer")
-                    parts = split_piece_parts(piece, self.backend, self.backend.spec.served_w)
-                    self._last_input_part_count = len(parts)
-                    for part in parts:
-                        if (part.root_id, part.part) not in self._completed:
-                            with self._work(works, part) as work:
-                                self._observe(part, work)
-            assert self.last_change is not None
-            return self.last_change
+            return self._feed_prepared_piece(piece, buffer_id, self._preflight_piece(piece, buffer_id))
+
+    def _feed_prepared_piece(
+        self, piece: SourcePiece, buffer_id: str | None, prepared: _PiecePreflight,
+    ) -> StateChange:
+        self.last_change = None
+        with self._request(None if piece.kind == "user-answer" else piece.piece_id, piece.root_id) as works:
+            if piece.kind == "user-answer":
+                self._feed_answer(piece, buffer_id, works, prepared.answer_token_ids)
+            else:
+                parts = prepared.parts
+                for part in parts:
+                    if not self._resume_pending_flush(part, works) and (
+                        part.root_id, part.part
+                    ) not in self._completed:
+                        with self._work(works, part) as work:
+                            self._observe(part, work)
+        assert self.last_change is not None
+        return self.last_change
+
+    def _resume_pending_flush(self, part: PiecePart, works: list[_Work]) -> bool:
+        identity = (part.root_id, part.part)
+        buffer_id = self._pending_form_flush.get(identity)
+        if buffer_id is None:
+            return False
+        buffer = self._buffers.get(buffer_id)
+        if buffer is None or identity not in self._completed:
+            raise ContractError(INTERNAL, "an interrupted formation flush lost its pending buffer")
+        with self._work(works, part) as work:
+            work.buffer_id, work.route_id = buffer.buffer_id, buffer.route_id
+            work.disposition = "form_pending"
+            with self.meter.tagged(case="form", loop_count=0, depth=0):
+                self._flush(buffer, work)
+            if work.disposition != "form_commit":
+                raise ContractError(INTERNAL, f"formation buffer {buffer.buffer_id} remains pending")
+        return True
 
     def end_feed(self) -> StateChange:
         """Flush in opening order, leaving every unpublished buffer available for retry."""
@@ -339,10 +387,12 @@ class SwitchEngine(DecisionEngine):
 
     def _observe(self, part: PiecePart, work: _Work) -> None:
         store = self.bundle.store
-        decision = self.decide(part)
+        try:
+            decision = self._decide_with_attempt(part, work.decision_attempt)
+        finally:
+            work.loads.extend(work.decision_attempt.loads)
+            work.stages.extend(work.decision_attempt.stages)
         work.decision = decision
-        work.loads.extend(decision.loads)
-        work.stages.extend(decision.call_span.stages)
         work.store_step += 1
         selected_id = decision.selected_item_id
         if decision.disposition == "form":
@@ -381,7 +431,15 @@ class SwitchEngine(DecisionEngine):
             self._advance_observation_clock(work.store_step)
             self._complete(work)
             if buffer.observed_count >= self.config.m:
-                self._flush(buffer, work)
+                identity = (part.root_id, part.part)
+                try:
+                    self._flush(buffer, work)
+                except BaseException:
+                    if buffer.buffer_id in self._buffers:
+                        self._pending_form_flush[identity] = buffer.buffer_id
+                    raise
+                else:
+                    self._pending_form_flush.pop(identity, None)
 
     def _opening(
         self, text: str, decision: DecisionResult, selected_id: str | None, work: _Work,
@@ -410,16 +468,15 @@ class SwitchEngine(DecisionEngine):
                 text, label, count_tokens=backend.count_tokens, served_w=backend.spec.served_w, generate=generate,
             )
 
-    def _feed_answer(self, piece: SourcePiece, buffer_id: str | None, works: list[_Work]) -> None:
-        if not isinstance(piece.text, str) or not piece.text.strip():
-            raise FormatError("a user answer needs text")
-        if canon.root_id(piece.piece_id, piece.text) != piece.root_id:
-            raise FormatError("root_id must identify the user answer")
-        token_ids = self.backend.encode(piece.text, template=True)
-        _check_length(token_ids, self.backend.spec.served_w)
+    def _feed_answer(
+        self, piece: SourcePiece, buffer_id: str | None, works: list[_Work],
+        token_ids: tuple[int, ...] | None,
+    ) -> None:
+        if token_ids is None:
+            raise ContractError(INTERNAL, "a user answer is missing its preflight token IDs")
         if (piece.root_id, 1) in self._completed:
             return
-        part = PiecePart(None, piece.root_id, 1, piece.text, ())
+        part = PiecePart(None, piece.root_id, 1, piece.text, token_ids)
         with self._work(works, part) as work:
             buffer, late, seeded = self._answer_target(piece.text, buffer_id)
             if late is not None:
@@ -598,6 +655,7 @@ class SwitchEngine(DecisionEngine):
         for member in buffer.members:
             identity = (member.root_id, member.part)
             self._completed[identity] = replace(self._completed[identity], item_id=meta.item_id, version=meta.version)
+            self._pending_form_flush.pop(identity, None)
         work.disposition = "form_commit"
         self._kept(work, meta, trained.steps)
         self._apply_policy(work)

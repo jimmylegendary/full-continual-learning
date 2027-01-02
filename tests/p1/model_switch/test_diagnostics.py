@@ -21,6 +21,7 @@ from fcl.model.switch.decision import SwitchBundle, SwitchConfig, SwitchEngine a
 from fcl.model.switch.diagnostics import (
     BoundaryEvent,
     CalibrationArtifact,
+    CalibrationWorld,
     CuePair,
     LearnerObservation,
     LiveItemProvenance,
@@ -34,6 +35,7 @@ from fcl.model.switch.diagnostics import (
     aggregate_auc,
     calibrate_dev_a,
     calibrate_dev_a_from_rows,
+    calibrate_dev_a_worlds,
     calibrate_question_dev_a,
     context_labels_from_records,
     cue_hard_pairs,
@@ -700,6 +702,44 @@ def test_question_calibration_rejects_f_q_scores_outside_cosine_range():
             calibrate_question_dev_a((value, 0.5), (False, True))
     endpoints = calibrate_question_dev_a((-1.0, 1.0), (False, True))
     assert endpoints.tau_f_q == 1.0
+
+
+@pytest.mark.parametrize("scope", ("single", "worlds"))
+def test_raw_f_calibration_rejects_out_of_range_values_before_replay(scope):
+    observations = tuple(_obs(f"raw-f-{index}", index) for index in range(1, 4))
+    labels = tuple(
+        _label(row.piece_id, "raw-f-context", case)
+        for row, case in zip(observations, ("form", "accommodate", "assimilate"), strict=True)
+    )
+    world = CalibrationWorld(
+        world_hash="raw-f-world", observations=observations, labels=labels,
+    )
+    factory_calls = []
+    cases = {label.piece_id: label.case.case for label in labels}
+
+    def replay_factory(*args):
+        factory_calls.append(args)
+        return lambda rows: tuple(Judged(row.piece_id, cases[row.piece_id]) for row in rows)
+
+    def calibrate(signal_values):
+        if scope == "worlds":
+            return calibrate_dev_a_worlds((world,), signal_values, replay_factory, m=1)
+        return calibrate_dev_a(observations, labels, signal_values, replay_factory, m=1)
+
+    for bad_f in (-99.0, 99.0, -1.000001, 1.000001, math.nan, math.inf, -math.inf, True):
+        invalid = {"f": (bad_f,), "G": (0.1,), "z": (0.2,)}
+        factory_calls.clear()
+        with pytest.raises(FormatError):
+            calibrate(invalid)
+        assert factory_calls == [], "invalid raw f is rejected before any replay factory call"
+
+    for endpoint in (-1.0, 1.0):
+        boundary = {"f": (endpoint,), "G": (0.1,), "z": (0.2,)}
+        factory_calls.clear()
+        artifact = calibrate(boundary)
+        assert artifact.selected is not None, "cosine endpoints remain eligible for calibration"
+        assert artifact.selected.tau_f == endpoint, "the selected threshold preserves the endpoint"
+        assert factory_calls, "valid boundary values reach replay"
 
 
 def test_question_calibration_rejects_overlapping_answer_classes():

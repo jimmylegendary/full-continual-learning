@@ -292,6 +292,36 @@ def test_bundle_rejects_stale_metadata_hash_for_assimilated_root(
     _assert_bundle_refused_before_use(runtime, config, bundle_dir, tmp_path, monkeypatch)
 
 
+def test_lexical_candidate_verification_meters_its_mount(switch_runtime, switch_signature):
+    runtime = switch_runtime
+    config = QuestionSwitchConfig(
+        signature=switch_signature, tau_f=0.95, tau_g=-1.0, tau_z=100.0,
+        default_mean=0.0, default_std=1.0, probe_pairs=PROBES,
+        probe_sha256=canon.hash_obj([list(pair) for pair in PROBES]),
+        n_f=2, m=1, k_w=2, eta=0.15, z_ref=10.0, delta=10.0, tau_f_q=0.0, tau_a=0.0,
+    )
+    engine = LexicalSwitchEngine(
+        runtime.backend, config, SwitchBundle(runtime.store, None),
+        meter=runtime.meter, clock=runtime.clock,
+        observe_calls=runtime.observe_calls, observe_rows=lambda: runtime.rows,
+        word_list=WordListSnapshot.from_words("frequency-v1", ("the", "and", "a", "lamp")),
+    )
+    engine.feed_piece(source(A, "mount-first"))
+    start = len(runtime.rows)
+
+    change = engine.feed_piece(source(A, "mount-second"))
+
+    assert change.trace["disposition"] == "assimilate"
+    (load,) = change.trace["loads"]
+    baseline, verification = rows(runtime, start, "call")
+    assert load.item_id == "schema-1"
+    assert [(row["n_forward"], row["n_backward"]) for row in (baseline, verification)] == [
+        (1, 0), (1, 0),
+    ]
+    assert baseline["ext"] is None
+    assert verification["ext"] == {"load_ms": load.load_ms}
+
+
 def test_existing_root_without_word_list_provenance_is_not_fully_compared(
     switch_runtime, switch_signature,
 ):

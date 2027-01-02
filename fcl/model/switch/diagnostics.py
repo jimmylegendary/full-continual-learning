@@ -1374,6 +1374,8 @@ def _threshold_grid(signal_values: Mapping[str, Sequence[float]]) -> tuple[Thres
         finite_values = [_finite_optional(f"{signal} calibration value", value) for value in values if value is not None]
         if not finite_values:
             return ()
+        if signal == "f" and any(not -1.0 <= value <= 1.0 for value in finite_values):
+            raise FormatError("f calibration values must be within the cosine range [-1, 1]")
         axes.append(tuple(sorted({nearest_rank(finite_values, p) for p in _QUANTILES})))
     return tuple(ThresholdTuple(tau_f=f, tau_g=g, tau_z=z) for f, g, z in product(*axes))
 
