@@ -363,6 +363,8 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
         commands._check_group(options.group, options.base, arm)
     if len(set(arms)) != len(arms):
         raise FormatError("--arms: each arm at most once")
+    if "np0" in arms and options.mode == "choice-pmi":
+        raise ContractError(BAD_REQUEST, "np0 does not support choice-pmi")
     k_values = _variant_values(options.oracle_k, oracle_input.K_VALUES, "--oracle-k")
     fill_values = _variant_values(options.oracle_fill_tokens, oracle_input.FILL_VALUES, "--oracle-fill-tokens")
     has_k, has_fill = "oracle-ctx+k" in arms, "oracle-ctx-fill" in arms
@@ -391,11 +393,11 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
     if records.may_exist(runs / LEDGER_FILE):
         ledger.verify_ledger((runs / LEDGER_FILE).read_bytes())
 
-    needs_tokenizer = bool(set(arms).intersection((*DIAGNOSTIC_ARMS, ctx_compact.NAME))) or any(
+    needs_tokenizer = bool(set(arms).intersection((*DIAGNOSTIC_ARMS, ctx_compact.NAME, "np0"))) or any(
         is_bm25_arm(arm) for arm in arms
     )
     if options.tokenizer is not None and not needs_tokenizer:
-        raise FormatError("--tokenizer requires an oracle, RAG or ctx-compact arm")
+        raise FormatError("--tokenizer requires an oracle, RAG, ctx-compact or np0 arm")
     tokenizer_path, tokenizer_sha256 = None, None
     if needs_tokenizer:
         model_tokenizer = Path(model_dir) / oracle_input.TOKENIZER_FILE
@@ -670,13 +672,23 @@ class _Batch:
                         sleep="sleep" in opened["capabilities"],
                     )  # fmt: skip
                     channel.call("shutdown")
-                except ContractError as error:
-                    compact_failed = accepted and attempt.job.arm == ctx_compact.NAME and error.code in (
-                        BAD_REQUEST, INTERNAL,
+                except (ContractError, OSError) as error:
+                    compact_failed = (
+                        isinstance(error, ContractError)
+                        and accepted
+                        and attempt.job.arm == ctx_compact.NAME
+                        and error.code in (BAD_REQUEST, INTERNAL)
                     )
-                    if error.code == BUDGET_EXCEEDED or compact_failed:
+                    budget_failed = isinstance(error, ContractError) and error.code == BUDGET_EXCEEDED
+                    should_close = budget_failed or compact_failed or (
+                        accepted and attempt.job.arm == "np0"
+                    )
+                    if should_close:
                         # Preserve the ended run, including any raw attempts that failed in feed.
-                        channel.call("shutdown")
+                        try:
+                            channel.call("shutdown")
+                        except Exception as cleanup_error:
+                            raise error from cleanup_error
                     raise
                 finally:
                     self.link.end(attempt.state)
@@ -701,6 +713,8 @@ class _Batch:
 
     def _carry(self, job: Job, manifest: Mapping) -> CarryPlan:
         """옮길 문항. chat template을 쓰는가는 run manifest가 안다."""
+        if job.arm == "np0":
+            return CarryPlan()
         stream = self.plan.streams[job.rendering]
         cells = [
             Cell(
@@ -784,7 +798,7 @@ class _Batch:
             if not reuse and not records.may_exist(folder / CARRIED_FILE):
                 self._write_carried(attempt, self._carry(attempt.job, manifest))
             own = ("--run-dir", folder, "--oracle-dir", self.plan.world.path / "oracle", *self.plan.seal)
-            if run.is_diagnostic or run.arm == ctx_compact.NAME or is_bm25_arm(run.arm):
+            if run.is_diagnostic or run.arm in (ctx_compact.NAME, "np0") or is_bm25_arm(run.arm):
                 own += ("--tokenizer", self.plan.tokenizer)
             self._evaluate("score", *own, "--mode", self.plan.mode)
             if line is None:

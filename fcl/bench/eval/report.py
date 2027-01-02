@@ -190,10 +190,24 @@ def describe_run(
         raise FormatError("report: a diagnostic run requires --oracle-dir and --tokenizer")
     if integrity.is_compact_arm(run.arm) and (oracle_dir is None or tokenizer is None):
         raise FormatError("report: a compact run requires --oracle-dir and --tokenizer")
+    if run.arm == "np0" and (oracle_dir is None or tokenizer is None):
+        raise FormatError("report: an np0 run requires --oracle-dir and --tokenizer")
     result, meta, done = score.check_scored_with_done(
         run, oracle_dir=oracle_dir, tokenizer=tokenizer, seal_file=seal_file,
         expected_seal=expected_seal,
     )
+    np0 = {}
+    if run.arm == "np0":
+        fully_checked = (
+            not result["invalid_reasons"]
+            and integrity.ledger_match(meta["ledger_checks"]) is True
+            and meta["stream_match"] is True
+            and meta["question_match"] is True
+        )
+        if fully_checked:
+            found = integrity.read_records(run, ended=True)
+            tiers = [tier for tier in run.tiers if tier in result["tiers"]]
+            np0["np0_activity"] = integrity.np0_activity(run, found, tiers)
     diagnostic = {}
     if run.is_diagnostic:
         world = score._open_world(run, oracle_dir, seal_file, expected_seal)
@@ -251,6 +265,7 @@ def describe_run(
         "costs": costs,
         "probes": _probes(run, done),
         **({"question_activity": _activity_total(activity)} if is_bm25 else {}),
+        **np0,
         "tiers": {
             tier: {
                 "costs": by_tier.get(tier),
@@ -428,6 +443,24 @@ def render_markdown(runs: Sequence[Mapping]) -> str:
              cell["scores"] and cell["scores"]["unavailable"], cell["carried_items"])
          for run, tier, cell in cells],
     )  # fmt: skip
+    np0_rows = []
+    for run in runs:
+        activity = run.get("np0_activity")
+        if activity is None:
+            continue
+        for tier, counts in activity["by_tier"].items():
+            np0_rows += [
+                own(run, tier, f"처리 {name}", count)
+                for name, count in counts["actions"].items()
+            ]
+            np0_rows += [
+                own(run, tier, f"첫 경로 {name}", count)
+                for name, count in counts["routes"].items()
+            ]
+            np0_rows.append(own(run, tier, "반복 질문", counts["reasks"]))
+        np0_rows.append(own(run, "전체", "재생 정책", activity["replay_policy"]))
+    if np0_rows:
+        lines += _table("np0 활동", ["칸", "항목", "count"], np0_rows)
     rag_runs = [run for run in runs if "question_activity" in run]
     if rag_runs:
         activity_names = ("asked", "searched", "answer_calls", "unavailable")

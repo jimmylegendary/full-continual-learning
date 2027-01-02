@@ -450,16 +450,27 @@ def test_an_arm_from_another_group_is_a_bad_request(closed):
     )
 
 
-# docs/18 §4에서 P0-2에 들어오는 arm. 손으로 옮겼다
-@pytest.mark.parametrize("arm", [
-    "np0", "agent", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
+# P0-2 arm은 개방 이후에도 닫힌 Transformer arm의 사전 거부를 유지한다.
+@pytest.mark.parametrize(("arm", "phase"), [
+    ("agent", "P0-2"), ("base-agent", "P0-2"), ("np1", "P0-2"), ("np2", "P0-2"),
+    ("insight", "P0-2"), ("concept", "P0-2"), ("ctx-trunc", "P0-2"),
+    ("ctx-full-adapt", "P1"),
 ])  # fmt: skip
-def test_arms_of_the_next_phase_are_refused(closed, arm):
-    refused(closed, *starting(closed, arm=arm), code=errors.ARM_NOT_AVAILABLE, says="P0-2부터")
+def test_arms_of_the_next_phase_are_refused(closed, arm, phase):
+    refused(
+        closed, *starting(closed, arm=arm), code=errors.ARM_NOT_AVAILABLE, says=f"{phase}부터",
+    )
+
+
+def test_np0_rejects_choice_pmi_before_session_start(closed):
+    refused(
+        closed, *starting(closed, "--mode", "choice-pmi", arm="np0"),
+        code=errors.BAD_REQUEST, says="np0",
+    )
 
 
 @pytest.mark.parametrize(
-    "arm", ["base", "ctx-full", "rag", "ctx-compact", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill"]
+    "arm", ["base", "ctx-full", "rag", "ctx-compact", "np0", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill"]
 )
 def test_open_transformer_arms_pass_the_registry_gate(arm):
     registry.check_arm("transformer", arm)

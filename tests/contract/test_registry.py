@@ -95,7 +95,7 @@ def test_only_arguments_change_the_table():
 
 
 OPEN_TRANSFORMER_ARMS = (
-    "base", "ctx-full", "ctx-compact", "rag", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill",
+    "base", "ctx-full", "ctx-compact", "rag", "np0", "oracle-ctx", "oracle-ctx+k", "oracle-ctx-fill",
 )  # fmt: skip
 
 
@@ -107,7 +107,7 @@ def test_open_arms_have_implementations(arm):
 
 
 @pytest.mark.parametrize(
-    "arm", ["np0", "agent", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc"]
+    "arm", ["agent", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc"]
 )  # fmt: skip
 def test_later_arms_say_when(arm):
     with pytest.raises(ContractError, match="P0-2부터") as caught:
@@ -124,7 +124,7 @@ def test_unknown_arms():
 # docs/18 §4와 실행 행렬, docs/09의 절제 arm, docs/21의 적응 arm에서 손으로 옮긴 41개.
 TRANSFORMER_NOW = OPEN_TRANSFORMER_ARMS
 TRANSFORMER_P0_2 = (
-    "np0", "agent", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
+    "agent", "base-agent", "np1", "np2", "insight", "concept", "ctx-trunc",
 )  # fmt: skip
 TRANSFORMER_P1 = (
     "ctx-full-adapt", "rag-adapt", "ft-full", "ft-lora", "ft-replay", "ft-full-adapt",

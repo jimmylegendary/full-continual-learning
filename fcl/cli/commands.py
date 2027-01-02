@@ -420,6 +420,8 @@ def session_start(options: argparse.Namespace, context: Context) -> dict:
     link, environ = context.link, context.environ
     link.check(environ)
     _check_group(options.group, options.base, options.arm)
+    if options.arm == "np0" and options.mode == "choice-pmi":
+        raise ContractError(BAD_REQUEST, "np0 does not support choice-pmi")
     state = _state(options, context)
     runs = runs_dir(options.runs_dir, environ)
     run_id = new_run_id(options.arm) if options.run_id is None else options.run_id
@@ -1197,7 +1199,8 @@ def report(options: argparse.Namespace, context: Context) -> dict:
         own = ("--run-dir", run_dir, "--oracle-dir", os.path.abspath(options.oracle_dir))
         diagnostic = manifest["execution"]["arm"] in DIAGNOSTIC_ARMS
         compact = manifest["execution"]["arm"] == "ctx-compact"
-        needs_tokenizer = diagnostic or compact
+        np0 = manifest["execution"]["arm"] == "np0"
+        needs_tokenizer = diagnostic or compact or np0
         tokenizer = getattr(options, "tokenizer", None)
         if needs_tokenizer and tokenizer is None:
             tokenizer = context.environ.get("FCL_EVAL_TOKENIZER")

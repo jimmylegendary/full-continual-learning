@@ -189,7 +189,7 @@ def test_both_arms_open_with_diff_and_reopen_only(tmp_path, arm):
 
 
 @pytest.mark.parametrize(
-    "arm", ["np0", "agent", "base-agent", "ctx-trunc"]
+    "arm", ["agent", "base-agent", "np1", "ctx-trunc"]
 )  # fmt: skip
 def test_closed_arms_are_refused(tmp_path, arm):
     with running(adapter=TransformerAdapter, open_backend=Opener()) as client:

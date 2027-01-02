@@ -69,7 +69,7 @@ def _start(parser: argparse.ArgumentParser) -> None:
     _model(parser)
     parser.add_argument(
         "--arm", required=True,
-        help="arm. transformer 군은 base, ctx-full, rag, ctx-compact, oracle-ctx와 그 변형",
+        help="arm. transformer 군은 base, ctx-full, rag, ctx-compact, np0, oracle-ctx와 그 변형",
     )
     _checkpoint(parser, "생략하면 없이 연다")
     _state(parser)
@@ -196,7 +196,7 @@ def _report(parser: argparse.ArgumentParser) -> None:
                         help="보고서를 쓸 폴더(run 폴더 밖). 기본값은 run 폴더 곁의 <run id>.report")  # fmt: skip
     parser.add_argument(
         "--tokenizer", type=Path,
-        help="diagnostic 또는 ctx-compact 점수용 tokenizer.json이나 폴더. 생략하면 FCL_EVAL_TOKENIZER",
+        help="diagnostic, ctx-compact 또는 np0 점수용 tokenizer.json이나 폴더. 생략하면 FCL_EVAL_TOKENIZER",
     )
 
 

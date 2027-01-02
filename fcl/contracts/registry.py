@@ -62,7 +62,7 @@ ARMS: Mapping[str, Mapping[str, str | None]] = {
         "ctx-full": None,
         "ctx-compact": None,
         "rag": None,
-        "np0": "P0-2",
+        "np0": None,
         "agent": "P0-2",
         "oracle-ctx": None,
         "oracle-ctx+k": None,

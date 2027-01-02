@@ -278,7 +278,10 @@ def _check_comparisons_against_world(
         seal_file=seal_file, expected_seal=expected_seal, tokenizer=tokenizer,
     )
     compared = (*_COMPARISON_FIELDS, "evidence_blockers", "evidence_eligible")
-    if any(meta[name] != verified.meta[name] for name in compared):
+    np0_mismatch = run.arm == "np0" and (
+        result != verified.result or meta["ledger_checks"] != verified.meta["ledger_checks"]
+    )
+    if np0_mismatch or any(meta[name] != verified.meta[name] for name in compared):
         raise ContractError(
             LEDGER_MISMATCH, "report: score metadata does not match the verified world",
         )
@@ -390,7 +393,9 @@ def check_scored_with_done(
     proof = _read_comparison_proof(run)
     if proof is not None and proof != _comparison_sha256_bytes(run, mark.sha256, meta):
         raise ContractError(LEDGER_MISMATCH, f"{changed} ({integrity.SCORE_COMPARISONS_FILE})")
-    if proof is None and oracle_dir is None and _legacy_comparisons_need_world(meta):
+    if proof is None and oracle_dir is None and (
+        run.arm == "np0" or _legacy_comparisons_need_world(meta)
+    ):
         raise ContractError(LEDGER_MISMATCH, "report: score comparisons are not bound to the verified score")
     if proof is None and oracle_dir is None:
         meta = _hide_unverified_legacy_comparisons(run, result, meta, done)
@@ -625,6 +630,25 @@ class _RuntimePromptTokenizer:
             return len(self._templated(prompt, add_special_tokens=True)["input_ids"])
         return len(self._plain.encode(prompt, add_special_tokens=True).ids)
 
+    def encode(self, text: str, *, template: bool) -> list[int]:
+        """Return verified input IDs; continuations can omit all special tokens."""
+        if not isinstance(text, str) or type(template) is not bool:
+            raise FormatError("score: runtime text and template flag are malformed")
+        if template and self._templated is not None and self.chat_template_sha256 is not None:
+            rendered = self._templated.apply_chat_template(
+                [{"role": "user", "content": text}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            return list(self._templated(rendered, add_special_tokens=False)["input_ids"])
+        if template:
+            if self._templated is not None:
+                return list(self._templated(text, add_special_tokens=True)["input_ids"])
+            return list(self._plain.encode(text, add_special_tokens=True).ids)
+        if self._templated is not None:
+            return list(self._templated(text, add_special_tokens=False)["input_ids"])
+        return list(self._plain.encode(text, add_special_tokens=False).ids)
+
 
 # --- 옮긴 예측 --------------------------------------------------------------------------------
 
@@ -749,6 +773,13 @@ def evaluate(
 ) -> Outcome:
     """run 하나를 채점한다. 파일을 쓰지 않는다. 결과 레코드를 만들 수 없는 입력은 ContractError다."""
     run = integrity.open_run(run_dir)
+    np0_prompt_tokenizer = None
+    if run.arm == "np0":
+        if mode not in ("gen", "choice-gen"):
+            raise FormatError("np0 supports only gen and choice-gen readout modes")
+        if tokenizer is None:
+            raise FormatError("score: an np0 run requires --tokenizer")
+        np0_prompt_tokenizer = _RuntimePromptTokenizer(tokenizer, run.manifest["model"])
     if run.sealed_mode not in (None, mode):
         raise FormatError(f"the run was sealed with the readout mode {run.sealed_mode}")
     if records.may_exist(run.path / records.DONE_NAME) == interim:
@@ -842,7 +873,10 @@ def evaluate(
     matched = None
     if not interim:
         carried_items = carried if carried_read else None
-        checks, wrong = integrity.check_ledger(run, found, world, own, tiers, carried_items)
+        ledger_options = {} if np0_prompt_tokenizer is None else {"tokenizer": np0_prompt_tokenizer}
+        checks, wrong = integrity.check_ledger(
+            run, found, world, own, tiers, carried_items, **ledger_options,
+        )
         reasons += wrong
         matched = integrity.ledger_match(checks)
 
@@ -855,7 +889,9 @@ def evaluate(
         stream = _compared("stream_match", lambda: integrity.compare_stream(run, found, world))
         if run.sealed_mode is not None and (not run.in_arm_group or chat_template is not None):
             compare_options = {} if diagnostic is None else {"diagnostic": diagnostic}
-            if integrity.is_bm25_arm(run.arm) or run.is_diagnostic:
+            if np0_prompt_tokenizer is not None:
+                compare_options["tokenizer"] = np0_prompt_tokenizer
+            elif integrity.is_bm25_arm(run.arm) or run.is_diagnostic:
                 needs_unavailable_tokenizer = any(
                     event.get("event") == "unavailable" and event.get("tier") in tiers
                     for event in found.events
@@ -962,6 +998,8 @@ def _compared(name: str, look: Callable[[], dict | None]) -> tuple[bool | None, 
     """
     try:
         difference = look()
+    except integrity.QuestionComparisonUnavailable:
+        return None, None
     except Exception as error:  # 읽은 값의 모양은 확인하지 않았다. 어떤 예외를 내도 채점은 끝낸다
         print(f"fcl-eval: {name} was not compared ({type(error).__name__})", file=sys.stderr)
         return None, None

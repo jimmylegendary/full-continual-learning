@@ -8,11 +8,15 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from fcl.bench.arms.adapter import TransformerAdapter
+from fcl.bench.arms.manifest import arm_settings
 from fcl.contracts.adapter import Capabilities, GroupAdapter
-from fcl.contracts.errors import STATE_MUTATED
+from fcl.contracts.errors import ContractError, STATE_MUTATED, UNSUPPORTED_OP
+from fcl.contracts.files import Question
 from tests.contract.conformance import AdapterConformance, Subject
 from tests.p0 import tiny_model
 from tests.p0.path_group import PathGroup
@@ -42,6 +46,15 @@ class TestCtxFullConformance(AdapterConformance):
     @pytest.fixture
     def subject(self, tiny_dir):
         return subject_of(tiny_dir, "ctx-full")
+
+
+class TestNp0Conformance(AdapterConformance):
+    @pytest.fixture
+    def subject(self, tiny_dir):
+        return Subject(
+            TransformerAdapter, arm="np0", model_dir=str(tiny_dir), base=TINY,
+            modes=("gen", "choice-gen"),
+        )
 
 
 class TestPathGroupConformance(AdapterConformance):
@@ -95,6 +108,55 @@ class ReopenOnly(TransformerAdapter):
 
     def diff(self):
         return GroupAdapter.diff(self)
+
+
+class NoCallBackend:
+    """Backend stub that records any operation the unsupported readout might attempt."""
+
+    def __init__(self, chat_template_sha256=None):
+        self.model_record = {"chat_template_sha256": chat_template_sha256}
+        self.calls = 0
+
+    def count_tokens(self, prompt):
+        self.calls += 1
+        raise AssertionError("unsupported mode reached the backend")
+
+    def generate(self, prompt, **kwargs):
+        self.calls += 1
+        raise AssertionError("unsupported mode reached the backend")
+
+    def loglik(self, context, continuations):
+        self.calls += 1
+        raise AssertionError("unsupported mode reached the backend")
+
+
+@pytest.mark.parametrize("chat_template_sha256", [None, "a" * 64])
+def test_np0_settings_are_deterministic_and_follow_the_backend_template(chat_template_sha256):
+    backend = NoCallBackend(chat_template_sha256)
+    adapter = TransformerAdapter()
+    adapter.open_session(
+        SimpleNamespace(arm="np0", checkpoint=None, diagnostic_input=None), backend, None,
+    )
+
+    expected = arm_settings("np0", chat_template_sha256 is not None)
+    assert adapter.arm_manifest() == expected == arm_settings(
+        "np0", chat_template_sha256 is not None,
+    )
+    assert adapter._np0._chat_template is (chat_template_sha256 is not None)
+    assert expected["readout_modes"] == ("gen", "choice-gen")
+
+
+def test_np0_choice_pmi_is_refused_before_the_backend():
+    backend = NoCallBackend()
+    adapter = TransformerAdapter()
+    adapter.open_session(
+        SimpleNamespace(arm="np0", checkpoint=None, diagnostic_input=None), backend, None,
+    )
+
+    with pytest.raises(ContractError) as caught:
+        adapter.ask(Question("i1", "What happened?"), "choice-pmi")
+    assert caught.value.code == UNSUPPORTED_OP
+    assert backend.calls == 0
 
 
 @pytest.mark.parametrize("check", [
