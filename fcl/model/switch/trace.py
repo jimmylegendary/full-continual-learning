@@ -332,6 +332,7 @@ class SwitchEngine(QuestionEngine):
         self._last_feed_end: tuple[str, int] | None = None
         self._pending_end_feed: dict | None = None
         self._pending_piece_evidence: dict[str, _PendingPieceEvidence] = {}
+        self._failed_state_claim: tuple[tuple[str, int], int, str, str | None] | None = None
         self._token_sequence_id = _TRACE_SEQUENCE
         self._token_index = 0
         chain = self.bundle.store.chain
@@ -683,21 +684,57 @@ class SwitchEngine(QuestionEngine):
 
     @property
     def pending_state_recordable(self) -> bool:
-        """Whether any unfinished failed input has publishable attempt evidence."""
+        """Whether this failed call has a live numbered-state gate.
+
+        The gate permits a write inside the matching ``meter.feeding`` context.
+        ``last_change`` preserves the failed call's snapshot and exposes the
+        eligible number as ``last_change.trace["state_input_index"]``. A
+        rejected later preflight or retry clears the gate and preserves that
+        snapshot.
+        """
         return self.can_record_failed_state()
 
     def can_record_failed_state(self, root_id: str | None = None) -> bool:
-        """Return whether a pending failed input has complete or rollback evidence."""
+        """Check the active failed-call gate for an unrecorded numbered state.
+
+        When supplied, ``root_id`` must match that call exactly. Outside an
+        input context the gate can be inspected. Writing requires the matching
+        ``meter.feeding`` context. ``last_change`` preserves the failed call's
+        snapshot and carries its number in ``state_input_index``. A rejected
+        later preflight or retry clears the gate and preserves that snapshot.
+        """
         with self._lock:
-            if root_id is None:
-                return any(
-                    self._pending_recordable(pending)
-                    for pending in self._pending_piece_evidence.values()
-                )
-            if type(root_id) is not str or not root_id:
+            if root_id is not None and (type(root_id) is not str or not root_id):
                 return False
-            pending = self._pending_piece_evidence.get(root_id)
-            return bool(pending is not None and self._pending_recordable(pending))
+            claim = self._failed_state_claim
+            if claim is None:
+                return False
+            segment_key, input_index, claim_root, claim_piece = claim
+            if root_id is not None and root_id != claim_root:
+                return False
+            segment = getattr(self.clock, "_current", None)
+            if segment is None or segment.closed or segment.name != "feed":
+                return False
+            if self._feed_key() != segment_key or segment.n_inputs < input_index:
+                return False
+            pending = self._pending_piece_evidence.get(claim_root)
+            if (
+                pending is None
+                or pending.segment_key != segment_key
+                or pending.input_index != input_index
+                or pending.root_id != claim_root
+                or pending.piece_id != claim_piece
+                or not self._pending_recordable(pending)
+                or self._recorded_state(pending)
+            ):
+                return False
+            context = self.meter.context
+            active_context = (context.root_id, context.piece_id, context.input_index)
+            if any(value is not None for value in active_context) and active_context != (
+                claim_root, claim_piece, input_index,
+            ):
+                return False
+            return True
 
     def _publish_pending_state(self, pending: _PendingPieceEvidence) -> None:
         if pending.piece_recorded:
@@ -770,15 +807,27 @@ class SwitchEngine(QuestionEngine):
             raise FormatError("metered input root does not match the unfinished source")
         state_recorded = self._recorded_state(pending)
         if state_recorded:
+            if not self._pending_recordable(pending):
+                raise FormatError("recorded input state requires pending_state_recordable")
+            retrying_new_input = context.input_index not in (None, pending.input_index)
+            has_pending_flush = any(root == piece.root_id for root, _part in self._pending_form_flush)
+            if (
+                retrying_new_input
+                and not has_pending_flush
+                and all(
+                    (piece.root_id, part) in self._completed
+                    for part in range(1, pending.part_count + 1)
+                )
+            ):
+                self._cancel_active_input_reservation(piece.root_id)
+                raise FormatError("this input already has a recorded state and completed parts")
             self._publish_pending_state(pending)
-            if context.input_index in (None, pending.input_index):
+            if not retrying_new_input:
                 return True
             if not pending.piece_recorded:
                 raise FormatError("an explicitly recorded input has no publishable attempt evidence")
-            if any(root == piece.root_id for root, _part in self._pending_form_flush):
+            if has_pending_flush:
                 self._resume_recorded_formation(pending, prepared)
-            elif all((piece.root_id, part) in self._completed for part in range(1, pending.part_count + 1)):
-                raise FormatError("this input already has a recorded state and completed parts")
             else:
                 del self._pending_piece_evidence[piece.root_id]
             return False
@@ -1113,11 +1162,16 @@ class SwitchEngine(QuestionEngine):
 
         Normal callers write ``meter.state`` only after this call returns. If a
         call raises inside a caller's ``meter.feeding`` context, record a
-        numbered failure state there only when ``pending_state_recordable`` is
-        true. ``end_feed`` settles recordable failures automatically. An
-        incomplete document with accepted work must be retried before closing.
+        numbered failure state there only when the per-call gate exposed by
+        ``pending_state_recordable`` and ``can_record_failed_state`` is true.
+        ``last_change`` preserves the failed call's snapshot with its eligible
+        number in ``last_change.trace["state_input_index"]``. A rejected later
+        call clears the gate and preserves that snapshot. ``end_feed`` settles
+        recordable failures automatically. An incomplete document with
+        accepted work must be retried before closing.
         """
         with self._lock, self.bundle.store._lock:
+            self._failed_state_claim = None
             try:
                 prepared = self._preflight_piece(piece, buffer_id)
                 no_op = self._prepare_piece_retry(piece, prepared, buffer_id)
@@ -1130,10 +1184,12 @@ class SwitchEngine(QuestionEngine):
                     piece.root_id,
                     (),
                 )
+                self._failed_state_claim = None
                 return self.last_change
             self.last_change = None
             start = self.meter.next_call_index
             rows_before = len(self._observe_rows())
+            pending = None
             try:
                 change = super()._feed_prepared_piece(piece, buffer_id, prepared)
             except BaseException as error:
@@ -1155,13 +1211,33 @@ class SwitchEngine(QuestionEngine):
                         )
                         if not retained:
                             self._cancel_active_input_reservation(piece.root_id)
+                        else:
+                            pending = self._pending_piece_evidence.get(piece.root_id)
+                            if (
+                                pending is not None
+                                and pending.input_index is not None
+                                and self._pending_recordable(pending)
+                                and not self._recorded_state(pending)
+                            ):
+                                self._failed_state_claim = (
+                                    pending.segment_key,
+                                    pending.input_index,
+                                    pending.root_id,
+                                    pending.piece_id,
+                                )
                     except Exception as trace_error:
                         error.add_note(f"could not assemble switch records: {trace_error}")
                 else:
                     self._cancel_active_input_reservation(piece.root_id)
                 if self.last_change is not None:
                     trace = dict(self.last_change.trace)
-                    trace["state_recordable"] = self.can_record_failed_state(piece.root_id)
+                    state_recordable = self.can_record_failed_state(piece.root_id)
+                    trace["state_recordable"] = state_recordable
+                    trace["state_input_index"] = (
+                        pending.input_index
+                        if state_recordable and pending is not None
+                        else None
+                    )
                     self.last_change = replace(self.last_change, trace=trace)
                 raise
             self._record_piece_attempt(
@@ -1174,6 +1250,7 @@ class SwitchEngine(QuestionEngine):
                 stop=self.meter.next_call_index,
                 failed=False,
             )
+            self._failed_state_claim = None
             return change
 
     def end_feed(self):
@@ -1182,11 +1259,18 @@ class SwitchEngine(QuestionEngine):
         An interrupted partial document with accepted work remains retryable and
         must be completed before close. Normal runtime writes ``meter.state``
         after ``feed_piece`` returns. Manually recording a state after failure
-        belongs only in the same ``meter.feeding`` context as a failed
-        ``feed_piece``, when ``pending_state_recordable`` is true.
+        is permitted only when the failed call's per-call gate exposed by
+        ``pending_state_recordable`` and ``can_record_failed_state`` is true
+        inside its matching ``meter.feeding`` context. Outside an input context,
+        the gate can be inspected. ``last_change`` preserves the failed call's
+        snapshot and carries its eligible number in
+        ``last_change.trace["state_input_index"]``. A rejected later preflight
+        or retry clears the gate and preserves the snapshot. A successful
+        settlement clears the gate.
         """
         with self._lock, self.bundle.store._lock:
             self._settle_pending_inputs()
+            self._failed_state_claim = None
             self.last_change = None
             start = self.meter.next_call_index
             rows_before = len(self._observe_rows())

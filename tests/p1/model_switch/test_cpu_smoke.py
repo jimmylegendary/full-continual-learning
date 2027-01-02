@@ -2130,3 +2130,361 @@ def test_interrupted_user_answer_retry_preserves_buffer_attribution(
     assert math.isclose(retried[2]["tflop"], uninterrupted[2]["tflop"] + tflop(failed_rows), rel_tol=1e-12, abs_tol=1e-18)
     failed, retry, control_cost = totals(failed_rows), totals(retry_rows), totals(control_rows)
     assert tuple(a + b for a, b in zip(failed, retry)) == (control_cost[0] + 1, control_cost[1], control_cost[2])
+
+
+def _failed_state_claim_snapshot(engine, root_id):
+    change = engine.last_change
+    return (
+        engine.pending_state_recordable,
+        engine.can_record_failed_state(root_id),
+        None if change is None else change.trace.get("state_input_index"),
+    )
+
+
+def _failed_state_claim_send(
+    engine, runtime, piece, *, query_root_id=None, buffer_id=None, record_failed_state=True,
+):
+    if query_root_id is None:
+        query_root_id = piece.root_id
+    observed = {}
+    with runtime.meter.feeding(piece.root_id, piece.piece_id):
+        observed["active_input_index"] = runtime.meter.context.input_index
+        observed["before_feed"] = _failed_state_claim_snapshot(engine, query_root_id)
+        try:
+            change = engine.feed_piece(piece, buffer_id=buffer_id)
+        except ContractError as error:
+            observed["error"] = error
+            observed["after_error"] = _failed_state_claim_snapshot(engine, query_root_id)
+            if record_failed_state and engine.pending_state_recordable:
+                runtime.meter.state(engine.last_change.size)
+                observed["state_written"] = True
+            else:
+                observed["state_written"] = False
+            observed["after_handler"] = _failed_state_claim_snapshot(engine, query_root_id)
+            return error, observed
+        runtime.meter.state(change.size)
+        observed["after_handler"] = _failed_state_claim_snapshot(engine, query_root_id)
+        return change, observed
+
+
+def _prepare_failed_state_claim_case(runtime, signature, case):
+    if case == "answer-buffer":
+        config = _config(
+            signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=3,
+        )
+    else:
+        config = _config(
+            signature, tau_f=0.95, tau_z=-1.0, tau_g=-1_000_000.0, delta=10.0, m=3,
+        )
+    engine = _engine(runtime, config)
+    records = list(engine.drain_records())
+    if case == "answer-buffer":
+        first = _piece(CORPUS[0], "claim-buffer-one")
+        second = _piece(CORPUS[1], "claim-buffer-two")
+        for seed in (first, second):
+            _feed(engine, runtime, seed)
+            records.extend(engine.drain_records())
+        answer_text = "the ferry is resting beside the pier."
+        original = SourcePiece(
+            canon.root_id(None, answer_text), "user-answer", answer_text, None,
+        )
+        return engine, original, "buffer-1", records
+
+    document_text = "\n\n".join((CORPUS[0],) * 3)
+    original = SourcePiece(
+        canon.root_id("claim-document", document_text),
+        "doc",
+        document_text,
+        "claim-document",
+    )
+    return engine, original, None, records
+
+
+def _finish_failed_state_claim_case(engine, runtime, records, tmp_path, stem):
+    failures = []
+    try:
+        _end_feed(engine, runtime, state=True)
+    except Exception as error:
+        failures.append(f"end_feed: {type(error).__name__}: {error}")
+    records.extend(engine.drain_records())
+    try:
+        _close_segment(runtime)
+    except Exception as error:
+        failures.append(f"segment close: {type(error).__name__}: {error}")
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
+    try:
+        check_records(parsed)
+    except Exception as error:
+        failures.append(f"record check: {type(error).__name__}: {error}")
+    try:
+        metrics = _roundtrip_metrics(runtime.rows, tmp_path / f"{stem}.jsonl")
+        check_against_ledger(parsed, metrics)
+    except Exception as error:
+        failures.append(f"ledger check: {type(error).__name__}: {error}")
+    return parsed, failures
+
+
+def _failed_state_claim_rejected_piece(case, original):
+    if case == "different-root-observation":
+        return _piece(CORPUS[3], "claim-other-root"), None
+    if case == "same-root-observation":
+        return replace(original, kind="obs"), None
+    return original, "buffer-2"
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    (
+        pytest.param("first-flush-loglik", id="first-flush-loglik"),
+        pytest.param("after-first-real-write-step", id="after-first-real-write-step"),
+    ),
+)
+def test_failed_state_claim_duplicate_answer_retry_is_call_scoped(
+    switch_runtime, switch_signature, tmp_path, monkeypatch, boundary,
+):
+    runtime = switch_runtime
+    engine, answer, _buffer_id, records = _prepare_failed_state_claim_case(
+        runtime, switch_signature, "answer-buffer",
+    )
+    stop_kwargs = {"probe": 1} if boundary == "first-flush-loglik" else {"write_step": 1}
+    with _stop_training_at(runtime, monkeypatch, **stop_kwargs) as stop:
+        first_result, first_observed = _failed_state_claim_send(
+            engine, runtime, answer, buffer_id="buffer-1",
+        )
+    first_change = engine.last_change
+    first_input_index = first_observed["active_input_index"]
+    before_retry_records = deepcopy(engine._records)
+    before_retry_roots = deepcopy(engine._known_roots)
+    pending = engine._pending_piece_evidence.get(answer.root_id)
+    before_retry_piece_recorded = None if pending is None else pending.piece_recorded
+
+    retry_result, retry_observed = _failed_state_claim_send(
+        engine, runtime, answer, query_root_id=answer.root_id, buffer_id="buffer-1",
+    )
+    after_retry_pending = engine._pending_piece_evidence.get(answer.root_id)
+    after_retry_piece_recorded = None if after_retry_pending is None else after_retry_pending.piece_recorded
+    published_unchanged = (
+        engine._records == before_retry_records
+        and engine._known_roots == before_retry_roots
+        and after_retry_piece_recorded == before_retry_piece_recorded
+    )
+    same_last_change = engine.last_change is first_change
+    trace_state_index = None if first_change is None else first_change.trace.get("state_input_index")
+    final_n_inputs = runtime.clock.current.n_inputs
+
+    parsed, finish_failures = _finish_failed_state_claim_case(
+        engine, runtime, records, tmp_path, f"claim-answer-{boundary}",
+    )
+    state_indices = [row.get("input_index") for row in runtime.rows if row["row_type"] == "state"]
+    answer_records = [
+        record for record in parsed
+        if record.get("record_type") == "piece" and record.get("root_id") == answer.root_id
+    ]
+    failures = list(finish_failures)
+    if first_result is not stop:
+        failures.append("initial answer interruption did not preserve the injected error")
+    if first_observed.get("after_error", (None,))[0] is not True:
+        failures.append("recordable answer failure did not expose its first claim")
+    if first_observed.get("after_error", (None, None))[1] is not True:
+        failures.append("recordable answer failure did not expose can_record_failed_state")
+    if first_observed.get("after_handler", (None,))[0] is not False:
+        failures.append("meter.state did not immediately consume pending_state_recordable")
+    if first_observed.get("after_handler", (None, None))[1] is not False:
+        failures.append("meter.state did not immediately consume can_record_failed_state")
+    if trace_state_index != first_input_index:
+        failures.append(f"state_input_index snapshot changed from input {first_input_index}: {trace_state_index}")
+    if type(retry_result) is not FormatError:
+        failures.append("duplicate answer retry was not rejected as FormatError")
+    elif retry_result.message != "this input already has a recorded state and completed parts":
+        failures.append(f"duplicate answer rejection message changed: {retry_result.message}")
+    if retry_observed.get("before_feed", (None,))[0] is not False:
+        failures.append("duplicate retry inherited the previous pending_state_recordable claim")
+    if retry_observed.get("before_feed", (None, None))[1] is not False:
+        failures.append("duplicate retry inherited the previous can_record_failed_state claim")
+    if retry_observed.get("state_written") is not False:
+        failures.append("duplicate retry wrote a state for its canceled reservation")
+    if not same_last_change:
+        failures.append("rejected duplicate retry replaced last_change")
+    if not published_unchanged or before_retry_piece_recorded is not False:
+        failures.append("rejected duplicate retry prematurely published pending piece state")
+    if state_indices != [1, 2, 3, None]:
+        failures.append(f"state indices were {state_indices}, expected [1, 2, 3, None]")
+    if final_n_inputs != 3:
+        failures.append(f"n_inputs was {final_n_inputs}, expected 3")
+    if len(answer_records) != 1:
+        failures.append(f"answer produced {len(answer_records)} piece records, expected one")
+    assert not failures, " | ".join(failures)
+
+
+@pytest.mark.parametrize(
+    "case",
+    (
+        pytest.param("different-root-observation", id="m3-document-different-root-observation"),
+        pytest.param("same-root-observation", id="m3-document-same-root-observation"),
+        pytest.param("answer-buffer", id="answer-buffer-one-retry-buffer-two"),
+    ),
+)
+@pytest.mark.parametrize(
+    "recovery",
+    (
+        pytest.param("valid-retry", id="valid-retry-then-end-feed"),
+        pytest.param("immediate-end-feed", id="immediate-end-feed-settles-original"),
+        pytest.param("second-recordable-failure", id="valid-retry-fails-again-recordable"),
+    ),
+)
+def test_failed_state_claim_rejected_call_does_not_inherit_old_write_permission(
+    switch_runtime, switch_signature, tmp_path, monkeypatch, case, recovery,
+):
+    runtime = switch_runtime
+    engine, original, original_buffer, records = _prepare_failed_state_claim_case(
+        runtime, switch_signature, case,
+    )
+    with _stop_training_at(runtime, monkeypatch, probe=1) as first_stop:
+        first_result, first_observed = _failed_state_claim_send(
+            engine, runtime, original, buffer_id=original_buffer, record_failed_state=False,
+        )
+    first_change = engine.last_change
+    first_input_index = first_observed["active_input_index"]
+    first_trace_state_index = (
+        None if first_change is None else first_change.trace.get("state_input_index")
+    )
+    outside_claim = _failed_state_claim_snapshot(engine, original.root_id)
+    pending = engine._pending_piece_evidence.get(original.root_id)
+    before_rejected_records = deepcopy(engine._records)
+    before_rejected_roots = deepcopy(engine._known_roots)
+    before_rejected_piece_recorded = None if pending is None else pending.piece_recorded
+
+    rejected_piece, rejected_buffer = _failed_state_claim_rejected_piece(case, original)
+    rejected_result, rejected_observed = _failed_state_claim_send(
+        engine,
+        runtime,
+        rejected_piece,
+        query_root_id=original.root_id,
+        buffer_id=rejected_buffer,
+    )
+    after_rejected_pending = engine._pending_piece_evidence.get(original.root_id)
+    after_rejected_piece_recorded = (
+        None if after_rejected_pending is None else after_rejected_pending.piece_recorded
+    )
+    rejected_last_change_unchanged = engine.last_change is first_change
+    rejected_trace_state_index = (
+        None if first_change is None else first_change.trace.get("state_input_index")
+    )
+    rejected_outside_claim = _failed_state_claim_snapshot(engine, original.root_id)
+    original_pending_still_exists = original.root_id in engine._pending_piece_evidence
+    rejected_publication_unchanged = (
+        engine._records == before_rejected_records
+        and engine._known_roots == before_rejected_roots
+        and after_rejected_piece_recorded == before_rejected_piece_recorded
+    )
+
+    retry_result = None
+    retry_observed = {}
+    if recovery == "valid-retry":
+        retry_result, retry_observed = _failed_state_claim_send(
+            engine, runtime, original, buffer_id=original_buffer,
+        )
+    elif recovery == "second-recordable-failure" and case == "answer-buffer":
+        second_stop = ContractError(BUDGET_EXCEEDED, "completed answer retry interrupted")
+        feed_answer = engine._feed_answer
+
+        def interrupt_completed_answer(piece, buffer_id, works, token_ids):
+            feed_answer(piece, buffer_id, works, token_ids)
+            raise second_stop
+
+        with monkeypatch.context() as patch:
+            patch.setattr(engine, "_feed_answer", interrupt_completed_answer)
+            retry_result, retry_observed = _failed_state_claim_send(
+                engine, runtime, original, buffer_id=original_buffer,
+            )
+    elif recovery == "second-recordable-failure":
+        with _stop_training_at(runtime, monkeypatch, probe=1) as second_stop:
+            retry_result, retry_observed = _failed_state_claim_send(
+                engine, runtime, original, buffer_id=original_buffer,
+            )
+    parsed, finish_failures = _finish_failed_state_claim_case(
+        engine, runtime, records, tmp_path, f"claim-{case}-{recovery}",
+    )
+    state_indices = [row.get("input_index") for row in runtime.rows if row["row_type"] == "state"]
+    piece_records = [
+        record for record in parsed
+        if record.get("record_type") == "piece" and record.get("root_id") == original.root_id
+    ]
+    failures = list(finish_failures)
+    if first_result is not first_stop:
+        failures.append("initial interruption did not preserve the injected error")
+    if outside_claim[0] is not True or outside_claim[1] is not True:
+        failures.append("the unrecorded original failure lost its outside-block claim")
+    if first_observed.get("after_error", (None, None))[:2] != (True, True):
+        failures.append("the unrecorded failure did not expose both public claim APIs")
+    if rejected_observed.get("active_input_index") != first_input_index + 1:
+        failures.append("fresh rejected call did not reserve the next input index")
+    if rejected_observed.get("before_feed", (None,))[0] is not False:
+        failures.append("new active context inherited pending_state_recordable before feed_piece")
+    if rejected_observed.get("before_feed", (None, None))[1] is not False:
+        failures.append("new active context inherited can_record_failed_state before feed_piece")
+    if type(rejected_result) is not FormatError:
+        failures.append("fresh rejected call was not rejected as FormatError")
+    elif case == "answer-buffer" and rejected_result.message != "unfinished answer retry must preserve buffer_id":
+        failures.append(f"buffer retry rejection message changed: {rejected_result.message}")
+    if rejected_observed.get("state_written") is not False:
+        failures.append("fresh rejected call wrote a state for its canceled reservation")
+    if rejected_outside_claim[0] is not False or rejected_outside_claim[1] is not False:
+        failures.append("the rejected call left a claim outside its meter block")
+    if not original_pending_still_exists:
+        failures.append("rejected call removed the original pending evidence")
+    if not rejected_last_change_unchanged:
+        failures.append("fresh rejected call replaced the original last_change object")
+    if rejected_trace_state_index != first_trace_state_index:
+        failures.append("fresh rejected call changed the original state_input_index snapshot")
+    if not rejected_publication_unchanged or before_rejected_piece_recorded is not False:
+        failures.append("fresh rejected call prematurely published pending piece state")
+
+    prefix = [1, 2] if case == "answer-buffer" else []
+    expected_indices = [*prefix, first_input_index, None]
+    if state_indices != expected_indices:
+        failures.append(f"state indices were {state_indices}, expected {expected_indices}")
+    if len(piece_records) != 1:
+        failures.append(f"original input produced {len(piece_records)} piece records, expected one")
+    if recovery == "valid-retry" and not hasattr(retry_result, "trace"):
+        failures.append("valid original retry did not complete")
+    if recovery == "second-recordable-failure":
+        if retry_result is not second_stop:
+            failures.append("second retry did not preserve its injected failure")
+        if retry_observed.get("after_error", (None, None))[:2] != (True, True):
+            failures.append("second original retry failure did not expose both state APIs")
+        second_state_index = retry_observed.get("after_handler", (None, None, None))[2]
+        if second_state_index != first_input_index:
+            failures.append(
+                f"second failure state_input_index was {second_state_index}, expected {first_input_index}"
+            )
+    assert not failures, " | ".join(failures)
+
+
+def test_failed_state_claim_closed_segment_has_no_public_write_claim(
+    switch_runtime, switch_signature, monkeypatch,
+):
+    runtime = switch_runtime
+    engine, original, buffer_id, _records = _prepare_failed_state_claim_case(
+        runtime, switch_signature, "different-root-observation",
+    )
+    with _stop_training_at(runtime, monkeypatch, probe=1) as stop:
+        first_result, _observed = _failed_state_claim_send(
+            engine, runtime, original, buffer_id=buffer_id, record_failed_state=False,
+        )
+    outside_claim = _failed_state_claim_snapshot(engine, original.root_id)
+    pending_before_close = original.root_id in engine._pending_piece_evidence
+    _close_segment(runtime)
+    closed_claim = _failed_state_claim_snapshot(engine, original.root_id)
+    pending_after_close = original.root_id in engine._pending_piece_evidence
+
+    failures = []
+    if first_result is not stop:
+        failures.append("initial interruption did not preserve the injected error")
+    if outside_claim[:2] != (True, True):
+        failures.append("open segment lost the original outside-block claim")
+    if not pending_before_close or not pending_after_close:
+        failures.append("closing the segment settled or removed the pending evidence")
+    if closed_claim[:2] != (False, False):
+        failures.append("closed segment retained a public state-write claim")
+    assert not failures, " | ".join(failures)
