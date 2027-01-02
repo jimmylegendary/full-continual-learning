@@ -120,7 +120,7 @@ class NamelessArmAdapterDouble(doubles.AdapterDouble):
     [
         ({"adapter": NamelessArmAdapterDouble}, {}, INTERNAL),
         ({"code_state": {**CODE, "dirty": True}}, {}, BAD_REQUEST),  # diff의 hash가 없다
-        ({}, {"arm": "np0"}, ARM_NOT_AVAILABLE),
+        ({}, {"arm": "agent"}, ARM_NOT_AVAILABLE),
         ({}, {"checkpoint": "somewhere"}, BAD_REQUEST),
     ],
 )

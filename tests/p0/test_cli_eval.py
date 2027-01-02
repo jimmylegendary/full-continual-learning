@@ -28,9 +28,10 @@ from types import SimpleNamespace
 import pytest
 
 from fcl.cli import commands, eval_cmd, output, transport
-from fcl.bench.eval import integrity
+from fcl.bench.eval import integrity, score
 from fcl.contracts import errors, files, ledger
 from fcl.contracts.canon import hash_obj, json_bytes, sha256_file
+from fcl.contracts.errors import ContractError, FormatError
 from fcl.contracts.seal import derive_sealed_seed
 from fcl.runtime import manifest as records
 from fcl.runtime.config import RunConfig
@@ -1524,10 +1525,92 @@ def test_unavailable_group_and_arm_are_refused(closed, f1, group, arm, code):
     )
 
 
-@pytest.mark.parametrize("arms", ["np0", "base,np0"])
+@pytest.mark.parametrize("arms", ["np1", "base,np1"])
 def test_arms_of_the_next_phase_are_refused(closed, f1, arms):
     found = wanted(closed, f1, "--arms", arms)
     refused(closed, *found, code=errors.ARM_NOT_AVAILABLE, says="P0-2부터")
+
+
+def test_np0_choice_pmi_is_refused_before_a_batch_starts(closed, f1):
+    refused(
+        closed, *wanted(closed, f1, "--arms", "np0", "--mode", "choice-pmi"),
+        code=errors.BAD_REQUEST, says="np0",
+    )
+
+
+def test_np0_scorer_rejects_choice_pmi_before_reading_world(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        integrity, "open_run", lambda run_dir: SimpleNamespace(arm="np0", sealed_mode=None),
+    )
+    with pytest.raises(FormatError, match="np0 supports only gen and choice-gen"):
+        score.evaluate(tmp_path / "run", tmp_path / "oracle", "choice-pmi")
+
+
+def test_np0_session_error_shuts_down_and_preserves_the_original_failure(monkeypatch, tmp_path):
+    primary = ContractError(errors.BAD_REQUEST, "primary failure")
+    calls, ended = [], []
+
+    class ChannelSpy:
+        def call(self, operation, payload=None):
+            calls.append(operation)
+            if operation == "session_start":
+                return {"capabilities": []}
+            if operation == "shutdown":
+                raise RuntimeError("cleanup refused")
+            raise AssertionError(operation)
+
+    channel = ChannelSpy()
+
+    class LinkSpy:
+        @contextlib.contextmanager
+        def launch(self, state, launch):
+            yield channel
+
+        def end(self, state):
+            ended.append(state)
+
+    job = eval_cmd.Job("np0-job", "np0", "doc", (), None, {}, {})
+    attempt = eval_cmd.Attempt(job, tmp_path)
+    batch = eval_cmd._Batch(SimpleNamespace(environ={}), LinkSpy(), None)
+    monkeypatch.setattr(
+        eval_cmd, "Run", lambda folder: SimpleNamespace(manifest=lambda: {}),
+    )
+
+    def fail_after_start(*args):
+        raise primary
+
+    monkeypatch.setattr(batch, "_check", fail_after_start)
+    error, accepted = batch._session(attempt)
+
+    assert accepted is True
+    assert error is primary
+    assert calls == ["session_start", "shutdown"]
+    assert ended == [attempt.state]
+
+
+def test_runtime_prompt_tokenizer_encodes_continuation_without_special_tokens(tmp_path):
+    from tokenizers import Tokenizer, models, pre_tokenizers, processors
+
+    raw = Tokenizer(models.WordLevel(
+        {"[UNK]": 0, "<s>": 1, "</s>": 2, "hello": 3}, unk_token="[UNK]"
+    ))
+    raw.pre_tokenizer = pre_tokenizers.Whitespace()
+    raw.post_processor = processors.BertProcessing(("</s>", 2), ("<s>", 1))
+    path = tmp_path / "tokenizer.json"
+    raw.save(str(path))
+    digest = sha256_file(path)
+    runtime = score._RuntimePromptTokenizer(path, {
+        "files": {"tokenizer.json": digest},
+        "tokenizer_sha256": digest,
+        "chat_template_sha256": None,
+    })
+
+    assert runtime.encode("hello", template=False) == raw.encode(
+        "hello", add_special_tokens=False
+    ).ids
+    assert runtime.encode("hello", template=True) == raw.encode(
+        "hello", add_special_tokens=True
+    ).ids
 
 
 def test_the_layer_and_the_bases_of_a_later_phase_are_refused(closed, f1):

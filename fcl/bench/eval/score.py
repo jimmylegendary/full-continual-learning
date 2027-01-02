@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import stat
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
@@ -40,9 +41,9 @@ from fcl.bench.arms.carry import (
     plan_carry,
     request_bytes,
 )
-from fcl.bench.eval import integrity, oracle_input, places
+from fcl.bench.eval import integrity, places
 from fcl.bench.eval.integrity import SCORE_META_FILE, Records, Run, World, told
-from fcl.contracts import ledger, matching, scoring, vocab
+from fcl.contracts import files, ledger, matching, scoring, vocab
 from fcl.contracts.canon import (
     check_record,
     closed_object,
@@ -53,8 +54,9 @@ from fcl.contracts.canon import (
     pattern,
     sha256_hex,
 )
-from fcl.contracts.diagnostic import DIAGNOSTIC_NAME, DiagnosticInput, read_input
-from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError
+from fcl.contracts.diagnostic import DIAGNOSTIC_NAME, DiagnosticInput, checked_path, read_input
+from fcl.contracts.errors import LEDGER_MISMATCH, ContractError, FormatError, SealError
+from fcl.contracts.seal import check_world_seal, verify_seal
 from fcl.contracts.scoring import Prediction, RunState
 from fcl.runtime import manifest as records
 from fcl.runtime.paths import check_under_results
@@ -81,6 +83,11 @@ BLOCKERS = (
 _COMPARISON_FIELDS = (
     "stream_match", "stream_difference", "question_match", "question_difference",
 )
+_PROOF_METADATA_FIELDS = (*_COMPARISON_FIELDS, "reasked_tiers", "tiers_not_run")
+
+
+def _add_tokenizer_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--tokenizer", type=Path, help="tokenizer.json or its directory")
 
 _SCORE_META = compile_schema(
     closed_object(
@@ -218,17 +225,26 @@ def _verified_evidence_blockers(
     return [name for name in BLOCKERS if not holds[name]]
 
 
-def _comparison_sha256(run: Run, done_sha256: str | None, meta: Mapping) -> str:
-    """Bind score-time comparisons to this run manifest and its checked end mark."""
+def _comparison_sha256(
+    run: Run, done_sha256: str | None, meta: Mapping, *, fields: Sequence[str] = _PROOF_METADATA_FIELDS,
+) -> str:
+    """Bind selected score metadata to this run manifest and its checked end mark."""
     return sha256_hex(json_bytes({
         "manifest_sha256": run.manifest_sha256,
         "done_sha256": done_sha256,
-        **{name: meta[name] for name in _COMPARISON_FIELDS},
+        **{name: meta[name] for name in fields},
     }))
 
 
-def _comparison_sha256_bytes(run: Run, done_sha256: str | None, meta: Mapping) -> bytes:
-    return f"{_comparison_sha256(run, done_sha256, meta)}\n".encode("ascii")
+def _comparison_sha256_bytes(
+    run: Run, done_sha256: str | None, meta: Mapping, *, fields: Sequence[str] = _PROOF_METADATA_FIELDS,
+) -> bytes:
+    return f"{_comparison_sha256(run, done_sha256, meta, fields=fields)}\n".encode("ascii")
+
+
+def _legacy_comparison_sha256_bytes(run: Run, done_sha256: str | None, meta: Mapping) -> bytes:
+    """Digest used by score files written before report-facing tier metadata was bound."""
+    return _comparison_sha256_bytes(run, done_sha256, meta, fields=_COMPARISON_FIELDS)
 
 
 def _read_comparison_proof(run: Run) -> bytes | None:
@@ -246,7 +262,7 @@ def _read_comparison_proof(run: Run) -> bytes | None:
 
 
 def write_comparison_proof(path: Path, run: Run, meta: Mapping) -> None:
-    """Write the plaintext digest that binds comparisons to the manifest and score-time DONE."""
+    """Bind comparisons and report-facing tier metadata to the manifest and score-time DONE."""
     path.write_bytes(_comparison_sha256_bytes(run, meta["done_sha256"], meta))
 
 
@@ -277,8 +293,13 @@ def _check_comparisons_against_world(
         run.path, oracle_dir, result["mode"], interim=meta["interim"],
         seal_file=seal_file, expected_seal=expected_seal, tokenizer=tokenizer,
     )
-    compared = (*_COMPARISON_FIELDS, "evidence_blockers", "evidence_eligible")
-    if any(meta[name] != verified.meta[name] for name in compared):
+    compared = (
+        *_COMPARISON_FIELDS, "evidence_blockers", "evidence_eligible", "reasked_tiers", "tiers_not_run",
+    )
+    np0_mismatch = run.arm == "np0" and (
+        result != verified.result or meta["ledger_checks"] != verified.meta["ledger_checks"]
+    )
+    if np0_mismatch or any(meta[name] != verified.meta[name] for name in compared):
         raise ContractError(
             LEDGER_MISMATCH, "report: score metadata does not match the verified world",
         )
@@ -305,7 +326,17 @@ def _scoring_metadata_matches(
         and meta["evidence_blockers"] == blockers
         and meta["evidence_eligible"] == (not blockers)
         and meta["carried_items"] == _verified_carried_counts(run, result)
+        and meta["contaminated"] == _verified_contaminated(run)
     )
+
+
+def _verified_contaminated(run: Run) -> bool | None:
+    """Read only runtime events to verify the host-contamination display value."""
+    try:
+        events, _ = integrity.read_objects(run.path / records.EVENTS_NAME)
+    except OSError:
+        return None
+    return None if not events else any(event.get("contaminated") is True for event in events)
 
 
 class ScoringFilesFormatError(FormatError):
@@ -334,9 +365,9 @@ def check_scored_with_done(
 ) -> tuple[dict, dict, dict | None]:
     """채점 파일과 함께 그 hash가 맞은 DONE의 레코드를 돌려준다.
 
-    world를 주지 않으면 sidecar proof를 현재 manifest·DONE·비교 metadata에 대조한다. proof가 없는 과거
-    결과는 자격이 없어야 비교값을 unknown으로 낮춰 돌려준다. world를 주면 sealed 접근을 검증하고
-    stream·question 비교와 근거 자격을 run 기록에서 다시 계산한다.
+    world를 주지 않으면 sidecar proof를 현재 manifest·DONE·비교 및 보고 metadata에 대조한다. 과거 proof는
+    읽되, 세계가 없으면 proof에 묶이지 않은 되묻기·미실행 칸 표시는 unknown으로 낮춘다. world를 주면 sealed
+    접근을 검증하고 stream·question 비교, 되묻기와 미실행 칸을 run 기록에서 다시 계산한다.
     """
     try:
         data = (run.path / scoring.RESULT_FILE).read_bytes()
@@ -388,12 +419,22 @@ def check_scored_with_done(
     if not _scoring_metadata_matches(run, result, meta, done):
         raise ContractError(LEDGER_MISMATCH, "report: score metadata does not match the verified score")
     proof = _read_comparison_proof(run)
-    if proof is not None and proof != _comparison_sha256_bytes(run, mark.sha256, meta):
+    proof_matches_current = proof is not None and proof == _comparison_sha256_bytes(run, mark.sha256, meta)
+    proof_matches_legacy = (
+        proof is not None and not proof_matches_current
+        and proof == _legacy_comparison_sha256_bytes(run, mark.sha256, meta)
+    )
+    if proof is not None and not proof_matches_current and not proof_matches_legacy:
         raise ContractError(LEDGER_MISMATCH, f"{changed} ({integrity.SCORE_COMPARISONS_FILE})")
-    if proof is None and oracle_dir is None and _legacy_comparisons_need_world(meta):
+    if proof is None and oracle_dir is None and (
+        run.arm == "np0" or _legacy_comparisons_need_world(meta)
+    ):
         raise ContractError(LEDGER_MISMATCH, "report: score comparisons are not bound to the verified score")
     if proof is None and oracle_dir is None:
         meta = _hide_unverified_legacy_comparisons(run, result, meta, done)
+    if oracle_dir is None and not proof_matches_current:
+        # Older and proof-less scores remain readable, but their report-facing tier display is unknown.
+        meta = {**meta, "reasked_tiers": [], "tiers_not_run": None}
     _check_question_activity(run, result, meta)
     if valid:
         try:
@@ -496,11 +537,42 @@ def _open_world(
     expected_seal: str | None,
 ) -> World:
     """`--oracle-dir`의 상위 폴더. sealed 세계는 봉인을 확인한 뒤에만 연다. 계약을 어긴 폴더는 거부한다."""
-    root, manifest = oracle_input.open_oracle(
-        oracle_dir, split=run.data["split_id"], expected_world=run.data["world_sha256"],
-        seal_file=seal_file, expected_seal=expected_seal,
-        sealed_hash=run.data["seal_manifest_sha256"],
-    )
+    oracle = Path(oracle_dir).absolute()
+    if oracle.name != "oracle":
+        raise FormatError("--oracle-dir is a folder named oracle in a world folder")
+    root = oracle.parent
+    try:
+        manifest_path = root / files.WORLD_MANIFEST_NAME
+        if not stat.S_ISREG(manifest_path.lstat().st_mode):
+            raise FormatError("the top-level world manifest is not a regular file")
+        manifest = files.read_world_manifest(root)
+    except OSError as error:
+        raise FormatError(f"the world manifest cannot be read ({type(error).__name__})") from None
+    if manifest["split"] != run.data["split_id"]:
+        raise FormatError("the world manifest has another split than requested")
+    if manifest["world_sha256"] != run.data["world_sha256"]:
+        raise FormatError("the world manifest has another world hash than requested")
+    if (seal_file is None) != (expected_seal is None):
+        raise SealError("the seal file and its expected hash come together")
+    if seal_file is not None:
+        verified_seal = verify_seal(checked_path(seal_file), expected_seal)
+        check_world_seal(manifest, verified_seal)
+        if (
+            run.data["seal_manifest_sha256"] is not None
+            and run.data["seal_manifest_sha256"] != verified_seal.manifest_sha256
+        ):
+            raise SealError("the run names another seal manifest hash")
+    elif "sealed" in (manifest["split"], run.data["split_id"]):
+        raise SealError("a sealed world is opened with its seal file and the expected hash")
+    try:
+        if not stat.S_ISDIR(oracle.lstat().st_mode):
+            raise FormatError("--oracle-dir is not a plain directory")
+        os.listdir(oracle)
+        if found := files.validate_world_dir(root):
+            first = f"{found[0].code} {found[0].path}"
+            raise FormatError(f"the world folder breaks the contract: {first}")
+    except OSError as error:
+        raise FormatError(f"the world folder cannot be read ({type(error).__name__})") from None
     try:
         world = World(root, run.rendering)
         if world.manifest != manifest or world.sha256 != run.data["world_sha256"]:
@@ -510,6 +582,24 @@ def _open_world(
         raise FormatError(f"the world folder cannot be read ({told(error)})") from None
 
 
+def _load_tokenizer(path: str | os.PathLike | None, expected: str | None):
+    """Load and verify a tokenizer without importing diagnostic projection code."""
+    if path is None or expected is None:
+        raise FormatError("diagnostic input: the tokenizer and its expected SHA-256 are required")
+    from fcl.bench.data.tokens import TOKENIZER_FILE, TokenCounter
+
+    path = Path(path)
+    if path.name == TOKENIZER_FILE:
+        checked_path(path)
+        path = path.parent
+    else:
+        checked_path(path / TOKENIZER_FILE)
+    tokenizer = TokenCounter(path)
+    if tokenizer.sha256 != expected:
+        raise FormatError("diagnostic input: tokenizer SHA-256 differs")
+    return tokenizer
+
+
 def verify_diagnostic(
     run: Run, world: World, tokenizer_path: str | os.PathLike | None,
 ) -> DiagnosticInput:
@@ -517,7 +607,9 @@ def verify_diagnostic(
     seal = run.execution.get("diagnostic_input")
     if seal is None:
         raise FormatError("diagnostic input: the run did not seal a projection")
-    tokenizer = oracle_input.load_tokenizer(tokenizer_path, run.manifest["model"]["tokenizer_sha256"])
+    from fcl.bench.eval import oracle_input
+
+    tokenizer = _load_tokenizer(tokenizer_path, run.manifest["model"]["tokenizer_sha256"])
     given = read_input(run.path / DIAGNOSTIC_NAME, seal["sha256"])
     canonical = oracle_input.build_input(
         world.root, world.manifest, rendering=run.rendering, tiers=run.tiers, arm=run.arm,
@@ -574,6 +666,7 @@ class _RuntimePromptTokenizer:
         if folder is None:
             raise FormatError("score: model tokenizer files are missing")
         token_data = verified["tokenizer.json"]
+        self._model_config = verified.get("config.json")
         self.sha256 = sha256_hex(token_data)
         self.chat_template_sha256 = None
         self._plain = None
@@ -613,17 +706,74 @@ class _RuntimePromptTokenizer:
         if not isinstance(prompt, str) or type(chat_template) is not bool:
             raise FormatError("score: runtime prompt and template flag are malformed")
         if chat_template:
-            if self._templated is None or self.chat_template_sha256 is None:
-                raise FormatError("score: chat template assets are required")
-            rendered = self._templated.apply_chat_template(
-                [{"role": "user", "content": prompt}],
-                tokenize=False,
-                add_generation_prompt=True,
-            )
+            rendered = self.render_prompt(prompt, chat_template=True)
             return len(self._templated(rendered, add_special_tokens=False)["input_ids"])
         if self._templated is not None:
             return len(self._templated(prompt, add_special_tokens=True)["input_ids"])
         return len(self._plain.encode(prompt, add_special_tokens=True).ids)
+
+    def render_prompt(self, prompt: str, *, chat_template: bool | None = None) -> str:
+        """Return the exact string the runtime hashes before tokenizing a prompt."""
+        if not isinstance(prompt, str):
+            raise FormatError("score: runtime prompt is malformed")
+        if chat_template is None:
+            chat_template = self.chat_template_sha256 is not None
+        if type(chat_template) is not bool:
+            raise FormatError("score: runtime template flag is malformed")
+        if not chat_template:
+            return prompt
+        if self._templated is None or self.chat_template_sha256 is None:
+            raise FormatError("score: chat template assets are required")
+        return self._templated.apply_chat_template(
+            [{"role": "user", "content": prompt}],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+
+    def encode(self, text: str, *, template: bool) -> list[int]:
+        """Return verified input IDs; continuations can omit all special tokens."""
+        if not isinstance(text, str) or type(template) is not bool:
+            raise FormatError("score: runtime text and template flag are malformed")
+        if template and self._templated is not None and self.chat_template_sha256 is not None:
+            rendered = self._templated.apply_chat_template(
+                [{"role": "user", "content": text}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+            return list(self._templated(rendered, add_special_tokens=False)["input_ids"])
+        if template:
+            if self._templated is not None:
+                return list(self._templated(text, add_special_tokens=True)["input_ids"])
+            return list(self._plain.encode(text, add_special_tokens=True).ids)
+        if self._templated is not None:
+            return list(self._templated(text, add_special_tokens=False)["input_ids"])
+        return list(self._plain.encode(text, add_special_tokens=False).ids)
+
+    @property
+    def vocab_size(self) -> int:
+        """Count the verified tokenizer's vocabulary, including added tokens."""
+        if self._templated is not None:
+            return len(self._templated)
+        return self._plain.get_vocab_size(with_added_tokens=True)
+
+    @property
+    def model_vocab_size(self) -> int | None:
+        """Read the output vocabulary from the verified model configuration."""
+        if self._model_config is None:
+            return None
+        config = parse_json(self._model_config)
+        size = config.get("vocab_size") if isinstance(config, Mapping) else None
+        return size if type(size) is int and size > 0 else None
+
+    def decode(self, token_ids: Sequence[int]) -> str:
+        """Decode continuation IDs with the runtime's skip-specials, no-cleanup settings."""
+        if isinstance(token_ids, (str, bytes, bytearray)) or not isinstance(token_ids, Sequence):
+            raise FormatError("score: continuation token ids are malformed")
+        if self._templated is not None:
+            return self._templated.decode(
+                list(token_ids), skip_special_tokens=True, clean_up_tokenization_spaces=False,
+            )
+        return self._plain.decode(list(token_ids), skip_special_tokens=True)
 
 
 # --- 옮긴 예측 --------------------------------------------------------------------------------
@@ -749,6 +899,13 @@ def evaluate(
 ) -> Outcome:
     """run 하나를 채점한다. 파일을 쓰지 않는다. 결과 레코드를 만들 수 없는 입력은 ContractError다."""
     run = integrity.open_run(run_dir)
+    np0_prompt_tokenizer = None
+    if run.arm == "np0":
+        if mode not in ("gen", "choice-gen"):
+            raise FormatError("np0 supports only gen and choice-gen readout modes")
+        if tokenizer is None:
+            raise FormatError("score: an np0 run requires --tokenizer")
+        np0_prompt_tokenizer = _RuntimePromptTokenizer(tokenizer, run.manifest["model"])
     if run.sealed_mode not in (None, mode):
         raise FormatError(f"the run was sealed with the readout mode {run.sealed_mode}")
     if records.may_exist(run.path / records.DONE_NAME) == interim:
@@ -842,7 +999,10 @@ def evaluate(
     matched = None
     if not interim:
         carried_items = carried if carried_read else None
-        checks, wrong = integrity.check_ledger(run, found, world, own, tiers, carried_items)
+        ledger_options = {} if np0_prompt_tokenizer is None else {"tokenizer": np0_prompt_tokenizer}
+        checks, wrong = integrity.check_ledger(
+            run, found, world, own, tiers, carried_items, **ledger_options,
+        )
         reasons += wrong
         matched = integrity.ledger_match(checks)
 
@@ -855,7 +1015,9 @@ def evaluate(
         stream = _compared("stream_match", lambda: integrity.compare_stream(run, found, world))
         if run.sealed_mode is not None and (not run.in_arm_group or chat_template is not None):
             compare_options = {} if diagnostic is None else {"diagnostic": diagnostic}
-            if integrity.is_bm25_arm(run.arm) or run.is_diagnostic:
+            if np0_prompt_tokenizer is not None:
+                compare_options["tokenizer"] = np0_prompt_tokenizer
+            elif integrity.is_bm25_arm(run.arm) or run.is_diagnostic:
                 needs_unavailable_tokenizer = any(
                     event.get("event") == "unavailable" and event.get("tier") in tiers
                     for event in found.events
@@ -962,6 +1124,8 @@ def _compared(name: str, look: Callable[[], dict | None]) -> tuple[bool | None, 
     """
     try:
         difference = look()
+    except integrity.QuestionComparisonUnavailable:
+        return None, None
     except Exception as error:  # 읽은 값의 모양은 확인하지 않았다. 어떤 예외를 내도 채점은 끝낸다
         print(f"fcl-eval: {name} was not compared ({type(error).__name__})", file=sys.stderr)
         return None, None
@@ -979,7 +1143,7 @@ def add_seal_arguments(parser: argparse.ArgumentParser) -> None:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     scoring.add_score_arguments(parser)
     add_seal_arguments(parser)
-    oracle_input.add_tokenizer_argument(parser)
+    _add_tokenizer_argument(parser)
     parser.add_argument("--interim", action="store_true", help="DONE이 없는 run의 중간 채점")
     parser.add_argument("--out", type=Path, help="중간 채점의 결과 파일(run 폴더와 세계 폴더 밖)")
 

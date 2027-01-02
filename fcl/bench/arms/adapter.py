@@ -24,7 +24,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from fcl.bench.arms.carry import request_parts
-from fcl.bench.arms import ctx_compact, rag
+from fcl.bench.arms import ctx_compact, np0, rag
 from fcl.bench.arms.manifest import arm_module, arm_settings
 from fcl.bench.arms.rag import BM25Index
 from fcl.contracts.adapter import (
@@ -69,6 +69,7 @@ class TransformerAdapter(GroupAdapter):
         self._chat_template = backend.model_record["chat_template_sha256"] is not None
         self._diagnostic = spec.diagnostic_input
         self._arm_module = arm_module(spec.arm)
+        self._np0 = None
         self._tier = "in"
         if (self._diagnostic is not None) != (spec.arm in DIAGNOSTIC_ARMS):
             raise FormatError("a diagnostic arm requires its verified input")
@@ -79,6 +80,8 @@ class TransformerAdapter(GroupAdapter):
                 raise FormatError("diagnostic input: tokenizer SHA-256 differs")
             settings = {"diagnostic": self._diagnostic.seal, "tokenizer_sha256": tokenizer}
         self._settings = arm_settings(spec.arm, self._chat_template, **settings)
+        if self._arm_module is np0:
+            self._np0 = np0.Np0(backend, chat_template=self._chat_template)
         self._pieces: list[SourcePiece] = []
         self._index = BM25Index() if self._arm_module is rag else None
         self._compactor = ctx_compact.Compactor(backend) if self._arm_module is ctx_compact else None
@@ -90,6 +93,8 @@ class TransformerAdapter(GroupAdapter):
     # --- state --------------------------------------------------------------------
 
     def drain_records(self) -> Sequence[Mapping]:
+        if self._np0 is not None:
+            return self._np0.drain_records()
         return () if self._compactor is None else self._compactor.drain_records()
 
     def _change(self, made: tuple[GeneratedText, ...] = ()) -> StateChange:
@@ -122,6 +127,8 @@ class TransformerAdapter(GroupAdapter):
         return self._change(made)
 
     def feed_piece(self, piece: SourcePiece) -> StateChange:
+        if self._np0 is not None:
+            return self._np0.feed_piece(piece)
         made = () if self._compactor is None else self._compactor.feed(piece, self._pieces)
         self._pieces.append(piece)
         if self._index is not None:
@@ -129,18 +136,26 @@ class TransformerAdapter(GroupAdapter):
         return self._change(made)
 
     def end_feed(self) -> StateChange:
+        if self._np0 is not None:
+            return self._np0.end_feed()
         made = () if self._compactor is None else self._compactor.end_feed(self._pieces)
         return self._change(made)
 
     def retract_source(self, root_id: str, remaining: Sequence[SourcePiece]) -> StateChange:
+        if self._np0 is not None:
+            return self._np0.retract_source(root_id, remaining)
         return self._replace_live_pieces(remaining)
 
     def replace_source(
         self, root_id: str, replacement: SourcePiece, remaining: Sequence[SourcePiece]
     ) -> StateChange:
+        if self._np0 is not None:
+            return self._np0.replace_source(root_id, replacement, remaining)
         return self._replace_live_pieces(remaining)  # 새 조각은 옛 조각의 논리 자리에 들어 있다
 
     def state_digest(self) -> str:
+        if self._np0 is not None:
+            return self._np0.state_digest()
         state = {"pieces": self._pieces}
         if self._compactor is not None:
             state["compact"] = self._compactor.state.record(publication=False)
@@ -148,6 +163,8 @@ class TransformerAdapter(GroupAdapter):
 
     def diff(self) -> Mapping:
         """세션을 열거나 복원한 뒤로 더하고 뺀 조각의 수와 bytes."""
+        if self._np0 is not None:
+            return self._np0.diff()
         now = {piece.root_id: piece for piece in self._pieces}
         return {
             "added": _amounts([now[root] for root in now if root not in self._opened]),
@@ -155,6 +172,9 @@ class TransformerAdapter(GroupAdapter):
         }
 
     def save(self, directory: Path) -> None:
+        if self._np0 is not None:
+            self._np0.save(directory)
+            return
         records = (asdict(piece) for piece in self._pieces)
         data = b"".join(
             json_bytes({name: value for name, value in record.items() if name != "origin"}) + b"\n"
@@ -166,6 +186,8 @@ class TransformerAdapter(GroupAdapter):
             (directory / COMPACT_FILE).write_bytes(json_bytes(state) + b"\n")
 
     def restore(self, directory: Path) -> StateChange:
+        if self._np0 is not None:
+            return self._np0.restore(directory)
         data = (directory / PIECES_FILE).read_bytes()
         pieces = [SourcePiece(**parse_json(line)) for line in data.split(b"\n")[:-1]]
         index = BM25Index(pieces) if self._arm_module is rag else None
@@ -197,6 +219,8 @@ class TransformerAdapter(GroupAdapter):
         self._tier = tier
 
     def ask(self, question: Question, mode: str) -> Answer:
+        if self._np0 is not None:
+            return self._np0.ask(question, mode)
         diagnostic = None
         if self._diagnostic is not None:
             row = self._diagnostic.row(self._tier, question.item_id)
