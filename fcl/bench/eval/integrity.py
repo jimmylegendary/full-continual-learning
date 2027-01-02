@@ -821,25 +821,28 @@ def _np0_validate_raw_call(
         raise FormatError("np0 generate raw fields differ from their metric row")
 
     for top in top_logprobs:
-        scores = [pair[1] for pair in top]
-        if any(score is None for score in scores):
-            # The backend serializes non-finite scores before raising INTERNAL.
-            if completed:
-                raise FormatError("np0 generate raw fields differ from their metric row")
-            continue
+        # The backend serializes non-finite scores before raising INTERNAL.
+        finite = [pair for pair in top if pair[1] is not None]
         if (
-            any(score > 0.0 for score in scores)
+            (completed and len(finite) != len(top))
             or len({pair[0] for pair in top}) != len(top)
+            or any(pair[1] > 0.0 for pair in finite)
             or any(
                 prior[1] < current[1]
                 or (prior[1] == current[1] and prior[0] > current[0])
-                for prior, current in zip(top, top[1:])
+                for prior, current in zip(finite, finite[1:])
             )
-            or (check_probability_mass and (
-                math.fsum(math.exp(score) for score in scores) > 1.0 + 1e-4
-            ))
         ):
             raise FormatError("np0 generate raw fields differ from their metric row")
+        if check_probability_mass:
+            mass = math.fsum(math.exp(pair[1]) for pair in finite)
+            if mass > 1.0 + 1e-4:
+                raise FormatError("np0 generate raw fields differ from their metric row")
+            if len(finite) == len(top) and output_size is not None:
+                # Every omitted candidate is bounded by the last recorded score.
+                upper = mass + (output_size - len(top)) * math.exp(top[-1][1])
+                if upper < 1.0 - 1e-4:
+                    raise FormatError("np0 generate raw fields differ from their metric row")
 
 
 def _np0_key(value: object, what: str) -> Mapping:
@@ -1197,14 +1200,27 @@ def _np0_required_feed_close_samples(
     feed_unended = True
     last_close = None
     restored_close = None
+    reusable_bundle = None
+    restored_feed_state = None
     for index, event in enumerate(events):
         name, segment = event.get("event"), event.get("segment")
         if name == "segment-close" and segment == "feed":
             last_close = index
+            close_state = (
+                event.get("state_digest"), event.get("state_bytes"), event.get("tier"),
+            )
+            unchanged_restored_feed = (
+                restored_feed_state is not None and event.get("count") == 0
+                and close_state == restored_feed_state
+            )
+            if not unchanged_restored_feed:
+                restored_feed_state = None
             # Shutdown can omit a sample while keeping the feed-ended flag of
             # a restored bundle. Only a known unended feed proves otherwise.
             restored_close = index if feed_unended or index in closes_with_input_after_restore else None
             feed_unended = False
+            if event.get("count") != 0:
+                reusable_bundle = None
         elif name == "segment-open" and segment in ("feed", "task"):
             if last_close is not None:
                 required.add(last_close)
@@ -1213,21 +1229,48 @@ def _np0_required_feed_close_samples(
             # A newly opened feed takes any saved flag at its restore event.
             feed_unended = segment == "feed"
             last_close = restored_close = None
+            restored_feed_state = None
         elif name == "rebuild":
             feed_unended = True
+            reusable_bundle = None
+            restored_feed_state = None
+        elif name in ("asked", "group-failed", "slept", "stored"):
+            # These can advance model records or make the checkpoint cursor stale.
+            reusable_bundle = None
+            restored_feed_state = None
         elif name == "save":
             bundle = event.get("bundle_sha256")
             if isinstance(bundle, str):
+                snapshot = event.get("snapshot")
+                auto_name = isinstance(snapshot, str) and re.fullmatch(
+                    r"auto-[1-9][0-9]*", snapshot,
+                ) is not None
+                # An unchanged zero-input close lets shutdown reuse the restored checkpoint.
+                if last_close is not None and (not auto_name or (
+                    reusable_bundle is not None and restored_feed_state is not None
+                )):
+                    required.add(last_close)
                 saves[bundle] = feed_unended, restored_close
+                reusable_bundle = bundle
+                restored_feed_state = None
         elif name == "restore":
             bundle = event.get("bundle_sha256")
+            same_reusable = isinstance(bundle, str) and bundle == reusable_bundle
             feed_unended, saved_close = (
                 saves.get(bundle, (False, None)) if isinstance(bundle, str) else (False, None)
             )
             restored_close = saved_close if segment == "prep" else None
+            reusable_bundle = bundle if same_reusable else None
+            restored_feed_state = (
+                event.get("state_digest"), event.get("state_bytes"), event.get("tier"),
+            ) if segment == "feed" and same_reusable else None
         elif name in ("suspend", "resume"):
+            bundle = event.get("bundle_sha256")
+            if name == "resume" and isinstance(bundle, str):
+                reusable_bundle = bundle
             feed_unended = True
             last_close = restored_close = None
+            restored_feed_state = None
         elif name == "end" and event.get("status") == "OK" and last_close is not None:
             required.add(last_close)
     return required
