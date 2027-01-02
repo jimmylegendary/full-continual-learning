@@ -3209,3 +3209,1087 @@ def test_np0_red_real_backend_candidates_match_verified_vocab_and_logprob_domain
     assert code == 3
     assert result["ledger_match"] is False
     assert meta["ledger_checks"]["made_texts"] is False
+
+
+# Candidate integrity regressions run the actual CPU backend with only logits
+# controlled by hooks, using a six-token answer followed by EOS.
+def _real_cpu_candidate_run(root, world, model_dir, *, failed_prefix=False, nonfinite_second=False):
+    from transformers import AutoTokenizer
+    from fcl.runtime.backend.loader import open_backend
+    from fcl.contracts.errors import INTERNAL
+
+    model_dir = Path(model_dir)
+    tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+    vocab_size = len(tokenizer)
+    eos_id = tokenizer.eos_token_id
+    pad_id = tokenizer.pad_token_id
+    answer_ids = tokenizer.encode("Answer: Barney", add_special_tokens=False)
+    assert type(eos_id) is int and 0 <= eos_id < vocab_size
+    assert type(pad_id) is int and 0 <= pad_id < vocab_size
+    assert len(answer_ids) <= 6 and eos_id not in answer_ids
+    assert vocab_size == 700 and vocab_size - 1 not in answer_ids
+    answer_ids = [*answer_ids, *([pad_id] * (6 - len(answer_ids)))]
+    assert tokenizer.decode(
+        answer_ids, skip_special_tokens=True, clean_up_tokenization_spaces=False,
+    ).lstrip() == "Answer: Barney"
+
+    candidate_id = vocab_size - 1
+    harness = _np0_harness(root, world, tiers=("in",))
+    assert harness.asked_in("in") == ["F1-q2"]
+    question_text = harness.questions["F1-q2"].question
+    active = {"answer": False, "position": 0, "attempt": 0}
+    handles = []
+
+    def open_real_backend(spec, meter, *, model_dir=None, raw_sink=None, before_op=None):
+        backend = open_backend(
+            spec, meter, model_dir=model_dir, raw_sink=raw_sink, before_op=before_op,
+        )
+
+        def force_logits(module, args, kwargs, output):
+            input_ids = kwargs.get("input_ids")
+            if input_ids is None and args:
+                input_ids = args[0]
+            assert input_ids is not None
+            if input_ids.shape[-1] > 1:
+                prompt = tokenizer.decode(
+                    input_ids[0].tolist(), skip_special_tokens=False,
+                    clean_up_tokenization_spaces=False,
+                )
+                active["answer"] = question_text in prompt
+                active["position"] = 0
+                if active["answer"]:
+                    active["attempt"] += 1
+            if not active["answer"]:
+                return output
+
+            active["position"] += 1
+            position = active["position"]
+            attempt = active["attempt"]
+            if failed_prefix and attempt == 1 and position == 4:
+                raise ContractError(INTERNAL, "scripted finite prefix interruption")
+            if nonfinite_second and attempt == 2 and position == 1:
+                output.logits.fill_(float("nan"))
+                return output
+
+            chosen_id = eos_id if position == 7 else answer_ids[position - 1]
+            output.logits.fill_(-1000.0)
+            output.logits[..., chosen_id] = 1000.0
+            if chosen_id != candidate_id:
+                output.logits[..., candidate_id] = 900.0
+            return output
+
+        handles.append(backend._model.register_forward_hook(force_logits, with_kwargs=True))
+        return backend
+
+    harness.arguments["config"] = replace(
+        harness.arguments["config"], model_dir=str(model_dir),
+    )
+    harness.arguments["open_backend"] = open_real_backend
+    harness.payload = {**harness.payload, "base": "local:fcl-tests/random-init-tiny"}
+
+    if failed_prefix or nonfinite_second:
+        def ask_twice(client, item_id):
+            first = harness.ask(client, item_id)
+            second = harness.ask(client, item_id)
+            if failed_prefix:
+                assert first.error is not None and first.error.code == INTERNAL
+                assert second.error is None
+            else:
+                assert first.error is None
+                assert second.error is not None and second.error.code == INTERNAL
+    else:
+        ask_twice = None
+
+    try:
+        run = harness.play(ask=ask_twice)
+    finally:
+        for handle in handles:
+            handle.remove()
+    return run, vocab_size
+
+
+def _raw_call_for_metric(run, metric):
+    rows = [
+        json.loads(line)
+        for line in (run / "outputs/calls.jsonl").read_bytes().splitlines()
+    ]
+    return next(row for row in rows if row["call_index"] == metric["call_index"])
+
+
+def _assert_integrity_rejected(code, result, meta):
+    assert code == 3
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+@pytest.fixture(scope="module")
+def _cpu_candidate_source(tmp_path_factory, f1, _np0_red_real_cpu_model):
+    return _real_cpu_candidate_run(
+        tmp_path_factory.mktemp("cpu-candidate-source"), f1, _np0_red_real_cpu_model,
+    )
+
+
+@pytest.fixture(scope="module")
+def _cpu_failed_prefix_source(tmp_path_factory, f1, _np0_red_real_cpu_model):
+    return _real_cpu_candidate_run(
+        tmp_path_factory.mktemp("cpu-failed-prefix-source"), f1, _np0_red_real_cpu_model,
+        failed_prefix=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def _cpu_nonfinite_source(tmp_path_factory, f1, _np0_red_real_cpu_model):
+    return _real_cpu_candidate_run(
+        tmp_path_factory.mktemp("cpu-nonfinite-source"), f1, _np0_red_real_cpu_model,
+        nonfinite_second=True,
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation", ["emitted-700", "candidate-700"],
+    ids=["emitted-id-past-output-width", "nonselected-id-past-output-width"],
+)
+def test_np0_generation_rejects_ids_past_model_output_width(
+    tmp_path, f1, _np0_red_real_cpu_model, _cpu_candidate_source, mutation,
+):
+    source, vocab_size = _cpu_candidate_source
+    run = copy_run(source, tmp_path / mutation)
+    code, baseline, baseline_meta = _score_without_exit_assertion(
+        run, f1, _np0_red_real_cpu_model,
+    )
+    assert code == 0
+    assert baseline["invalid_reasons"] == [] and baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    metric = _generation_call(run, target="answer")
+    original = _raw_call_for_metric(run, metric)
+    assert metric["tokens_out"] == metric["n_forward"] == 7
+    assert original["token_ids"][-1] in json.loads(
+        (run / "manifest.json").read_bytes()
+    )["execution"]["decode"]["stop_token_ids"]
+
+    if mutation == "emitted-700":
+        insertion = len(original["token_ids"]) - 1
+
+        def add_unavailable_selected_id(rows):
+            raw = next(row for row in rows if row["call_index"] == metric["call_index"])
+            candidate_row = [list(pair) for pair in raw["top_logprobs"][insertion - 1]]
+            assert all(pair[0] < vocab_size for pair in candidate_row)
+            candidate_row[0][0] = vocab_size
+            raw["token_ids"].insert(insertion, vocab_size)
+            raw["top_logprobs"].insert(insertion, candidate_row)
+            return rows
+
+        _edit_jsonl(run / "outputs/calls.jsonl", add_unavailable_selected_id)
+        raw_changed = _raw_call_for_metric(run, metric)
+        from transformers import AutoTokenizer
+        tokenizer = AutoTokenizer.from_pretrained(_np0_red_real_cpu_model, local_files_only=True)
+        decoded = tokenizer.decode(
+            raw_changed["token_ids"][:-1], skip_special_tokens=True,
+            clean_up_tokenization_spaces=False,
+        ).lstrip().partition("\n")[0]
+        assert decoded == original["text"] == "Answer: Barney"
+        assert len(raw_changed["token_ids"]) == 8
+        _write_rebound_metrics(run, [
+            {**row, "tokens_out": 8, "n_forward": 8}
+            if row.get("call_index") == metric["call_index"] else row
+            for row in ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+        ])
+    else:
+        def add_unavailable_nonselected_id(rows):
+            raw = next(row for row in rows if row["call_index"] == metric["call_index"])
+            assert len(raw["top_logprobs"][0]) == 5
+            raw["top_logprobs"][0][-1][0] = vocab_size
+            return rows
+
+        _edit_jsonl(run / "outputs/calls.jsonl", add_unavailable_nonselected_id)
+        relist(run)
+
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    _assert_integrity_rejected(code, result, meta)
+
+
+def test_np0_generation_candidate_id_699_remains_valid(
+    tmp_path, f1, _np0_red_real_cpu_model, _cpu_candidate_source,
+):
+    source, vocab_size = _cpu_candidate_source
+    run = copy_run(source, tmp_path / "valid-boundary-id")
+    metric = _generation_call(run, target="answer")
+    raw = _raw_call_for_metric(run, metric)
+    ids = [pair[0] for pair in raw["top_logprobs"][0]]
+    assert vocab_size == 700 and 699 in ids
+    assert all(0 <= token < vocab_size for token in ids)
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 0
+    assert result["invalid_reasons"] == [] and result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+
+
+def test_np0_generation_near_normalized_candidate_mass_remains_valid(
+    tmp_path, f1, _np0_red_real_cpu_model, _cpu_candidate_source,
+):
+    import math
+
+    source, _ = _cpu_candidate_source
+    run = copy_run(source, tmp_path / "near-normalized-pair")
+    metric = _generation_call(run, target="answer")
+
+    def set_near_normalized_pair(rows):
+        raw = next(row for row in rows if row["call_index"] == metric["call_index"])
+        top = raw["top_logprobs"][0]
+        assert top[0][0] < top[1][0]
+        top[0][1] = -0.6931472
+        top[1][1] = -0.6931472
+        return rows
+
+    _edit_jsonl(run / "outputs/calls.jsonl", set_near_normalized_pair)
+    relist(run)
+    changed = _raw_call_for_metric(run, metric)
+    mass = math.fsum(math.exp(pair[1]) for pair in changed["top_logprobs"][0])
+    assert mass == pytest.approx(2 * math.exp(-0.6931472), abs=1e-12)
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 0
+    assert result["invalid_reasons"] == [] and result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+
+
+def test_np0_generation_rejects_candidate_logprob_mass_two(
+    tmp_path, f1, _np0_red_real_cpu_model, _cpu_candidate_source,
+):
+    import math
+
+    source, _ = _cpu_candidate_source
+    run = copy_run(source, tmp_path / "mass-two")
+    metric = _generation_call(run, target="answer")
+
+    def make_mass_two(rows):
+        raw = next(row for row in rows if row["call_index"] == metric["call_index"])
+        top = raw["top_logprobs"][0]
+        assert top[0][1] == 0.0 and top[0][0] < top[1][0]
+        top[1][1] = 0.0
+        return rows
+
+    _edit_jsonl(run / "outputs/calls.jsonl", make_mass_two)
+    relist(run)
+    changed = _raw_call_for_metric(run, metric)
+    assert math.fsum(math.exp(pair[1]) for pair in changed["top_logprobs"][0]) == 2.0
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    _assert_integrity_rejected(code, result, meta)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["positive-score", "top-one", "candidate-700", "duplicate-id", "tie-order", "mass-two"],
+    ids=["failed-prefix-positive-score", "failed-prefix-top-one", "failed-prefix-id-700",
+         "failed-prefix-duplicate-id", "failed-prefix-lower-id-tie-order", "failed-prefix-mass-two"],
+)
+def test_np0_finite_failed_prefix_candidate_integrity(
+    tmp_path, f1, _np0_red_real_cpu_model, _cpu_failed_prefix_source, mutation,
+):
+    import math
+
+    source, vocab_size = _cpu_failed_prefix_source
+    run = copy_run(source, tmp_path / mutation)
+    code, baseline, baseline_meta = _score_without_exit_assertion(
+        run, f1, _np0_red_real_cpu_model,
+    )
+    assert code == 0
+    assert baseline["invalid_reasons"] == [] and baseline["ledger_match"] is True
+    assert baseline_meta["question_difference"]["kind"] == "ask-failed"
+    metrics = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    partial = next(
+        row for row in metrics if row["row_type"] == "call" and row["segment"] == "task"
+        and row["item_or_piece_id"] == "F1-q2" and row["ask_index"] == 1
+    )
+    assert partial["tokens_out"] == 3 and partial["n_forward"] == 4
+    original = _raw_call_for_metric(run, partial)
+    assert len(original["token_ids"]) == 3
+    assert all(len(top) == 5 for top in original["top_logprobs"])
+    assert all(pair[1] is not None for top in original["top_logprobs"] for pair in top)
+
+    def change_prefix(rows):
+        raw = next(row for row in rows if row["call_index"] == partial["call_index"])
+        top = raw["top_logprobs"][0]
+        if mutation == "positive-score":
+            top[0][1] = 1.0
+        elif mutation == "top-one":
+            for position in raw["top_logprobs"]:
+                del position[1:]
+        elif mutation == "candidate-700":
+            top[-1][0] = vocab_size
+        elif mutation == "duplicate-id":
+            top[-1][0] = top[-2][0]
+        elif mutation == "tie-order":
+            assert top[-2][1] == top[-1][1]
+            top[-2][0], top[-1][0] = top[-1][0], top[-2][0]
+        elif mutation == "mass-two":
+            assert top[0][1] == 0.0 and top[0][0] < top[1][0]
+            top[1][1] = 0.0
+        else:
+            raise AssertionError(mutation)
+        return rows
+
+    _edit_jsonl(run / "outputs/calls.jsonl", change_prefix)
+    relist(run)
+    changed = _raw_call_for_metric(run, partial)
+    if mutation == "mass-two":
+        assert math.fsum(math.exp(pair[1]) for pair in changed["top_logprobs"][0]) == 2.0
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    _assert_integrity_rejected(code, result, meta)
+
+
+def test_np0_genuine_internal_nonfinite_prefix_keeps_null_candidate_scores_valid(
+    tmp_path, f1, _np0_red_real_cpu_model, _cpu_nonfinite_source,
+):
+    source, _ = _cpu_nonfinite_source
+    run = copy_run(source, tmp_path / "genuine-nonfinite")
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 0
+    assert result["invalid_reasons"] == [] and result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    assert meta["question_difference"]["kind"] == "ask-failed"
+    metrics = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    failed = next(
+        row for row in metrics if row["row_type"] == "call" and row["segment"] == "task"
+        and row["item_or_piece_id"] == "F1-q2" and row["ask_index"] == 2
+    )
+    raw = _raw_call_for_metric(run, failed)
+    assert raw["top_logprobs"][0]
+    assert all(pair[1] is None for pair in raw["top_logprobs"][0])
+    assert any(pair[1] is not None for top in raw["top_logprobs"][1:] for pair in top)
+
+
+# Suspension-prefix regressions use the production CPU backend and real session resume.
+_NP0_SUSPENSION_FILE_FIELDS = {
+    "metrics_sha256": "metrics.jsonl",
+    "calls_sha256": "outputs/calls.jsonl",
+    "model_records_sha256": runtime_session.MODEL_RECORDS_NAME,
+    "derived_sha256": runtime_session.DERIVED_NAME,
+    "reasks_sha256": "outputs/reasks.jsonl",
+}
+
+
+def _np0_red_suspension_snapshot(run):
+    suspension = runtime_session.read_suspension(run)
+    event = dict(suspension.event)
+    bodies = {}
+    for field, name in _NP0_SUSPENSION_FILE_FIELDS.items():
+        path = run / name
+        bodies[field] = path.read_bytes() if path.is_file() else None
+    event_lines = (run / "events.jsonl").read_bytes().splitlines(keepends=True)
+    assert event_lines and json.loads(event_lines[-1])["event"] == "suspend"
+    bodies["events_prefix"] = b"".join(event_lines[:-1])
+    prediction_path = run / scoring.PREDICTIONS_FILE
+    bodies["predictions"] = prediction_path.read_bytes() if prediction_path.is_file() else None
+    for field, body in bodies.items():
+        if field in _NP0_SUSPENSION_FILE_FIELDS:
+            if field in event:
+                assert body is not None
+                assert event[field] == canon.sha256_hex(body)
+            else:
+                assert body is None
+    assert event["events_sha256"] == canon.sha256_hex(bodies["events_prefix"])
+    return {"event": event, "bodies": bodies}
+
+
+def _np0_red_rebind_later_suspension_events(run, after_ordinal):
+    path = run / "events.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    prefix = bytearray()
+    ordinal = 0
+    for row in rows:
+        if row.get("event") == "suspend":
+            ordinal += 1
+            if ordinal > after_ordinal:
+                row["events_sha256"] = canon.sha256_hex(bytes(prefix))
+        prefix.extend(canon.json_bytes(row) + b"\n")
+    path.write_bytes(bytes(prefix))
+    relist(run)
+
+
+def _np0_red_real_suspension_run(
+    root, world, model_dir, *, suspension_count=2, ask_before_second_suspend=True,
+    suspend_at_start=False,
+):
+    from transformers import AutoTokenizer
+    from fcl.runtime.backend.loader import open_backend
+
+    model_dir = Path(model_dir)
+    tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+    vocab_size = len(tokenizer)
+    eos_id = tokenizer.eos_token_id
+    answer_ids = tuple(tokenizer.encode("Answer: Barney", add_special_tokens=False))
+    question_text = ""
+    harness = _np0_harness(root, world, tiers=("in",))
+    question_text = harness.questions["F1-q2"].question
+    assert type(eos_id) is int and 0 <= eos_id < vocab_size
+    assert answer_ids and all(0 <= token_id < vocab_size for token_id in answer_ids)
+    assert tokenizer.decode(
+        list(answer_ids), skip_special_tokens=False, clean_up_tokenization_spaces=False,
+    ) == "Answer: Barney"
+
+    active = {"answer": False, "position": 0}
+    handles = []
+
+    def open_real_backend(spec, meter, *, model_dir=None, raw_sink=None, before_op=None):
+        backend = open_backend(
+            spec, meter, model_dir=model_dir, raw_sink=raw_sink, before_op=before_op,
+        )
+
+        def force_logits(module, args, kwargs, output):
+            input_ids = kwargs.get("input_ids")
+            if input_ids is None and args:
+                input_ids = args[0]
+            assert input_ids is not None
+            if input_ids.shape[-1] > 1:
+                prompt = tokenizer.decode(
+                    input_ids[0].tolist(), skip_special_tokens=False,
+                    clean_up_tokenization_spaces=False,
+                )
+                active["answer"] = question_text in prompt
+                active["position"] = 0
+            if not active["answer"]:
+                return output
+            active["position"] += 1
+            position = active["position"]
+            chosen_id = answer_ids[position - 1] if position <= len(answer_ids) else eos_id
+            output.logits.fill_(-1000.0)
+            output.logits[..., chosen_id] = 1000.0
+            return output
+
+        handles.append(backend._model.register_forward_hook(force_logits, with_kwargs=True))
+        return backend
+
+    base_arguments = {
+        **harness.arguments,
+        "config": replace(harness.arguments["config"], model_dir=str(model_dir)),
+        "open_backend": open_real_backend,
+    }
+    suspend_arguments = {
+        **base_arguments,
+        "config": replace(base_arguments["config"], on_shutdown="suspend"),
+    }
+    harness.arguments = base_arguments
+    harness.payload = {**harness.payload, "base": "local:fcl-tests/random-init-tiny"}
+    suspensions = []
+
+    try:
+        with doubles.running(**suspend_arguments) as client:
+            client.ok("session_start", harness.payload)
+            if not suspend_at_start:
+                harness.feed(client, "in")
+                response = harness.ask(client, "F1-q2")
+                assert response.error is None
+            client.ok("shutdown")
+        suspensions.append(_np0_red_suspension_snapshot(harness.run))
+
+        if suspension_count == 2:
+            assert not suspend_at_start
+            with doubles.running(**suspend_arguments) as client:
+                client.ok("session_start", harness.payload)
+                client.ok("restore")
+                client.ok("end_feed")
+                if ask_before_second_suspend:
+                    response = harness.ask(client, "F1-q2")
+                    assert response.error is None
+                client.ok("shutdown")
+            suspensions.append(_np0_red_suspension_snapshot(harness.run))
+
+            with doubles.running(**base_arguments) as client:
+                client.ok("session_start", harness.payload)
+                client.ok("restore")
+                client.ok("end_feed")
+                response = harness.ask(client, "F1-q2")
+                assert response.error is None
+                client.ok("shutdown")
+        else:
+            assert suspension_count == 1
+            with doubles.running(**base_arguments) as client:
+                client.ok("session_start", harness.payload)
+                client.ok("restore")
+                if suspend_at_start:
+                    harness.feed(client, "in")
+                else:
+                    client.ok("end_feed")
+                response = harness.ask(client, "F1-q2")
+                assert response.error is None
+                client.ok("shutdown")
+        harness.write_carried()
+    finally:
+        for handle in handles:
+            handle.remove()
+    return harness.run, suspensions
+
+
+@pytest.fixture(scope="module")
+def _np0_red_real_three_suspend_source(tmp_path_factory, f1, _np0_red_real_cpu_model):
+    run, suspensions = _np0_red_real_suspension_run(
+        tmp_path_factory.mktemp("np0-three-suspends"), f1, _np0_red_real_cpu_model,
+        suspension_count=2,
+    )
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    event_names = [row["event"] for row in (
+        json.loads(line) for line in (run / "events.jsonl").read_bytes().splitlines()
+    )]
+    assert event_names.count("suspend") == 2
+    assert event_names[-1] == "end"
+    final_counts = {
+        "metrics_sha256": 17,
+        "calls_sha256": 5,
+        "model_records_sha256": 4,
+        "derived_sha256": 4,
+        "reasks_sha256": 2,
+    }
+    for field, expected in final_counts.items():
+        assert len((run / _NP0_SUSPENSION_FILE_FIELDS[field]).read_bytes().splitlines()) == expected
+    assert (run / scoring.PREDICTIONS_FILE).is_file()
+    return run, suspensions
+
+
+@pytest.fixture(scope="module")
+def _np0_red_real_single_suspend_source(tmp_path_factory, f1, _np0_red_real_cpu_model):
+    run, suspensions = _np0_red_real_suspension_run(
+        tmp_path_factory.mktemp("np0-single-suspend"), f1, _np0_red_real_cpu_model,
+        suspension_count=1,
+    )
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    return run, suspensions
+
+
+@pytest.fixture(scope="module")
+def _np0_red_real_unchanged_prefix_source(tmp_path_factory, f1, _np0_red_real_cpu_model):
+    run, suspensions = _np0_red_real_suspension_run(
+        tmp_path_factory.mktemp("np0-unchanged-prefix"), f1, _np0_red_real_cpu_model,
+        suspension_count=2, ask_before_second_suspend=False,
+    )
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    return run, suspensions
+
+
+@pytest.fixture(scope="module")
+def _np0_red_real_empty_prefix_source(tmp_path_factory, f1, _np0_red_real_cpu_model):
+    run, suspensions = _np0_red_real_suspension_run(
+        tmp_path_factory.mktemp("np0-empty-prefix"), f1, _np0_red_real_cpu_model,
+        suspension_count=1, suspend_at_start=True,
+    )
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    return run, suspensions
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["metrics_sha256", "calls_sha256", "model_records_sha256", "derived_sha256", "reasks_sha256"],
+    ids=["metrics", "calls", "model-records", "derived", "reasks"],
+)
+def test_np0_red_suspension_hash_cannot_reuse_the_prior_suspend_prefix(
+    tmp_path, f1, _np0_red_real_cpu_model, _np0_red_real_three_suspend_source, field,
+):
+    source, suspensions = _np0_red_real_three_suspend_source
+    assert len(suspensions) == 2
+    first, second = (snapshot["event"] for snapshot in suspensions)
+    assert field in first and field in second
+    assert first[field] != second[field]
+    expected_counts = [
+        {"metrics_sha256": 9, "calls_sha256": 3, "model_records_sha256": 2,
+         "derived_sha256": 2, "reasks_sha256": 0},
+        {"metrics_sha256": 13, "calls_sha256": 4, "model_records_sha256": 3,
+         "derived_sha256": 3, "reasks_sha256": 1},
+    ]
+    for snapshot, counts in zip(suspensions, expected_counts, strict=True):
+        for name, expected in counts.items():
+            body = snapshot["bodies"][name]
+            assert body is not None
+            assert len(body.splitlines()) == expected
+            assert snapshot["event"][name] == canon.sha256_hex(body)
+
+    run = copy_run(source, tmp_path / "substitution")
+
+    def substitute_first_prefix(rows):
+        events = [row for row in rows if row.get("event") == "suspend"]
+        assert len(events) == 2
+        events[1][field] = events[0][field]
+        return rows
+
+    _edit_jsonl(run / "events.jsonl", substitute_first_prefix)
+    _np0_red_rebind_later_suspension_events(run, after_ordinal=2)
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 3
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["metrics_sha256", "calls_sha256", "model_records_sha256", "derived_sha256"],
+    ids=["metrics-one-line", "calls-one-line", "model-records-one-line", "derived-one-line"],
+)
+def test_np0_red_single_suspend_hash_covers_every_row_written_before_suspend(
+    tmp_path, f1, _np0_red_real_cpu_model, _np0_red_real_single_suspend_source, field,
+):
+    source, suspensions = _np0_red_real_single_suspend_source
+    assert len(suspensions) == 1
+    snapshot = suspensions[0]
+    body = snapshot["bodies"][field]
+    assert body is not None
+    lines = body.splitlines(keepends=True)
+    expected_counts = {
+        "metrics_sha256": 9,
+        "calls_sha256": 3,
+        "model_records_sha256": 2,
+        "derived_sha256": 2,
+    }
+    assert len(lines) == expected_counts[field]
+    one_line_hash = canon.sha256_hex(lines[0])
+    assert one_line_hash != snapshot["event"][field]
+    run = copy_run(source, tmp_path / "short-prefix")
+
+    def shorten_prefix(rows):
+        suspend = next(row for row in rows if row.get("event") == "suspend")
+        suspend[field] = one_line_hash
+        return rows
+
+    _edit_jsonl(run / "events.jsonl", shorten_prefix)
+    relist(run)
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 3
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+@pytest.mark.parametrize(
+    "field", ["model_records_sha256", "derived_sha256"],
+    ids=["model-records", "derived"],
+)
+def test_np0_red_nonempty_optional_suspend_hash_cannot_be_omitted(
+    tmp_path, f1, _np0_red_real_cpu_model, _np0_red_real_three_suspend_source, field,
+):
+    source, suspensions = _np0_red_real_three_suspend_source
+    assert field in suspensions[0]["event"]
+    assert len(suspensions[0]["bodies"][field].splitlines()) == 2
+    run = copy_run(source, tmp_path / "missing-optional-hash")
+
+    def omit_first_hash(rows):
+        suspend = next(row for row in rows if row.get("event") == "suspend")
+        suspend.pop(field)
+        return rows
+
+    _edit_jsonl(run / "events.jsonl", omit_first_hash)
+    _np0_red_rebind_later_suspension_events(run, after_ordinal=1)
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 3
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def test_np0_suspend_genuine_equal_hashes_allow_zero_appended_output_rows(
+    f1, _np0_red_real_cpu_model, _np0_red_real_unchanged_prefix_source,
+):
+    source, suspensions = _np0_red_real_unchanged_prefix_source
+    assert len(suspensions) == 2
+    first, second = (snapshot["event"] for snapshot in suspensions)
+    assert first["metrics_sha256"] != second["metrics_sha256"]
+    assert len(suspensions[0]["bodies"]["metrics_sha256"].splitlines()) < len(
+        suspensions[1]["bodies"]["metrics_sha256"].splitlines()
+    )
+    for field in ("calls_sha256", "model_records_sha256", "derived_sha256", "reasks_sha256"):
+        assert first[field] == second[field]
+        assert suspensions[0]["bodies"][field] == suspensions[1]["bodies"][field]
+
+
+def test_np0_suspend_empty_optional_files_may_appear_after_restore(
+    f1, _np0_red_real_cpu_model, _np0_red_real_empty_prefix_source,
+):
+    source, suspensions = _np0_red_real_empty_prefix_source
+    assert len(suspensions) == 1
+    snapshot = suspensions[0]
+    event = snapshot["event"]
+    assert len(snapshot["bodies"]["metrics_sha256"].splitlines()) == 2
+    assert len(snapshot["bodies"]["calls_sha256"].splitlines()) == 0
+    assert len(snapshot["bodies"]["reasks_sha256"].splitlines()) == 0
+    assert "model_records_sha256" not in event
+    assert "derived_sha256" not in event
+    assert snapshot["bodies"]["model_records_sha256"] is None
+    assert snapshot["bodies"]["derived_sha256"] is None
+    assert (source / "model_records.jsonl").is_file()
+    assert (source / "outputs/derived.jsonl").is_file()
+
+
+def test_np0_red_successful_end_feed_requires_final_state_row(
+    tmp_path, f1, prompt_tokenizer,
+):
+    harness = _np0_harness(tmp_path / "source", f1)
+    source = harness.play()
+    code, baseline, baseline_meta = _score_without_exit_assertion(
+        source, f1, prompt_tokenizer,
+    )
+    assert code == 0
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+
+    events = [json.loads(line) for line in (source / "events.jsonl").read_bytes().splitlines()]
+    feed_open = next(i for i, row in enumerate(events) if row.get("event") == "segment-open" and row.get("segment") == "feed")
+    feed_close = next(i for i, row in enumerate(events) if row.get("event") == "segment-close" and row.get("segment") == "feed")
+    task_open = next(i for i, row in enumerate(events) if row.get("event") == "segment-open" and row.get("segment") == "task")
+    asked = next(i for i, row in enumerate(events) if row.get("event") == "asked")
+    task_close = next(i for i, row in enumerate(events) if row.get("event") == "segment-close" and row.get("segment") == "task")
+    ended = next(i for i, row in enumerate(events) if row.get("event") == "end")
+    assert feed_open < feed_close < task_open < asked < task_close < ended
+
+    rows = ledger.parse_metrics((source / "metrics.jsonl").read_bytes())
+    (feed_segment,) = [
+        row for row in rows if row["row_type"] == "segment" and row["segment"] == "feed"
+    ]
+    key = feed_segment["clock_id"], feed_segment["segment_seq"]
+    terminal = [
+        row for row in rows
+        if row["row_type"] == "state" and row["segment"] == "feed"
+        and (row["clock_id"], row["segment_seq"]) == key and row["input_index"] is None
+    ]
+    (terminal_row,) = terminal
+    assert terminal_row["state_bytes"] == events[feed_close]["state_bytes"]
+    assert rows.index(terminal_row) == rows.index(feed_segment) - 1
+
+    run = copy_run(source, tmp_path / "missing-terminal-row")
+    changed = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    changed.pop(next(i for i, row in enumerate(changed) if row == terminal_row))
+    _write_rebound_metrics(run, changed)
+    code, result, meta = _score_without_exit_assertion(run, f1, prompt_tokenizer)
+    assert code == 3
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def test_np0_red_unended_feed_suspend_can_resume_and_close(
+    tmp_path, f1, prompt_tokenizer,
+):
+    harness = _np0_harness(tmp_path / "unended", f1)
+    suspended_args = {
+        **harness.arguments,
+        "config": replace(harness.arguments["config"], on_shutdown="suspend"),
+    }
+    pieces = harness.stream[:harness.cuts["in"]["pieces"]]
+    with doubles.running(**suspended_args) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("experience_add", {"pieces": [_piece_row(harness, piece) for piece in pieces]})
+        client.ok("shutdown")
+
+    suspension = runtime_session.read_suspension(harness.run)
+    assert suspension.event["snapshot"]
+    assert not (harness.run / records.DONE_NAME).exists()
+    before_resume = ledger.parse_metrics((harness.run / "metrics.jsonl").read_bytes())
+    (first_feed,) = [
+        row for row in before_resume
+        if row["row_type"] == "segment" and row["segment"] == "feed"
+    ]
+    first_key = first_feed["clock_id"], first_feed["segment_seq"]
+    assert not any(
+        row["row_type"] == "state" and row["segment"] == "feed"
+        and (row["clock_id"], row["segment_seq"]) == first_key and row["input_index"] is None
+        for row in before_resume
+    )
+
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("restore")
+        client.ok("end_feed")
+        for item_id in harness.asked_in("in"):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+
+    code, result, meta = _score_without_exit_assertion(harness.run, f1, prompt_tokenizer)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    rows = ledger.parse_metrics((harness.run / "metrics.jsonl").read_bytes())
+    feed_segments = [
+        row for row in rows if row["row_type"] == "segment" and row["segment"] == "feed"
+    ]
+    assert len(feed_segments) == 2
+    first_key = feed_segments[0]["clock_id"], feed_segments[0]["segment_seq"]
+    second_key = feed_segments[1]["clock_id"], feed_segments[1]["segment_seq"]
+    assert first_key[0] != second_key[0]
+    assert not any(
+        row["row_type"] == "state" and row["segment"] == "feed"
+        and (row["clock_id"], row["segment_seq"]) == first_key and row["input_index"] is None
+        for row in rows
+    )
+    (resumed_close_sample,) = [
+        row for row in rows if row["row_type"] == "state" and row["segment"] == "feed"
+        and (row["clock_id"], row["segment_seq"]) == second_key and row["input_index"] is None
+    ]
+    assert rows.index(resumed_close_sample) == rows.index(feed_segments[1]) - 1
+
+    events = [json.loads(line) for line in (harness.run / "events.jsonl").read_bytes().splitlines()]
+    suspend = next(i for i, row in enumerate(events) if row.get("event") == "suspend")
+    resume = next(i for i, row in enumerate(events) if row.get("event") == "resume")
+    restore = next(i for i, row in enumerate(events) if row.get("event") == "restore")
+    task_open = next(i for i, row in enumerate(events) if row.get("event") == "segment-open" and row.get("segment") == "task")
+    task_close = next(i for i, row in enumerate(events) if row.get("event") == "segment-close" and row.get("segment") == "task")
+    ended = next(i for i, row in enumerate(events) if row.get("event") == "end")
+    assert events[restore].get("segment") == "prep"
+    assert suspend < resume < restore < task_open < task_close < ended
+
+
+def test_np0_red_prep_restore_of_closed_feed_needs_no_new_feed_segment(
+    tmp_path, f1, prompt_tokenizer,
+):
+    source = _suspend_reusing_save_run(tmp_path / "closed-feed", f1)
+    code, result, meta = _score_without_exit_assertion(source, f1, prompt_tokenizer)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+
+    events = [json.loads(line) for line in (source / "events.jsonl").read_bytes().splitlines()]
+    feed_close = next(i for i, row in enumerate(events) if row.get("event") == "segment-close" and row.get("segment") == "feed")
+    save = next(i for i, row in enumerate(events) if row.get("event") == "save")
+    suspend = next(i for i, row in enumerate(events) if row.get("event") == "suspend")
+    resume = next(i for i, row in enumerate(events) if row.get("event") == "resume")
+    restore = next(i for i, row in enumerate(events) if row.get("event") == "restore")
+    task_open = next(i for i, row in enumerate(events) if row.get("event") == "segment-open" and row.get("segment") == "task")
+    asked = next(i for i, row in enumerate(events) if row.get("event") == "asked")
+    task_close = next(i for i, row in enumerate(events) if row.get("event") == "segment-close" and row.get("segment") == "task")
+    ended = next(i for i, row in enumerate(events) if row.get("event") == "end")
+    assert events[restore].get("segment") == "prep"
+    assert feed_close < save < suspend < resume < restore < task_open < asked < task_close < ended
+
+    rows = ledger.parse_metrics((source / "metrics.jsonl").read_bytes())
+    feed_segments = [
+        row for row in rows if row["row_type"] == "segment" and row["segment"] == "feed"
+    ]
+    assert len(feed_segments) == 1
+    feed_key = feed_segments[0]["clock_id"], feed_segments[0]["segment_seq"]
+    assert feed_key[0] != next(
+        row["clock_id"] for row in rows if row["row_type"] == "segment" and row["segment"] == "task"
+    )
+    assert sum(
+        row["row_type"] == "state" and row["segment"] == "feed"
+        and (row["clock_id"], row["segment_seq"]) == feed_key and row["input_index"] is None
+        for row in rows
+    ) == 1
+
+
+def test_np0_red_reopen_closed_feed_records_new_terminal_state_row(
+    tmp_path, f1, prompt_tokenizer,
+):
+    harness = _np0_harness(tmp_path / "reopened", f1)
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, "in")
+        client.ok("save", {"snapshot": "closed-feed"})
+        client.ok("restore", {"snapshot": "closed-feed", "reopen": True})
+        client.ok("end_feed")
+        for item_id in harness.asked_in("in"):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+
+    code, result, meta = _score_without_exit_assertion(harness.run, f1, prompt_tokenizer)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+
+    events = [json.loads(line) for line in (harness.run / "events.jsonl").read_bytes().splitlines()]
+    opens = [i for i, row in enumerate(events) if row.get("event") == "segment-open" and row.get("segment") == "feed"]
+    closes = [i for i, row in enumerate(events) if row.get("event") == "segment-close" and row.get("segment") == "feed"]
+    restore = next(i for i, row in enumerate(events) if row.get("event") == "restore")
+    task_open = next(i for i, row in enumerate(events) if row.get("event") == "segment-open" and row.get("segment") == "task")
+    ended = next(i for i, row in enumerate(events) if row.get("event") == "end")
+    assert len(opens) == len(closes) == 2
+    assert events[restore].get("segment") == "feed"
+    assert opens[1] < restore < closes[1] < task_open < ended
+
+    rows = ledger.parse_metrics((harness.run / "metrics.jsonl").read_bytes())
+    feed_segments = [
+        row for row in rows if row["row_type"] == "segment" and row["segment"] == "feed"
+    ]
+    assert len(feed_segments) == 2
+    assert feed_segments[0]["clock_id"] == feed_segments[1]["clock_id"]
+    assert feed_segments[0]["segment_seq"] + 1 == feed_segments[1]["segment_seq"]
+    second_key = feed_segments[1]["clock_id"], feed_segments[1]["segment_seq"]
+    restored_position, terminal_position = [
+        position for position, row in enumerate(rows)
+        if row["row_type"] == "state" and row["segment"] == "feed"
+        and (row["clock_id"], row["segment_seq"]) == second_key and row["input_index"] is None
+    ]
+    assert restored_position == terminal_position - 1
+    assert terminal_position == rows.index(feed_segments[1]) - 1
+
+
+@pytest.mark.parametrize(
+    "close", ["unended_shutdown", "end_feed_failure"],
+    ids=["unended-shutdown", "failed-first-end-feed"],
+)
+def test_np0_red_unended_feed_close_has_no_terminal_state_row(
+    tmp_path, f1, prompt_tokenizer, monkeypatch, close,
+):
+    harness = _np0_harness(tmp_path / close, f1)
+    if close == "end_feed_failure":
+        def fail_end_feed(_adapter):
+            raise ContractError("INTERNAL", "scripted end_feed failure")
+
+        monkeypatch.setattr(TransformerAdapter, "end_feed", fail_end_feed)
+
+    pieces = harness.stream[:harness.cuts["in"]["pieces"]]
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("experience_add", {"pieces": [_piece_row(harness, piece) for piece in pieces]})
+        if close == "end_feed_failure":
+            response = client.send("end_feed")
+            assert response.error is not None
+        client.ok("shutdown")
+    harness.write_carried()
+
+    code, result, meta = _score_without_exit_assertion(harness.run, f1, prompt_tokenizer)
+    assert code == 3
+    assert result["invalid_reasons"]
+    assert meta["ledger_checks"]["made_texts"] is True
+    done = json.loads((harness.run / records.DONE_NAME).read_bytes())
+    assert done["status"] == "INVALID"
+    events = [json.loads(line) for line in (harness.run / "events.jsonl").read_bytes().splitlines()]
+    failures = [
+        (i, row) for i, row in enumerate(events)
+        if row.get("event") == "group-failed" and "end_feed" in row.get("reason", "")
+    ]
+    closed = next(
+        i for i, row in enumerate(events)
+        if row.get("event") == "segment-close" and row.get("segment") == "feed"
+    )
+    if close == "end_feed_failure":
+        ((failure_index, _),) = failures
+        assert failure_index < closed
+    else:
+        assert failures == []
+
+    rows = ledger.parse_metrics((harness.run / "metrics.jsonl").read_bytes())
+    (feed_segment,) = [
+        row for row in rows if row["row_type"] == "segment" and row["segment"] == "feed"
+    ]
+    key = feed_segment["clock_id"], feed_segment["segment_seq"]
+    assert not any(
+        row["row_type"] == "state" and row["segment"] == "feed"
+        and (row["clock_id"], row["segment_seq"]) == key and row["input_index"] is None
+        for row in rows
+    )
+
+
+def test_np0_reopened_feed_can_suspend_with_only_the_restore_state_sample(
+    tmp_path, f1, prompt_tokenizer,
+):
+    harness = _np0_harness(tmp_path / "reopened-suspension", f1)
+    suspend_arguments = {
+        **harness.arguments,
+        "config": replace(harness.arguments["config"], on_shutdown="suspend"),
+    }
+    with doubles.running(**suspend_arguments) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, "in")
+        client.ok("save", {"snapshot": "closed-feed"})
+        client.ok("restore", {"snapshot": "closed-feed", "reopen": True})
+        client.ok("shutdown")
+
+    suspension = runtime_session.read_suspension(harness.run)
+    assert suspension.event["snapshot"] == "closed-feed"
+    reopened = suspension.rows[-1]
+    assert reopened["row_type"] == "segment" and reopened["segment"] == "feed"
+    reopened_key = reopened["clock_id"], reopened["segment_seq"]
+    assert [row["row_type"] for row in suspension.rows
+            if (row["clock_id"], row["segment_seq"]) == reopened_key] == ["state", "segment"]
+
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("restore")
+        client.ok("end_feed")
+        for item_id in harness.asked_in("in"):
+            assert harness.ask(client, item_id).error is None
+        client.ok("shutdown")
+    harness.write_carried()
+
+    rows = ledger.parse_metrics((harness.run / "metrics.jsonl").read_bytes())
+    assert sum(row["row_type"] == "segment" and row["segment"] == "feed" for row in rows) == 2
+    code, result, meta = _score_without_exit_assertion(harness.run, f1, prompt_tokenizer)
+    assert code == 0 and result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+
+
+@pytest.mark.parametrize("change", ["restore-open", "rebuild"])
+def test_np0_resumed_task_confirms_a_preceding_end_feed_sample(
+    tmp_path, f1, prompt_tokenizer, change,
+):
+    harness = _np0_harness(tmp_path / "source", f1)
+    suspend_arguments = {
+        **harness.arguments,
+        "config": replace(harness.arguments["config"], on_shutdown="suspend"),
+    }
+    piece = harness.stream[0]
+    with doubles.running(**suspend_arguments) as client:
+        client.ok("session_start", harness.payload)
+        if change == "restore-open":
+            client.ok("experience_add", {"pieces": [_piece_row(harness, piece)]})
+            client.ok("save", {"snapshot": "open-feed"})
+            client.ok("restore", {"snapshot": "open-feed"})
+        else:
+            harness.feed(client, "in")
+            client.ok("source_retract", {"root_id": root_id(piece.piece_id, piece.text), "reopen": True})
+        client.ok("end_feed")
+        client.ok("save", {"snapshot": "closed-feed"})
+        client.ok("shutdown")
+
+    suspended = runtime_session.read_suspension(harness.run)
+    assert suspended.event["snapshot"] == "closed-feed"
+    sample, segment = suspended.rows[-2:]
+    assert sample["row_type"] == "state" and sample["input_index"] is None
+    assert segment["row_type"] == "segment" and segment["segment"] == "feed"
+    assert segment["n_inputs"] == int(change == "restore-open")
+
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("restore")
+        client.ok("end_feed")
+        for item_id in harness.asked_in("in"):
+            assert harness.ask(client, item_id).error is None
+        client.ok("shutdown")
+    harness.write_carried()
+    code, result, meta = _score_without_exit_assertion(harness.run, f1, prompt_tokenizer)
+    assert code == 0 and result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+
+    run = copy_run(harness.run, tmp_path / "missing-terminal-row")
+    rows = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    stop = len(suspended.rows)
+    assert rows.pop(stop - 2) == sample
+    _write_rebound_metrics(run, rows)
+    prefix = b"".join((run / "metrics.jsonl").read_bytes().splitlines(keepends=True)[:stop - 1])
+
+    def rebind_suspension(events):
+        suspend = next(event for event in events if event["event"] == "suspend")
+        suspend["metrics_sha256"] = canon.sha256_hex(prefix)
+        return events
+
+    _edit_jsonl(run / "events.jsonl", rebind_suspension)
+    _rebind_suspend_prefix(run)
+    _assert_integrity_rejected(*_score_without_exit_assertion(run, f1, prompt_tokenizer))

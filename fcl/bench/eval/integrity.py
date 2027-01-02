@@ -727,7 +727,8 @@ def _np0_ask_failed(events: Sequence[Mapping], event_index: int) -> bool:
 
 def _np0_validate_raw_call(
     raw: Mapping, row: Mapping, *, completed: bool = False, max_new_tokens: int | None = None,
-    top_count: int | None = None,
+    output_size: int | None = None,
+    check_probability_mass: bool = False,
 ) -> None:
     """Validate one np0 raw backend record and bind its counts to its meter row."""
     kind = row.get("call_kind")
@@ -779,10 +780,12 @@ def _np0_validate_raw_call(
         return
 
     token_ids, top_logprobs = raw["token_ids"], raw["top_logprobs"]
+    top_count = min(5, output_size) if output_size is not None else None
     if (
         not isinstance(raw["text"], str)
         or not isinstance(token_ids, list)
         or any(not _nonnegative_exact(token) for token in token_ids)
+        or (output_size is not None and any(token >= output_size for token in token_ids))
         or not isinstance(top_logprobs, list)
         or len(top_logprobs) != len(token_ids)
         or any(
@@ -790,6 +793,7 @@ def _np0_validate_raw_call(
             or any(
                 not isinstance(pair, list) or len(pair) != 2
                 or not _nonnegative_exact(pair[0])
+                or (output_size is not None and pair[0] >= output_size)
                 or (pair[1] is not None and not _finite_number(pair[1]))
                 for pair in top
             )
@@ -804,23 +808,10 @@ def _np0_validate_raw_call(
             not _positive_exact(max_new_tokens) or len(token_ids) > max_new_tokens
             or not _positive_exact(row.get("n_forward")) or row["n_forward"] > max_new_tokens
         ))
+        or (top_count is not None and any(len(top) != top_count for top in top_logprobs))
         or (completed and (
             not token_ids or not _positive_exact(row.get("n_forward"))
             or row["n_forward"] != len(token_ids)
-            or any(
-                not _finite_number(pair[1]) or pair[1] > 0.0
-                for top in top_logprobs for pair in top
-            )
-            or (top_count is not None and any(len(top) != top_count for top in top_logprobs))
-            or any(
-                len({pair[0] for pair in top}) != len(top)
-                or any(
-                    prior[1] < current[1]
-                    or (prior[1] == current[1] and prior[0] > current[0])
-                    for prior, current in zip(top, top[1:])
-                )
-                for top in top_logprobs
-            )
         ))
         or (not completed and (
             not _positive_exact(row.get("n_forward"))
@@ -828,6 +819,27 @@ def _np0_validate_raw_call(
         ))
     ):
         raise FormatError("np0 generate raw fields differ from their metric row")
+
+    for top in top_logprobs:
+        scores = [pair[1] for pair in top]
+        if any(score is None for score in scores):
+            # The backend serializes non-finite scores before raising INTERNAL.
+            if completed:
+                raise FormatError("np0 generate raw fields differ from their metric row")
+            continue
+        if (
+            any(score > 0.0 for score in scores)
+            or len({pair[0] for pair in top}) != len(top)
+            or any(
+                prior[1] < current[1]
+                or (prior[1] == current[1] and prior[0] > current[0])
+                for prior, current in zip(top, top[1:])
+            )
+            or (check_probability_mass and (
+                math.fsum(math.exp(score) for score in scores) > 1.0 + 1e-4
+            ))
+        ):
+            raise FormatError("np0 generate raw fields differ from their metric row")
 
 
 def _np0_key(value: object, what: str) -> Mapping:
@@ -1174,6 +1186,53 @@ def _np0_event_segment_key(
     return binding[0]
 
 
+def _np0_required_feed_close_samples(
+    events: Sequence[Mapping], closes_with_input_after_restore: Collection[int],
+) -> set[int]:
+    """Find feed closes whose later events establish a successful end_feed."""
+    required: set[int] = set()
+    # Checkpoints can preserve a known unended feed or carry a feed close
+    # that must have had a sample if a restored task later proves it ended.
+    saves: dict[str, tuple[bool, int | None]] = {}
+    feed_unended = True
+    last_close = None
+    restored_close = None
+    for index, event in enumerate(events):
+        name, segment = event.get("event"), event.get("segment")
+        if name == "segment-close" and segment == "feed":
+            last_close = index
+            # Shutdown can omit a sample while keeping the feed-ended flag of
+            # a restored bundle. Only a known unended feed proves otherwise.
+            restored_close = index if feed_unended or index in closes_with_input_after_restore else None
+            feed_unended = False
+        elif name == "segment-open" and segment in ("feed", "task"):
+            if last_close is not None:
+                required.add(last_close)
+            if segment == "task" and restored_close is not None:
+                required.add(restored_close)
+            # A newly opened feed takes any saved flag at its restore event.
+            feed_unended = segment == "feed"
+            last_close = restored_close = None
+        elif name == "rebuild":
+            feed_unended = True
+        elif name == "save":
+            bundle = event.get("bundle_sha256")
+            if isinstance(bundle, str):
+                saves[bundle] = feed_unended, restored_close
+        elif name == "restore":
+            bundle = event.get("bundle_sha256")
+            feed_unended, saved_close = (
+                saves.get(bundle, (False, None)) if isinstance(bundle, str) else (False, None)
+            )
+            restored_close = saved_close if segment == "prep" else None
+        elif name in ("suspend", "resume"):
+            feed_unended = True
+            last_close = restored_close = None
+        elif name == "end" and event.get("status") == "OK" and last_close is not None:
+            required.add(last_close)
+    return required
+
+
 def _np0_boundary_state_rows(
     found: Records,
     event_segments: Mapping[int, tuple[tuple[str, int], str, str | None]],
@@ -1187,11 +1246,15 @@ def _np0_boundary_state_rows(
         for position, row in enumerate(found.rows) if row["row_type"] == "segment"
     }
     feed_rows: dict[tuple[str, int], list[tuple[int, Mapping]]] = {}
+    last_input: dict[tuple[str, int], int] = {}
     prep_rows = []
     for position, row in enumerate(found.rows):
-        if row["row_type"] != "state" or row["input_index"] is not None:
+        if row["row_type"] != "state":
             continue
         key = row["clock_id"], row["segment_seq"]
+        if row["input_index"] is not None:
+            last_input[key] = position
+            continue
         if row["root_id"] is not None or row["piece_id"] is not None:
             raise FormatError("np0 unnumbered state row names an input")
         if row["segment"] == "prep":
@@ -1218,8 +1281,10 @@ def _np0_boundary_state_rows(
         else:
             raise FormatError("np0 restore or rebuild is outside a feed or prep segment")
 
+    sampled_closes: set[int] = set()
+    closes_with_input_after_restore: set[int] = set()
     bound: dict[int, tuple[int, Mapping]] = {}
-    for key, segment, _, _, _, closed in segment_intervals:
+    for key, segment, _, close_index, _, closed in segment_intervals:
         if segment["segment"] != "feed":
             continue
         state_rows = feed_rows.pop(key, [])
@@ -1230,15 +1295,24 @@ def _np0_boundary_state_rows(
             position, row = state_rows[-1]
             if position != segment_positions[key] - 1 or row["state_bytes"] != closed["state_bytes"]:
                 raise FormatError("np0 final feed state row does not match its segment close")
+            sampled_closes.add(close_index)
             state_rows = state_rows[:-1]
         if len(state_rows) != len(boundary_events):
             raise FormatError("np0 feed state rows do not match restore and rebuild events")
+        last_restore = None
         for (event_index, event), (position, row) in zip(boundary_events, state_rows, strict=True):
             if event.get("state_bytes") != row["state_bytes"]:
                 raise FormatError("np0 restore or rebuild state bytes differ from their state row")
             bound[event_index] = position, row
+            if event["event"] == "restore":
+                last_restore = position
+        if last_restore is not None and last_input.get(key, -1) > last_restore:
+            closes_with_input_after_restore.add(close_index)
     if feed_rows:
         raise FormatError("np0 feed state row has no closed feed segment")
+    required_closes = _np0_required_feed_close_samples(found.events, closes_with_input_after_restore)
+    if required_closes - sampled_closes:
+        raise FormatError("np0 end_feed has no final feed state row")
 
     # A fresh run samples empty state once. Resume samples the restored state
     # when restore closes prep; it does not add a second empty-state row.
@@ -1657,17 +1731,13 @@ def _np0_operations(
             raise FormatError("np0 has non-probe calls outside a matching failed operation")
         partial_call_indices.add(tail[-1]["call_index"])
 
-    # The production loader seals all four files. Lightweight backends may
-    # record fewer candidates and do not seal this complete model file set.
+    # The production loader seals all four files. Lightweight backends can
+    # report fewer candidates and use unnormalized ranking scores.
     model_files = run.manifest["model"]["files"]
     loader_files = {"config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"}
-    top_count = None
-    if loader_files <= model_files.keys():
-        vocab_size = getattr(tokenizer, "vocab_size", None)
-        if _positive_exact(vocab_size):
-            # The logits can have a different width from the tokenizer vocabulary.
-            output_size = getattr(tokenizer, "model_vocab_size", None)
-            top_count = min(5, output_size if _positive_exact(output_size) else vocab_size)
+    production_model = loader_files <= model_files.keys()
+    model_vocab_size = getattr(tokenizer, "model_vocab_size", None) if production_model else None
+    output_size = model_vocab_size if _positive_exact(model_vocab_size) else None
     for call_index, raw in raw_by_call.items():
         row = metrics_by_call[call_index]
         completed = call_index not in partial_call_indices
@@ -1676,7 +1746,8 @@ def _np0_operations(
             else np0_lifecycle.ABSTRACTION_MAX_NEW_TOKENS
         ) if row["call_kind"] == "generate" else None
         _np0_validate_raw_call(
-            raw, row, completed=completed, max_new_tokens=limit, top_count=top_count,
+            raw, row, completed=completed, max_new_tokens=limit,
+            output_size=output_size, check_probability_mass=production_model,
         )
         if tokenizer is not None and limit is not None:
             _np0_check_generation_text(
@@ -2467,6 +2538,9 @@ def _check_np0_integrity(
     apply_due_restores(event_index=len(found.events))
     _np0_check_feed_close_sizes(found, segment_intervals, states_by_digest)
     _np0_check_made_links(run, operations, raw_by_call, derived_lines, found.events)
+    _np0_check_suspension_history(
+        run, found, operations, derived_lines, ask_attempts, segment_intervals, boundary_state_rows,
+    )
     verified = _Np0Verified(
         tuple(operations), raw_by_call, ask_states, derived_lines, tuple(ask_attempts),
         ({digest: candidates[0] for digest, candidates in states_by_digest.items() if candidates}
@@ -2489,48 +2563,156 @@ def _np0_question_context(
     return heads, observed, tuple(head.abstraction for head in heads)
 
 
-def _np0_check_suspension_history(run: Run, found: Records) -> None:
-    """Verify the raw event history and append-only file prefixes at each suspend."""
+def _np0_suspension_prefix_counts(
+    found: Records,
+    operations: Sequence[_Np0Operation],
+    derived_lines: Sequence[Mapping],
+    ask_attempts: Sequence[Mapping],
+    segment_intervals: Sequence[tuple[tuple[str, int], Mapping, int, int, Mapping, Mapping]],
+    boundary_state_rows: Mapping[int, tuple[int, Mapping]],
+) -> tuple[dict[int, tuple[int, ...]], list[tuple[str, str, int]]]:
+    """Count writes at verified boundaries, in suspension-file order."""
+    rows = found.rows
+    if rows is None:
+        raise FormatError("np0 suspension history requires a readable run ledger")
+    row_positions = {id(row): index for index, row in enumerate(rows)}
+    segment_closes = {key: close for key, _, _, close, _, _ in segment_intervals}
+    metric_stops = {
+        close: row_positions[id(segment)] + 1 for _, segment, _, close, _, _ in segment_intervals
+    }
+    # Initial prep and prep restores write a state row immediately followed
+    # by their segment row. Use their start or restore event as the anchor.
+    metric_stops.update(
+        (event_index, position + 2) for event_index, (position, row) in boundary_state_rows.items()
+        if row["segment"] == "prep"
+    )
+
+    decisions_at: Counter[int] = Counter()
+    for operation in operations:
+        if operation.event_index is not None:
+            decisions_at[operation.event_index] += 1
+        else:
+            state = operation.state_row
+            if state is None:
+                raise FormatError("np0 feed decision has no state boundary")
+            decisions_at[segment_closes[state["clock_id"], state["segment_seq"]]] += 1
+
+    feed_calls_at = {
+        row["call_index"]: segment_closes[row["clock_id"], row["segment_seq"]]
+        for row in rows if row["row_type"] == "call" and row["segment"] == "feed"
+    }
+    asks_at = {
+        (attempt["item_id"], attempt["tier"], attempt["ask_index"]): attempt["event_index"]
+        for attempt in ask_attempts
+    }
+    derived_at: Counter[int] = Counter()
+    reasks_at: dict[int, tuple[str, str, int]] = {}
+    answered: set[tuple[str, str]] = set()
+    for line in derived_lines:
+        if line["kind"] == "made":
+            derived_at[feed_calls_at[line["call_index"]]] += 1
+        else:
+            item = line["item_id"], line["tier"]
+            key = (*item, line["ask_index"])
+            anchor = asks_at[key]
+            derived_at[anchor] += 1
+            # Validated contexts identify successful asks. The first answer
+            # for an item and tier goes to predictions, later ones to reasks.
+            if item in answered:
+                reasks_at[anchor] = key
+            answered.add(item)
+
+    counts = {}
+    reask_keys = []
+    metric_count = call_count = decision_count = derived_count = 0
+    for event_index, event in enumerate(found.events):
+        stop = metric_stops.get(event_index)
+        if stop is not None:
+            if stop <= metric_count:
+                raise FormatError("np0 suspension metrics boundaries are out of order")
+            call_count += sum(row["row_type"] == "call" for row in rows[metric_count:stop])
+            metric_count = stop
+        decision_count += decisions_at[event_index]
+        derived_count += derived_at[event_index]
+        if event_index in reasks_at:
+            reask_keys.append(reasks_at[event_index])
+        if event.get("event") == "suspend":
+            counts[event_index] = metric_count, call_count, decision_count, derived_count, len(reask_keys)
+    return counts, reask_keys
+
+
+def _np0_check_suspension_history(
+    run: Run,
+    found: Records,
+    operations: Sequence[_Np0Operation],
+    derived_lines: Sequence[Mapping],
+    ask_attempts: Sequence[Mapping],
+    segment_intervals: Sequence[tuple[tuple[str, int], Mapping, int, int, Mapping, Mapping]],
+    boundary_state_rows: Mapping[int, tuple[int, Mapping]],
+) -> None:
+    """Verify the raw event history and exact append-only file prefixes at each suspend."""
     if not found.events_of("suspend"):
         return
+    counts, reask_keys = _np0_suspension_prefix_counts(
+        found, operations, derived_lines, ask_attempts, segment_intervals, boundary_state_rows,
+    )
     suspensions = []
     prefix = hashlib.sha256()
     try:
         with (run.path / records.EVENTS_NAME).open("rb") as stream:
-            for line in stream:
-                event = parse_json(line)
-                if isinstance(event, Mapping) and event.get("event") == "suspend":
-                    if not line.endswith(b"\n") or event.get("events_sha256") != prefix.hexdigest():
+            for index, line in enumerate(stream):
+                if index in counts:
+                    event = found.events[index]
+                    if (
+                        not line.endswith(b"\n") or parse_json(line) != event
+                        or event.get("events_sha256") != prefix.hexdigest()
+                    ):
                         raise FormatError("np0 suspension event history hash differs")
-                    suspensions.append(event)
+                    suspensions.append((event, counts[index]))
                 prefix.update(line)
+        if len(suspensions) != len(counts):
+            raise FormatError("np0 suspension event history is incomplete")
 
         # Prediction snapshots are rewritten. These files only append whole
-        # lines, so one forward scan per file also enforces suspension order.
-        for field, name, optional in (
+        # lines, so each file can be scanned once through its exact cutoffs.
+        for column, (field, name, optional) in enumerate((
             ("metrics_sha256", METRICS_NAME, False),
             ("calls_sha256", CALLS_NAME, False),
             ("model_records_sha256", MODEL_RECORDS_NAME, True),
             ("derived_sha256", DERIVED_NAME, True),
             ("reasks_sha256", REASKS_NAME, False),
-        ):
-            first = next(
-                (index for index, event in enumerate(suspensions) if not optional or field in event),
-                len(suspensions),
-            )
-            hashes = [event.get(field) for event in suspensions[first:]]
+        )):
+            hashes = []
+            for event, line_counts in suspensions:
+                count = line_counts[column]
+                if optional and count == 0:
+                    if field in event:
+                        raise FormatError(f"np0 suspension {field} has no preceding writes")
+                    continue
+                digest = event.get(field)
+                if digest is None:
+                    raise FormatError(f"np0 suspension is missing {field}")
+                hashes.append((count, digest))
             if not hashes:
                 continue
             prefix = hashlib.sha256()
-            if optional and (None in hashes or prefix.hexdigest() in hashes):
-                raise FormatError(f"np0 suspension {field} must name a nonempty file prefix")
+            consumed = 0
             with (run.path / name).open("rb") as stream:
-                for digest in hashes:
-                    while prefix.hexdigest() != digest:
+                for count, digest in hashes:
+                    while consumed < count:
                         line = stream.readline()
                         if not line.endswith(b"\n"):
-                            raise FormatError(f"np0 suspension {field} does not match a file prefix")
+                            raise FormatError(f"np0 suspension {field} is missing preceding lines")
+                        if name == REASKS_NAME:
+                            reask = parse_json(line)
+                            if not isinstance(reask, Mapping) or (
+                                reask.get("item_id"), reask.get("tier"), reask.get("ask_index")
+                            ) != reask_keys[consumed]:
+                                raise FormatError("np0 suspension reasks differ from prior answers")
                         prefix.update(line)
+                        consumed += 1
+                    if prefix.hexdigest() != digest:
+                        raise FormatError(f"np0 suspension {field} does not match its boundary prefix")
     except OSError as error:
         raise FormatError(f"np0 suspension history cannot be read ({told(error)})") from None
 
@@ -2686,6 +2868,8 @@ def _np0_check_event_boundaries(
             ):
                 raise FormatError("np0 checkpoint identity is invalid")
             if name == "suspend":
+                if event_index in event_segments:
+                    raise FormatError("np0 suspension is inside an open segment")
                 if digest != current_pair[0]:
                     raise FormatError("np0 suspension differs from the active state boundary")
                 if event.get("manifest_sha256") != run.manifest_sha256:
@@ -2787,7 +2971,6 @@ def _np0_check_event_boundaries(
                 feed_save_floor = position
     if pending_resume_restore is not None:
         raise FormatError("np0 resumed run has no initial prep restore")
-    _np0_check_suspension_history(run, found)
 
 
 def _np0_context_records_match(
