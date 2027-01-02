@@ -715,7 +715,7 @@ def _np0_ask_failed(events: Sequence[Mapping], event_index: int) -> bool:
     )
 
 
-def _np0_validate_raw_call(raw: Mapping, row: Mapping) -> None:
+def _np0_validate_raw_call(raw: Mapping, row: Mapping, *, completed: bool = False) -> None:
     """Validate one np0 raw backend record and bind its counts to its meter row."""
     kind = row.get("call_kind")
     common = {
@@ -782,6 +782,12 @@ def _np0_validate_raw_call(raw: Mapping, row: Mapping) -> None:
         or not _nonnegative_exact(raw["retry_index"])
         or raw["retry_index"] != row.get("retry_index")
         or len(token_ids) != row["tokens_out"]
+        or any(token != top[0][0] for token, top in zip(token_ids, top_logprobs, strict=True))
+        or (not token_ids and raw["text"])
+        or (completed and (
+            not token_ids or not _positive_exact(row.get("n_forward"))
+            or row["n_forward"] != len(token_ids)
+        ))
     ):
         raise FormatError("np0 generate raw fields differ from their metric row")
 
@@ -1253,11 +1259,8 @@ def _np0_operations(
         row["call_index"]: row for row in rows
         if row["row_type"] == "call"
     }
-    for call_index, raw in raw_by_call.items():
-        metric = metrics_by_call.get(call_index)
-        if metric is None:
-            raise FormatError("np0 raw call has no matching metric row")
-        _np0_validate_raw_call(raw, metric)
+    if set(raw_by_call) != set(metrics_by_call):
+        raise FormatError("np0 raw calls do not match the metrics call rows")
     segments = {
         (row["clock_id"], row["segment_seq"]): row["tier"]
         for row in rows if row["row_type"] == "segment"
@@ -1286,6 +1289,7 @@ def _np0_operations(
         elif any(row["item_or_piece_id"] is not None for row in calls):
             raise FormatError("np0 replay call range must not name an input piece")
         operations.append(_Np0Operation(decision, calls, raws))
+    partial_generate_index: int | None = None
     if cursor != len(nonprobe):
         tail = nonprobe[cursor:]
         if not tail:
@@ -1359,6 +1363,13 @@ def _np0_operations(
             )
         if not matched_failure:
             raise FormatError("np0 has non-probe calls outside a matching failed operation")
+        if tail[-1]["call_kind"] == "generate":
+            partial_generate_index = tail[-1]["call_index"]
+
+    for call_index, raw in raw_by_call.items():
+        row = metrics_by_call[call_index]
+        completed = not row["probe"] and call_index != partial_generate_index
+        _np0_validate_raw_call(raw, row, completed=completed)
 
     feed_ops = [op for op in operations if op.record["op"] == "feed_piece"]
     feed_states = [
@@ -1830,44 +1841,47 @@ def _np0_check_made_links(
     events: Sequence[Mapping],
 ) -> None:
     expected = _np0_expected_made(operations, raw_by_call)
+    expected_order: list[tuple[str, object]] = []
+    made_index = 0
+    for operation in operations:
+        op = operation.record["op"]
+        if op in ("feed_piece", "retract_source", "replace_source"):
+            for step in operation.record["steps"]:
+                abstraction = step["abstraction"]
+                if abstraction["status"] == "accepted":
+                    made_index += 1
+                    expected_order.append(("made", made_index))
+        elif op == "ask":
+            if operation.event_index is None or operation.tier is None or operation.ask_index is None:
+                raise FormatError("np0 ask operation has no validated event binding")
+            if not _np0_ask_failed(events, operation.event_index):
+                expected_order.append(("context", (
+                    operation.record["item_id"], operation.tier, operation.ask_index,
+                )))
+
     actual_by_call: dict[int, Mapping] = {}
-    actual_call_order = []
+    actual_order = []
     for line in derived_lines:
         if line.get("kind") != "made":
+            actual_order.append(("context", (line["item_id"], line["tier"], line["ask_index"])))
             continue
         call_index = line["call_index"]
         if call_index in actual_by_call or "publication" in line:
             raise FormatError("np0 made records need unique non-publication calls")
         actual_by_call[call_index] = line
-        actual_call_order.append(call_index)
+        actual_order.append(("made", line["index"]))
+    if actual_order != expected_order:
+        raise FormatError("np0 made and context records do not preserve operation order")
     if set(actual_by_call) != set(expected):
         raise FormatError("np0 accepted generations and made records do not match")
-    if actual_call_order != list(expected):
-        raise FormatError("np0 made records do not preserve generation order")
-    for call_index, wanted in expected.items():
+    for made_index, (call_index, wanted) in enumerate(expected.items(), 1):
         actual = actual_by_call[call_index]
-        if any(actual.get(name) != wanted[name] for name in (
+        if actual.get("index") != made_index or any(actual.get(name) != wanted[name] for name in (
             "tier", "call_index", "trim", "root_ids", "text", "text_sha256",
         )):
             raise FormatError("np0 made record differs from its accepted generation")
         if len(set(actual["root_ids"])) != len(actual["root_ids"]):
             raise FormatError("np0 made record repeats a source root")
-
-    expected_contexts = []
-    for operation in operations:
-        if operation.record["op"] != "ask":
-            continue
-        if operation.event_index is None or operation.tier is None or operation.ask_index is None:
-            raise FormatError("np0 ask operation has no validated event binding")
-        if _np0_ask_failed(events, operation.event_index):
-            continue
-        expected_contexts.append((operation.record["item_id"], operation.tier, operation.ask_index))
-    actual_contexts = [
-        (line["item_id"], line["tier"], line["ask_index"])
-        for line in derived_lines if line["kind"] == "context"
-    ]
-    if actual_contexts != expected_contexts:
-        raise FormatError("np0 question contexts must match successful asks in order")
 
 
 def _check_np0_integrity(
@@ -1879,11 +1893,13 @@ def _check_np0_integrity(
 ) -> _Np0Verified:
     segment_intervals = _np0_segment_intervals(found)
     event_segments = _np0_event_segment_map(found, segment_intervals)
+    boundary_state_rows = _np0_boundary_state_rows(found, event_segments)
     operations, raw_by_call = _np0_operations(
         run, found, segment_intervals=segment_intervals, event_segments=event_segments,
     )
     _np0_check_event_boundaries(
         run, found, operations, segment_intervals=segment_intervals, event_segments=event_segments,
+        boundary_state_rows=boundary_state_rows,
     )
     derived_lines = _np0_derived_lines(run)
     source_by_root = _np0_source_map(world)
@@ -1898,7 +1914,6 @@ def _check_np0_integrity(
     live_roots: list[str] | None = []
     states_by_digest: dict[str, list[np0_records.Np0State]] = {last_digest: [state]}
     ask_states: dict[tuple[str, str, int], np0_records.Np0State | None] = {}
-    boundary_state_rows = _np0_boundary_state_rows(found, event_segments)
     row_positions = {id(row): index for index, row in enumerate(found.rows or ())}
     prep_rows = [
         row for row in found.rows or ()
@@ -2118,6 +2133,7 @@ def _np0_check_event_boundaries(
     *,
     segment_intervals: Sequence[tuple[tuple[str, int], Mapping, int, int, Mapping, Mapping]] | None = None,
     event_segments: Mapping[int, tuple[tuple[str, int], str, str | None]] | None = None,
+    boundary_state_rows: Mapping[int, tuple[int, Mapping]] | None = None,
 ) -> None:
     if found.rows is None:
         raise FormatError("np0 event boundaries require a readable run ledger")
@@ -2127,7 +2143,10 @@ def _np0_check_event_boundaries(
         segment_intervals = _np0_segment_intervals(found)
     if event_segments is None:
         event_segments = _np0_event_segment_map(found, segment_intervals)
+    if boundary_state_rows is None:
+        boundary_state_rows = _np0_boundary_state_rows(found, event_segments)
     initial_digest = np0_records.state_digest(np0_records.empty_state())
+    initial_size = np0_records.state_size(np0_records.empty_state()).state_bytes
     start = found.events[0]
     if (
         start.get("manifest_sha256") != run.manifest_sha256
@@ -2135,24 +2154,42 @@ def _np0_check_event_boundaries(
     ):
         raise FormatError("np0 start event does not name the sealed empty state")
 
-    op_segments: dict[tuple[str, int], list[tuple[int, str]]] = {}
-    for operation_index, operation in enumerate(operations):
-        segment_id = None
-        if operation.record["op"] == "feed_piece" and operation.state_row is not None:
-            segment_id = operation.state_row["clock_id"], operation.state_row["segment_seq"]
-        elif operation.calls:
-            segment_id = operation.calls[0]["clock_id"], operation.calls[0]["segment_seq"]
-        elif operation.event_index is not None and operation.tier is not None:
-            binding = event_segments.get(operation.event_index)
-            if binding is not None and binding[2] == operation.tier:
-                segment_id = binding[0]
-        if segment_id is not None:
-            op_segments.setdefault(segment_id, []).append((operation_index, operation.record["state_after"]))
+    row_positions = {id(row): position for position, row in enumerate(found.rows)}
+    feed_inputs: dict[tuple[str, int], list[tuple[int, str, int]]] = {}
+    for operation in operations:
+        if operation.record["op"] != "feed_piece" or operation.state_row is None:
+            continue
+        row = operation.state_row
+        key = row["clock_id"], row["segment_seq"]
+        state_bytes = row.get("state_bytes")
+        if not _nonnegative_exact(state_bytes):
+            raise FormatError("np0 feed input has an invalid state size")
+        feed_inputs.setdefault(key, []).append((
+            row_positions[id(row)], operation.record["state_after"], state_bytes,
+        ))
+    for inputs in feed_inputs.values():
+        inputs.sort(key=lambda entry: entry[0])
 
+    feed_anchors: dict[tuple[str, int], list[tuple[int, int]]] = {}
+    for event_index, (position, row) in boundary_state_rows.items():
+        if found.events[event_index].get("event") not in ("restore", "rebuild"):
+            continue
+        binding = event_segments.get(event_index)
+        if binding is None or binding[1] != "feed":
+            continue
+        feed_anchors.setdefault(binding[0], []).append((event_index, position))
+    for anchors in feed_anchors.values():
+        anchors.sort(key=lambda entry: entry[0])
+
+    interval_by_open = {entry[2]: entry for entry in segment_intervals}
     interval_by_close = {close_index: entry for entry in segment_intervals
                          for close_index in (entry[3],)}
-    checkpoints: dict[str, tuple[str, str]] = {}
-    current_digest = initial_digest
+    checkpoints: dict[str, tuple[str, str, int]] = {}
+    current_pair = initial_digest, initial_size
+    feed_key: tuple[str, int] | None = None
+    feed_epoch_position = -1
+    feed_epoch_pair = current_pair
+    feed_save_floor = -1
     for event_index, event in enumerate(found.events):
         name = event.get("event")
         if name == "start":
@@ -2166,79 +2203,132 @@ def _np0_check_event_boundaries(
                     continue
                 raise FormatError("np0 boundary event has no valid state digest")
         if name == "segment-open":
-            if event["state_digest"] != current_digest:
+            if event["state_digest"] != current_pair[0]:
                 raise FormatError("np0 segment open does not match the preceding state boundary")
+            if event.get("segment") == "feed":
+                interval = interval_by_open.get(event_index)
+                if interval is None:
+                    raise FormatError("np0 feed open has no metrics segment")
+                feed_key = interval[0]
+                feed_epoch_position = -1
+                feed_epoch_pair = current_pair
+                feed_save_floor = feed_epoch_position
+            else:
+                feed_key = None
         elif name == "rebuild":
-            current_digest = event["state_digest"]
+            boundary = boundary_state_rows.get(event_index)
+            if boundary is None:
+                raise FormatError("np0 rebuild has no matching feed state row")
+            position, row = boundary
+            if not _nonnegative_exact(row.get("state_bytes")):
+                raise FormatError("np0 rebuild has an invalid state size")
+            current_pair = event["state_digest"], row["state_bytes"]
+            binding = event_segments.get(event_index)
+            if binding is not None and binding[1] == "feed":
+                if feed_key != binding[0] or position < feed_epoch_position:
+                    raise FormatError("np0 rebuild state row is outside the active feed order")
+                feed_epoch_position = position
+                feed_epoch_pair = current_pair
+                feed_save_floor = position
         elif name == "asked":
-            if event.get("state_digest") is not None and event["state_digest"] != current_digest:
+            if event.get("state_digest") is not None and event["state_digest"] != current_pair[0]:
                 raise FormatError("np0 asked event does not match the active state boundary")
         elif name == "segment-close":
             interval = interval_by_close.get(event_index)
             if interval is None:
                 raise FormatError("np0 close event has no metrics segment")
             segment_id, row, open_index, close_index, opened, closed = interval
-            opening_digest = opened["state_digest"]
-            operation_states = [digest for _, digest in op_segments.get(segment_id, ())]
             if row["segment"] == "task":
+                opening_digest = opened["state_digest"]
                 task_asks = [
                     prior for index, prior in enumerate(found.events)
                     if open_index < index < close_index and prior.get("event") == "asked"
                     and prior.get("tier") == row["tier"] and isinstance(prior.get("state_digest"), str)
                 ]
-                if any(prior["state_digest"] != opening_digest for prior in task_asks):
+                if (
+                    any(prior["state_digest"] != opening_digest for prior in task_asks)
+                    or closed["state_digest"] != opening_digest
+                    or closed["state_digest"] != current_pair[0]
+                ):
                     raise FormatError("np0 task ask changed its segment state")
-                expected = opening_digest
             else:
-                restores = [
-                    prior for index, prior in enumerate(found.events)
-                    if open_index < index < close_index and prior.get("event") == "restore"
-                    and prior.get("tier") == row["tier"] and isinstance(prior.get("state_digest"), str)
-                ]
-                expected = operation_states[-1] if operation_states else opening_digest
-                if restores:
-                    allowed = {expected, restores[-1]["state_digest"]}
-                    if closed["state_digest"] not in allowed:
-                        raise FormatError("np0 feed close differs from its final operation or restore")
-                    expected = closed["state_digest"]
-                elif closed["state_digest"] != expected:
-                    raise FormatError("np0 feed close differs from its final operation state")
-            if row["segment"] == "task" and closed["state_digest"] != expected:
-                raise FormatError("np0 task close differs from its open state")
-            current_digest = closed["state_digest"]
+                if feed_key != segment_id:
+                    raise FormatError("np0 feed close does not match its active feed")
+                final_pair = feed_epoch_pair
+                for position, digest, state_bytes in feed_inputs.get(segment_id, ()):
+                    if position > feed_epoch_position:
+                        final_pair = digest, state_bytes
+                if (closed["state_digest"], closed.get("state_bytes")) != final_pair:
+                    raise FormatError("np0 feed close differs from its final reachable state")
+                current_pair = final_pair
+            feed_key = None
         elif name in ("save", "suspend"):
             snapshot, bundle = event.get("snapshot"), event.get("bundle_sha256")
             digest = event["state_digest"]
             if not isinstance(snapshot, str) or not snapshot or not isinstance(bundle, str) or not _SHA256.fullmatch(bundle):
                 raise FormatError("np0 checkpoint identity is invalid")
-            active = next((
-                interval for interval in segment_intervals
-                if interval[2] < event_index < interval[3]
-            ), None)
-            if active is None:
-                if digest != current_digest:
-                    raise FormatError("np0 checkpoint outside a segment differs from the last boundary")
-            else:
-                segment_id = active[0]
-                candidates = {active[4]["state_digest"], *[value for _, value in op_segments.get(segment_id, ())]}
-                candidates.update(
-                    prior["state_digest"] for index, prior in enumerate(found.events)
-                    if active[2] < index < event_index and prior.get("event") == "restore"
-                    and isinstance(prior.get("state_digest"), str)
+            if name == "suspend":
+                if digest != current_pair[0]:
+                    raise FormatError("np0 suspension differs from the active state boundary")
+                checkpoints[snapshot] = bundle, digest, current_pair[1]
+                continue
+            if not _nonnegative_exact(event.get("state_bytes")):
+                raise FormatError("np0 save has an invalid state size")
+            if feed_key is not None:
+                anchor_position = next((
+                    position for anchor_index, position in feed_anchors.get(feed_key, ())
+                    if anchor_index > event_index
+                ), None)
+                candidates = [(feed_epoch_position, feed_epoch_pair)]
+                candidates.extend(
+                    (position, (state_digest, state_bytes))
+                    for position, state_digest, state_bytes in feed_inputs.get(feed_key, ())
+                    if position > feed_epoch_position
+                    and (anchor_position is None or position < anchor_position)
                 )
-                if digest not in candidates:
-                    raise FormatError("np0 checkpoint is outside the active segment's recorded states")
-            if name == "suspend" and digest != current_digest:
-                raise FormatError("np0 suspension differs from the last closed state boundary")
-            checkpoints[snapshot] = bundle, digest
-            current_digest = digest
+                saved_pair = digest, event["state_bytes"]
+                chosen_position = next((
+                    position for position, candidate in candidates
+                    if position >= feed_save_floor and candidate == saved_pair
+                ), None)
+                if chosen_position is None:
+                    raise FormatError("np0 feed save is outside its ordered reachable state prefix")
+                feed_save_floor = chosen_position
+                current_pair = saved_pair
+            elif digest != current_pair[0] or event.get("state_bytes") != current_pair[1]:
+                raise FormatError("np0 checkpoint differs from the active state and size")
+            checkpoints[snapshot] = bundle, current_pair[0], current_pair[1]
         elif name == "restore":
             snapshot, bundle, digest = event.get("snapshot"), event.get("bundle_sha256"), event["state_digest"]
-            if not isinstance(snapshot, str) or checkpoints.get(snapshot) != (bundle, digest):
+            checkpoint = checkpoints.get(snapshot) if isinstance(snapshot, str) else None
+            if checkpoint is None or checkpoint[:2] != (bundle, digest):
                 raise FormatError("np0 restore does not match its saved bundle and digest")
-            if event.get("state_bytes") is not None and not _nonnegative_exact(event["state_bytes"]):
+            boundary = boundary_state_rows.get(event_index)
+            if boundary is None:
+                raise FormatError("np0 restore has no matching state row")
+            binding = event_segments.get(event_index)
+            if event.get("segment") == "prep" and binding is not None:
+                raise FormatError("np0 prep restore appears inside a segment")
+            if binding is not None and binding[1] == "feed" and feed_key != binding[0]:
+                raise FormatError("np0 feed restore has no active matching state row")
+            event_state_bytes = event.get("state_bytes")
+            if not _nonnegative_exact(event_state_bytes):
                 raise FormatError("np0 restore has an invalid state size")
-            current_digest = digest
+            state_bytes = boundary[1]["state_bytes"]
+            if not _nonnegative_exact(state_bytes):
+                raise FormatError("np0 restore has an invalid state size")
+            if state_bytes != event_state_bytes:
+                raise FormatError("np0 restore state bytes differ from its boundary row")
+            if state_bytes != checkpoint[2]:
+                raise FormatError("np0 restore size differs from its saved checkpoint")
+            current_pair = digest, state_bytes
+            if binding is not None and binding[1] == "feed":
+                position = boundary[0]
+                if position < feed_epoch_position:
+                    raise FormatError("np0 restore state row moves backward in the feed")
+                feed_epoch_position = position
+                feed_epoch_pair = current_pair
+                feed_save_floor = position
 
 
 def _np0_context_records_match(
@@ -2247,27 +2337,47 @@ def _np0_context_records_match(
         tuple[str, str, int],
         tuple[tuple[str, ...], tuple[tuple[str, tuple[str, ...]], ...]] | None,
     ],
-    ask_order: Mapping[tuple[str, str, int], int],
-    made_order: Mapping[int, int],
 ) -> dict | None:
+    contexts = {
+        (line["item_id"], line["tier"], line["ask_index"]): line
+        for line in verified.derived_lines if line.get("kind") == "context"
+    }
+    made_by_call = {
+        line["call_index"]: line
+        for line in verified.derived_lines if line.get("kind") == "made"
+    }
     seen: set[tuple[str, str, int]] = set()
-    for line_index, line in enumerate(verified.derived_lines):
-        if line.get("kind") == "made":
-            continue
-        key = line["item_id"], line["tier"], line["ask_index"]
+    for key in contexts:
         seen.add(key)
         if key not in expected:
             return {"kind": "context", "item_id": key[0], "tier": key[1]}
+    for key in set(expected) ^ seen:
+        return {"kind": "context", "item_id": key[0], "tier": key[1]}
+
+    latest: dict[tuple[str, tuple[str, ...]], int] = {}
+    for operation in verified.operations:
+        op = operation.record["op"]
+        if op in ("feed_piece", "retract_source", "replace_source"):
+            for step in operation.record["steps"]:
+                abstraction = step["abstraction"]
+                if abstraction["status"] != "accepted":
+                    continue
+                ordinal = abstraction["call_ordinal"]
+                call_index = operation.calls[ordinal - 1]["call_index"]
+                made = made_by_call[call_index]
+                latest[(made["text_sha256"], tuple(made["root_ids"]))] = made["index"]
+            continue
+        if op != "ask" or operation.event_index is None or operation.tier is None:
+            continue
+        if operation.ask_index is None:
+            continue
+        key = operation.record["item_id"], operation.tier, operation.ask_index
+        line = contexts.get(key)
+        if line is None:
+            continue
         wanted = expected[key]
         if wanted is None:
             continue
-        latest: dict[tuple[str, tuple[str, ...]], int] = {}
-        for prior in verified.derived_lines[:line_index]:
-            if prior.get("kind") != "made":
-                continue
-            call_order = made_order.get(prior["call_index"])
-            if call_order is not None and call_order < ask_order[key]:
-                latest[(prior["text_sha256"], tuple(prior["root_ids"]))] = prior["index"]
         pieces, generated = wanted
         parts = [{"piece": root} for root in pieces]
         for identity in generated:
@@ -2277,8 +2387,6 @@ def _np0_context_records_match(
             parts.append({"made": index})
         if line["parts"] != parts:
             return {"kind": "context", "item_id": key[0], "tier": key[1]}
-    for key in set(expected) ^ seen:
-        return {"kind": "context", "item_id": key[0], "tier": key[1]}
     return None
 
 
@@ -2650,16 +2758,7 @@ def _compare_np0_questions(
     if set(reasks) != expected_reask_keys:
         key = min(set(reasks) ^ expected_reask_keys)
         remember({"kind": "answer", "item_id": key[0], "tier": key[1]})
-    made_order, ask_order = {}, {}
-    for operation_index, operation in enumerate(verified.operations):
-        if operation.record["op"] in ("feed_piece", "retract_source", "replace_source"):
-            for step in operation.record["steps"]:
-                abstraction = step["abstraction"]
-                if abstraction["status"] == "accepted":
-                    made_order[operation.calls[abstraction["call_ordinal"] - 1]["call_index"]] = operation_index
-        elif operation.record["op"] == "ask" and operation.tier is not None and operation.ask_index is not None:
-            ask_order[(operation.record["item_id"], operation.tier, operation.ask_index)] = operation_index
-    remember(_np0_context_records_match(verified, expected_contexts, ask_order, made_order))
+    remember(_np0_context_records_match(verified, expected_contexts))
     if first_difference is not None:
         return first_difference
     if unknown_keys:
