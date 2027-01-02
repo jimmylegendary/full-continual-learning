@@ -168,6 +168,7 @@ def _sum_tflop_ranges(engine: SwitchEngine, ranges: Sequence[tuple[int, int]]) -
 @dataclass
 class _PendingPieceEvidence:
     piece_id: str | None
+    buffer_id: str | None
     root_id: str
     kind: str
     part_count: int
@@ -680,9 +681,29 @@ class SwitchEngine(QuestionEngine):
             return True
         return pending.part_count == 1 and bool(pending.recordable_parts)
 
+    @property
+    def pending_state_recordable(self) -> bool:
+        """Whether any unfinished failed input has publishable attempt evidence."""
+        return self.can_record_failed_state()
+
+    def can_record_failed_state(self, root_id: str | None = None) -> bool:
+        """Return whether a pending failed input has complete or rollback evidence."""
+        with self._lock:
+            if root_id is None:
+                return any(
+                    self._pending_recordable(pending)
+                    for pending in self._pending_piece_evidence.values()
+                )
+            if type(root_id) is not str or not root_id:
+                return False
+            pending = self._pending_piece_evidence.get(root_id)
+            return bool(pending is not None and self._pending_recordable(pending))
+
     def _publish_pending_state(self, pending: _PendingPieceEvidence) -> None:
-        if pending.piece_recorded or not self._pending_recordable(pending):
+        if pending.piece_recorded:
             return
+        if not self._pending_recordable(pending):
+            raise FormatError("recorded input state requires pending_state_recordable")
         change = pending.latest_change
         if change is None:
             return
@@ -707,7 +728,7 @@ class SwitchEngine(QuestionEngine):
         pending.piece_recorded = True
 
     def _resume_recorded_formation(self, pending: _PendingPieceEvidence, prepared: _PiecePreflight) -> None:
-        followup = self._pending_for_parts(pending.piece_id, pending.root_id, prepared)
+        followup = self._pending_for_parts(pending.piece_id, pending.buffer_id, pending.root_id, prepared)
         start = self.meter.next_call_index
         # The prior input owns its decisions' cost and opening replies.
         for number, part in pending.completed_parts.items():
@@ -719,7 +740,9 @@ class SwitchEngine(QuestionEngine):
             )
         self._pending_piece_evidence[pending.root_id] = followup
 
-    def _prepare_piece_retry(self, piece: SourcePiece, prepared: _PiecePreflight) -> bool:
+    def _prepare_piece_retry(
+        self, piece: SourcePiece, prepared: _PiecePreflight, buffer_id: str | None,
+    ) -> bool:
         pending = self._pending_piece_evidence.get(piece.root_id)
         if pending is None:
             active = next(iter(self._pending_piece_evidence.values()), None)
@@ -727,6 +750,9 @@ class SwitchEngine(QuestionEngine):
                 self._cancel_active_input_reservation(piece.root_id)
                 raise FormatError("retry the unfinished input before feeding another root")
             return False
+        if pending.kind == "user-answer" and piece.kind == "user-answer" and pending.buffer_id != buffer_id:
+            self._cancel_active_input_reservation(piece.root_id)
+            raise FormatError("unfinished answer retry must preserve buffer_id")
         current_key = self._feed_key()
         context = self.meter.context
         if pending.piece_id != piece.piece_id or current_key != pending.segment_key:
@@ -742,7 +768,8 @@ class SwitchEngine(QuestionEngine):
         if context.root_id is not None and context.root_id != piece.root_id:
             self._cancel_active_input_reservation(context.root_id)
             raise FormatError("metered input root does not match the unfinished source")
-        if self._recorded_state(pending):
+        state_recorded = self._recorded_state(pending)
+        if state_recorded:
             self._publish_pending_state(pending)
             if context.input_index in (None, pending.input_index):
                 return True
@@ -769,7 +796,11 @@ class SwitchEngine(QuestionEngine):
         raise FormatError("the unfinished input reservation cannot be reused")
 
     def _pending_for_parts(
-        self, piece_id: str | None, root_id: str, prepared: _PiecePreflight,
+        self,
+        piece_id: str | None,
+        buffer_id: str | None,
+        root_id: str,
+        prepared: _PiecePreflight,
     ) -> _PendingPieceEvidence:
         segment_key = self._feed_key()
         if segment_key is None:
@@ -777,6 +808,7 @@ class SwitchEngine(QuestionEngine):
         context = self.meter.context
         return _PendingPieceEvidence(
             piece_id=piece_id,
+            buffer_id=buffer_id,
             root_id=root_id,
             kind=prepared.kind,
             part_count=prepared.part_count,
@@ -864,6 +896,7 @@ class SwitchEngine(QuestionEngine):
         *,
         prepared: _PiecePreflight,
         piece_id: str | None,
+        buffer_id: str | None,
         root_id: str,
         start: int,
         stop: int,
@@ -919,11 +952,12 @@ class SwitchEngine(QuestionEngine):
         if pending is None:
             if not self._piece_attempt_has_evidence(change):
                 return False
-            pending = self._pending_for_parts(piece_id, root_id, prepared)
+            pending = self._pending_for_parts(piece_id, buffer_id, root_id, prepared)
             self._pending_piece_evidence[root_id] = pending
         elif (
             pending.piece_id != piece_id
             or pending.kind != prepared.kind
+            or pending.buffer_id != buffer_id
             or pending.parts != prepared.parts
             or pending.answer_token_ids != prepared.answer_token_ids
             or pending.part_count != part_count
@@ -944,10 +978,19 @@ class SwitchEngine(QuestionEngine):
         if self._pending_end_feed is not None and self._pending_end_feed["segment_key"] != current_key:
             raise FormatError("unfinished input evidence is in a different feed segment")
         for pending in pending_values:
-            if self._recorded_state(pending):
+            state_recorded = self._recorded_state(pending)
+            if state_recorded or self._pending_recordable(pending):
+                if not state_recorded and pending.input_index is not None:
+                    if pending.latest_change is None:
+                        raise FormatError("an unfinished input has no state snapshot to publish")
+                    with self.meter.using(
+                        input_index=pending.input_index,
+                        root_id=pending.root_id,
+                        piece_id=pending.piece_id,
+                        item_or_piece_id=pending.piece_id,
+                    ):
+                        self.meter.state(pending.latest_change.size)
                 self._publish_pending_state(pending)
-                if not pending.piece_recorded:
-                    raise FormatError("an explicitly recorded unfinished input has no publishable attempt evidence")
                 del self._pending_piece_evidence[pending.root_id]
                 continue
             if pending.part_count > 1 and len(pending.completed_parts) < pending.part_count and (
@@ -1032,12 +1075,12 @@ class SwitchEngine(QuestionEngine):
                 writes = tuple(trace.get("writes", ()))
                 loads = tuple(trace.get("loads", ()))
             # Feed-end can charge aborted work. Its provenance names roots received by the record stream.
+            # Keep committed store lineage verbatim. Only aborted roots need
+            # filtering because the feed-end may not have received their input.
             public_writes = tuple(
-                replace(
+                write if write.kept else replace(
                     write,
-                    source_root_ids=tuple(
-                        root for root in write.source_root_ids if root in self._known_roots
-                    ),
+                    source_root_ids=tuple(root for root in write.source_root_ids if root in self._known_roots),
                 )
                 for write in writes
             )
@@ -1066,11 +1109,18 @@ class SwitchEngine(QuestionEngine):
         })
 
     def feed_piece(self, piece: SourcePiece, *, buffer_id: str | None = None):
+        """Feed one piece in the normal metered runtime.
+
+        Normal callers write ``meter.state`` only after this call returns. If a
+        call raises inside a caller's ``meter.feeding`` context, record a
+        numbered failure state there only when ``pending_state_recordable`` is
+        true. ``end_feed`` settles recordable failures automatically. An
+        incomplete document with accepted work must be retried before closing.
+        """
         with self._lock, self.bundle.store._lock:
-            self.last_change = None
             try:
                 prepared = self._preflight_piece(piece, buffer_id)
-                no_op = self._prepare_piece_retry(piece, prepared)
+                no_op = self._prepare_piece_retry(piece, prepared, buffer_id)
             except BaseException:
                 self._cancel_active_input_reservation(piece.root_id)
                 raise
@@ -1097,6 +1147,7 @@ class SwitchEngine(QuestionEngine):
                             change,
                             prepared=prepared,
                             piece_id=None if piece.kind == "user-answer" else piece.piece_id,
+                            buffer_id=buffer_id,
                             root_id=piece.root_id,
                             start=start,
                             stop=self.meter.next_call_index,
@@ -1108,11 +1159,16 @@ class SwitchEngine(QuestionEngine):
                         error.add_note(f"could not assemble switch records: {trace_error}")
                 else:
                     self._cancel_active_input_reservation(piece.root_id)
+                if self.last_change is not None:
+                    trace = dict(self.last_change.trace)
+                    trace["state_recordable"] = self.can_record_failed_state(piece.root_id)
+                    self.last_change = replace(self.last_change, trace=trace)
                 raise
             self._record_piece_attempt(
                 change,
                 prepared=prepared,
                 piece_id=None if piece.kind == "user-answer" else piece.piece_id,
+                buffer_id=buffer_id,
                 root_id=piece.root_id,
                 start=start,
                 stop=self.meter.next_call_index,
@@ -1121,6 +1177,14 @@ class SwitchEngine(QuestionEngine):
             return change
 
     def end_feed(self):
+        """Close the feed, settling recordable failures and retracting zero-step aborts.
+
+        An interrupted partial document with accepted work remains retryable and
+        must be completed before close. Normal runtime writes ``meter.state``
+        after ``feed_piece`` returns. Manually recording a state after failure
+        belongs only in the same ``meter.feeding`` context as a failed
+        ``feed_piece``, when ``pending_state_recordable`` is true.
+        """
         with self._lock, self.bundle.store._lock:
             self._settle_pending_inputs()
             self.last_change = None

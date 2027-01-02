@@ -1013,6 +1013,9 @@ def test_interrupted_terminal_write_preserves_input_and_actual_cost(
                 assert caught is error
                 failed = engine.last_change
                 assert failed is not None
+                assert engine.pending_state_recordable is True
+                assert engine.can_record_failed_state(piece.root_id) is True
+                assert failed.trace["state_recordable"] is True
                 before_state_records = list(engine.drain_records())
                 assert not any(
                     row.get("record_type") == "piece" and row.get("root_id") == piece.root_id
@@ -1036,6 +1039,9 @@ def test_interrupted_terminal_write_preserves_input_and_actual_cost(
         assert raised.value is error
         failure_change = engine.last_change
         assert failure_change is not None
+        assert engine.pending_state_recordable is True
+        assert engine.can_record_failed_state(piece.root_id) is True
+        assert failure_change.trace["state_recordable"] is True
         failed_records = list(engine.drain_records())
         assert not any(
             row.get("record_type") == "piece" and row.get("root_id") == piece.root_id
@@ -1074,19 +1080,24 @@ def test_interrupted_terminal_write_preserves_input_and_actual_cost(
         _end_feed(engine, runtime, state=True)
         end_records = list(engine.drain_records())
         records.extend(end_records)
-        assert not any(
-            row["row_type"] == "state" and row.get("input_index") == target_input_index
+        assert any(
+            row["row_type"] == "state"
+            and row.get("input_index") == target_input_index
+            and row.get("root_id") == piece.root_id
+            and row.get("piece_id") == piece.piece_id
             for row in runtime.rows
-        ), "feed close cancels the unmatched input reservation instead of numbering its state"
-        assert any(row["record_type"] == "feed-end" and row["tflop"] > 0 for row in end_records), (
-            "feed-end carries the interrupted request cost"
+        ), "feed close records the received input state with its original identity"
+        feed_end = next(row for row in end_records if row["record_type"] == "feed-end")
+        if is_accommodation:
+            assert not engine.pending_buffers, "a single-part accommodation has no pending formation buffer"
+            assert feed_end["tflop"] == 0.0 and feed_end["writes"] == [], (
+                "a single-part rollback has no pending buffer work at feed close"
+            )
+        else:
+            assert feed_end["tflop"] > 0.0, "feed-end charges only the remaining formation flush"
+        assert runtime.clock.current.n_inputs == target_input_index, (
+            "feed close preserves the received input reservation"
         )
-        if failure_point != "formation_probe":
-            assert any(
-                not write["kept"] for row in end_records if row["record_type"] == "feed-end"
-                for write in row["writes"]
-            ), "feed-end preserves the actual failed write as kept=False"
-        assert runtime.clock.current.n_inputs == (1 if is_accommodation else 0)
     elif resolution == "retry":
         assert runtime.clock.current.n_inputs == target_input_index
         retried = _feed(engine, runtime, piece)
@@ -1125,7 +1136,14 @@ def test_interrupted_terminal_write_preserves_input_and_actual_cost(
         if row.get("record_type") == "piece" and row.get("root_id") == piece.root_id
     ]
     if resolution == "close":
-        assert not target_records, "a terminal close charges the partial input to feed-end"
+        assert len(target_records) == 1, "a terminal close records the received input once"
+        assert target_records[0]["tflop"] > 0.0, "the piece record owns the interrupted input cost"
+        expected_parts = (1,) if is_accommodation else (1, 2, 3)
+        assert tuple(row["part"] for row in target_records[0]["judged"]) == expected_parts
+        if failure_point != "formation_probe":
+            assert any(not write["kept"] for write in target_records[0]["writes"]), (
+                "the terminal record preserves an actual stepped rollback"
+            )
     elif resolution == "explicit_state" and is_accommodation:
         assert len(target_records) == 2, "the metered accommodation retry has failure and success piece records"
         assert any(not write["kept"] for write in target_records[0]["writes"]), (
@@ -1178,6 +1196,9 @@ def test_two_part_m1_document_keeps_first_formation_once(
             assert caught is error
             failed = engine.last_change
             assert failed is not None
+            assert engine.pending_state_recordable is True
+            assert engine.can_record_failed_state(piece.root_id) is True
+            assert failed.trace["state_recordable"] is True
             if resolution == "explicit_state":
                 before_state_records = list(engine.drain_records())
                 assert not any(
@@ -1222,10 +1243,14 @@ def test_two_part_m1_document_keeps_first_formation_once(
     if resolution == "close":
         _end_feed(engine, runtime, state=True)
         records.extend(engine.drain_records())
-        assert runtime.clock.current.n_inputs == 0, "terminal close cancels the failed input reservation"
-        assert not any(
-            row["row_type"] == "state" and row.get("input_index") == 1 for row in runtime.rows
-        ), "terminal close emits no numbered state for the interrupted document"
+        assert runtime.clock.current.n_inputs == 1, "terminal close preserves the received document reservation"
+        assert any(
+            row["row_type"] == "state"
+            and row.get("input_index") == 1
+            and row.get("root_id") == piece.root_id
+            and row.get("piece_id") == piece.piece_id
+            for row in runtime.rows
+        ), "terminal close records the document state with its original identity"
     elif resolution == "retry":
         retried = _feed(engine, runtime, piece)
         assert runtime.clock.current.n_inputs == 1
@@ -1259,11 +1284,174 @@ def test_two_part_m1_document_keeps_first_formation_once(
         assert tuple((row["part"], row["case"]) for row in document_records[0]["judged"]) == (
             (1, "form"), (2, "form"),
         ), "the completed record keeps both formation decisions once and in order"
+    else:
+        document_records = [
+            record for record in records
+            if record.get("record_type") == "piece" and record.get("root_id") == piece.root_id
+        ]
+        assert len(document_records) == 1, "terminal close records the accepted document once"
+        assert document_records[0]["tflop"] > 0.0, "the piece record owns the interrupted document cost"
+        assert tuple((row["part"], row["case"]) for row in document_records[0]["judged"]) == (
+            (1, "form"), (2, "form"),
+        ), "terminal close keeps both accepted formation decisions before the interrupted flush"
 
     _close_segment(runtime)
     parsed = parse_records(b"".join(encode_record(record) for record in records))
     check_records(parsed)
     check_against_ledger(parsed, _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"))
+
+
+@contextmanager
+def _stop_training_at(runtime, monkeypatch, *, probe=None, write_step=None):
+    error = ContractError(BUDGET_EXCEEDED, "training interrupted")
+    calls = 0
+    with monkeypatch.context() as patch:
+        if probe is not None:
+            loglik = runtime.backend.loglik
+
+            def stop_probe(*args, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == probe:
+                    raise error
+                return loglik(*args, **kwargs)
+
+            patch.setattr(runtime.backend, "loglik", stop_probe)
+        else:
+            write = runtime.meter.write_step
+
+            def stop_after_write(call_kind, *, steps=1):
+                nonlocal calls
+                write(call_kind, steps=steps)
+                calls += 1
+                if calls == write_step:
+                    raise error
+
+            patch.setattr(runtime.meter, "write_step", stop_after_write)
+        yield error
+
+
+@pytest.mark.parametrize(
+    ("shape", "probe", "write_step"),
+    (
+        pytest.param("m3_document", 1, None, id="m3-doc-first-flush-loglik"),
+        pytest.param("m3_document", None, 1, id="m3-doc-first-real-write-step"),
+        pytest.param("m1_two_part_document", 9, None, id="m1-doc-second-formation-first-probe"),
+        pytest.param("m1_two_part_document", None, 3, id="m1-doc-second-formation-first-real-step"),
+        pytest.param("m3_separate_ids", 1, None, id="m3-separate-ids-third-first-probe"),
+        pytest.param("m3_separate_ids", None, 1, id="m3-separate-ids-third-first-real-step"),
+    ),
+)
+def test_two_feed_close_preserves_kept_write_lineage(
+    switch_runtime, switch_signature, tmp_path, monkeypatch, shape, probe, write_step,
+):
+    runtime = switch_runtime
+    is_two_part_document = shape == "m1_two_part_document"
+    config = _config(
+        switch_signature,
+        tau_f=0.95,
+        tau_z=-1.0,
+        tau_g=-1_000_000.0,
+        delta=10.0,
+        m=1 if is_two_part_document else 3,
+    )
+    engine = _engine(runtime, config)
+    records = list(engine.drain_records())
+    prior_pieces = []
+    if shape == "m3_document":
+        text = "\n\n".join((CORPUS[0],) * 3)
+        prior_pieces.append(
+            SourcePiece(canon.root_id("lineage-m3-document", text), "doc", text, "lineage-m3-document")
+        )
+    elif is_two_part_document:
+        text = f"{CORPUS[0]}\n\n{CORPUS[1]}"
+        prior_pieces.append(
+            SourcePiece(canon.root_id("lineage-m1-document", text), "doc", text, "lineage-m1-document")
+        )
+    else:
+        prior_pieces.extend(_piece(CORPUS[0], f"lineage-separate-{index}") for index in range(1, 4))
+
+    if shape == "m3_separate_ids":
+        for piece in prior_pieces[:2]:
+            _feed(engine, runtime, piece)
+            records.extend(engine.drain_records())
+
+    interrupted_piece = prior_pieces[-1]
+    with _stop_training_at(runtime, monkeypatch, probe=probe, write_step=write_step) as error:
+        with pytest.raises(ContractError) as raised:
+            _feed(engine, runtime, interrupted_piece)
+    assert raised.value is error, "the interruption preserves its original budget error"
+    assert engine.last_change is not None, "the interrupted input retains its attempt trace"
+    if write_step is not None:
+        assert any(
+            not write.kept and write.steps == 1 for write in engine.last_change.trace["writes"]
+        ), "the injected interruption follows one real optimizer step"
+
+    _end_feed(engine, runtime, state=True)
+    records.extend(engine.drain_records())
+    _close_segment(runtime)
+    first_segment_records = list(records)
+    first_store_lineage = {
+        item_id: tuple(runtime.store.get_meta(item_id).lineage.source_root_ids)
+        for item_id in runtime.store.item_ids()
+    }
+    first_segment_rows = runtime.rows
+    first_roots = {piece.root_id for piece in prior_pieces}
+    received_roots = {
+        record["root_id"] for record in first_segment_records
+        if record.get("record_type") == "piece"
+    }
+
+    def assert_kept_lineage_matches_snapshot(segment_records, snapshot):
+        kept_writes = [
+            write for record in segment_records for write in record.get("writes", ())
+            if write["kept"]
+        ]
+        assert kept_writes, "the segment publishes a kept schema write"
+        for write in kept_writes:
+            assert tuple(write["source_root_ids"]) == snapshot[write["item_id"]], (
+                "each kept write preserves the exact store lineage at segment close"
+            )
+
+    second_record_start = len(records)
+    runtime.clock.open("feed", "in")
+    next_piece = _piece(CORPUS[0], "lineage-next-feed")
+    accommodated = _feed(engine, runtime, next_piece)
+    assert accommodated.trace["judged"] and accommodated.trace["judged"][0].case == "accommodate", (
+        "the next feed genuinely accommodates the first segment's schema"
+    )
+    records.extend(engine.drain_records())
+    _end_feed(engine, runtime, state=True)
+    records.extend(engine.drain_records())
+    _close_segment(runtime)
+    second_segment_records = records[second_record_start:]
+    second_store_lineage = {
+        item_id: tuple(runtime.store.get_meta(item_id).lineage.source_root_ids)
+        for item_id in runtime.store.item_ids()
+    }
+    assert first_roots <= received_roots, "the first segment records each accepted input root"
+    assert first_store_lineage["schema-1"] and first_roots <= set(first_store_lineage["schema-1"]), (
+        "the first kept schema contains the roots received in its segment"
+    )
+    first_state_roots = {
+        row.get("root_id") for row in first_segment_rows if row["row_type"] == "state"
+    }
+    assert first_roots <= first_state_roots, "the first segment records a state for each accepted input"
+    assert_kept_lineage_matches_snapshot(first_segment_records, first_store_lineage)
+    check_records(first_segment_records)
+    check_against_ledger(
+        first_segment_records,
+        _roundtrip_metrics(first_segment_rows, tmp_path / "first-segment-metrics.jsonl"),
+    )
+    assert set(first_roots) | {next_piece.root_id} <= set(second_store_lineage["schema-1"]), (
+        "the accommodated schema retains the prior roots and adds the new input"
+    )
+    assert_kept_lineage_matches_snapshot(second_segment_records, second_store_lineage)
+    check_records(records)
+    check_against_ledger(
+        records,
+        _roundtrip_metrics(runtime.rows, tmp_path / "both-segments-metrics.jsonl"),
+    )
 
 
 def test_unfinished_document_rejects_an_observation_retry_before_work(
@@ -1641,3 +1829,304 @@ def test_runtime_ast_and_public_entry_keep_oracle_fields_out():
     forbidden = {"gold", "oracle", "context_label", "script_id", "world_id", "after"}
     for method in (trace_module.SwitchEngine.feed_piece, trace_module.SwitchEngine.ask):
         assert forbidden.isdisjoint(inspect.signature(method).parameters), "public learner entry has no oracle inputs"
+
+
+def _start_unrecordable_state_case(
+    runtime, signature, monkeypatch, case, failure_at, *, emit_failure_state=False,
+):
+    config = _config(signature, tau_f=0.95, tau_z=-1.0, tau_g=-1_000_000.0, delta=10.0, m=1)
+    engine = _engine(runtime, config)
+    records = list(engine.drain_records())
+
+    if case == "accommodation":
+        _feed(engine, runtime, _piece(CORPUS[0], "state-seed"))
+        records.extend(engine.drain_records())
+        piece = _piece(CORPUS[0], "state-accommodation-retry")
+    else:
+        text = "\n\n".join(CORPUS[:3])
+        piece = SourcePiece(
+            canon.root_id("state-document-retry", text),
+            "doc",
+            text,
+            "state-document-retry",
+        )
+
+    stop_at = {"write_step": 3} if failure_at == "step-3" else {"probe": failure_at}
+    with (
+        _stop_training_at(runtime, monkeypatch, **stop_at) as error,
+        runtime.meter.feeding(piece.root_id, piece.piece_id),
+    ):
+        with pytest.raises(ContractError) as raised:
+            engine.feed_piece(piece)
+        assert raised.value is error, "the interruption propagates its original error"
+        failed = engine.last_change
+        assert failed is not None, "the failed CPU attempt keeps its actual trace"
+        if emit_failure_state or engine.pending_state_recordable:
+            runtime.meter.state(failed.size)
+    if not emit_failure_state:
+        records.extend(engine.drain_records())
+        assert not any(
+            row.get("record_type") == "piece" and row.get("root_id") == piece.root_id
+            for row in records
+        ), "an unrecordable attempt is not projected as a closed piece"
+    return engine, piece, failed, records
+
+
+@pytest.mark.parametrize(
+    "case, failure_at, expected_retry_parts",
+    (
+        pytest.param("accommodation", 1, (1,), id="accommodation-first-probe"),
+        pytest.param("document", 1, (2, 3), id="document-first-formation-probe"),
+        pytest.param("document", 9, (3,), id="document-second-formation-probe"),
+        pytest.param("document", "step-3", (3,), id="document-after-third-write-step"),
+    ),
+)
+def test_unrecordable_failed_state_retries_with_accurate_parts(
+    switch_runtime, switch_signature, tmp_path, monkeypatch,
+    case, failure_at, expected_retry_parts,
+):
+    runtime = switch_runtime
+    engine, piece, failed, records = _start_unrecordable_state_case(
+        runtime, switch_signature, monkeypatch, case, failure_at,
+    )
+
+    assert engine.pending_state_recordable is False
+    assert engine.can_record_failed_state(piece.root_id) is False
+    other_root = _piece(CORPUS[3], "unrelated-state-root").root_id
+    assert engine.can_record_failed_state(other_root) is False
+    assert failed.trace["state_recordable"] is False
+
+    # The helper exercised the production caller gate inside the failed feed context.
+    assert not any(
+        row["row_type"] == "state" and row.get("root_id") == piece.root_id
+        for row in runtime.rows
+    ), "the caller omits a numbered state for the unrecordable attempt"
+
+    retried = _feed(engine, runtime, piece)
+    assert [part.part for part in retried.trace["judged"]] == list(expected_retry_parts), (
+        "retry judges only the unfinished parts"
+    )
+    target_states = [
+        row for row in runtime.rows
+        if row["row_type"] == "state" and row.get("root_id") == piece.root_id
+    ]
+    target_input_index = 2 if case == "accommodation" else 1
+    assert len(target_states) == 1 and target_states[0]["input_index"] == target_input_index, (
+        "the successful retry owns the original input reservation"
+    )
+    records.extend(engine.drain_records())
+    _end_feed(engine, runtime, state=True)
+    records.extend(engine.drain_records())
+    _close_segment(runtime)
+
+    runtime.clock.open("feed", "in")
+    later_piece = _piece(CORPUS[3], "later-segment-input")
+    _feed(engine, runtime, later_piece)
+    records.extend(engine.drain_records())
+    _end_feed(engine, runtime, state=True)
+    records.extend(engine.drain_records())
+    _close_segment(runtime)
+
+    parsed = parse_records(b"".join(encode_record(record) for record in records))
+    assert sum(record["record_type"] == "feed-end" for record in parsed) == 2, (
+        "both feed segments are present in the combined record stream"
+    )
+    piece_records = [
+        record for record in parsed
+        if record["record_type"] == "piece" and record["root_id"] == piece.root_id
+    ]
+    assert len(piece_records) == 1, "a successful retry produces one final piece record"
+    check_records(parsed)
+    check_against_ledger(
+        parsed,
+        _roundtrip_metrics(runtime.rows, tmp_path / "metrics.jsonl"),
+    )
+
+
+@pytest.mark.parametrize(
+    "case, failure_at",
+    (
+        pytest.param("accommodation", 1, id="accommodation-first-probe"),
+        pytest.param("document", 1, id="document-first-formation-probe"),
+        pytest.param("document", 9, id="document-second-formation-probe"),
+        pytest.param("document", "step-3", id="document-after-third-write-step"),
+    ),
+)
+def test_explicit_unrecordable_state_blocks_retry_and_feed_close(
+    switch_runtime, switch_signature, monkeypatch, case, failure_at,
+):
+    runtime = switch_runtime
+    engine, piece, failed, _records = _start_unrecordable_state_case(
+        runtime, switch_signature, monkeypatch, case, failure_at,
+        emit_failure_state=True,
+    )
+
+    (state_row,) = [
+        row for row in runtime.rows
+        if row["row_type"] == "state" and row.get("root_id") == piece.root_id
+    ]
+    expected_input_index = 2 if case == "accommodation" else 1
+    assert state_row["input_index"] == expected_input_index, "the deliberately emitted state is numbered"
+
+    def state_snapshot():
+        return (
+            canon.hash_obj(runtime.store.digest_part()),
+            runtime.clock.current.n_inputs,
+            runtime.meter.context, runtime.meter.next_call_index, runtime.rows,
+            tuple(id(buffer) for buffer in engine.pending_buffers),
+            deepcopy(engine._pending_piece_evidence), engine.last_change,
+        )
+
+    before_retry = state_snapshot()
+    with pytest.raises(FormatError, match="pending_state_recordable"):
+        engine.feed_piece(piece)
+    assert state_snapshot() == before_retry, "an unmetered recheck leaves failed-state evidence unchanged"
+
+    with pytest.raises(FormatError, match="pending_state_recordable"):
+        _feed(engine, runtime, piece)
+    assert state_snapshot() == before_retry, (
+        "rejected retry cancels only its tentative reservation and preserves store and state rows"
+    )
+
+    before_close = state_snapshot()
+    with pytest.raises(FormatError, match="pending_state_recordable"):
+        engine.end_feed()
+    assert state_snapshot() == before_close, (
+        "rejected feed close preserves the original reservation, store, and emitted rows"
+    )
+    assert engine.pending_state_recordable is False
+    assert engine.can_record_failed_state(piece.root_id) is False
+    assert failed.trace["state_recordable"] is False
+
+
+@pytest.mark.parametrize(
+    "retry_selector",
+    [
+        pytest.param("buffer-2", id="changed-buffer"),
+        pytest.param("omitted", id="omitted-buffer"),
+        pytest.param("buffer-9", id="inactive-buffer"),
+    ],
+)
+def test_interrupted_user_answer_retry_preserves_buffer_attribution(
+    switch_runtime, switch_signature, switch_model_dir, tmp_path, monkeypatch, retry_selector,
+):
+    runtime = switch_runtime
+    config = _config(switch_signature, tau_f=0.95, tau_z=100.0, tau_g=-1.0, delta=10.0, m=3)
+    engine = _engine(runtime, config)
+    first, second = _piece(CORPUS[0], "answer-buffer-one"), _piece(CORPUS[1], "answer-buffer-two")
+    answer_text = "Mina and Ivo were on the pier."
+    answer = SourcePiece(canon.root_id(None, answer_text), "user-answer", answer_text, None)
+    _feed(engine, runtime, first)
+    _feed(engine, runtime, second)
+    assert tuple(buffer.buffer_id for buffer in engine.pending_buffers) == ("buffer-1", "buffer-2")
+
+    stop, row_start = ContractError(BUDGET_EXCEEDED, "answer baseline forward completed"), len(runtime.rows)
+    original_autograd, forwards = runtime.backend.autograd, []
+    hook = runtime.backend._model.register_forward_pre_hook(lambda *_args: forwards.append(True))
+
+    @contextmanager
+    def interrupt_after_baseline(*args, **kwargs):
+        with original_autograd(*args, **kwargs) as model:
+            yield model
+        raise stop
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime.backend, "autograd", interrupt_after_baseline)
+            with pytest.raises(ContractError) as raised:
+                _feed(engine, runtime, answer, buffer_id="buffer-1")
+    finally:
+        hook.remove()
+    assert raised.value is stop and len(forwards) == 1
+    assert answer.root_id in engine._pending_piece_evidence
+    failed_rows = tuple(dict(row) for row in runtime.rows[row_start:])
+    assert sum(row["n_forward"] for row in failed_rows if row.get("row_type") == "call") == 1
+    assert sum(row["n_backward"] for row in failed_rows if row.get("row_type") == "call") == 0
+
+    def state():
+        buffers = tuple((id(b), b.buffer_id, tuple(m.root_id for m in b.members)) for b in engine.pending_buffers)
+        return (
+            runtime.clock.current.n_inputs, runtime.meter.context, runtime.meter.next_call_index,
+            runtime.store.current_step, canon.hash_obj(runtime.store.digest_part()), buffers,
+            deepcopy(engine._completed), deepcopy(engine._pending_form_flush),
+            deepcopy(engine._pending_piece_evidence), deepcopy(engine._pending_end_feed),
+            engine._next_buffer, engine._next_item, deepcopy(engine._records),
+            canon.hash_obj([dict(row) for row in runtime.rows]),
+            canon.hash_obj([dict(row) for row in runtime.raw]),
+        )
+
+    before = state()
+    target_calls, searches, rejected_forwards = [], [], []
+    target, search = engine._answer_target, runtime.store.search_candidates
+
+    def watch_target(*args, **kwargs):
+        target_calls.append(True)
+        return target(*args, **kwargs)
+
+    def watch_search(*args, **kwargs):
+        searches.append(True)
+        return search(*args, **kwargs)
+
+    hook = runtime.backend._model.register_forward_pre_hook(lambda *_args: rejected_forwards.append(True))
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(engine, "_answer_target", watch_target)
+            patch.setattr(runtime.store, "search_candidates", watch_search)
+            with pytest.raises(FormatError) as rejected:
+                retry_kwargs = {} if retry_selector == "omitted" else {"buffer_id": retry_selector}
+                with runtime.meter.feeding(answer.root_id, answer.piece_id):
+                    engine.feed_piece(answer, **retry_kwargs)
+    finally:
+        hook.remove()
+    assert type(rejected.value) is FormatError
+    assert rejected.value.message == "unfinished answer retry must preserve buffer_id"
+    assert not target_calls and not searches and not rejected_forwards
+    assert state() == before, "mismatch rejection preserves store, buffers, pending evidence, counters and reservation"
+
+    retry_start = len(runtime.rows)
+    resumed = _feed(engine, runtime, answer, buffer_id="buffer-1")
+    retry_rows = tuple(dict(row) for row in runtime.rows[retry_start:])
+    assert resumed.trace["answer_status"] == "matched"
+    assert (answer.root_id, 1) in engine._completed
+    assert answer.root_id not in engine._pending_piece_evidence
+    assert tuple(buffer.buffer_id for buffer in engine.pending_buffers) == ("buffer-2",)
+    assert set(runtime.store.get_meta("schema-1").lineage.source_root_ids) == {first.root_id, answer.root_id}
+
+    def totals(rows):
+        calls = [row for row in rows if row.get("row_type") == "call"]
+        writes = [row for row in rows if row.get("row_type") == "write" and row.get("call_kind") == "train"]
+        return sum(r["n_forward"] for r in calls), sum(r["n_backward"] for r in calls), sum(r["steps"] for r in writes)
+
+    def tflop(rows):
+        calls = [row for row in rows if row.get("row_type") == "call"]
+        assert all(row.get("tflop_est") is not None for row in calls)
+        return math.fsum(float(row["tflop_est"]) for row in calls)
+
+    def finish(run, learner, bundle_name):
+        _end_feed(learner, run, state=True)
+        records = list(learner.drain_records())
+        learner.save_bundle(tmp_path / bundle_name)
+        _close_segment(run)
+        check_records(records)
+        check_against_ledger(records, [dict(row) for row in run.rows])
+        answer_records = [r for r in records if r.get("record_type") == "piece" and r.get("root_id") == answer.root_id]
+        assert len(answer_records) == 1, "one answer has one piece record"
+        lineage = tuple((m.item_id, m.version, m.lineage) for m in sorted(run.store.metas(), key=lambda x: x.item_id))
+        return canon.hash_obj(run.store.digest_part()), lineage, answer_records[0]
+
+    retried = finish(runtime, engine, "retried-answer-bundle")
+    assert set(runtime.store.get_meta("schema-2").lineage.source_root_ids) == {second.root_id}
+    with contextmanager(runtime_fixture.__wrapped__)(switch_model_dir, tmp_path / "control") as control:
+        control_engine = _engine(control, config)
+        _feed(control_engine, control, first)
+        _feed(control_engine, control, second)
+        control_start = len(control.rows)
+        _feed(control_engine, control, answer, buffer_id="buffer-1")
+        control_rows = tuple(dict(row) for row in control.rows[control_start:])
+        uninterrupted = finish(control, control_engine, "uninterrupted-answer-bundle")
+
+    assert retried[:2] == uninterrupted[:2], "retry preserves final store digest and source lineage"
+    assert math.isclose(retried[2]["tflop"], tflop(failed_rows) + tflop(retry_rows), rel_tol=1e-12, abs_tol=1e-18)
+    assert math.isclose(retried[2]["tflop"], uninterrupted[2]["tflop"] + tflop(failed_rows), rel_tol=1e-12, abs_tol=1e-18)
+    failed, retry, control_cost = totals(failed_rows), totals(retry_rows), totals(control_rows)
+    assert tuple(a + b for a, b in zip(failed, retry)) == (control_cost[0] + 1, control_cost[1], control_cost[2])
