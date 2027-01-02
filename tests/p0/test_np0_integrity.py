@@ -5063,3 +5063,370 @@ def test_np0_partial_candidates_sort_is_stable_around_nan_ties_and_negative_infi
     finite = [float(value) for value in ordered if math.isfinite(float(value))]
     assert finite == sorted(finite, reverse=True)
     assert math.fsum(math.exp(value) for value in finite) == pytest.approx(1.0, abs=1e-12)
+
+
+def _np0_feed_state_proof_run(root, world, model_dir, case):
+    from fcl.runtime.backend.loader import open_backend
+
+    model_dir = Path(model_dir)
+    harness = _np0_harness(root, world, tiers=("in",))
+    opened = []
+
+    def open_real_backend(spec, meter, *, model_dir=None, raw_sink=None, before_op=None):
+        backend = open_backend(
+            spec, meter, model_dir=model_dir, raw_sink=raw_sink, before_op=before_op,
+        )
+        assert backend.spec.device == "cpu"
+        assert type(backend).__name__ == "TorchBackend"
+        opened.append(type(backend).__name__)
+        return backend
+
+    config = harness.arguments["config"]
+    if case == "old-restore-midopen-input-suspend":
+        # An unbounded session can add a new input to the already closed tier.
+        config = RunConfig()
+        harness.payload["seeds"] = {**harness.payload["seeds"], "world_seed": None}
+    base_arguments = {
+        **harness.arguments,
+        "config": replace(config, model_dir=str(model_dir)),
+        "open_backend": open_real_backend,
+    }
+    suspend_arguments = {
+        **base_arguments,
+        "config": replace(base_arguments["config"], on_shutdown="suspend"),
+    }
+    harness.arguments = base_arguments
+    harness.payload = {**harness.payload, "base": "local:test/fixture"}
+
+    with doubles.running(**suspend_arguments) as client:
+        client.ok("session_start", harness.payload)
+        if case in {
+            "restore-midopen-final-save", "restore-midopen-direct-suspend",
+            "double-unnamed-save", "reused-auto-name", "older-save-restore-direct-suspend",
+        }:
+            harness.feed(client, "in")
+            if case == "reused-auto-name":
+                client.ok("save", {"snapshot": "auto-1"})
+                client.ok("save", {"snapshot": "newer-closed"})
+                client.ok("restore", {"snapshot": "auto-1", "reopen": True})
+                client.ok("end_feed")
+                client.ok("save", {"snapshot": "auto-1"})
+            else:
+                client.ok("save", {"snapshot": "initial-closed"})
+                if case in {"double-unnamed-save", "older-save-restore-direct-suspend"}:
+                    client.ok("save", {"snapshot": "newer-closed"})
+                client.ok("restore", {"snapshot": "initial-closed", "reopen": True})
+                if case in {"restore-midopen-final-save", "restore-midopen-direct-suspend"}:
+                    client.ok("save", {"snapshot": "mid-open"})
+                    if case == "restore-midopen-final-save":
+                        client.ok("end_feed")
+                        client.ok("save", {})
+                elif case == "double-unnamed-save":
+                    client.ok("end_feed")
+                    client.ok("save", {})
+                    client.ok("save", {})
+        elif case == "single-input-midopen-suspend":
+            client.ok("experience_add", {"pieces": [_piece_row(harness, harness.stream[0])]})
+            client.ok("save", {"snapshot": "mid-open"})
+        elif case == "old-restore-midopen-input-suspend":
+            first_piece, second_piece = harness.stream[:2]
+            client.ok("experience_add", {"pieces": [_piece_row(harness, first_piece)]})
+            client.ok("end_feed")
+            client.ok("save", {"snapshot": "initial-closed"})
+            client.ok("save", {"snapshot": "newer-closed"})
+            client.ok("restore", {"snapshot": "initial-closed", "reopen": True})
+            client.ok("save", {"snapshot": "mid-open"})
+            client.ok("experience_add", {"pieces": [_piece_row(harness, second_piece)]})
+        else:
+            raise AssertionError(case)
+        client.ok("shutdown")
+
+    suspension = runtime_session.read_suspension(harness.run)
+    if case == "old-restore-midopen-input-suspend":
+        assert len(opened) == 1
+        return harness.run, suspension
+    with doubles.running(**base_arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("restore")
+        client.ok("end_feed")
+        (item_id,) = harness.asked_in("in")
+        assert harness.ask(client, item_id).error is None
+        client.ok("shutdown")
+    harness.write_carried()
+
+    assert len(opened) == 2
+    return harness.run, suspension
+
+
+def _np0_assert_valid_feed_state_proof(run, world, tokenizer):
+    code, result, meta = _score_without_exit_assertion(run, world, tokenizer)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    assert meta["stream_match"] is True
+    assert meta["question_match"] is True
+
+
+def _np0_delete_reopened_terminal_row_and_rebind(run, suspension):
+    original_events = [
+        json.loads(line) for line in (run / "events.jsonl").read_bytes().splitlines()
+    ]
+    changed = ledger.parse_metrics((run / integrity.METRICS_NAME).read_bytes())
+    assert len(changed) > 8
+    terminal = changed[8]
+    assert terminal["row_type"] == "state"
+    assert terminal["segment"] == "feed"
+    assert terminal["input_index"] is None
+    assert suspension.rows[8] == terminal
+    assert changed.pop(8) == terminal
+    _write_rebound_metrics(run, changed)
+
+    prefix_count = len(suspension.rows) - 1
+    metric_lines = (run / integrity.METRICS_NAME).read_bytes().splitlines(keepends=True)
+    assert len(metric_lines) >= prefix_count
+    prefix = b"".join(metric_lines[:prefix_count])
+
+    def rebind_first_suspend(events):
+        event = next(row for row in events if row.get("event") == "suspend")
+        event["metrics_sha256"] = canon.sha256_hex(prefix)
+        return events
+
+    _edit_jsonl(run / "events.jsonl", rebind_first_suspend)
+    _rebind_suspend_prefix(run)
+    integrity.check_done_files(integrity.open_run(run), records.read_done(run))
+    rebound_events = [
+        json.loads(line) for line in (run / "events.jsonl").read_bytes().splitlines()
+    ]
+    changed_fields = {
+        (new.get("event"), key)
+        for old, new in zip(original_events, rebound_events, strict=True)
+        for key in old.keys() | new.keys()
+        if old.get(key) != new.get(key)
+    }
+    assert changed_fields == {
+        ("suspend", "metrics_sha256"), ("end", "metrics_sha256"),
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["restore-midopen-final-save", "double-unnamed-save", "reused-auto-name"],
+    ids=[
+        "restore-initial-closed-save-midopen-end-feed-save-unnamed",
+        "restore-initial-closed-end-feed-two-unnamed-saves",
+        "overwrite-reused-auto-name-after-reopen",
+    ],
+)
+def test_np0_reopened_feed_terminal_row_is_required_after_unambiguous_save(
+    tmp_path, f1, _np0_red_real_cpu_model, case,
+):
+    source, suspension = _np0_feed_state_proof_run(
+        tmp_path / "source", f1, _np0_red_real_cpu_model, case,
+    )
+    _np0_assert_valid_feed_state_proof(source, f1, _np0_red_real_cpu_model)
+    events = [json.loads(line) for line in (source / "events.jsonl").read_bytes().splitlines()]
+    if case == "restore-midopen-final-save":
+        reopened_restore = next(
+            row for row in events if row.get("event") == "restore"
+            and row.get("snapshot") == "initial-closed" and row.get("segment") == "feed"
+        )
+        midopen_save = next(
+            row for row in events if row.get("event") == "save" and row.get("snapshot") == "mid-open"
+        )
+        close_index = next(
+            index for index, row in enumerate(events)
+            if row.get("event") == "segment-close" and row.get("segment") == "feed"
+            and index > events.index(midopen_save)
+        )
+        unnamed_index = next(
+            index for index, row in enumerate(events)
+            if row.get("event") == "save" and row.get("snapshot", "").startswith("auto-")
+            and index > close_index
+        )
+        assert events.index(reopened_restore) < events.index(midopen_save) < close_index < unnamed_index
+    elif case == "double-unnamed-save":
+        closes = [
+            index for index, row in enumerate(events)
+            if row.get("event") == "segment-close" and row.get("segment") == "feed"
+        ]
+        unnamed = [
+            index for index, row in enumerate(events)
+            if row.get("event") == "save" and row.get("snapshot", "").startswith("auto-")
+        ]
+        assert len(unnamed) == 2
+        assert closes[-1] < unnamed[0] < unnamed[1]
+    else:
+        saves = [row for row in events if row.get("event") == "save"]
+        assert [row["snapshot"] for row in saves] == ["auto-1", "newer-closed", "auto-1"]
+
+    run = copy_run(source, tmp_path / "missing-terminal-row")
+    _np0_delete_reopened_terminal_row_and_rebind(run, suspension)
+    code, result, meta = _score_without_exit_assertion(
+        run, f1, _np0_red_real_cpu_model,
+    )
+    assert code == 3
+    assert any(
+        "np0 end_feed has no final feed state row" in reason
+        for reason in result["invalid_reasons"]
+    )
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "restore-midopen-direct-suspend", "single-input-midopen-suspend",
+        "old-restore-midopen-input-suspend", "older-save-restore-direct-suspend",
+    ],
+    ids=[
+        "direct-suspend-after-midopen-has-no-post-close-save",
+        "single-input-midopen-suspend-remains-valid",
+        "old-closed-restore-midopen-then-input-suspend-no-close-requirement",
+        "one-auto-save-after-older-restore-remains-valid",
+    ],
+)
+def test_np0_reopened_feed_suspend_controls_remain_valid(
+    tmp_path, f1, _np0_red_real_cpu_model, case,
+):
+    source, _ = _np0_feed_state_proof_run(
+        tmp_path / case, f1, _np0_red_real_cpu_model, case,
+    )
+    if case == "old-restore-midopen-input-suspend":
+        events = [json.loads(line) for line in (source / "events.jsonl").read_bytes().splitlines()]
+        restore_index = next(
+            index for index, row in enumerate(events)
+            if row.get("event") == "restore" and row.get("snapshot") == "initial-closed"
+            and row.get("segment") == "feed"
+        )
+        midopen_index = next(
+            index for index, row in enumerate(events)
+            if row.get("event") == "save" and row.get("snapshot") == "mid-open"
+        )
+        shutdown_close_index = next(
+            index for index, row in enumerate(events)
+            if index > midopen_index and row.get("event") == "segment-close"
+            and row.get("segment") == "feed"
+        )
+        assert restore_index < midopen_index < shutdown_close_index
+        assert events[shutdown_close_index]["count"] == 1
+        required = integrity._np0_required_feed_close_samples(events, {shutdown_close_index})
+        assert shutdown_close_index not in required
+        return
+    _np0_assert_valid_feed_state_proof(source, f1, _np0_red_real_cpu_model)
+    events = [json.loads(line) for line in (source / "events.jsonl").read_bytes().splitlines()]
+    suspends = [index for index, row in enumerate(events) if row.get("event") == "suspend"]
+    assert len(suspends) == 1
+    suspend_index = suspends[0]
+    closes = [
+        index for index, row in enumerate(events[:suspend_index])
+        if row.get("event") == "segment-close" and row.get("segment") == "feed"
+    ]
+    assert closes
+    saves_after_close = [
+        row for row in events[closes[-1] + 1:suspend_index] if row.get("event") == "save"
+    ]
+    if case == "restore-midopen-direct-suspend":
+        assert saves_after_close == []
+    elif case == "older-save-restore-direct-suspend":
+        assert len(saves_after_close) == 1
+        assert saves_after_close[0]["snapshot"].startswith("auto-")
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["fourth-score", "first-score", "null-between-finite", "null-before-finite"],
+    ids=[
+        "mixed-null-fourth-score-minus-twenty",
+        "mixed-null-first-score-minus-one",
+        "mixed-null-moved-between-finite-candidates",
+        "mixed-null-before-finite-candidates-on-normalized-backend",
+    ],
+)
+def test_np0_partial_candidates_normalized_mixed_null_prefix_rejects_tampering(
+    tmp_path, f1, _np0_red_real_cpu_model, _np0_partial_candidates_mixed_source, mutation,
+):
+    import math
+
+    source, output_size = _np0_partial_candidates_mixed_source
+    baseline_code, baseline, baseline_meta = _score_without_exit_assertion(
+        source, f1, _np0_red_real_cpu_model,
+    )
+    assert baseline_code == 0
+    assert baseline["invalid_reasons"] == [] and baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    assert baseline_meta["question_difference"]["kind"] == "ask-failed"
+    run = copy_run(source, tmp_path / mutation)
+    metric, raw = _np0_partial_candidates_failed_call(run)
+    top = raw["top_logprobs"][0]
+    assert len(top) == 5
+    assert [pair[0] for pair in top] == [100, 101, 102, 103, 0]
+    assert [pair[1] is None for pair in top] == [False, False, False, False, True]
+
+    def change_first_row(rows):
+        changed = next(row for row in rows if row["call_index"] == metric["call_index"])
+        candidates = changed["top_logprobs"][0]
+        if mutation == "fourth-score":
+            candidates[3][1] = -20.0
+        elif mutation == "first-score":
+            candidates[0][1] = -1.0
+        elif mutation == "null-between-finite":
+            candidates[3], candidates[4] = candidates[4], candidates[3]
+        elif mutation == "null-before-finite":
+            finite_scores = [pair[1] for pair in candidates[:4]]
+            null_id = candidates[4][0]
+            candidates[:] = [
+                [candidates[0][0], None],
+                [null_id, finite_scores[0]],
+                [candidates[1][0], finite_scores[1]],
+                [candidates[2][0], finite_scores[2]],
+                [candidates[3][0], finite_scores[3]],
+            ]
+        else:
+            raise AssertionError(mutation)
+        return rows
+
+    _edit_jsonl(run / integrity.CALLS_NAME, change_first_row)
+    relist(run)
+    changed_metric, changed_raw = _np0_partial_candidates_failed_call(run)
+    changed_top = changed_raw["top_logprobs"][0]
+    assert changed_raw["token_ids"][0] == changed_top[0][0]
+    assert changed_metric["ask_index"] == 2
+    assert len({pair[0] for pair in changed_top}) == 5
+    if mutation == "fourth-score":
+        scores = [pair[1] for pair in changed_top if pair[1] is not None]
+        mass = math.fsum(math.exp(value) for value in scores)
+        upper = mass + (output_size - len(scores)) * math.exp(scores[-1])
+        assert changed_top[3][1] == -20.0
+        assert upper < 0.9999
+    elif mutation == "first-score":
+        finite_mass = math.fsum(
+            math.exp(pair[1]) for pair in changed_top if pair[1] is not None
+        )
+        assert changed_top[0][1] == -1.0
+        assert finite_mass < 0.9999
+    elif mutation == "null-between-finite":
+        assert changed_top[3][1] is None
+        assert changed_top[0][1] >= changed_top[1][1] >= changed_top[2][1] >= changed_top[4][1]
+    else:
+        assert changed_top[0][1] is None
+        assert changed_top[0][0] == changed_raw["token_ids"][0]
+        assert all(pair[1] is not None for pair in changed_top[1:])
+        assert [pair[1] for pair in changed_top[1:]] == sorted(
+            (pair[1] for pair in changed_top[1:]), reverse=True,
+        )
+        assert math.fsum(math.exp(pair[1]) for pair in changed_top[1:]) == pytest.approx(
+            0.9999999459608271, abs=1e-7,
+        )
+
+    code, result, meta = _score_without_exit_assertion(
+        run, f1, _np0_red_real_cpu_model,
+    )
+    assert code == 3
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+    assert set(result["invalid_reasons"]) == {
+        "장부 대조 made_texts: np0 generate raw fields differ from their metric row",
+        LEDGER_MISMATCH,
+    }

@@ -822,11 +822,18 @@ def _np0_validate_raw_call(
 
     for top in top_logprobs:
         # The backend serializes non-finite scores before raising INTERNAL.
-        finite = [pair for pair in top if pair[1] is not None]
+        finite_positions = [index for index, pair in enumerate(top) if pair[1] is not None]
+        finite_positions_contiguous = (
+            not finite_positions
+            or finite_positions[-1] - finite_positions[0] + 1 == len(finite_positions)
+        )
+        finite = [top[index] for index in finite_positions]
         if (
             (completed and len(finite) != len(top))
             or len({pair[0] for pair in top}) != len(top)
             or any(pair[1] > 0.0 for pair in finite)
+            or (check_probability_mass and not finite_positions_contiguous)
+            or (check_probability_mass and finite_positions and finite_positions[0] != 0)
             or any(
                 prior[1] < current[1]
                 or (prior[1] == current[1] and prior[0] > current[0])
@@ -834,15 +841,18 @@ def _np0_validate_raw_call(
             )
         ):
             raise FormatError("np0 generate raw fields differ from their metric row")
-        if check_probability_mass:
+        if check_probability_mass and finite:
             mass = math.fsum(math.exp(pair[1]) for pair in finite)
-            if mass > 1.0 + 1e-4:
+            upper = None
+            if output_size is not None:
+                upper = mass + (output_size - len(finite)) * math.exp(finite[-1][1])
+            # With normalized scores, trailing nulls must be -inf and carry zero mass.
+            if (
+                mass > 1.0 + 1e-4
+                or (upper is not None and upper < 1.0 - 1e-4)
+                or (len(finite) < len(top) and mass < 1.0 - 1e-4)
+            ):
                 raise FormatError("np0 generate raw fields differ from their metric row")
-            if len(finite) == len(top) and output_size is not None:
-                # Every omitted candidate is bounded by the last recorded score.
-                upper = mass + (output_size - len(top)) * math.exp(top[-1][1])
-                if upper < 1.0 - 1e-4:
-                    raise FormatError("np0 generate raw fields differ from their metric row")
 
 
 def _np0_key(value: object, what: str) -> Mapping:
@@ -1198,14 +1208,20 @@ def _np0_required_feed_close_samples(
     # that must have had a sample if a restored task later proves it ended.
     saves: dict[str, tuple[bool, int | None]] = {}
     feed_unended = True
+    feed_open = False
     last_close = None
     restored_close = None
     reusable_bundle = None
     restored_feed_state = None
+    saves_after_close = 0
+    seen_snapshots: set[str] = set()
     for index, event in enumerate(events):
         name, segment = event.get("event"), event.get("segment")
+        snapshot = event.get("snapshot")
         if name == "segment-close" and segment == "feed":
             last_close = index
+            saves_after_close = 0
+            feed_open = False
             close_state = (
                 event.get("state_digest"), event.get("state_bytes"), event.get("tier"),
             )
@@ -1221,7 +1237,11 @@ def _np0_required_feed_close_samples(
             feed_unended = False
             if event.get("count") != 0:
                 reusable_bundle = None
-        elif name == "segment-open" and segment in ("feed", "task"):
+        elif name == "segment-open":
+            saves_after_close = 0
+            feed_open = segment == "feed"
+            if segment not in ("feed", "task"):
+                continue
             if last_close is not None:
                 required.add(last_close)
             if segment == "task" and restored_close is not None:
@@ -1241,18 +1261,23 @@ def _np0_required_feed_close_samples(
         elif name == "save":
             bundle = event.get("bundle_sha256")
             if isinstance(bundle, str):
-                snapshot = event.get("snapshot")
                 auto_name = isinstance(snapshot, str) and re.fullmatch(
                     r"auto-[1-9][0-9]*", snapshot,
                 ) is not None
-                # An unchanged zero-input close lets shutdown reuse the restored checkpoint.
-                if last_close is not None and (not auto_name or (
-                    reusable_bundle is not None and restored_feed_state is not None
-                )):
-                    required.add(last_close)
+                seen_snapshot = isinstance(snapshot, str) and snapshot in seen_snapshots
+                if last_close is not None:
+                    saves_after_close += 1
+                    # Shutdown reuses an unchanged in-feed checkpoint or writes one under an unused auto name.
+                    if (
+                        not auto_name or seen_snapshot or saves_after_close >= 2
+                        or (reusable_bundle is not None and restored_feed_state is not None)
+                    ):
+                        required.add(last_close)
                 saves[bundle] = feed_unended, restored_close
                 reusable_bundle = bundle
-                restored_feed_state = None
+                restored_feed_state = (
+                    event.get("state_digest"), event.get("state_bytes"), event.get("tier"),
+                ) if feed_open else None
         elif name == "restore":
             bundle = event.get("bundle_sha256")
             same_reusable = isinstance(bundle, str) and bundle == reusable_bundle
@@ -1269,10 +1294,14 @@ def _np0_required_feed_close_samples(
             if name == "resume" and isinstance(bundle, str):
                 reusable_bundle = bundle
             feed_unended = True
+            feed_open = False
+            saves_after_close = 0
             last_close = restored_close = None
             restored_feed_state = None
         elif name == "end" and event.get("status") == "OK" and last_close is not None:
             required.add(last_close)
+        if name in ("save", "restore", "suspend", "resume") and isinstance(snapshot, str):
+            seen_snapshots.add(snapshot)
     return required
 
 
