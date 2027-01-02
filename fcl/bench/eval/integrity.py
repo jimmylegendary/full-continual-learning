@@ -841,6 +841,13 @@ def _np0_validate_raw_call(
             )
         ):
             raise FormatError("np0 generate raw fields differ from their metric row")
+        if check_probability_mass and len(finite) < len(top):
+            finite_ids = {pair[0] for pair in finite}
+            expected_null_ids = [
+                token_id for token_id in range(len(top)) if token_id not in finite_ids
+            ][:len(top) - len(finite)]
+            if [pair[0] for pair in top[len(finite):]] != expected_null_ids:
+                raise FormatError("np0 generate raw fields differ from their metric row")
         if check_probability_mass and finite:
             mass = math.fsum(math.exp(pair[1]) for pair in finite)
             upper = None
@@ -1214,6 +1221,7 @@ def _np0_required_feed_close_samples(
     reusable_bundle = None
     restored_feed_state = None
     saves_after_close = 0
+    save_count = 0
     seen_snapshots: set[str] = set()
     for index, event in enumerate(events):
         name, segment = event.get("event"), event.get("segment")
@@ -1261,15 +1269,22 @@ def _np0_required_feed_close_samples(
         elif name == "save":
             bundle = event.get("bundle_sha256")
             if isinstance(bundle, str):
-                auto_name = isinstance(snapshot, str) and re.fullmatch(
-                    r"auto-[1-9][0-9]*", snapshot,
-                ) is not None
+                auto_match = (
+                    re.fullmatch(r"auto-([1-9][0-9]*)", snapshot)
+                    if isinstance(snapshot, str) else None
+                )
+                auto_suffix = auto_match.group(1) if auto_match is not None else None
                 seen_snapshot = isinstance(snapshot, str) and snapshot in seen_snapshots
                 if last_close is not None:
                     saves_after_close += 1
                     # Shutdown reuses an unchanged in-feed checkpoint or writes one under an unused auto name.
                     if (
-                        not auto_name or seen_snapshot or saves_after_close >= 2
+                        auto_suffix is None
+                        or (
+                            len(auto_suffix) <= len(str(save_count))
+                            and int(auto_suffix) <= save_count
+                        )
+                        or seen_snapshot or saves_after_close >= 2
                         or (reusable_bundle is not None and restored_feed_state is not None)
                     ):
                         required.add(last_close)
@@ -1278,6 +1293,7 @@ def _np0_required_feed_close_samples(
                 restored_feed_state = (
                     event.get("state_digest"), event.get("state_bytes"), event.get("tier"),
                 ) if feed_open else None
+                save_count += 1
         elif name == "restore":
             bundle = event.get("bundle_sha256")
             same_reusable = isinstance(bundle, str) and bundle == reusable_bundle
