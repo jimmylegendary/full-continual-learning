@@ -579,9 +579,13 @@ def check_ledger(
 
     def asked_items() -> None:
         asked = ledger.asked_items(rows)
-        first_calls = {
-            key for key, _ in _first_task_calls(list(_task_calls(rows)), found.events, _read_reasks(run))
-        }
+        first_calls = None
+        if not _is_np0_run(run):
+            first_calls = {
+                key for key, _ in _first_task_calls(
+                    list(_task_calls(rows)), found.events, _read_reasks(run),
+                )
+            }
         if is_bm25_arm(run.arm):
             events_by_tier = {
                 tier: {
@@ -610,9 +614,14 @@ def check_ledger(
                 prediction.item_id for prediction in predictions
                 if prediction.tier == tier and prediction.response_kind == "unavailable"
             }  # fmt: skip
-            due = set(world.item_ids(tier)) - set((carried or {}).get(tier, ())) - unavailable
-            called_first = {item for item, call_tier in first_calls if call_tier == tier}
-            if wrong := sorted((due ^ called_first) | (asked[tier] - due - unavailable)):
+            expected = set(world.item_ids(tier)) - set((carried or {}).get(tier, ()))
+            due = expected - unavailable
+            if _is_np0_run(run):
+                wrong = (due - asked[tier]) | (asked[tier] - expected)
+            else:
+                called_first = {item for item, call_tier in first_calls if call_tier == tier}
+                wrong = (due ^ called_first) | (asked[tier] - due - unavailable)
+            if wrong := sorted(wrong):
                 raise FormatError(f"{tier} 칸에서 물은 문항이 물어야 할 것과 다름: {wrong}")
 
     def totals() -> None:
@@ -715,7 +724,9 @@ def _np0_ask_failed(events: Sequence[Mapping], event_index: int) -> bool:
     )
 
 
-def _np0_validate_raw_call(raw: Mapping, row: Mapping, *, completed: bool = False) -> None:
+def _np0_validate_raw_call(
+    raw: Mapping, row: Mapping, *, completed: bool = False, max_new_tokens: int | None = None,
+) -> None:
     """Validate one np0 raw backend record and bind its counts to its meter row."""
     kind = row.get("call_kind")
     common = {
@@ -758,6 +769,9 @@ def _np0_validate_raw_call(raw: Mapping, row: Mapping, *, completed: bool = Fals
             or not _nonnegative_exact(raw["n_tokens"])
             or raw["n_tokens"] != row["tokens_out"]
             or row.get("retry_index") != 0
+            or not _positive_exact(row.get("n_forward"))
+            or row["n_forward"] != 1
+            or (completed and not _finite_number(total))
         ):
             raise FormatError("np0 loglik raw fields differ from their metric row")
         return
@@ -784,9 +798,30 @@ def _np0_validate_raw_call(raw: Mapping, row: Mapping, *, completed: bool = Fals
         or len(token_ids) != row["tokens_out"]
         or any(token != top[0][0] for token, top in zip(token_ids, top_logprobs, strict=True))
         or (not token_ids and raw["text"])
+        or (max_new_tokens is not None and (
+            not _positive_exact(max_new_tokens) or len(token_ids) > max_new_tokens
+            or not _positive_exact(row.get("n_forward")) or row["n_forward"] > max_new_tokens
+        ))
         or (completed and (
             not token_ids or not _positive_exact(row.get("n_forward"))
             or row["n_forward"] != len(token_ids)
+            or any(
+                not _finite_number(pair[1])
+                for top in top_logprobs for pair in top
+            )
+            or any(
+                len({pair[0] for pair in top}) != len(top)
+                or any(
+                    prior[1] < current[1]
+                    or (prior[1] == current[1] and prior[0] > current[0])
+                    for prior, current in zip(top, top[1:])
+                )
+                for top in top_logprobs
+            )
+        ))
+        or (not completed and (
+            not _positive_exact(row.get("n_forward"))
+            or row["n_forward"] - len(token_ids) not in (0, 1)
         ))
     ):
         raise FormatError("np0 generate raw fields differ from their metric row")
@@ -1230,6 +1265,172 @@ def _np0_check_feed_close_sizes(
                 raise FormatError("np0 final feed state row differs from its reconstructed close state")
 
 
+def _np0_task_attempts(
+    found: Records,
+    event_segments: Mapping[int, tuple[tuple[str, int], str, str | None]],
+    segments: Mapping[tuple[str, int], str],
+) -> list[dict]:
+    """Bind every task call bucket to its exact `asked` attempt, including failed attempts."""
+    if found.rows is None:
+        raise FormatError("np0 task attempts require a readable run ledger")
+    counts: Counter[tuple[str, str]] = Counter()
+    attempts: list[dict] = []
+    by_key: dict[tuple[tuple[str, int], str, int], dict] = {}
+    by_segment: dict[tuple[str, int], list[dict]] = {}
+    for event_index, event in enumerate(found.events):
+        if event.get("event") != "asked":
+            continue
+        item, tier = event.get("item_id"), event.get("tier")
+        if not isinstance(item, str) or not isinstance(tier, str):
+            raise FormatError("np0 asked event has an invalid item or tier")
+        segment_key = _np0_event_segment_key(event_segments, event_index, "task", tier)
+        counts[item, tier] += 1
+        attempt = {
+            "item_id": item,
+            "tier": tier,
+            "ask_index": counts[item, tier],
+            "event_index": event_index,
+            "segment_key": segment_key,
+            "event": event,
+            "failed": _np0_ask_failed(found.events, event_index),
+            "calls": [],
+        }
+        key = segment_key, item, attempt["ask_index"]
+        if key in by_key:
+            raise FormatError("np0 asked attempt key is duplicated")
+        by_key[key] = attempt
+        by_segment.setdefault(segment_key, []).append(attempt)
+        attempts.append(attempt)
+
+    for row in found.rows:
+        if row["row_type"] != "call" or row["segment"] != "task":
+            continue
+        item, ask_index = row["item_or_piece_id"], row.get("ask_index")
+        segment_key = row["clock_id"], row["segment_seq"]
+        if not isinstance(item, str) or not _positive_exact(ask_index):
+            raise FormatError("np0 task call has no exact question attempt key")
+        tier = segments.get(segment_key)
+        if not isinstance(tier, str):
+            raise FormatError("np0 task call has no matching metrics segment")
+        attempt = by_key.get((segment_key, item, ask_index))
+        if attempt is None or attempt["tier"] != tier:
+            raise FormatError("np0 task call has no matching asked attempt")
+        attempt["calls"].append(row)
+
+    task_call_rows = [
+        row for row in found.rows if row["row_type"] == "call" and row["segment"] == "task"
+    ]
+    flattened = [row for attempt in attempts for row in attempt["calls"]]
+    if [id(row) for row in flattened] != [id(row) for row in task_call_rows]:
+        raise FormatError("np0 task calls do not preserve asked attempt order")
+
+    for event_index, event in enumerate(found.events):
+        if event.get("event") != "budget-exceeded":
+            continue
+        binding = event_segments.get(event_index)
+        if binding is None or binding[1] != "task":
+            continue
+        candidates = by_segment.get(binding[0], [])
+        if not candidates:
+            continue
+        after = [attempt for attempt in candidates if attempt["event_index"] > event_index]
+        if len(after) > 1:
+            raise FormatError("np0 task budget event is followed by multiple asked attempts")
+        (after[0] if after else candidates[-1])["failed"] = True
+
+    for attempt in attempts:
+        calls = attempt["calls"]
+        retries = [row.get("retry_index") for row in calls]
+        if calls and (
+            len(calls) > 2
+            or any(row["call_kind"] != "generate" for row in calls)
+            or retries not in ([0], [0, 1])
+        ):
+            raise FormatError("np0 answer call range is invalid")
+    return attempts
+
+
+def _np0_match_ask_decisions(
+    decisions: Sequence[Mapping], attempts: Sequence[Mapping],
+    decision_bounds: Mapping[int, tuple[int, int]],
+    raw_by_call: Mapping[int, Mapping],
+) -> dict[int, Mapping]:
+    """Use ordered reachability to bind decisions to successful and optional failed attempts."""
+    states: dict[int, tuple[int, object]] = {0: (0, None)}
+
+    def keep(
+        target: dict[int, tuple[int, object]], position: int, score: int, path: object,
+    ) -> None:
+        prior = target.get(position)
+        if prior is None or score > prior[0]:
+            target[position] = score, path
+
+    def strict_complete(attempt: Mapping) -> bool:
+        if not attempt["calls"]:
+            return True
+        try:
+            for row in attempt["calls"]:
+                _np0_validate_raw_call(
+                    raw_by_call[row["call_index"]], row, completed=True,
+                    max_new_tokens=np0_arm.ANSWER_RESERVE_TOKENS,
+                )
+        except (FormatError, KeyError):
+            return False
+        return True
+
+    strict_completable = [strict_complete(attempt) for attempt in attempts]
+
+    for attempt_index, attempt in enumerate(attempts):
+        next_states: dict[int, tuple[int, object]] = {}
+        for decision_index, (score, path) in states.items():
+            if attempt["failed"]:
+                keep(next_states, decision_index, score, path)
+            if decision_index >= len(decisions):
+                continue
+            decision = decisions[decision_index]
+            event = attempt["event"]
+            digest = event.get("state_digest")
+            lower, upper = decision_bounds[id(decision)]
+            compatible = (
+                decision["item_id"] == attempt["item_id"]
+                and decision["call_count"] == len(attempt["calls"])
+                and lower < attempt["interval_index"] < upper
+                and (not isinstance(digest, str) or (
+                    decision["state_before"] == digest and decision["state_after"] == digest
+                ))
+            )
+            if not compatible:
+                continue
+            if attempt["failed"] and not strict_completable[attempt_index]:
+                continue
+            extra = int(
+                attempt["failed"]
+                and isinstance(event.get("request_sha256"), str)
+                and event["request_sha256"] == decision["question_request_sha256"]
+            )
+            keep(
+                next_states,
+                decision_index + 1,
+                score + extra,
+                (decision_index, attempt_index, path),
+            )
+        states = next_states
+        if not states:
+            raise FormatError("np0 ask decisions do not match their ordered asked attempts")
+
+    final = states.get(len(decisions))
+    if final is None:
+        if any(not attempt["failed"] for attempt in attempts):
+            raise FormatError("np0 asked event has no completed decision")
+        raise FormatError("np0 ask decision has no matching asked event")
+    mapping: dict[int, Mapping] = {}
+    node = final[1]
+    while node is not None:
+        decision_index, attempt_index, node = node
+        mapping[id(decisions[decision_index])] = attempts[attempt_index]
+    return mapping
+
+
 def _np0_operations(
     run: Run,
     found: Records,
@@ -1255,121 +1456,175 @@ def _np0_operations(
     raw_by_call, unpaired, wrong_count = _pair_raw_calls(raw_lines, rows)
     if bad_raw or unpaired or wrong_count:
         raise FormatError("np0 raw calls do not match the metrics call rows")
+    if arm_template(run) is False and any(
+        raw.get("prompt_sha256") != raw.get("input_sha256") for raw in raw_by_call.values()
+    ):
+        raise FormatError("np0 plain prompt and model input hashes differ")
     metrics_by_call = {
         row["call_index"]: row for row in rows
         if row["row_type"] == "call"
     }
     if set(raw_by_call) != set(metrics_by_call):
         raise FormatError("np0 raw calls do not match the metrics call rows")
+    if any(row["row_type"] == "call" and row["probe"] for row in rows):
+        raise FormatError("np0 probe calls are unsupported")
+    if found.events_of("probed"):
+        raise FormatError("np0 probe calls are unsupported")
     segments = {
         (row["clock_id"], row["segment_seq"]): row["tier"]
         for row in rows if row["row_type"] == "segment"
     }
     row_positions = {id(row): index for index, row in enumerate(rows)}
-    nonprobe = [row for row in rows if row["row_type"] == "call" and not row["probe"]]
+    call_rows = [row for row in rows if row["row_type"] == "call"]
+    if any(row["segment"] not in ("feed", "task") for row in call_rows):
+        raise FormatError("np0 call is outside a feed or task segment")
+    feed_calls = [row for row in call_rows if row["segment"] == "feed"]
+    task_attempts = _np0_task_attempts(found, event_segments, segments)
+    ask_decisions = [decision for decision in decisions if decision["op"] == "ask"]
+    interval_index_by_key = {
+        entry[0]: index for index, entry in enumerate(segment_intervals)
+    }
+    for attempt in task_attempts:
+        interval_index = interval_index_by_key.get(attempt["segment_key"])
+        if interval_index is None:
+            raise FormatError("np0 asked attempt has no metrics segment interval")
+        attempt["interval_index"] = interval_index
+    feed_decisions = [decision for decision in decisions if decision["op"] == "feed_piece"]
+    feed_states_for_order = [
+        row for row in rows if row["row_type"] == "state" and row["input_index"] is not None
+    ]
+    if len(feed_decisions) != len(feed_states_for_order):
+        raise FormatError("np0 feed decisions do not match input state rows")
+    replay_decisions_for_order = [
+        decision for decision in decisions if decision["op"] in ("retract_source", "replace_source")
+    ]
+    rebuild_indices_for_order = [
+        index for index, event in enumerate(found.events) if event.get("event") == "rebuild"
+    ]
+    if len(replay_decisions_for_order) != len(rebuild_indices_for_order):
+        raise FormatError("np0 replay decisions do not match rebuild events")
+    anchor_decisions = []
+    decision_positions = {id(decision): index for index, decision in enumerate(decisions)}
+    for decision, state_row in zip(feed_decisions, feed_states_for_order, strict=True):
+        key = state_row["clock_id"], state_row["segment_seq"]
+        interval_index = interval_index_by_key.get(key)
+        if interval_index is None:
+            raise FormatError("np0 feed input has no metrics segment interval")
+        anchor_decisions.append((decision_positions[id(decision)], interval_index))
+    for decision, event_index in zip(replay_decisions_for_order, rebuild_indices_for_order, strict=True):
+        event = found.events[event_index]
+        key = _np0_event_segment_key(event_segments, event_index, "feed", event.get("tier"))
+        interval_index = interval_index_by_key.get(key)
+        if interval_index is None:
+            raise FormatError("np0 replay has no metrics segment interval")
+        anchor_decisions.append((decision_positions[id(decision)], interval_index))
+    decision_bounds = {}
+    for decision in ask_decisions:
+        position = decision_positions[id(decision)]
+        prior = [index for anchor, index in anchor_decisions if anchor < position]
+        following = [index for anchor, index in anchor_decisions if anchor > position]
+        decision_bounds[id(decision)] = (
+            max(prior, default=-1), min(following, default=len(segment_intervals)),
+        )
+    attempt_by_decision = _np0_match_ask_decisions(
+        ask_decisions, task_attempts, decision_bounds, raw_by_call,
+    )
     operations: list[_Np0Operation] = []
-    cursor = 0
+    feed_cursor = 0
+    partial_call_indices: set[int] = set()
     for decision in decisions:
         count = decision["call_count"]
-        if cursor + count > len(nonprobe):
-            raise FormatError("np0 decision call ranges exceed the metrics calls")
-        calls = tuple(nonprobe[cursor:cursor + count])
-        raws = tuple(raw_by_call[row["call_index"]] for row in calls)
-        cursor += count
         op = decision["op"]
+        if op == "ask":
+            attempt = attempt_by_decision.get(id(decision))
+            if attempt is None:
+                raise FormatError("np0 ask decision has no matching asked event")
+            calls = tuple(attempt["calls"])
+        else:
+            if feed_cursor + count > len(feed_calls):
+                raise FormatError("np0 decision call ranges exceed the metrics calls")
+            calls = tuple(feed_calls[feed_cursor:feed_cursor + count])
+            feed_cursor += count
+        raws = tuple(raw_by_call[row["call_index"]] for row in calls)
         expected_segment = "task" if op == "ask" else "feed"
         for row in calls:
             if row["segment"] != expected_segment:
                 raise FormatError("np0 decision call range crosses a segment boundary")
         if op == "ask":
-            if any(row["item_or_piece_id"] != decision["item_id"] for row in calls):
+            if any(
+                row["item_or_piece_id"] != decision["item_id"]
+                or row.get("ask_index") != attempt["ask_index"]
+                or (row["clock_id"], row["segment_seq"]) != attempt["segment_key"]
+                for row in calls
+            ):
                 raise FormatError("np0 ask call range names another item")
         elif op == "feed_piece":
             pass
         elif any(row["item_or_piece_id"] is not None for row in calls):
             raise FormatError("np0 replay call range must not name an input piece")
-        operations.append(_Np0Operation(decision, calls, raws))
-    partial_generate_index: int | None = None
-    if cursor != len(nonprobe):
-        tail = nonprobe[cursor:]
+        operations.append(_Np0Operation(
+            decision, calls, raws,
+            tier=attempt["tier"] if op == "ask" else None,
+            ask_index=attempt["ask_index"] if op == "ask" else None,
+            event=attempt["event"] if op == "ask" else None,
+            event_index=attempt["event_index"] if op == "ask" else None,
+        ))
+
+    mapped_attempts = set(id(attempt) for attempt in attempt_by_decision.values())
+    for attempt in task_attempts:
+        if not attempt["calls"]:
+            continue
+        if id(attempt) not in mapped_attempts:
+            if not attempt["failed"]:
+                raise FormatError("np0 asked event has no completed decision")
+            partial_call_indices.add(attempt["calls"][-1]["call_index"])
+
+    if feed_cursor != len(feed_calls):
+        tail = feed_calls[feed_cursor:]
         if not tail:
             raise FormatError("np0 has a malformed unconsumed call range")
-        segment_keys = {
-            (row["segment"], row["clock_id"], row["segment_seq"],
-             segments.get((row["clock_id"], row["segment_seq"])))
-            for row in tail
-        }
+        segment_keys = {(row["clock_id"], row["segment_seq"]) for row in tail}
         if len(segment_keys) != 1:
             raise FormatError("np0 unconsumed calls cross an operation boundary")
-        segment, _, _, tier = next(iter(segment_keys))
-        def active_segment_at(event_index: int) -> tuple[str | None, str | None]:
-            active_segment, active_tier = None, None
-            for event in found.events[:event_index]:
-                if event.get("event") == "segment-open":
-                    active_segment, active_tier = event.get("segment"), event.get("tier")
-                elif event.get("event") == "segment-close" and (
-                    event.get("segment"), event.get("tier")
-                ) == (active_segment, active_tier):
-                    active_segment, active_tier = None, None
-            return active_segment, active_tier
-
-        budget_segment_keys = {
-            event_segments[index][0]
-            for index, event in enumerate(found.events)
-            if event.get("event") == "budget-exceeded"
-            and active_segment_at(index) == (segment, tier)
-            and index in event_segments
-            and event_segments[index][1:] == (segment, tier)
-        }
-        budget_for_tail = bool(budget_segment_keys)
-        if segment == "task":
-            item = tail[0]["item_or_piece_id"]
-            ask_index = tail[0].get("ask_index")
-            attempted = Counter()
-            failed_segment_keys = {}
-            for event_index, event in enumerate(found.events):
-                if event.get("event") != "asked" or event.get("item_id") != item or event.get("tier") != tier:
-                    continue
-                attempted[item, tier] += 1
-                if _np0_ask_failed(found.events, event_index):
-                    failed_segment_keys[attempted[item, tier]] = _np0_event_segment_key(
-                        event_segments, event_index, "task", tier,
-                    )
-            has_ask_failure = type(ask_index) is int and ask_index in failed_segment_keys
-            tail_key = tail[0]["clock_id"], tail[0]["segment_seq"]
-            segment_matches = (
-                tail_key == failed_segment_keys[ask_index] if has_ask_failure
-                else tail_key in budget_segment_keys
+        tail_key = next(iter(segment_keys))
+        tier = segments.get(tail_key)
+        owner = tail[0]["item_or_piece_id"]
+        matched_failure = all(
+            (row["clock_id"], row["segment_seq"]) == tail_key
+            and row["item_or_piece_id"] == owner
+            for row in tail
+        ) and isinstance(tier, str)
+        matching_group_failure = any(
+            event.get("event") == "group-failed"
+            and event.get("tier") == tier
+            and event_segments.get(event_index) == (tail_key, "feed", tier)
+            and isinstance(event.get("reason"), str)
+            and (
+                (isinstance(owner, str) and "feed_piece" in event["reason"])
+                or (owner is None and any(
+                    name in event["reason"] for name in ("retract_source", "replace_source")
+                ))
             )
-            matched_failure = (has_ask_failure or budget_for_tail) and segment_matches and all(
-                row["item_or_piece_id"] == item and row.get("ask_index") == ask_index for row in tail
-            )
-        else:
-            failure_markers = [
-                event for event in found.events
-                if event.get("tier") == tier and (
-                    (event.get("event") == "group-failed" and isinstance(event.get("reason"), str)
-                        and any(name in event["reason"] for name in (
-                            "feed_piece", "retract_source", "replace_source",
-                        )))
-                )
-            ]
-            failure_markers = [*failure_markers, *(event for index, event in enumerate(found.events)
-                                                   if event.get("event") == "budget-exceeded"
-                                                   and active_segment_at(index) == ("feed", tier))]
-            matched_failure = bool(failure_markers) and all(
-                row["segment"] == "feed" and row["item_or_piece_id"] == tail[0]["item_or_piece_id"]
-                for row in tail
-            )
+            for event_index, event in enumerate(found.events)
+        )
+        matching_budget = any(
+            event.get("event") == "budget-exceeded"
+            and event_segments.get(event_index) == (tail_key, "feed", tier)
+            for event_index, event in enumerate(found.events)
+        )
+        matched_failure = matched_failure and (matching_group_failure or matching_budget)
         if not matched_failure:
             raise FormatError("np0 has non-probe calls outside a matching failed operation")
-        if tail[-1]["call_kind"] == "generate":
-            partial_generate_index = tail[-1]["call_index"]
+        partial_call_indices.add(tail[-1]["call_index"])
 
     for call_index, raw in raw_by_call.items():
         row = metrics_by_call[call_index]
-        completed = not row["probe"] and call_index != partial_generate_index
-        _np0_validate_raw_call(raw, row, completed=completed)
+        completed = call_index not in partial_call_indices
+        limit = (
+            np0_arm.ANSWER_RESERVE_TOKENS if row["segment"] == "task"
+            else np0_lifecycle.ABSTRACTION_MAX_NEW_TOKENS
+        ) if row["call_kind"] == "generate" else None
+        _np0_validate_raw_call(raw, row, completed=completed, max_new_tokens=limit)
 
     feed_ops = [op for op in operations if op.record["op"] == "feed_piece"]
     feed_states = [
@@ -1387,7 +1642,6 @@ def _np0_operations(
             prior for prior in reversed(rows[:state_position])
             if prior["row_type"] == "state" and prior["clock_id"] == state_row["clock_id"]
             and prior["segment_seq"] == state_row["segment_seq"]
-            and prior["input_index"] is not None
         ), None)
         lower = row_positions[id(previous)] if previous is not None else -1
         if any(
@@ -1441,63 +1695,20 @@ def _np0_operations(
         )
 
     ask_ops = [op for op in operations if op.record["op"] == "ask"]
-    ask_events = []
-    asks_per_item: Counter[tuple[str, str]] = Counter()
-    for event_index, event in enumerate(found.events):
-        if event.get("event") != "asked":
-            continue
-        item_id, tier = event.get("item_id"), event.get("tier")
-        if not isinstance(item_id, str) or not isinstance(tier, str):
-            raise FormatError("np0 asked event has an invalid item or tier")
-        asks_per_item[item_id, tier] += 1
-        ask_events.append((event_index, event, asks_per_item[item_id, tier]))
-    event_cursor = 0
     for operation in ask_ops:
         record = operation.record
-        candidates = []
-        for position in range(event_cursor, len(ask_events)):
-            event_index, event, ask_index = ask_events[position]
-            if event.get("item_id") != record["item_id"]:
-                continue
-            failed = _np0_ask_failed(found.events, event_index)
-            candidates.append((position, event_index, event, ask_index, failed))
-        if operation.calls:
-            candidates = [
-                candidate for candidate in candidates
-                if all(
-                    row.get("ask_index") == candidate[3]
-                    and segments.get((row["clock_id"], row["segment_seq"])) == candidate[2].get("tier")
-                    for row in operation.calls
-                )
-            ]
-        elif record["route"] == "unavailable":
-            with_proof = [
-                candidate for candidate in candidates
-                if any(
-                    proof.get("event") == "unavailable"
-                    and proof.get("item_id") == candidate[2].get("item_id")
-                    and proof.get("tier") == candidate[2].get("tier")
-                    and proof.get("ask_index") == candidate[3]
-                    for proof in found.events
-                )
-            ]
-            if with_proof:
-                candidates = with_proof
-        if not candidates:
+        attempt = attempt_by_decision.get(id(record))
+        event_index, event = operation.event_index, operation.event
+        ask_index, tier = operation.ask_index, operation.tier
+        if attempt is None or event is None or event_index is None or ask_index is None or tier is None:
             raise FormatError("np0 ask decision has no matching asked event")
-        position, event_index, event, ask_index, failed = candidates[0]
-        for skipped_index, skipped_event, _ in ask_events[event_cursor:position]:
-            skipped_failed = _np0_ask_failed(found.events, skipped_index)
-            if not skipped_failed:
-                raise FormatError("np0 ask decisions are out of order with asked events")
-        if not failed and not isinstance(event.get("state_digest"), str):
+        if not attempt["failed"] and not isinstance(event.get("state_digest"), str):
             raise FormatError("a completed np0 ask has no state digest")
         if event.get("state_digest") is not None and (
             record["state_before"] != event["state_digest"]
             or record["state_after"] != event["state_digest"]
         ):
             raise FormatError("np0 ask state digest does not match its asked event")
-        tier = event["tier"]
         for row in operation.calls:
             call_tier = segments.get((row["clock_id"], row["segment_seq"]))
             if call_tier != tier or row.get("ask_index") != ask_index:
@@ -1511,11 +1722,39 @@ def _np0_operations(
         by_record[id(record)] = replace(
             operation, tier=tier, ask_index=ask_index, event=event, event_index=event_index,
         )
-        event_cursor = position + 1
-    for event_index, event, _ in ask_events[event_cursor:]:
-        failed = _np0_ask_failed(found.events, event_index)
-        if not failed and not found.events_of("budget-exceeded"):
-            raise FormatError("np0 asked event has no completed decision")
+
+    interval_by_key = {entry[0]: entry for entry in segment_intervals}
+    operation_anchors = []
+    for operation in operations:
+        bound = by_record.get(id(operation.record), operation)
+        if bound.record["op"] == "feed_piece":
+            if bound.state_row is None:
+                raise FormatError("np0 feed decision has no input state row")
+            key = bound.state_row["clock_id"], bound.state_row["segment_seq"]
+            local = row_positions[id(bound.state_row)]
+        elif bound.record["op"] in ("retract_source", "replace_source"):
+            if bound.event_index is None:
+                raise FormatError("np0 replay decision has no rebuild event")
+            key = _np0_event_segment_key(
+                event_segments, bound.event_index, "feed", bound.event.get("tier"),
+            )
+            boundary = _np0_boundary_state_rows(found, event_segments).get(bound.event_index)
+            if boundary is None:
+                raise FormatError("np0 replay decision has no following state row")
+            local = boundary[0]
+        else:
+            if bound.event_index is None:
+                raise FormatError("np0 ask decision has no matching asked event")
+            key = _np0_event_segment_key(
+                event_segments, bound.event_index, "task", bound.tier,
+            )
+            local = bound.event_index
+        interval = interval_by_key.get(key)
+        if interval is None:
+            raise FormatError("np0 operation has no metrics segment interval")
+        operation_anchors.append((interval_by_key[key][2], local))
+    if operation_anchors != sorted(operation_anchors):
+        raise FormatError("np0 decisions do not preserve operation order")
 
     return [by_record.get(id(operation.record), operation) for operation in operations], raw_by_call
 
@@ -1560,6 +1799,9 @@ class _Np0Verified:
     raw_by_call: Mapping[int, Mapping]
     ask_states: Mapping[tuple[str, str, int], np0_records.Np0State | None]
     derived_lines: tuple[Mapping, ...]
+    ask_attempts: tuple[Mapping, ...]
+    states_by_digest: Mapping[str, np0_records.Np0State]
+    task_open_digests: Mapping[tuple[str, int], str]
 
 
 def _np0_tokenizer(run: Run, tokenizer: object | None) -> tuple[bool | None, Callable[[str], int], Callable[[str], Sequence]]:
@@ -1596,6 +1838,63 @@ def _np0_tokenizer(run: Run, tokenizer: object | None) -> tuple[bool | None, Cal
         return tokens
 
     return chat_template, count_prompt, encode_plain
+
+
+def _np0_rendered_input_sha256(
+    tokenizer: object, prompt: str, chat_template: bool,
+) -> str | None:
+    render = getattr(tokenizer, "render_prompt", None)
+    if not callable(render):
+        return None if chat_template else sha256_hex(prompt.encode("utf-8"))
+    try:
+        rendered = render(prompt)
+    except (AttributeError, FormatError, TypeError, ValueError, RuntimeError) as error:
+        raise FormatError(f"np0 rendered prompt is unavailable ({type(error).__name__})") from None
+    if not isinstance(rendered, str):
+        raise FormatError("np0 rendered prompt is not a string")
+    return sha256_hex(rendered.encode("utf-8"))
+
+
+def _np0_check_generation_text(run: Run, raw: Mapping, tokenizer: object) -> None:
+    """Rebuild runtime text from recorded IDs, including the sealed stop-token rule."""
+    decode = getattr(tokenizer, "decode", None)
+    if not callable(decode):
+        return
+    token_ids = raw.get("token_ids")
+    if not isinstance(token_ids, list) or not isinstance(raw.get("text"), str):
+        raise FormatError("np0 generated text has no decoded token sequence")
+    decode_settings = run.execution.get("decode", {})
+    if not isinstance(decode_settings, Mapping):
+        raise FormatError("np0 decode settings are malformed")
+    eos_ids = decode_settings.get("stop_token_ids", ())
+    if not isinstance(eos_ids, (list, tuple)) or any(not _nonnegative_exact(token) for token in eos_ids):
+        raise FormatError("np0 stop token ids are malformed")
+    eos = set(eos_ids)
+    stop_rule = decode_settings.get("stop_rule", "newline-after-text")
+    if stop_rule != "newline-after-text":
+        raise FormatError("np0 stop rule is unsupported")
+    for index, token in enumerate(token_ids[:-1]):
+        if token in eos:
+            raise FormatError("np0 generation contains tokens after its EOS stop")
+        try:
+            prefix = decode(token_ids[:index + 1])
+        except (FormatError, OverflowError, TypeError, ValueError, RuntimeError) as error:
+            raise FormatError(f"np0 generated text cannot be decoded ({type(error).__name__})") from None
+        if not isinstance(prefix, str) or "\n" in prefix.lstrip():
+            raise FormatError("np0 generation contains tokens after its newline stop")
+
+    eos_stopped = bool(token_ids and token_ids[-1] in eos)
+    text_ids = token_ids[:-1] if eos_stopped else token_ids
+    try:
+        decoded = decode(text_ids)
+    except (FormatError, OverflowError, TypeError, ValueError, RuntimeError) as error:
+        raise FormatError(f"np0 generated text cannot be decoded ({type(error).__name__})") from None
+    if not isinstance(decoded, str):
+        raise FormatError("np0 generated text decoder returned a non-string")
+    decoded = decoded.lstrip()
+    decoded, _, _ = decoded.partition("\n")
+    if raw["text"] != decoded:
+        raise FormatError("np0 generated text differs from its decoded token ids")
 
 
 def _np0_source_map(world: World) -> dict[str, SourcePiece]:
@@ -1704,19 +2003,25 @@ class _RecordedNp0Backend:
         self.cursor += 1
         return row, raw
 
+    def _check_prompt_hashes(self, raw: Mapping, prompt: str) -> None:
+        if raw.get("prompt_sha256") != sha256_hex(prompt.encode("utf-8")):
+            raise FormatError("np0 recorded request prompt differs from its reconstructed request")
+        input_sha256 = _np0_rendered_input_sha256(self.tokenizer, prompt, self.chat_template)
+        if input_sha256 is not None and raw.get("input_sha256") != input_sha256:
+            raise FormatError("np0 recorded model input differs from its rendered request")
+
     def loglik(self, context: str, continuations: Sequence[str]) -> tuple[Score, ...]:
         if len(continuations) != 1:
             raise FormatError("np0 replay needs one continuation per score call")
         row, raw = self._next("loglik")
         continuation = continuations[0]
-        context_sha = sha256_hex(context.encode("utf-8"))
         continuation_sha = sha256_hex(continuation.encode("utf-8"))
         continuation_tokens = self.encode(continuation, template=False)
         total, count = raw.get("ll_sum"), raw.get("n_tokens")
+        self._check_prompt_hashes(raw, context)
         if (
             not _finite_number(total) or not _positive_exact(count)
             or count != len(continuation_tokens)
-            or raw.get("prompt_sha256") != context_sha
             or raw.get("continuation_sha256") != continuation_sha
             or row["tokens_in_logical"] != self.count_tokens(context)
             or row["tokens_out"] != count
@@ -1729,11 +2034,11 @@ class _RecordedNp0Backend:
         text = raw.get("text")
         if (
             not isinstance(text, str)
-            or raw.get("prompt_sha256") != sha256_hex(prompt.encode("utf-8"))
             or row["tokens_in_logical"] != self.count_tokens(prompt)
             or row["tokens_out"] > max_new_tokens
         ):
             raise FormatError("np0 abstraction raw call differs from its reconstructed request")
+        self._check_prompt_hashes(raw, prompt)
         return Generation(text, (), row["tokens_in_logical"])
 
 
@@ -1894,6 +2199,15 @@ def _check_np0_integrity(
     segment_intervals = _np0_segment_intervals(found)
     event_segments = _np0_event_segment_map(found, segment_intervals)
     boundary_state_rows = _np0_boundary_state_rows(found, event_segments)
+    segments = {
+        (row["clock_id"], row["segment_seq"]): row["tier"]
+        for row in found.rows or () if row["row_type"] == "segment"
+    }
+    ask_attempts = _np0_task_attempts(found, event_segments, segments)
+    task_open_digests = {
+        key: opened["state_digest"]
+        for key, row, _, _, opened, _ in segment_intervals if row["segment"] == "task"
+    }
     operations, raw_by_call = _np0_operations(
         run, found, segment_intervals=segment_intervals, event_segments=event_segments,
     )
@@ -1904,6 +2218,14 @@ def _check_np0_integrity(
     derived_lines = _np0_derived_lines(run)
     source_by_root = _np0_source_map(world)
     chat_template, count_prompt, encode_plain = _np0_tokenizer(run, tokenizer)
+    if tokenizer is not None:
+        call_rows = {
+            row["call_index"]: row for row in found.rows or () if row["row_type"] == "call"
+        }
+        for call_index, raw in raw_by_call.items():
+            row = call_rows[call_index]
+            if row["call_kind"] == "generate":
+                _np0_check_generation_text(run, raw, tokenizer)
     can_replay = tokenizer is not None
     if chat_template is None and can_replay:
         raise FormatError("np0 prompt template is unavailable")
@@ -1947,6 +2269,11 @@ def _check_np0_integrity(
             if known_candidates and not candidates:
                 raise FormatError("np0 restore state bytes differ from every reconstructed candidate")
         restored = candidates[0] if candidates else None
+        count = event.get("count")
+        if restored is not None and (
+            not _nonnegative_exact(count) or count != len(restored.pieces)
+        ):
+            raise FormatError("np0 restore count differs from its reconstructed state")
         state = restored if restored is not None else np0_records.empty_state()
         state_known = restored is not None and can_replay
         live_roots = [piece.root_id for piece in restored.pieces] if restored is not None else None
@@ -2116,7 +2443,17 @@ def _check_np0_integrity(
     apply_due_restores(event_index=len(found.events))
     _np0_check_feed_close_sizes(found, segment_intervals, states_by_digest)
     _np0_check_made_links(run, operations, raw_by_call, derived_lines, found.events)
-    return _Np0Verified(tuple(operations), raw_by_call, ask_states, derived_lines)
+    verified = _Np0Verified(
+        tuple(operations), raw_by_call, ask_states, derived_lines, tuple(ask_attempts),
+        ({digest: candidates[0] for digest, candidates in states_by_digest.items() if candidates}
+         if can_replay else {}),
+        task_open_digests,
+    )
+    if tokenizer is not None and chat_template is not None:
+        _np0_check_reconstructed_ask_input_hashes(
+            run, world, verified, tokenizer, bool(chat_template),
+        )
+    return verified
 
 
 def _np0_question_context(
@@ -2184,7 +2521,10 @@ def _np0_check_event_boundaries(
     interval_by_open = {entry[2]: entry for entry in segment_intervals}
     interval_by_close = {close_index: entry for entry in segment_intervals
                          for close_index in (entry[3],)}
-    checkpoints: dict[str, tuple[str, str, int]] = {}
+    checkpoints: dict[str, tuple[str, str, int, str]] = {}
+    bundle_identities: dict[str, tuple[str, str, str, int]] = {}
+    pending_suspend: Mapping | None = None
+    pending_resume_restore: Mapping | None = None
     current_pair = initial_digest, initial_size
     feed_key: tuple[str, int] | None = None
     feed_epoch_position = -1
@@ -2192,6 +2532,10 @@ def _np0_check_event_boundaries(
     feed_save_floor = -1
     for event_index, event in enumerate(found.events):
         name = event.get("event")
+        if pending_resume_restore is not None and name != "restore":
+            raise FormatError("np0 resume is not followed by its initial prep restore")
+        if pending_suspend is not None and name != "resume":
+            raise FormatError("np0 suspension is not followed by resume")
         if name == "start":
             if event_index != 0:
                 raise FormatError("np0 has an unexpected extra start event")
@@ -2264,16 +2608,32 @@ def _np0_check_event_boundaries(
             feed_key = None
         elif name in ("save", "suspend"):
             snapshot, bundle = event.get("snapshot"), event.get("bundle_sha256")
-            digest = event["state_digest"]
-            if not isinstance(snapshot, str) or not snapshot or not isinstance(bundle, str) or not _SHA256.fullmatch(bundle):
+            digest, tier = event["state_digest"], event.get("tier")
+            if (
+                not isinstance(snapshot, str) or not snapshot
+                or not isinstance(bundle, str) or not _SHA256.fullmatch(bundle)
+                or not isinstance(tier, str) or not tier
+            ):
                 raise FormatError("np0 checkpoint identity is invalid")
             if name == "suspend":
                 if digest != current_pair[0]:
                     raise FormatError("np0 suspension differs from the active state boundary")
-                checkpoints[snapshot] = bundle, digest, current_pair[1]
+                if event.get("manifest_sha256") != run.manifest_sha256:
+                    raise FormatError("np0 suspension names another run manifest")
+                if event.get("weights_sha256") != start.get("weights_sha256"):
+                    raise FormatError("np0 suspension names other model weights")
+                suspended = bundle, digest, current_pair[1], tier
+                if checkpoints.get(snapshot) != suspended:
+                    raise FormatError("np0 suspension does not match a prior saved checkpoint")
+                pending_suspend = event
                 continue
             if not _nonnegative_exact(event.get("state_bytes")):
                 raise FormatError("np0 save has an invalid state size")
+            bundle_identity = snapshot, tier, digest, event["state_bytes"]
+            prior_identity = bundle_identities.get(bundle)
+            if prior_identity is not None and prior_identity != bundle_identity:
+                raise FormatError("np0 bundle hash names conflicting checkpoint identities")
+            bundle_identities[bundle] = bundle_identity
             if feed_key is not None:
                 anchor_position = next((
                     position for anchor_index, position in feed_anchors.get(feed_key, ())
@@ -2297,7 +2657,20 @@ def _np0_check_event_boundaries(
                 current_pair = saved_pair
             elif digest != current_pair[0] or event.get("state_bytes") != current_pair[1]:
                 raise FormatError("np0 checkpoint differs from the active state and size")
-            checkpoints[snapshot] = bundle, current_pair[0], current_pair[1]
+            checkpoints[snapshot] = bundle, current_pair[0], current_pair[1], tier
+        elif name == "resume":
+            if pending_suspend is None:
+                raise FormatError("np0 resume has no preceding suspension")
+            suspended = pending_suspend
+            if (
+                event.get("snapshot") != suspended.get("snapshot")
+                or event.get("bundle_sha256") != suspended.get("bundle_sha256")
+                or event.get("manifest_sha256") != suspended.get("manifest_sha256")
+                or event.get("weights_sha256") != suspended.get("weights_sha256")
+            ):
+                raise FormatError("np0 resume does not match its suspension identity")
+            pending_suspend = None
+            pending_resume_restore = suspended
         elif name == "restore":
             snapshot, bundle, digest = event.get("snapshot"), event.get("bundle_sha256"), event["state_digest"]
             checkpoint = checkpoints.get(snapshot) if isinstance(snapshot, str) else None
@@ -2321,6 +2694,19 @@ def _np0_check_event_boundaries(
                 raise FormatError("np0 restore state bytes differ from its boundary row")
             if state_bytes != checkpoint[2]:
                 raise FormatError("np0 restore size differs from its saved checkpoint")
+            if event.get("tier") != checkpoint[3]:
+                raise FormatError("np0 restore tier differs from its saved checkpoint")
+            if pending_resume_restore is not None:
+                suspended = pending_resume_restore
+                if (
+                    event.get("segment") != "prep"
+                    or snapshot != suspended.get("snapshot")
+                    or event.get("tier") != suspended.get("tier")
+                    or bundle != suspended.get("bundle_sha256")
+                    or digest != suspended.get("state_digest")
+                ):
+                    raise FormatError("np0 initial resume restore differs from its suspension")
+                pending_resume_restore = None
             current_pair = digest, state_bytes
             if binding is not None and binding[1] == "feed":
                 position = boundary[0]
@@ -2329,6 +2715,8 @@ def _np0_check_event_boundaries(
                 feed_epoch_position = position
                 feed_epoch_pair = current_pair
                 feed_save_floor = position
+    if pending_resume_restore is not None:
+        raise FormatError("np0 resumed run has no initial prep restore")
 
 
 def _np0_context_records_match(
@@ -2345,6 +2733,10 @@ def _np0_context_records_match(
     made_by_call = {
         line["call_index"]: line
         for line in verified.derived_lines if line.get("kind") == "made"
+    }
+    made_identity_by_index = {
+        line["index"]: (line["text_sha256"], tuple(line["root_ids"]))
+        for line in made_by_call.values()
     }
     seen: set[tuple[str, str, int]] = set()
     for key in contexts:
@@ -2377,6 +2769,20 @@ def _np0_context_records_match(
             continue
         wanted = expected[key]
         if wanted is None:
+            latest_known: list[int] = []
+            known_identities: set[tuple[str, tuple[str, ...]]] = set()
+            for reference in operation.record["generated_refs"]:
+                identity = reference["text_sha256"], tuple(reference["root_ids"])
+                index = latest.get(identity)
+                if index is not None:
+                    latest_known.append(index)
+                    known_identities.add(identity)
+            actual_known = [
+                part["made"] for part in line["parts"] if "made" in part
+                and made_identity_by_index.get(part["made"]) in known_identities
+            ]
+            if actual_known != latest_known:
+                return {"kind": "context", "item_id": key[0], "tier": key[1]}
             continue
         pieces, generated = wanted
         parts = [{"piece": root} for root in pieces]
@@ -2436,12 +2842,6 @@ def _np0_answer_diff(
     prompt = parts["prompt"]
     if not isinstance(answer, scoring.Prediction) and "answer_line" not in answer:
         return {"kind": "answer", **place}
-    try:
-        prompt_tokens = count_prompt(prompt)
-    except FormatError:
-        raise QuestionComparisonUnavailable("the request prompt cannot be tokenized") from None
-    window = run.execution["harness"]["served_context_w"]
-    over = prompt_tokens + np0_arm.ANSWER_RESERVE_TOKENS > window
 
     def value(name: str, default=None):
         return getattr(answer, name, default) if isinstance(answer, scoring.Prediction) else answer.get(name, default)
@@ -2454,6 +2854,19 @@ def _np0_answer_diff(
     response_kind = value("response_kind")
     ask_back_struct = value("ask_back_struct")
     answer_line = value("answer_line", None)
+    first_pairs = [(row, raw) for row, raw in _np0_answer_raws(operation) if row["retry_index"] == 0]
+    first_row, first_raw = first_pairs[0] if first_pairs else (None, None)
+    if operation.calls:
+        if first_raw is None or not isinstance(first_raw.get("text"), str):
+            return {"kind": "answer", **place}
+        if first_raw.get("prompt_sha256") != sha256_hex(prompt.encode("utf-8")):
+            return {"kind": "request", **place}
+    try:
+        prompt_tokens = count_prompt(prompt)
+    except FormatError:
+        raise QuestionComparisonUnavailable("the request prompt cannot be tokenized") from None
+    window = run.execution["harness"]["served_context_w"]
+    over = prompt_tokens + np0_arm.ANSWER_RESERVE_TOKENS > window
     if over:
         if (
             record["route"] != "unavailable" or operation.calls or response_kind != "unavailable"
@@ -2482,18 +2895,9 @@ def _np0_answer_diff(
         return {"kind": "answer", **place}
     if not operation.calls or operation.calls[0]["retry_index"] != 0:
         return {"kind": "answer", **place}
-    first_row = operation.calls[0]
-    first_raw = None
-    for line in _np0_answer_raws(operation):
-        if line[0]["retry_index"] == 0:
-            first_raw = line[1]
-            break
-    if first_raw is None or not isinstance(first_raw.get("text"), str):
+    if first_row is None or first_raw is None:
         return {"kind": "answer", **place}
-    if (
-        first_raw.get("prompt_sha256") != sha256_hex(prompt.encode("utf-8"))
-        or first_row["tokens_in_logical"] != prompt_tokens
-    ):
+    if first_row["tokens_in_logical"] != prompt_tokens:
         return {"kind": "request", **place}
     first_text = first_raw["text"]
 
@@ -2524,19 +2928,20 @@ def _np0_answer_diff(
         return {"kind": "answer", **place}
     if needs_retry(first_text):
         retry_prompt = render_retry(prompt, first_text)
+        retry_pair = retry_pairs[0] if retry_pairs else None
+        if retry_pair is not None:
+            retry_row, retry_raw = retry_pair
+            if retry_raw.get("prompt_sha256") != sha256_hex(retry_prompt.encode("utf-8")):
+                return {"kind": "request", **place}
         try:
             retry_tokens = count_prompt(retry_prompt)
         except FormatError:
             raise QuestionComparisonUnavailable("the retry prompt cannot be tokenized") from None
         retry_fits = retry_tokens + np0_arm.ANSWER_RESERVE_TOKENS <= window
-        if retry_pairs:
-            retry_row, retry_raw = retry_pairs[0]
+        if retry_pair is not None:
             if not retry_fits:
                 return {"kind": "answer", **place}
-            if (
-                retry_raw.get("prompt_sha256") != sha256_hex(retry_prompt.encode("utf-8"))
-                or retry_row["tokens_in_logical"] != retry_tokens
-            ):
+            if retry_row["tokens_in_logical"] != retry_tokens:
                 return {"kind": "request", **place}
         elif retry_fits:
             return {"kind": "answer", **place}
@@ -2584,6 +2989,89 @@ def _np0_parts_from_derived(
         else:
             return None
     return tuple(context), tuple(observed)
+
+
+def _np0_check_reconstructed_ask_input_hashes(
+    run: Run,
+    world: World,
+    verified: _Np0Verified,
+    tokenizer: object,
+    chat_template: bool,
+) -> None:
+    """Bind rendered input hashes when a recorded ask prompt can be reconstructed exactly."""
+    operations_by_key = {
+        (operation.record["item_id"], operation.tier, operation.ask_index): operation
+        for operation in verified.operations
+        if operation.record["op"] == "ask" and operation.tier is not None
+        and operation.ask_index is not None
+    }
+    for attempt in verified.ask_attempts:
+        calls = attempt["calls"]
+        if not calls:
+            continue
+        key = attempt["item_id"], attempt["tier"], attempt["ask_index"]
+        operation = operations_by_key.get(key)
+        record = operation.record if operation is not None else None
+        mode = record["mode"] if record is not None else run.sealed_mode
+        if mode not in np0_arm.SUPPORTED_MODES:
+            continue
+        event = attempt["event"]
+        try:
+            question = world.question(attempt["item_id"], mode)
+        except FormatError:
+            continue
+        request_sha256 = question_request_sha256(question, mode)
+        if event.get("request_sha256") != request_sha256 or (
+            record is not None and record["question_request_sha256"] != request_sha256
+        ):
+            continue
+        state = verified.ask_states.get(key) if operation is not None else None
+        if state is None:
+            digest = event.get("state_digest")
+            if not isinstance(digest, str):
+                digest = verified.task_open_digests.get(attempt["segment_key"])
+            if isinstance(digest, str):
+                state = verified.states_by_digest.get(digest)
+        if state is None:
+            recovered = _np0_parts_from_derived(run, world, key)
+            if recovered is None:
+                continue
+            context, _ = recovered
+        else:
+            _, observed, generated = _np0_question_context(state, question)
+            context = (*observed, *generated)
+        try:
+            parts = request_parts(
+                run.arm, context, question, mode, chat_template=chat_template,
+            )
+        except FormatError:
+            continue
+        prompt = parts.get("prompt")
+        if not isinstance(prompt, str):
+            continue
+        pairs = [
+            (row, verified.raw_by_call[row["call_index"]]) for row in calls
+        ]
+        first = next(((row, raw) for row, raw in pairs if row["retry_index"] == 0), None)
+        if first is None:
+            continue
+        first_raw = first[1]
+        if first_raw.get("prompt_sha256") == sha256_hex(prompt.encode("utf-8")):
+            expected_input = _np0_rendered_input_sha256(tokenizer, prompt, chat_template)
+            if expected_input is not None and first_raw.get("input_sha256") != expected_input:
+                raise FormatError("np0 recorded model input differs from its rendered request")
+        first_text = first_raw.get("text")
+        if not isinstance(first_text, str):
+            continue
+        retry_prompt = render_retry(prompt, first_text)
+        for row, raw in pairs:
+            if row["retry_index"] != 1 or raw.get("prompt_sha256") != sha256_hex(
+                retry_prompt.encode("utf-8")
+            ):
+                continue
+            expected_input = _np0_rendered_input_sha256(tokenizer, retry_prompt, chat_template)
+            if expected_input is not None and raw.get("input_sha256") != expected_input:
+                raise FormatError("np0 recorded model input differs from its rendered request")
 
 
 def _compare_np0_questions(

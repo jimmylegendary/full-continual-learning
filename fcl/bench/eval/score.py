@@ -705,17 +705,29 @@ class _RuntimePromptTokenizer:
         if not isinstance(prompt, str) or type(chat_template) is not bool:
             raise FormatError("score: runtime prompt and template flag are malformed")
         if chat_template:
-            if self._templated is None or self.chat_template_sha256 is None:
-                raise FormatError("score: chat template assets are required")
-            rendered = self._templated.apply_chat_template(
-                [{"role": "user", "content": prompt}],
-                tokenize=False,
-                add_generation_prompt=True,
-            )
+            rendered = self.render_prompt(prompt, chat_template=True)
             return len(self._templated(rendered, add_special_tokens=False)["input_ids"])
         if self._templated is not None:
             return len(self._templated(prompt, add_special_tokens=True)["input_ids"])
         return len(self._plain.encode(prompt, add_special_tokens=True).ids)
+
+    def render_prompt(self, prompt: str, *, chat_template: bool | None = None) -> str:
+        """Return the exact string the runtime hashes before tokenizing a prompt."""
+        if not isinstance(prompt, str):
+            raise FormatError("score: runtime prompt is malformed")
+        if chat_template is None:
+            chat_template = self.chat_template_sha256 is not None
+        if type(chat_template) is not bool:
+            raise FormatError("score: runtime template flag is malformed")
+        if not chat_template:
+            return prompt
+        if self._templated is None or self.chat_template_sha256 is None:
+            raise FormatError("score: chat template assets are required")
+        return self._templated.apply_chat_template(
+            [{"role": "user", "content": prompt}],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
 
     def encode(self, text: str, *, template: bool) -> list[int]:
         """Return verified input IDs; continuations can omit all special tokens."""
@@ -735,6 +747,16 @@ class _RuntimePromptTokenizer:
         if self._templated is not None:
             return list(self._templated(text, add_special_tokens=False)["input_ids"])
         return list(self._plain.encode(text, add_special_tokens=False).ids)
+
+    def decode(self, token_ids: Sequence[int]) -> str:
+        """Decode continuation IDs with the runtime's skip-specials, no-cleanup settings."""
+        if isinstance(token_ids, (str, bytes, bytearray)) or not isinstance(token_ids, Sequence):
+            raise FormatError("score: continuation token ids are malformed")
+        if self._templated is not None:
+            return self._templated.decode(
+                list(token_ids), skip_special_tokens=True, clean_up_tokenization_spaces=False,
+            )
+        return self._plain.decode(list(token_ids), skip_special_tokens=True)
 
 
 # --- 옮긴 예측 --------------------------------------------------------------------------------

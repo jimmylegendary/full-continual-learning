@@ -1398,3 +1398,1317 @@ def test_np0_restore_does_not_hide_prefix_decision_tampering(
     result, meta = _score(run, f1, prompt_tokenizer, code=3)
     assert result["ledger_match"] is False
     assert meta["ledger_checks"]["made_texts"] is False
+
+
+# Integrity regressions below use a decoder-aware scripted backend.  Its text is
+# split across real recorded token ids, so truncating IDs while keeping the
+# original text is observable without re-encoding a completed string.
+_DECODE_PARTS: dict[int, str] = {}
+_NEXT_TEST_TOKEN = 10_000
+_TEST_TEMPLATE_SHA256 = "b" * 64
+_TEST_EOS_TOKEN = 9_999
+_DECODE_PARTS[_TEST_EOS_TOKEN] = "<end>"
+_LONG_ANSWER = (
+    "This response connects the observed details into one clear explanation and preserves the "
+    "important relationships for a careful reader."
+)[:117]
+_LONG_ABSTRACTION = (
+    "This summary keeps the source observations together, states their shared pattern, and "
+    "retains the details needed for later questions."
+)[:133]
+
+
+def _register_decoded_text(text: str, count: int) -> tuple[int, ...]:
+    global _NEXT_TEST_TOKEN
+    assert type(count) is int and count > 0
+    quotient, remainder = divmod(len(text), count)
+    parts = []
+    cursor = 0
+    for index in range(count):
+        width = quotient + (index < remainder)
+        parts.append(text[cursor:cursor + width])
+        cursor += width
+    assert cursor == len(text)
+    token_ids = tuple(range(_NEXT_TEST_TOKEN, _NEXT_TEST_TOKEN + count))
+    _NEXT_TEST_TOKEN += count + 17
+    _DECODE_PARTS.update(zip(token_ids, parts, strict=True))
+    return token_ids
+
+
+class _DecodedPromptCounter(_PromptCounter):
+    """Test tokenizer that decodes the scripted backend's token fragments."""
+
+    def __init__(self, *, templated=False, stop_token_ids=()):
+        self.templated = templated
+        self.chat_template_sha256 = _TEST_TEMPLATE_SHA256 if templated else None
+        self.stop_token_ids = tuple(stop_token_ids)
+
+    def render_prompt(self, prompt: str) -> str:
+        return f"<user>\n{prompt}\n</user><assistant>" if self.templated else prompt
+
+    def count_prompt(self, prompt: str, *, chat_template: bool) -> int:
+        assert chat_template is self.templated
+        return len((self.render_prompt(prompt) if chat_template else prompt).split())
+
+    def encode(self, text: str, *, template: bool) -> tuple[int, ...]:
+        rendered = self.render_prompt(text) if template else text
+        return tuple(range(len(rendered.split())))
+
+    def decode(
+        self, token_ids, *, skip_special_tokens=True, clean_up_tokenization_spaces=False,
+    ) -> str:
+        return "".join(
+            _DECODE_PARTS.get(token_id, "\ufffd")
+            for token_id in token_ids
+            if not skip_special_tokens or token_id not in self.stop_token_ids
+        )
+
+
+class _DecodedNp0Scripted(_Np0Scripted):
+    """Produce 40-token generations whose decoded text is exactly the raw text."""
+
+    templated = False
+    stop_ids = ()
+    generation_tokens = 40
+
+    def __init__(self, spec, meter, raw_sink=None, before_op=None, *, record=None):
+        super().__init__(spec, meter, raw_sink, before_op, record=record)
+        if self.templated:
+            self.model_record["chat_template_sha256"] = _TEST_TEMPLATE_SHA256
+
+    @property
+    def stop_token_ids(self):
+        return tuple(self.stop_ids)
+
+    def _input_text(self, prompt: str) -> str:
+        return f"<user>\n{prompt}\n</user><assistant>" if self.templated else prompt
+
+    def count_tokens(self, prompt: str) -> int:
+        return len(self._input_text(prompt).split())
+
+    def encode(self, text: str, *, template: bool):
+        value = self._input_text(text) if template else text
+        return tuple(range(len(value.split())))
+
+    def generate(self, prompt, *, max_new_tokens, retry_index=0, token_logprobs=False):
+        if prompt.startswith("Summarize the common pattern"):
+            text = _LONG_ABSTRACTION
+        else:
+            text = self._answer(prompt, retry_index)
+        if text == "" and self.stop_ids:
+            token_ids = (self.stop_ids[0],)
+            tops = [[[token_ids[0], -0.1], [token_ids[0] + 1, -0.2]]]
+            tokens_out = 1
+        else:
+            token_ids = _register_decoded_text(f"  {text}", self.generation_tokens)
+            _DECODE_PARTS[token_ids[-1]] += "\n"
+            tops = [
+                [[token_id, -0.1], [token_id - 1_000, -0.2]]
+                for token_id in token_ids
+            ]
+            tokens_out = len(token_ids)
+        tokens_in = self.count_tokens(prompt)
+        input_sha256 = canon.sha256_hex(self._input_text(prompt).encode("utf-8"))
+        self._report(
+            "generate", prompt,
+            {
+                "text": text,
+                "token_ids": list(token_ids),
+                "top_logprobs": tops,
+                "retry_index": retry_index,
+                "tokens_in": tokens_in,
+                "input_sha256": input_sha256,
+            },
+            tokens_in_logical=tokens_in,
+            tokens_out=tokens_out,
+            n_forward=tokens_out,
+            retry_index=retry_index,
+        )
+        return Generation(text, token_ids, tokens_in)
+
+    def loglik(self, context, continuations):
+        scores = []
+        tokens_in = self.count_tokens(context)
+        input_sha256 = canon.sha256_hex(self._input_text(context).encode("utf-8"))
+        for continuation in continuations:
+            n_tokens = len(self.encode(continuation, template=False))
+            value = -1.0 * n_tokens
+            self._report(
+                "loglik", context,
+                {
+                    "ll_sum": value,
+                    "n_tokens": n_tokens,
+                    "continuation_sha256": canon.sha256_hex(continuation.encode("utf-8")),
+                    "tokens_in": tokens_in,
+                    "input_sha256": input_sha256,
+                },
+                tokens_in_logical=tokens_in,
+                tokens_out=n_tokens,
+                n_forward=1,
+            )
+            scores.append(Score(value, n_tokens))
+        return tuple(scores)
+
+
+class _TemplatedDecodedNp0Scripted(_DecodedNp0Scripted):
+    templated = True
+
+
+class _EosFirstDecodedNp0Scripted(_DecodedNp0Scripted):
+    stop_ids = (_TEST_EOS_TOKEN,)
+
+
+def _install_decoded_tokenizer(monkeypatch, *, templated=False, stop_token_ids=()):
+    tokenizer = _DecodedPromptCounter(
+        templated=templated, stop_token_ids=stop_token_ids,
+    )
+    monkeypatch.setattr(score, "_RuntimePromptTokenizer", lambda _path, _model: tokenizer)
+    return tokenizer
+
+
+def _score_with_installed_tokenizer(run, world, tmp_path, *, code=0):
+    return _score(run, world, tmp_path / "fixture-tokenizer", code=code)
+
+
+def _decoded_run(root, world, *, answers=None, backend=_DecodedNp0Scripted, adapter=TransformerAdapter):
+    return Harness(
+        root, world, arm="np0", rendering="doc", mode="gen", tiers=["in"],
+        origin="random-init", backend=backend, adapter=adapter, answers=answers,
+    ).play()
+
+
+def _generation_call(run, *, target="answer", item_id="F1-q2"):
+    rows = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    if target == "abstraction":
+        return next(
+            row for row in rows if row["row_type"] == "call" and row["call_kind"] == "generate"
+            and row["item_or_piece_id"] != item_id
+        )
+    return next(
+        row for row in rows if row["row_type"] == "call" and row["call_kind"] == "generate"
+        and row["item_or_piece_id"] == item_id
+        and row["retry_index"] == (1 if target == "retry" else 0)
+    )
+
+
+def _change_generation_count(run, metric, count, *, add_token=False):
+    def change_calls(rows):
+        raw = next(row for row in rows if row["call_index"] == metric["call_index"])
+        if add_token:
+            final_chunk = _DECODE_PARTS[raw["token_ids"][-1]]
+            assert final_chunk.endswith("\n")
+            # Move the newline to the extra token so only the generation cap is violated.
+            last_ids = (*_register_decoded_text(final_chunk[:-1], 1), *_register_decoded_text("\n", 1))
+            raw["token_ids"][-1:] = last_ids
+            raw["top_logprobs"][-1:] = [
+                [[token_id, -0.1], [token_id - 1_000, -0.2]] for token_id in last_ids
+            ]
+        else:
+            raw["token_ids"] = raw["token_ids"][:count]
+            raw["top_logprobs"] = raw["top_logprobs"][:count]
+        return rows
+
+    _edit_jsonl(run / "outputs/calls.jsonl", change_calls)
+    metrics = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    updated = [
+        {**row, "tokens_out": count, "n_forward": count}
+        if row.get("call_index") == metric["call_index"] else row
+        for row in metrics
+    ]
+    _write_rebound_metrics(run, updated)
+
+
+@pytest.mark.parametrize(
+    "target,token_count",
+    [("answer", 1), ("answer", 39), ("answer", 41),
+     ("abstraction", 1), ("abstraction", 39), ("abstraction", 41)],
+    ids=[
+        "answer-one", "answer-thirty-nine", "answer-forty-one",
+        "abstraction-one", "abstraction-thirty-nine", "abstraction-forty-one",
+    ],
+)
+def test_np0_completed_generation_text_is_reconstructed_from_recorded_ids(
+    tmp_path, f1, monkeypatch, target, token_count,
+):
+    _install_decoded_tokenizer(monkeypatch)
+    answer = _LONG_ANSWER
+    assert len(answer.encode("utf-8")) == 117
+    assert len(_LONG_ABSTRACTION.encode("utf-8")) == 133
+    source = _decoded_run(tmp_path / "source", f1, answers={"F1-q2": answer})
+    baseline, baseline_meta = _score_with_installed_tokenizer(source, f1, tmp_path)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(source, tmp_path / "copy")
+    metric = _generation_call(run, target=target)
+    assert metric["tokens_out"] == metric["n_forward"] == 40
+    _change_generation_count(run, metric, token_count, add_token=token_count == 41)
+    result, meta = _score_with_installed_tokenizer(run, f1, tmp_path, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+    if target == "abstraction" and token_count == 41:
+        short = copy_run(source, tmp_path / "short")
+        _change_generation_count(short, _generation_call(short, target=target), 1)
+        result, meta = _score_with_installed_tokenizer(short, f1, tmp_path, code=3)
+        assert result["ledger_match"] is False
+        assert meta["ledger_checks"]["made_texts"] is False
+
+
+@pytest.mark.parametrize(
+    "target,answers,question",
+    [
+        ("answer", {"F1-q2": _LONG_ANSWER}, None),
+        ("retry", {"F1-q2": ("zzzzzz", _LONG_ANSWER)}, None),
+        ("hold", {"F1-q2": _LONG_ANSWER}, "A distant subject has no matching source detail."),
+    ],
+    ids=["first-answer-cap", "format-retry-cap", "structured-hold-cap"],
+)
+def test_np0_answer_paths_enforce_the_generation_limit(
+    tmp_path, f1, monkeypatch, target, answers, question,
+):
+    _install_decoded_tokenizer(monkeypatch)
+    harness = Harness(
+        tmp_path / "source", f1, arm="np0", rendering="doc", mode="gen", tiers=["in"],
+        origin="random-init", backend=_DecodedNp0Scripted, answers=answers,
+    )
+
+    def ask(client, item_id):
+        return harness.ask(client, item_id, **({"question": question} if question else {}))
+
+    run = harness.play(ask=ask)
+    baseline, baseline_meta = _score_with_installed_tokenizer(run, f1, tmp_path)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    if target == "hold":
+        decisions = [json.loads(line) for line in (run / "model_records.jsonl").read_bytes().splitlines()]
+        assert next(record for record in decisions if record["op"] == "ask")["route"] == "hold_clean"
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    changed = copy_run(run, tmp_path / "copy")
+    metric = _generation_call(changed, target="retry" if target == "retry" else "answer")
+    assert metric["tokens_out"] == metric["n_forward"] == 40
+    _change_generation_count(changed, metric, 41, add_token=True)
+    result, meta = _score_with_installed_tokenizer(changed, f1, tmp_path, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def test_np0_eos_first_token_remains_a_real_completed_generation(
+    tmp_path, f1, monkeypatch,
+):
+    _install_decoded_tokenizer(monkeypatch)
+    source = _decoded_run(
+        tmp_path / "source", f1,
+        answers={"F1-q2": ("", _LONG_ANSWER)}, backend=_EosFirstDecodedNp0Scripted,
+    )
+    baseline, baseline_meta = _score_with_installed_tokenizer(source, f1, tmp_path)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    eos_call = _generation_call(source, target="answer")
+    raw = next(
+        json.loads(line) for line in (source / "outputs/calls.jsonl").read_bytes().splitlines()
+        if json.loads(line)["call_index"] == eos_call["call_index"]
+    )
+    assert raw["text"] == ""
+    assert raw["token_ids"] == [_TEST_EOS_TOKEN]
+    assert eos_call["tokens_out"] == eos_call["n_forward"] == 1
+    assert _TEST_EOS_TOKEN in json.loads((source / "manifest.json").read_bytes())["execution"]["decode"]["stop_token_ids"]
+    changed = copy_run(source, tmp_path / "copy")
+    retry_metric = _generation_call(changed, target="retry")
+    _change_generation_count(changed, retry_metric, 1)
+    result, meta = _score_with_installed_tokenizer(changed, f1, tmp_path, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+@pytest.mark.parametrize(
+    "target,mutation",
+    [
+        ("answer", "swapped-scores"), ("answer", "null-score"),
+        ("answer", "duplicate-id"), ("answer", "tie-descending-id"),
+        ("abstraction", "swapped-scores"), ("abstraction", "null-score"),
+        ("abstraction", "duplicate-id"), ("abstraction", "tie-descending-id"),
+    ],
+    ids=[
+        "answer-swapped-scores", "answer-null-score", "answer-duplicate-id", "answer-tie-descending-id",
+        "abstraction-swapped-scores", "abstraction-null-score", "abstraction-duplicate-id",
+        "abstraction-tie-descending-id",
+    ],
+)
+def test_np0_completed_top_candidates_are_finite_unique_and_greedy(
+    tmp_path, f1, monkeypatch, target, mutation,
+):
+    _install_decoded_tokenizer(monkeypatch)
+    source = _decoded_run(tmp_path / "source", f1, answers={"F1-q2": _LONG_ANSWER})
+    baseline, baseline_meta = _score_with_installed_tokenizer(source, f1, tmp_path)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(source, tmp_path / "copy")
+    metric = _generation_call(run, target=target)
+
+    def change(rows):
+        raw = next(row for row in rows if row["call_index"] == metric["call_index"])
+        top = raw["top_logprobs"][0]
+        assert len(top) == 2 and raw["token_ids"][0] == top[0][0]
+        if mutation == "swapped-scores":
+            top[0][1], top[1][1] = top[1][1], top[0][1]
+        elif mutation == "null-score":
+            top[0][1] = None
+        elif mutation == "duplicate-id":
+            top[1][0] = top[0][0]
+        elif mutation == "tie-descending-id":
+            assert top[0][0] > top[1][0]
+            top[0][1] = top[1][1] = -0.1
+        else:
+            raise AssertionError(mutation)
+        return rows
+
+    _edit_jsonl(run / "outputs/calls.jsonl", change)
+    relist(run)
+    result, meta = _score_with_installed_tokenizer(run, f1, tmp_path, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["answer", "retry", "abstraction", "loglik"],
+    ids=["templated-answer", "templated-retry", "templated-abstraction", "templated-loglik"],
+)
+def test_np0_templated_input_sha256_matches_reconstructed_backend_input(
+    tmp_path, f1, monkeypatch, target,
+):
+    _install_decoded_tokenizer(monkeypatch, templated=True)
+    source = _decoded_run(
+        tmp_path / "source", f1,
+        answers={"F1-q2": ("zzzzzz", _LONG_ANSWER)},
+        backend=_TemplatedDecodedNp0Scripted,
+    )
+    baseline, baseline_meta = _score_with_installed_tokenizer(source, f1, tmp_path)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    rows = ledger.parse_metrics((source / "metrics.jsonl").read_bytes())
+    if target == "loglik":
+        metric = next(row for row in rows if row["row_type"] == "call" and row["call_kind"] == "loglik")
+    else:
+        metric = _generation_call(source, target=target)
+    raw = next(
+        json.loads(line) for line in (source / "outputs/calls.jsonl").read_bytes().splitlines()
+        if json.loads(line)["call_index"] == metric["call_index"]
+    )
+    assert raw["input_sha256"] != raw["prompt_sha256"]
+    assert json.loads((source / "manifest.json").read_bytes())["model"]["chat_template_sha256"] == _TEST_TEMPLATE_SHA256
+    run = copy_run(source, tmp_path / "copy")
+
+    def change(rows):
+        call = next(row for row in rows if row["call_index"] == metric["call_index"])
+        call["input_sha256"] = "e" * 64
+        return rows
+
+    _edit_jsonl(run / "outputs/calls.jsonl", change)
+    relist(run)
+    result, meta = _score_with_installed_tokenizer(run, f1, tmp_path, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def test_np0_loglik_forward_count_is_one_for_each_candidate(
+    tmp_path, f1, monkeypatch,
+):
+    _install_decoded_tokenizer(monkeypatch)
+    source = _decoded_run(tmp_path / "source", f1, answers={"F1-q2": _LONG_ANSWER})
+    baseline, baseline_meta = _score_with_installed_tokenizer(source, f1, tmp_path)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(source, tmp_path / "copy")
+    metric = next(
+        row for row in ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+        if row["row_type"] == "call" and row["call_kind"] == "loglik"
+    )
+    assert metric["n_forward"] == 1
+    rows = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    changed = [
+        {**row, "n_forward": 2} if row.get("call_index") == metric["call_index"] else row
+        for row in rows
+    ]
+    _write_rebound_metrics(run, changed)
+    result, meta = _score_with_installed_tokenizer(run, f1, tmp_path, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def _inject_probe_call(run):
+    rows = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    task_call = next(row for row in rows if row["row_type"] == "call" and row["segment"] == "task")
+    call_index = max(row["call_index"] for row in rows if row["row_type"] == "call") + 1
+    probe_metric = {
+        **task_call,
+        "call_index": call_index,
+        "probe": True,
+    }
+    del probe_metric["ask_index"]
+    segment_position = next(
+        index for index, row in enumerate(rows)
+        if row["row_type"] == "segment" and row["segment"] == "task"
+    )
+    rows.insert(segment_position, probe_metric)
+    calls_path = run / "outputs/calls.jsonl"
+
+    def copy_call(calls):
+        original = next(row for row in calls if row["call_index"] == task_call["call_index"])
+        return [*calls, {**original, "call_index": call_index}]
+
+    _edit_jsonl(calls_path, copy_call)
+    _write_rebound_metrics(run, rows)
+
+
+def test_np0_rejects_metered_probe_without_np0_probe_capability(
+    tmp_path, f1, monkeypatch,
+):
+    _install_decoded_tokenizer(monkeypatch)
+    harness = Harness(
+        tmp_path / "source", f1, arm="np0", rendering="doc", mode="gen", tiers=["in"],
+        origin="random-init", backend=_DecodedNp0Scripted,
+    )
+    (item_id,) = harness.asked_in("in")
+
+    def try_unsupported_probe(client):
+        response = client.send(
+            "fork_probe", {"questions": [harness.questions[item_id].to_record()], "mode": "gen"},
+        )
+        assert response.error is not None
+        assert response.error.code == "UNSUPPORTED_OP"
+
+    source = harness.play(after=try_unsupported_probe)
+    baseline, baseline_meta = _score_with_installed_tokenizer(source, f1, tmp_path)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(source, tmp_path / "copy")
+    _inject_probe_call(run)
+    result, meta = _score_with_installed_tokenizer(run, f1, tmp_path, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+# Independent regression tests for suspend identity, checkpoint identity, state spans,
+# restored counts, and stale made references with an unknown external state.
+
+
+def _suspend_reusing_save_run(root, world):
+    harness = _np0_harness(root, world, tiers=("in",))
+    suspended_arguments = {
+        **harness.arguments,
+        "config": replace(harness.arguments["config"], on_shutdown="suspend"),
+    }
+    with doubles.running(**suspended_arguments) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, "in")
+        client.ok("save", {"snapshot": "user-state"})
+        client.ok("shutdown")
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("restore")
+        client.ok("end_feed")
+        for item_id in harness.asked_in("in"):
+            response = harness.ask(client, item_id)
+            assert response.error is None
+        client.ok("shutdown")
+    harness.write_carried()
+    return harness.run
+
+
+def _rebind_suspend_prefix(run):
+    path = run / "events.jsonl"
+    rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+    suspend_index = next(i for i, row in enumerate(rows) if row.get("event") == "suspend")
+    prefix = b"".join(canon.json_bytes(row) + b"\n" for row in rows[:suspend_index])
+    rows[suspend_index]["events_sha256"] = canon.sha256_hex(prefix)
+    path.write_bytes(b"".join(canon.json_bytes(row) + b"\n" for row in rows))
+    relist(run)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["delete-save", "rename-save", "change-save-bundle", "change-resume-bundle"],
+    ids=["missing-prior-save", "wrong-save-name", "wrong-save-bundle", "resume-bundle-mismatch"],
+)
+def test_np0_suspend_resume_requires_one_saved_identity(
+    tmp_path, f1, prompt_tokenizer, mutation,
+):
+    source = _suspend_reusing_save_run(tmp_path / mutation, f1)
+    baseline, baseline_meta = _score(source, f1, prompt_tokenizer)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    assert baseline_meta["question_match"] is True
+    events = [json.loads(line) for line in (source / "events.jsonl").read_bytes().splitlines()]
+    resumes = [row for row in events if row.get("event") == "resume"]
+    restores = [row for row in events if row.get("event") == "restore"]
+    assert len(resumes) == len(restores) == 1
+    assert events.index(restores[0]) == events.index(resumes[0]) + 1
+    assert restores[0]["segment"] == "prep"
+    run = copy_run(source, tmp_path / "copy")
+
+    def change(rows):
+        saves = [row for row in rows if row.get("event") == "save"]
+        assert len(saves) == 1
+        if mutation == "delete-save":
+            rows.remove(saves[0])
+        elif mutation == "rename-save":
+            saves[0]["snapshot"] = "renamed-state"
+        elif mutation == "change-save-bundle":
+            saves[0]["bundle_sha256"] = "f" * 64
+        else:
+            resume = next(row for row in rows if row.get("event") == "resume")
+            resume["bundle_sha256"] = "f" * 64
+        return rows
+
+    _edit_jsonl(run / "events.jsonl", change)
+    if mutation != "change-resume-bundle":
+        _rebind_suspend_prefix(run)
+    else:
+        relist(run)
+    result, meta = _score(run, f1, prompt_tokenizer, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def _same_empty_state_distinct_manifests_run(root, world):
+    harness = _np0_harness(root, world, tiers=("in",))
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("save", {"snapshot": "empty-a"})
+        client.ok("save", {"snapshot": "empty-b"})
+        client.ok("restore", {"snapshot": "empty-a"})
+        client.ok("restore", {"snapshot": "empty-b"})
+        harness.feed(client, "in")
+        for item_id in harness.asked_in("in"):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+    return harness.run
+
+
+def _conflicting_bundle_run(root, world):
+    harness = _np0_harness(root, world, tiers=("in",))
+    piece = harness.stream[0]
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("save", {"snapshot": "empty-state"})
+        client.ok("experience_add", {"pieces": [_piece_row(harness, piece)]})
+        client.ok("save", {"snapshot": "fed-state"})
+        client.ok("end_feed")
+        for item_id in harness.asked_in("in"):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+    return harness.run
+
+
+def test_np0_one_bundle_hash_cannot_name_different_states(tmp_path, f1, prompt_tokenizer):
+    same_state_run = _same_empty_state_distinct_manifests_run(tmp_path / "same-state", f1)
+    same_state, same_state_meta = _score(same_state_run, f1, prompt_tokenizer)
+    assert same_state["invalid_reasons"] == []
+    assert same_state["ledger_match"] is True
+    assert same_state_meta["question_match"] is True
+    same_state_events = [
+        json.loads(line) for line in (same_state_run / "events.jsonl").read_bytes().splitlines()
+    ]
+    same_state_saves = [row for row in same_state_events if row.get("event") == "save"]
+    assert [row["snapshot"] for row in same_state_saves] == ["empty-a", "empty-b"]
+    assert same_state_saves[0]["state_digest"] == same_state_saves[1]["state_digest"]
+    assert same_state_saves[0]["state_bytes"] == same_state_saves[1]["state_bytes"]
+    assert same_state_saves[0]["bundle_sha256"] != same_state_saves[1]["bundle_sha256"]
+
+    source = _conflicting_bundle_run(tmp_path / "different-states", f1)
+    baseline, baseline_meta = _score(source, f1, prompt_tokenizer)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(source, tmp_path / "copy")
+
+    def reuse_empty_bundle_hash(rows):
+        empty = next(
+            row for row in rows
+            if row.get("event") == "save" and row.get("snapshot") == "empty-state"
+        )
+        fed = next(
+            row for row in rows
+            if row.get("event") == "save" and row.get("snapshot") == "fed-state"
+        )
+        assert (empty["state_digest"], empty["state_bytes"]) != (
+            fed["state_digest"], fed["state_bytes"],
+        )
+        fed["bundle_sha256"] = empty["bundle_sha256"]
+        return rows
+
+    _edit_jsonl(run / "events.jsonl", reuse_empty_bundle_hash)
+    relist(run)
+    result, meta = _score(run, f1, prompt_tokenizer, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def _piece_row(harness, piece):
+    return {
+        "kind": harness.rendering,
+        "text": piece.text,
+        "session": piece.session,
+        "seq": piece.seq,
+        "piece_id": piece.piece_id,
+    }
+
+
+def _rebuild_span_run(root, world):
+    harness = _np0_harness(root, world, tiers=("near",))
+    first_piece, second_piece = harness.stream[:2]
+    old_root = root_id(first_piece.piece_id, first_piece.text)
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("experience_add", {"pieces": [_piece_row(harness, first_piece)]})
+        client.ok("source_replace", {
+            "root_id": old_root,
+            "text": "A replacement source fragment for the span test.",
+            "reopen": True,
+        })
+        client.ok("experience_add", {"pieces": [_piece_row(harness, second_piece)]})
+        client.ok("end_feed")
+        for item_id in harness.asked_in("near"):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+    return harness.run
+
+
+def _move_boundary_row_inside_next_piece(run, event_name):
+    rows = [json.loads(line) for line in (run / "metrics.jsonl").read_bytes().splitlines()]
+    events = [json.loads(line) for line in (run / "events.jsonl").read_bytes().splitlines()]
+    boundary_event = next(row for row in events if row.get("event") == event_name)
+    boundary_rows = []
+    for row in rows:
+        if (
+            row.get("row_type") != "state" or row.get("segment") != "feed"
+            or row.get("input_index") is not None
+            or row.get("state_bytes") != boundary_event["state_bytes"]
+        ):
+            continue
+        key = row["clock_id"], row["segment_seq"]
+        position = rows.index(row)
+        if any(
+            later.get("row_type") == "state" and later.get("input_index") is not None
+            and (later["clock_id"], later["segment_seq"]) == key
+            for later in rows[position + 1:]
+        ):
+            boundary_rows.append(row)
+    assert boundary_rows
+    boundary = boundary_rows[0]
+    boundary_position = rows.index(boundary)
+    key = boundary["clock_id"], boundary["segment_seq"]
+    input_rows = [
+        row for row in rows[boundary_position + 1:]
+        if row.get("row_type") == "state" and row.get("input_index") is not None
+        and (row["clock_id"], row["segment_seq"]) == key
+    ]
+    assert input_rows
+    target_input = input_rows[0]
+    target_position = rows.index(target_input)
+    calls = [
+        row for row in rows[boundary_position + 1:target_position]
+        if row.get("row_type") == "call" and (row["clock_id"], row["segment_seq"]) == key
+    ]
+    assert calls
+    rows.remove(boundary)
+    rows.insert(rows.index(calls[0]) + 1, boundary)
+    _write_rebound_metrics(run, rows)
+
+
+@pytest.mark.parametrize(
+    "kind", ["restore", "rebuild"], ids=["restore-state-crosses-input", "rebuild-state-crosses-input"],
+)
+def test_np0_input_call_span_cannot_cross_state_boundary(
+    tmp_path, f1, prompt_tokenizer, kind,
+):
+    if kind == "restore":
+        source = _same_generated_identity_after_restore_run(tmp_path / "restore-span", f1)
+    else:
+        source = _rebuild_span_run(tmp_path / "rebuild-span", f1)
+    baseline, baseline_meta = _score(source, f1, prompt_tokenizer)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(source, tmp_path / "copy")
+    _move_boundary_row_inside_next_piece(run, kind)
+    result, meta = _score(run, f1, prompt_tokenizer, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+@pytest.mark.parametrize(
+    "phase,bad_count",
+    [("ordinary", 0), ("ordinary", 77), ("resume", 0), ("resume", 77)],
+    ids=["ordinary-zero", "ordinary-oversized", "resume-zero", "resume-oversized"],
+)
+def test_np0_restore_count_matches_known_reconstructed_state(
+    tmp_path, f1, prompt_tokenizer, phase, bad_count,
+):
+    if phase == "ordinary":
+        source = _save_restore_same_feed_run(tmp_path / "ordinary-count", f1)
+        snapshot = "fed-state"
+    else:
+        source = _suspend_reusing_save_run(tmp_path / "resume-count", f1)
+        snapshot = "user-state"
+    baseline, baseline_meta = _score(source, f1, prompt_tokenizer)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(source, tmp_path / "copy")
+
+    def change_count(rows):
+        restore = next(
+            row for row in rows
+            if row.get("event") == "restore" and row.get("snapshot") == snapshot
+        )
+        restore["count"] = bad_count
+        return rows
+
+    _edit_jsonl(run / "events.jsonl", change_count)
+    relist(run)
+    result, meta = _score(run, f1, prompt_tokenizer, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def _external_replace_repeated_made_run(root, world):
+    harness = _np0_harness(root, world, tiers=("in", "near"))
+    target = "F1-q2"
+    assert target in harness.asked_in("near")
+    first_near_piece = harness.stream[harness.cuts["in"]["pieces"]]
+    old_root = root_id(first_near_piece.piece_id, first_near_piece.text)
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, "in")
+        for item_id in harness.asked_in("in"):
+            harness.ask(client, item_id)
+        harness.feed(client, "near")
+        harness.ask(client, target)
+        client.ok("source_replace", {
+            "root_id": old_root,
+            "text": "A replacement source unavailable in the evaluation world.",
+            "reopen": True,
+        })
+        client.ok("end_feed")
+        harness.ask(client, target)
+        for item_id in harness.asked_in("near"):
+            if item_id != target:
+                harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+    return harness.run
+
+
+def test_np0_unknown_external_state_still_rejects_stale_made_reference(
+    tmp_path, f1, prompt_tokenizer,
+):
+    source = _external_replace_repeated_made_run(tmp_path / "unknown-made", f1)
+    baseline, baseline_meta = _score(source, f1, prompt_tokenizer)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    assert baseline_meta["stream_match"] is False
+    assert baseline_meta["question_match"] is None
+    assert baseline_meta["question_difference"] is None
+
+    run = copy_run(source, tmp_path / "copy")
+
+    def point_context_to_previous_publication(rows):
+        made_rows = [row for row in rows if row.get("kind") == "made"]
+        groups = {}
+        for row in made_rows:
+            identity = row["text_sha256"], tuple(row["root_ids"])
+            groups.setdefault(identity, []).append(row)
+        context = next(
+            row for row in rows
+            if row.get("kind") == "context" and row.get("item_id") == "F1-q2"
+            and row.get("tier") == "near" and row.get("ask_index") == 2
+        )
+        used = {part["made"] for part in context["parts"] if "made" in part}
+        repeated = next(
+            publications for publications in groups.values()
+            if len(publications) >= 2 and publications[-1]["index"] in used
+        )
+        latest, previous = repeated[-1]["index"], repeated[-2]["index"]
+        for part in context["parts"]:
+            if part.get("made") == latest:
+                part["made"] = previous
+        assert any(part.get("made") == previous for part in context["parts"])
+        return rows
+
+    _edit_jsonl(run / "outputs/derived.jsonl", point_context_to_previous_publication)
+    relist(run)
+    result, meta = _score(run, f1, prompt_tokenizer)
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    assert meta["stream_match"] is False
+    assert meta["question_match"] is False
+    assert meta["question_difference"]["kind"] == "context"
+    assert meta["evidence_eligible"] is False
+
+
+def test_np0_one_bundle_hash_cannot_name_distinct_snapshots(tmp_path, f1, prompt_tokenizer):
+    source = _same_empty_state_distinct_manifests_run(tmp_path / "distinct-snapshots", f1)
+    baseline, baseline_meta = _score(source, f1, prompt_tokenizer)
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["question_match"] is True
+    run = copy_run(source, tmp_path / "copy")
+
+    def reuse_first_snapshot_hash(rows):
+        first_save = next(
+            row for row in rows
+            if row.get("event") == "save" and row.get("snapshot") == "empty-a"
+        )
+        second_save = next(
+            row for row in rows
+            if row.get("event") == "save" and row.get("snapshot") == "empty-b"
+        )
+        second_restore = next(
+            row for row in rows
+            if row.get("event") == "restore" and row.get("snapshot") == "empty-b"
+        )
+        assert (first_save["state_digest"], first_save["state_bytes"]) == (
+            second_save["state_digest"], second_save["state_bytes"],
+        )
+        assert first_save["bundle_sha256"] != second_save["bundle_sha256"]
+        second_save["bundle_sha256"] = first_save["bundle_sha256"]
+        second_restore["bundle_sha256"] = first_save["bundle_sha256"]
+        return rows
+
+    _edit_jsonl(run / "events.jsonl", reuse_first_snapshot_hash)
+    relist(run)
+    result, meta = _score(run, f1, prompt_tokenizer, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+# Attempt-partition tests use a character decoder so scripted output IDs can
+# be checked exactly without relying on a model tokenizer.
+class _AttemptDecodeTokenizer:
+    sha256 = doubles.HASH
+    chat_template_sha256 = None
+
+    def count_prompt(self, prompt, *, chat_template):
+        assert chat_template is False
+        return len(prompt.split())
+
+    def encode(self, text, *, template):
+        assert template is False
+        return tuple(range(len(text.split())))
+
+    def decode(self, token_ids):
+        eos = doubles.TOKENS_OUT - 1
+        return "".join(chr(token) for token in token_ids if token != eos)
+
+
+def _use_attempt_tokenizer(monkeypatch):
+    monkeypatch.setattr(
+        score, "_RuntimePromptTokenizer", lambda _path, _model: _AttemptDecodeTokenizer(),
+    )
+
+
+class _AttemptQuestionBackend(_Np0Scripted):
+    """One-token-per-forward generation with explicit failed-attempt shapes."""
+
+    fail_after_prefix_attempts = ()
+    fail_before_call_attempts = ()
+    nonfinite_attempts = ()
+    empty_attempts = ()
+    fail_retry = False
+
+    def __init__(self, spec, meter, raw_sink=None, before_op=None, *, record=None):
+        super().__init__(spec, meter, raw_sink, before_op, record=record)
+        self.question_calls = {}
+
+    @staticmethod
+    def _question_for_prompt(prompt, answers):
+        return next(
+            (question for question in answers if f"Question: {question}\n" in prompt), None,
+        )
+
+    def _emit_generation(self, prompt, text, token_ids, *, retry_index, n_forward, nonfinite=False):
+        tokens_in = self.count_tokens(prompt)
+        top_logprobs = []
+        for position, token in enumerate(token_ids):
+            top = []
+            for rank in range(5):
+                score_value = -0.1 * rank
+                if nonfinite and position == 0 and rank == 1:
+                    nonfinite_value = float("nan")
+                    score_value = None if nonfinite_value != nonfinite_value else nonfinite_value
+                top.append([token + rank, score_value])
+            top_logprobs.append(top)
+        self._report(
+            "generate", prompt,
+            {
+                "text": text,
+                "token_ids": list(token_ids),
+                "top_logprobs": top_logprobs,
+                "retry_index": retry_index,
+                "tokens_in": tokens_in,
+            },
+            tokens_in_logical=tokens_in,
+            tokens_out=len(token_ids),
+            n_forward=n_forward,
+            retry_index=retry_index,
+        )
+
+    def generate(self, prompt, *, max_new_tokens, retry_index=0, token_logprobs=False):
+        question = self._question_for_prompt(prompt, self.answers)
+        attempt = None
+        if question is not None:
+            attempt = self.question_calls.get(question, 0) + 1
+            self.question_calls[question] = attempt
+            if attempt in self.fail_before_call_attempts:
+                raise RuntimeError("scripted failure before the first model call")
+
+        text = self._answer(prompt, retry_index)
+        if question is not None and attempt in self.empty_attempts:
+            text = ""
+        eos = doubles.TOKENS_OUT - 1
+
+        if question is not None and self.fail_retry and retry_index == 1:
+            text = self._answer(prompt, retry_index)
+            partial_text = text[:3]
+            partial_ids = tuple(ord(char) for char in partial_text)
+            self._emit_generation(
+                prompt, partial_text, partial_ids, retry_index=retry_index, n_forward=4,
+            )
+            raise RuntimeError("scripted retry interrupted on its fourth forward")
+
+        if question is not None and attempt in self.fail_after_prefix_attempts:
+            partial_text = text[:3]
+            partial_ids = tuple(ord(char) for char in partial_text)
+            self._emit_generation(
+                prompt, partial_text, partial_ids, retry_index=retry_index, n_forward=4,
+            )
+            raise RuntimeError("scripted question interrupted on its fourth forward")
+
+        if question is not None and attempt in self.nonfinite_attempts:
+            text = text[:max_new_tokens]
+            token_ids = tuple(ord(char) for char in text)
+            self._emit_generation(
+                prompt, text, token_ids, retry_index=retry_index,
+                n_forward=len(token_ids), nonfinite=True,
+            )
+            from fcl.contracts.errors import INTERNAL
+            raise ContractError(INTERNAL, "the model produced a log-probability that is not finite")
+
+        text = text[:max_new_tokens]
+        token_ids = tuple(ord(char) for char in text)
+        n_forward = len(token_ids)
+        if len(text) < max_new_tokens:
+            token_ids = (*token_ids, eos)
+            n_forward += 1
+        if not token_ids:
+            token_ids, n_forward = (eos,), 1
+        self._emit_generation(
+            prompt, text, token_ids, retry_index=retry_index, n_forward=n_forward,
+        )
+        return Generation(text, token_ids, self.count_tokens(prompt))
+
+
+def _attempt_backend(
+    *, fail_after_prefix_attempts=(), fail_before_call_attempts=(), nonfinite_attempts=(),
+    empty_attempts=(), fail_retry=False,
+):
+    return type(
+        "_AttemptBackend",
+        (_AttemptQuestionBackend,),
+        {
+            "fail_after_prefix_attempts": tuple(fail_after_prefix_attempts),
+            "fail_before_call_attempts": tuple(fail_before_call_attempts),
+            "nonfinite_attempts": tuple(nonfinite_attempts),
+            "empty_attempts": tuple(empty_attempts),
+            "fail_retry": fail_retry,
+        },
+    )
+
+
+def _set_attempt_answer(harness, item_id, answer):
+    opener = harness.arguments["open_backend"]
+    answers = dict(opener.answers)
+    answers[harness.questions[item_id].question] = answer
+    opener.answers = answers
+
+
+@pytest.mark.parametrize(
+    "pattern,fail_attempts,successful_attempts",
+    [
+        ("FS", (1,), (2,)),
+        ("SFS", (2,), (1, 3)),
+        ("SFF", (2, 3), (1,)),
+    ],
+    ids=["FS", "SFS", "SFF"],
+)
+def test_np0_failed_question_attempts_keep_their_own_call_ranges(
+    tmp_path, f1, prompt_tokenizer, monkeypatch, pattern, fail_attempts, successful_attempts,
+):
+    _use_attempt_tokenizer(monkeypatch)
+    harness = _np0_harness(
+        tmp_path / pattern, f1, backend=_attempt_backend(fail_after_prefix_attempts=fail_attempts),
+    )
+    (item_id,) = harness.asked_in("in")
+    _set_attempt_answer(harness, item_id, "A" * 40)
+
+    def ask_pattern(client, asked_item):
+        outcomes = [harness.ask(client, asked_item) for _ in pattern]
+        assert [index for index, result in enumerate(outcomes, 1) if result.error is None] == list(
+            successful_attempts
+        )
+
+    run = harness.play(ask=ask_pattern)
+    done = json.loads((run / records.DONE_NAME).read_bytes())
+    assert done["status"] == "OK"
+    result, meta = _score(run, f1, prompt_tokenizer)
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    assert meta["question_match"] is False
+    assert meta["question_difference"]["kind"] == "ask-failed"
+
+    rows = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    question_calls = [
+        row for row in rows if row["row_type"] == "call" and row["segment"] == "task"
+        and row["item_or_piece_id"] == item_id
+    ]
+    assert {row["ask_index"] for row in question_calls} == set(range(1, len(pattern) + 1))
+    for row in question_calls:
+        if row["ask_index"] in fail_attempts:
+            assert row["tokens_out"] == 3 and row["n_forward"] == 4
+        else:
+            assert row["tokens_out"] == 40 and row["n_forward"] == 40
+    derived = [
+        json.loads(line) for line in (run / "outputs/derived.jsonl").read_bytes().splitlines()
+    ]
+    contexts = [row for row in derived if row.get("kind") == "context" and row.get("item_id") == item_id]
+    assert sorted(row["ask_index"] for row in contexts) == list(successful_attempts)
+
+
+def test_np0_failed_question_without_a_call_does_not_shift_reask(
+    tmp_path, f1, prompt_tokenizer, monkeypatch,
+):
+    _use_attempt_tokenizer(monkeypatch)
+    harness = _np0_harness(
+        tmp_path / "no-call-first", f1,
+        backend=_attempt_backend(fail_before_call_attempts=(1,)),
+    )
+    (item_id,) = harness.asked_in("in")
+    _set_attempt_answer(harness, item_id, "A" * 40)
+
+    def ask_twice(client, asked_item):
+        failed = harness.ask(client, asked_item)
+        succeeded = harness.ask(client, asked_item)
+        assert failed.error is not None
+        assert succeeded.error is None
+
+    run = harness.play(ask=ask_twice)
+    done = json.loads((run / records.DONE_NAME).read_bytes())
+    assert done["status"] == "OK"
+    result, meta = _score(run, f1, prompt_tokenizer)
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    assert meta["question_match"] is False
+    assert meta["question_difference"]["kind"] == "ask-failed"
+    rows = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    task_calls = [
+        row for row in rows if row["row_type"] == "call" and row["segment"] == "task"
+        and row["item_or_piece_id"] == item_id
+    ]
+    assert task_calls and {row["ask_index"] for row in task_calls} == {2}
+    derived = [
+        json.loads(line) for line in (run / "outputs/derived.jsonl").read_bytes().splitlines()
+    ]
+    assert [row["ask_index"] for row in derived
+            if row.get("kind") == "context" and row.get("item_id") == item_id] == [2]
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [("forward", 2), ("forward", 5), ("prior-null", None)],
+    ids=["too-small", "too-large", "prior-null"],
+)
+def test_np0_partial_retry_forward_count_is_bounded(
+    tmp_path, f1, prompt_tokenizer, monkeypatch, mutation,
+):
+    _use_attempt_tokenizer(monkeypatch)
+    mutation_kind, wrong_forward_count = mutation
+
+    # A nonfinite backend result after one successful answer remains a valid
+    # DONE run, and preserves the failed attempt's null top score.
+    nonfinite_harness = _np0_harness(
+        tmp_path / f"nonfinite-positive-{mutation_kind}-{wrong_forward_count}", f1,
+        backend=_attempt_backend(nonfinite_attempts=(2,)),
+    )
+    (nonfinite_item,) = nonfinite_harness.asked_in("in")
+    _set_attempt_answer(nonfinite_harness, nonfinite_item, "A" * 40)
+
+    def success_then_nonfinite_failure(client, asked_item):
+        first = nonfinite_harness.ask(client, asked_item)
+        second = nonfinite_harness.ask(client, asked_item)
+        assert first.error is None
+        assert second.error is not None
+
+    nonfinite_run = nonfinite_harness.play(ask=success_then_nonfinite_failure)
+    nonfinite_result, nonfinite_meta = _score(nonfinite_run, f1, prompt_tokenizer)
+    assert nonfinite_result["invalid_reasons"] == []
+    assert nonfinite_result["ledger_match"] is True
+    assert nonfinite_meta["ledger_checks"]["made_texts"] is True
+    assert nonfinite_meta["question_difference"]["kind"] == "ask-failed"
+    nonfinite_raw = [
+        json.loads(line) for line in (nonfinite_run / "outputs/calls.jsonl").read_bytes().splitlines()
+    ]
+    assert any(
+        pair[1] is None for raw in nonfinite_raw for top in raw.get("top_logprobs", [])
+        for pair in top
+    )
+
+    harness = _np0_harness(
+        tmp_path / f"partial-retry-{mutation_kind}-{wrong_forward_count}", f1,
+        backend=_attempt_backend(empty_attempts=(2,), fail_retry=True),
+    )
+    (item_id,) = harness.asked_in("in")
+    _set_attempt_answer(harness, item_id, "A" * 40)
+
+    def success_then_failed_retry(client, asked_item):
+        first = harness.ask(client, asked_item)
+        second = harness.ask(client, asked_item)
+        assert first.error is None
+        assert second.error is not None
+
+    source = harness.play(ask=success_then_failed_retry)
+    baseline_result, baseline_meta = _score(source, f1, prompt_tokenizer)
+    assert baseline_result["invalid_reasons"] == []
+    assert baseline_result["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    assert baseline_meta["question_difference"]["kind"] == "ask-failed"
+    rows = ledger.parse_metrics((source / "metrics.jsonl").read_bytes())
+    failed_attempt = [
+        row for row in rows if row["row_type"] == "call" and row["segment"] == "task"
+        and row["item_or_piece_id"] == item_id and row["ask_index"] == 2
+    ]
+    assert [row["retry_index"] for row in failed_attempt] == [0, 1]
+    partial_call = next(row for row in failed_attempt if row["retry_index"] == 1)
+    assert partial_call["tokens_out"] == 3 and partial_call["n_forward"] == 4
+
+    run = copy_run(source, tmp_path / f"tampered-{mutation_kind}-{wrong_forward_count}")
+    if mutation_kind == "forward":
+        changed_rows = [
+            {**row, "n_forward": wrong_forward_count}
+            if row.get("call_index") == partial_call["call_index"] else row
+            for row in ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+        ]
+        _write_rebound_metrics(run, changed_rows)
+    else:
+        complete_call = next(row for row in failed_attempt if row["retry_index"] == 0)
+
+        def make_completed_top_nonfinite(raw_rows):
+            raw = next(row for row in raw_rows if row["call_index"] == complete_call["call_index"])
+            raw["top_logprobs"][0][0][1] = None
+            return raw_rows
+
+        _edit_jsonl(run / "outputs/calls.jsonl", make_completed_top_nonfinite)
+        relist(run)
+    result, meta = _score(run, f1, prompt_tokenizer, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+class _FailChangedSourceAbstractionBackend(_AttemptQuestionBackend):
+    replacement_text = "A changed source fragment."
+
+    def generate(self, prompt, *, max_new_tokens, retry_index=0, token_logprobs=False):
+        if self.replacement_text in prompt:
+            partial_text = "rep"
+            partial_ids = tuple(ord(char) for char in partial_text)
+            self._emit_generation(
+                prompt, partial_text, partial_ids, retry_index=retry_index, n_forward=4,
+            )
+            from fcl.contracts.errors import INTERNAL
+            raise ContractError(INTERNAL, "scripted replacement abstraction failed")
+        return super().generate(
+            prompt, max_new_tokens=max_new_tokens, retry_index=retry_index,
+            token_logprobs=token_logprobs,
+        )
+
+
+def test_np0_source_replace_failure_marker_must_match_its_feed_segment(
+    tmp_path, f1, prompt_tokenizer, monkeypatch,
+):
+    _use_attempt_tokenizer(monkeypatch)
+    harness = _np0_harness(
+        tmp_path / "replace-marker", f1, backend=_FailChangedSourceAbstractionBackend,
+    )
+    (item_id,) = harness.asked_in("in")
+    _set_attempt_answer(harness, item_id, "A" * 40)
+    first_piece = harness.stream[0]
+    old_root = root_id(first_piece.piece_id, first_piece.text)
+    replacement_text = _FailChangedSourceAbstractionBackend.replacement_text
+
+    def replace_source(client):
+        response = client.send("source_replace", {
+            "root_id": old_root, "text": replacement_text, "reopen": True,
+        })
+        assert response.error is not None
+
+    run = harness.play(after=replace_source)
+    baseline_result, baseline_meta = _score(run, f1, prompt_tokenizer, code=3)
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+
+    run_object = integrity.open_run(run)
+    found = integrity.read_records(run_object, ended=True)
+    intervals = integrity._np0_segment_intervals(found)
+    feed_intervals = [entry for entry in intervals if entry[1]["segment"] == "feed"]
+    assert len(feed_intervals) >= 2
+    earlier_key, earlier_row, earlier_open, earlier_close, _, _ = feed_intervals[0]
+    failure_index = next(
+        index for index, event in enumerate(found.events)
+        if event.get("event") == "group-failed" and "replace_source" in event.get("reason", "")
+    )
+    event_segments = integrity._np0_event_segment_map(found, intervals)
+    assert event_segments[failure_index][0] != earlier_key
+
+    events = [
+        json.loads(line) for line in (run / "events.jsonl").read_bytes().splitlines()
+    ]
+    failure_event = events.pop(failure_index)
+    close_index = next(
+        index for index in range(earlier_open + 1, len(events))
+        if events[index].get("event") == "segment-close"
+        and events[index].get("segment") == "feed" and events[index].get("tier") == earlier_row["tier"]
+    )
+    events.insert(close_index, failure_event)
+    _edit_jsonl(run / "events.jsonl", lambda _rows: events)
+    relist(run)
+    result, meta = _score(run, f1, prompt_tokenizer, code=3)
+    assert result["invalid_reasons"]
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
