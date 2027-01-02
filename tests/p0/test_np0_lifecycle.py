@@ -141,14 +141,18 @@ def test_action_thresholds(score: float, action: str, controller: str, reason: s
 @pytest.mark.parametrize(
     ("best", "second", "action"),
     [
+        (0.1499996, 0.10000049, "update"),
         (0.099999, 0.05, "hold"),
         (0.100000, 0.05, "update"),
         (0.02, -0.000001, "update"),
-        (0.10000051, 0.05000149, "hold"),
-        (0.10000049, 0.05000051, "update"),
+        (0.10000051, 0.05000149, "update"),
+        (0.10000049, 0.05000051, "hold"),
         (0.30, 0.26, "hold"),
     ],
-    ids=["gap-below", "gap-equal", "second-below-low", "raw-gap-below", "raw-gap-equal", "above-high"],
+    ids=[
+        "comparison-gap-equal", "gap-below", "gap-equal", "second-below-low",
+        "raw-gap-below", "raw-gap-equal", "above-high",
+    ],
 )
 def test_ambiguity_among_existing_heads(best: float, second: float, action: str) -> None:
     first, winner = _piece("amber river"), _piece("amber orchard")
@@ -160,16 +164,28 @@ def test_ambiguity_among_existing_heads(best: float, second: float, action: str)
 
     assert result.step["action"] == action
     assert [entry["schema_key"] for entry in result.step["candidates"]] == [_key(first), _key(winner)]
+    assert sum(kind == "loglik" for kind, _, _ in backend.raw_calls) == 3
     if action == "hold":
         assert (result.step["controller"], result.step["reason"]) == ("hold", "ambiguous")
         assert result.step["selected_head"] is result.step["result_version"] is None
         assert result.step["source_root_ids"] == []
         assert result.made == () and backend.generate_calls == []
+        assert len(backend.raw_calls) == result.call_count == 3
+        assert _episode(result.state, piece).schema_key is None
         assert result.state.active_heads == state.active_heads
         assert result.state.memberships == state.memberships
         assert result.state.schemas == state.schemas
     else:
         assert result.step["selected_head"] == _key(winner)
+        assert result.step["controller"] == "learn"
+        assert result.step["reason"] == "conditions_match"
+        assert result.step["result_version"] == _key(winner, 2)
+        assert len(backend.generate_calls) == len(result.made) == 1
+        assert len(backend.raw_calls) == result.call_count == 4
+        assert records.state_digest(result.state) != records.state_digest(state)
+        assert _episode(result.state, piece).schema_key == records.SchemaKey(
+            records.make_schema_id(winner.root_id), 2,
+        )
 
 
 @pytest.mark.parametrize(

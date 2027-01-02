@@ -17,17 +17,64 @@ from fcl.contracts.vocab import HOLD_ANSWER
 from fcl.runtime import manifest as records
 from fcl.runtime.source_ledger import SOURCE_LEDGER_NAME
 from tests.p0 import runtime_doubles as doubles
-from tests.p0.test_arm_ctx_compact import compact_tiny_dir
-from tests.p0.test_cli_journey import PLACE, TINY, bench, f1, worlds
-from tests.p0.test_oracle_ctx import dev as oracle_dev
-from tests.p0.test_p02d_e2e import eval_argv, ledger_for, read_json, small_obs_world
 
 
 ARMS = ("base", "ctx-full", "ctx-compact", "rag", "oracle-ctx", "np0")
 ARMS_TEXT = ",".join(ARMS)
 
 
+@pytest.fixture(scope="session")
+def worlds(tmp_path_factory):
+    from tests.contract import mini_worlds
+
+    folder = tmp_path_factory.mktemp("worlds")
+    mini_worlds.write_ex_f1(folder / "f1")
+    mini_worlds.write_ex_f2(folder / "f2")
+    return folder
+
+
+@pytest.fixture(scope="session")
+def f1(worlds):
+    return worlds / "f1"
+
+
+@pytest.fixture(scope="session")
+def bench(tmp_path_factory):
+    """Load the CLI harness only when a command-backed E2E case needs it."""
+    from tests.p0.test_cli_journey import Bench
+
+    found = Bench(tmp_path_factory.mktemp("bench"))
+    yield found
+    found.close()
+
+
+@pytest.fixture(scope="module")
+def compact_tiny_dir(tmp_path_factory):
+    """Build the model fixture only for E2E cases that exercise the CLI model path."""
+    from tests.p0 import tiny_model
+
+    root = tmp_path_factory.mktemp("compact-model")
+    tiny_model.build_tiny_tokenizer(tiny_model.default_corpus()[:400], root / "tokenizer", 700)
+    return tiny_model.build_tiny_model(root / "tokenizer", root / "model", 41)
+
+
+@pytest.fixture(scope="module")
+def oracle_dev(tmp_path_factory):
+    """Build the diagnostic world only when a world-backed E2E test needs it."""
+    from tests.p0.test_data_names import build_test_counter
+    from tests.p0.test_world_generate import write_folder
+
+    folder = tmp_path_factory.mktemp("diagnostic-world")
+    tok = folder / "tokenizer"
+    tok.mkdir()
+    counter = build_test_counter(tok)
+    world = write_folder(folder, "dev", 1000000, counter)
+    return world, counter, tok / "tokenizer.json"
+
+
 def _start(bench, root: Path, name: str, *, mode: str = "gen", on_stop: str = "suspend") -> dict:
+    from tests.p0.test_cli_journey import PLACE, TINY
+
     return bench.ok(
         "session", "start", "--group", "transformer", "--base", TINY, "--arm", "np0",
         "--state", root / "state" / name, "--model-dir", bench.model, *PLACE,
@@ -96,6 +143,8 @@ class _ReplayFailureBackend(doubles.OpenBackendDouble):
 
 def test_manual_save_suspend_resume_preserves_answer_and_state(tmp_path, bench):
     """A separate runtime restores the saved state without replaying old outputs."""
+    from tests.p0.test_cli_journey import TINY
+
     root = tmp_path / "manual-resume"
     opened = _start(bench, root, "resume")
     root_id = _add(
@@ -155,6 +204,8 @@ def test_manual_save_suspend_resume_preserves_answer_and_state(tmp_path, bench):
 @pytest.mark.parametrize("change", ["retract", "replace"])
 def test_source_replay_matches_fresh_session_with_middle_insertion(tmp_path, bench, change):
     """Replay keeps a replacement between its retained neighbors and matches a fresh run."""
+    from tests.p0.test_cli_journey import TINY
+
     root = tmp_path / change
     _start(bench, root, "edited")
     first_root = _add(bench, root, "edited", "Amber river marks the eastern gate.", "first")
@@ -247,6 +298,8 @@ def test_source_replay_matches_fresh_session_with_middle_insertion(tmp_path, ben
 
 
 def test_cli_restore_rejects_changed_saved_file_hash(tmp_path, bench):
+    from tests.p0.test_cli_journey import TINY
+
     root = tmp_path / "changed-save"
     _start(bench, root, "changed")
     _add(bench, root, "changed", "Amber river describes a quiet path.", "piece")
@@ -322,6 +375,8 @@ def test_replay_failure_keeps_state_ledger_and_decisions_but_keeps_spent_calls(t
 def test_six_arm_eval_is_complete_and_rerun_is_idempotent(
     bench, oracle_dev, tmp_path, compact_tiny_dir,
 ):
+    from tests.p0.test_p02d_e2e import eval_argv, ledger_for, read_json, small_obs_world
+
     source = oracle_dev[0].path
     world, selected_item, prefix = small_obs_world(
         bench, source, compact_tiny_dir, tmp_path / "small-dev",
@@ -423,6 +478,8 @@ def test_six_arm_eval_is_complete_and_rerun_is_idempotent(
 
 
 def test_doc_tiers_ask_repeated_item_without_carry(tmp_path, bench, f1):
+    from tests.p0.test_p02d_e2e import eval_argv, read_json
+
     runs = tmp_path / "runs"
     completed = bench.fcl(
         *eval_argv(

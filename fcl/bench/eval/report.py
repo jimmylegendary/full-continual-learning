@@ -23,7 +23,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 
-from fcl.bench.eval import integrity, oracle_input, places, score, wording
+from fcl.bench.eval import integrity, places, score, wording
 from fcl.contracts import ledger, scoring, vocab
 from fcl.contracts.canon import json_bytes, parse_json, sha256_hex
 from fcl.contracts.errors import ContractError, FormatError
@@ -225,7 +225,7 @@ def describe_run(
         integrity.check_done_files(run, done)
         world = score._open_world(run, oracle_dir, seal_file, expected_seal)
         model = run.manifest["model"]
-        plain = oracle_input.load_tokenizer(tokenizer, model["tokenizer_sha256"])
+        plain = score._load_tokenizer(tokenizer, model["tokenizer_sha256"])
         prompt = score._RuntimePromptTokenizer(tokenizer, model)
         template = integrity.arm_template(run)
         if template is None or template != (model["chat_template_sha256"] is not None):
@@ -569,7 +569,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help=f"{REPORT_JSON}과 {REPORT_MARKDOWN}을 쓸 폴더(run 폴더와 세계 폴더 밖)")  # fmt: skip
     parser.add_argument("--oracle-dir", type=Path, help="진단 및 누적 요약 run의 세계를 재검증할 때 쓴다")
     score.add_seal_arguments(parser)
-    oracle_input.add_tokenizer_argument(parser)
+    score._add_tokenizer_argument(parser)
 
 
 def command(options: argparse.Namespace, environ: Mapping[str, str]) -> int:

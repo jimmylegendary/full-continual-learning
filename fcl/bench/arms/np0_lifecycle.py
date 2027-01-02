@@ -9,7 +9,6 @@ from typing import Literal
 from fcl.bench.arms import np0_records as records
 from fcl.bench.arms.np0_recognition import (
     DECISION_SCHEMA_VERSION,
-    RECOGNITION_GAP,
     RECOGNITION_HIGH,
     RECOGNITION_LOW,
     RecognitionResult,
@@ -18,7 +17,7 @@ from fcl.bench.arms.np0_recognition import (
 from fcl.bench.arms.rag import build_context
 from fcl.contracts.adapter import Backend, GeneratedText, SourcePiece
 from fcl.contracts.canon import hash_obj, sha256_hex
-from fcl.contracts.errors import BAD_REQUEST, ContractError
+from fcl.contracts.errors import BAD_REQUEST, INTERNAL, ContractError
 
 ABSTRACTION_MAX_NEW_TOKENS = 40
 ABSTRACTION_PROMPT_TEMPLATE = (
@@ -75,24 +74,18 @@ def render_abstraction_prompt(pieces: Iterable[SourcePiece]) -> str:
 
 
 def _select_action(recognition: RecognitionResult) -> tuple[str, str, records.SchemaKey | None]:
-    if recognition.reason in ("empty_terms", "recognition_window"):
+    if recognition.status == "hold":
+        if recognition.reason is None:
+            raise ContractError(INTERNAL, "held recognition result is missing its reason")
         return "hold", recognition.reason, None
     if recognition.status == "no_candidate":
         return "create", "no_candidate", None
 
-    # Preserve lexical order for rounded ties. The lifecycle gap rounds the raw difference.
-    ranked = sorted(
-        zip(recognition.candidates, recognition.scores[1:], strict=True),
-        key=lambda pair: -pair[1].comparison_score,
-    )
-    winner, best = ranked[0]
-    best_cmp = best.comparison_score
+    winner = recognition.winner
+    best_cmp = recognition.best_score
+    if winner is None or best_cmp is None:
+        raise ContractError(INTERNAL, "ready recognition result is missing its winner score")
     selected_head = winner.schema_key
-    if len(ranked) > 1:
-        second = ranked[1][1]
-        gap = round(best.adjusted - second.adjusted, 6)
-        if second.comparison_score >= RECOGNITION_LOW and gap < RECOGNITION_GAP:
-            return "hold", "ambiguous", None
     if best_cmp < RECOGNITION_LOW:
         return "create", "below_low", selected_head
     if best_cmp >= RECOGNITION_HIGH:

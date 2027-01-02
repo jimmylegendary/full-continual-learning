@@ -58,13 +58,13 @@ from pathlib import Path
 
 from fcl.bench.arms import ctx_compact
 from fcl.bench.arms.carry import CARRIED_FILE, CarryPlan, Cell, plan_carry, write_carried
-from fcl.bench.eval import oracle_input, places
+from fcl.bench.eval import places
 from fcl.bench.eval.integrity import is_bm25_arm, open_run
-from fcl.bench.eval.ledger_line import LEDGER_FILE
 from fcl.bench.eval.score import (
     SCORE_META_FILE,
     MissingDoneHash,
     ScoringFilesFormatError,
+    _load_tokenizer,
     check_ledger_inputs,
     check_ledger_line,
     check_scored_with_done,
@@ -77,7 +77,9 @@ from fcl.cli.run import Run
 from fcl.cli.transport import Channel, Launch, PipeLink, comm_dir, is_held, one_shot, runtime_environ
 from fcl.contracts import ledger, registry, scoring, vocab
 from fcl.contracts.canon import hash_obj, sha256_file
-from fcl.contracts.diagnostic import DIAGNOSTIC_ARMS, DiagnosticInput
+from fcl.contracts.diagnostic import (
+    DIAGNOSTIC_ARMS, FILL_VALUES, K_VALUES, DiagnosticInput, read_input,
+)
 from fcl.contracts.errors import (
     BAD_REQUEST,
     BUDGET_EXCEEDED,
@@ -103,6 +105,16 @@ LIVE_RUN = "다른 프로세스가 돌고 있는 run"
 UNMARKED_RUN = "채점된 run의 DONE이 없다"
 # 이 run을 띄운 명령이 죽으면 runtime은 하던 연산을 마치고 스스로 끝난다. 그때까지 기다리는 시간(초)
 _ORPHAN_LIMIT = 30.0
+LEDGER_FILE = "ledger.tsv"
+
+
+def __getattr__(name: str):
+    """Preserve the legacy oracle_input attribute without importing it on CLI startup."""
+    if name == "oracle_input":
+        from fcl.bench.eval import oracle_input
+
+        return oracle_input
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def add_arguments(own: argparse.ArgumentParser) -> None:
@@ -267,7 +279,7 @@ def _export_diagnostic(
         environ.pop(RESULTS_DIR_ENV, None)
         export_context = Context(context.link, environ, context.argv)
         commands._evaluate(arguments, export_context)
-        return oracle_input.read_input(out, sha256_file(out))
+        return read_input(out, sha256_file(out))
 
 
 def _open_world(options: argparse.Namespace) -> tuple[worlds.World, tuple]:
@@ -365,8 +377,8 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
         raise FormatError("--arms: each arm at most once")
     if "np0" in arms and options.mode == "choice-pmi":
         raise ContractError(BAD_REQUEST, "np0 does not support choice-pmi")
-    k_values = _variant_values(options.oracle_k, oracle_input.K_VALUES, "--oracle-k")
-    fill_values = _variant_values(options.oracle_fill_tokens, oracle_input.FILL_VALUES, "--oracle-fill-tokens")
+    k_values = _variant_values(options.oracle_k, K_VALUES, "--oracle-k")
+    fill_values = _variant_values(options.oracle_fill_tokens, FILL_VALUES, "--oracle-fill-tokens")
     has_k, has_fill = "oracle-ctx+k" in arms, "oracle-ctx-fill" in arms
     if has_k != (k_values is not None):
         raise FormatError("--oracle-k is required only with oracle-ctx+k")
@@ -400,10 +412,12 @@ def _plan(options: argparse.Namespace, context: Context) -> Plan:
         raise FormatError("--tokenizer requires an oracle, RAG, ctx-compact or np0 arm")
     tokenizer_path, tokenizer_sha256 = None, None
     if needs_tokenizer:
-        model_tokenizer = Path(model_dir) / oracle_input.TOKENIZER_FILE
+        from fcl.bench.data.tokens import TOKENIZER_FILE
+
+        model_tokenizer = Path(model_dir) / TOKENIZER_FILE
         tokenizer_path = Path(getattr(options, "tokenizer", None) or model_tokenizer)
         tokenizer_sha256 = sha256_file(model_tokenizer)
-        oracle_input.load_tokenizer(tokenizer_path, tokenizer_sha256)
+        _load_tokenizer(tokenizer_path, tokenizer_sha256)
 
     checkpoint, digest = commands._checkpoint(options), None
     if checkpoint:
@@ -640,6 +654,8 @@ class _Batch:
 
     def _start(self, attempt: Attempt) -> None:
         if attempt.job.diagnostic is not None:
+            from fcl.bench.eval import oracle_input
+
             oracle_input.publish(Path(attempt.job.config["diagnostic_input"]), attempt.job.diagnostic)
         failure, accepted = self._session(attempt)
         if records.may_exist(attempt.folder / records.DONE_NAME):

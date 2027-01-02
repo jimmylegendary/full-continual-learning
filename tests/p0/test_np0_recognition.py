@@ -278,9 +278,10 @@ def test_relative_score_divides_by_tokens_and_adds_live_member_prior() -> None:
     [
         (0.1499994, 0.10000049, "hold", "ambiguous"),
         (0.1499996, 0.10000049, "ready", None),
+        (0.10000049, 0.05000051, "hold", "ambiguous"),
         (0.02, -0.000001, "ready", None),
     ],
-    ids=["gap-049999", "gap-050000", "second-below-low"],
+    ids=["gap-049999", "gap-050000", "rounded-gap-049999", "second-below-low"],
 )
 def test_gap_compares_rounded_existing_scores(
     best: float, second: float, status: str, reason: str | None,
@@ -291,12 +292,17 @@ def test_gap_compares_rounded_existing_scores(
     backend = _FakeBackend([
         Score(baseline, 2), Score(baseline + 2 * second, 2), Score(baseline + 2 * best, 2),
     ])
+    digest_before = state_digest(state)
 
     result = recognize(state, _piece("amber report"), backend)
 
     assert (result.status, result.reason) == (status, reason)
     assert result.selected_head == (_key(winner) if status == "ready" else None)
     assert len(result.scores) == 3
+    assert [score.comparison_score for score in result.scores[1:]] == [round(second, 6), round(best, 6)]
+    assert len(backend.requests) == len(backend.raw_calls) == 3
+    assert backend.generate_calls == []
+    assert state_digest(state) == digest_before
 
 
 @pytest.mark.parametrize("margin", [0.0, 0.01], ids=["tie-with-new", "near-new"])
