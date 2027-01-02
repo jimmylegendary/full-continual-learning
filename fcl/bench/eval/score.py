@@ -666,6 +666,7 @@ class _RuntimePromptTokenizer:
         if folder is None:
             raise FormatError("score: model tokenizer files are missing")
         token_data = verified["tokenizer.json"]
+        self._model_config = verified.get("config.json")
         self.sha256 = sha256_hex(token_data)
         self.chat_template_sha256 = None
         self._plain = None
@@ -747,6 +748,22 @@ class _RuntimePromptTokenizer:
         if self._templated is not None:
             return list(self._templated(text, add_special_tokens=False)["input_ids"])
         return list(self._plain.encode(text, add_special_tokens=False).ids)
+
+    @property
+    def vocab_size(self) -> int:
+        """Count the verified tokenizer's vocabulary, including added tokens."""
+        if self._templated is not None:
+            return len(self._templated)
+        return self._plain.get_vocab_size(with_added_tokens=True)
+
+    @property
+    def model_vocab_size(self) -> int | None:
+        """Read the output vocabulary from the verified model configuration."""
+        if self._model_config is None:
+            return None
+        config = parse_json(self._model_config)
+        size = config.get("vocab_size") if isinstance(config, Mapping) else None
+        return size if type(size) is int and size > 0 else None
 
     def decode(self, token_ids: Sequence[int]) -> str:
         """Decode continuation IDs with the runtime's skip-specials, no-cleanup settings."""

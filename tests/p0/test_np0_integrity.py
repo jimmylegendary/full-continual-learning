@@ -2712,3 +2712,500 @@ def test_np0_source_replace_failure_marker_must_match_its_feed_segment(
     assert result["invalid_reasons"]
     assert result["ledger_match"] is False
     assert meta["ledger_checks"]["made_texts"] is False
+
+
+# Regressions from the independent integrity audit. Keep these cases selected by `-k np0_red_`.
+def _score_without_exit_assertion(run, world, tokenizer):
+    """Read score artifacts even when the expected regression should change the exit code."""
+    parser = argparse.ArgumentParser()
+    score.add_arguments(parser)
+    options = parser.parse_args([
+        "--run-dir", str(run), "--oracle-dir", str(world / "oracle"), "--mode", "gen",
+        "--tokenizer", str(tokenizer),
+    ])
+    exit_code = score.command(options, os.environ)
+    result = scoring.read_result(run / scoring.RESULT_FILE)
+    meta = json.loads((run / score.SCORE_META_FILE).read_bytes())
+    return exit_code, result, meta
+
+
+@pytest.fixture(scope="module")
+def _np0_red_real_cpu_model(tmp_path_factory):
+    """A local CPU model with a tokenizer whose vocabulary matches the model output head."""
+    from transformers import AutoTokenizer
+    from tests.p0 import tiny_model
+
+    root = tmp_path_factory.mktemp("np0-red-real-cpu")
+    tokenizer_dir = tiny_model.build_tiny_tokenizer(
+        tiny_model.default_corpus()[:400], root / "tokenizer", 700,
+    )
+    model_dir = tiny_model.build_tiny_model(tokenizer_dir, root / "model", 41)
+    tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+    config = json.loads((model_dir / "config.json").read_bytes())
+    assert len(tokenizer) == config["vocab_size"]
+    assert len(tokenizer) >= 5
+    return model_dir
+
+
+def _real_cpu_generation_run(root, world, model_dir, *, stop_plan):
+    """Run production TorchBackend on CPU, forcing only the q2 output token choices."""
+    from transformers import AutoTokenizer
+    from fcl.runtime.backend.loader import open_backend
+
+    model_dir = Path(model_dir)
+    tokenizer = AutoTokenizer.from_pretrained(model_dir, local_files_only=True)
+    vocab_size = len(tokenizer)
+    eos_id = tokenizer.eos_token_id
+    safe_id = tokenizer.encode("x", add_special_tokens=False)[0]
+    newline_ids = tokenizer.encode("\n", add_special_tokens=False)
+    assert type(eos_id) is int and 0 <= eos_id < vocab_size
+    assert 0 <= safe_id < vocab_size and safe_id != eos_id
+    assert "\n" not in tokenizer.decode([safe_id], skip_special_tokens=True)
+    assert len(newline_ids) == 1
+    newline_id = newline_ids[0]
+
+    harness = _np0_harness(root, world, tiers=("in",))
+    question_text = harness.questions["F1-q2"].question
+    plan_name, stop_at = stop_plan
+    active = {"answer": False, "position": 0}
+    handles = []
+
+    def open_real_backend(spec, meter, *, model_dir=None, raw_sink=None, before_op=None):
+        backend = open_backend(
+            spec, meter, model_dir=model_dir, raw_sink=raw_sink, before_op=before_op,
+        )
+
+        def force_logits(module, args, kwargs, output):
+            input_ids = kwargs.get("input_ids")
+            if input_ids is None and args:
+                input_ids = args[0]
+            assert input_ids is not None
+            if input_ids.shape[-1] > 1:
+                prompt = tokenizer.decode(
+                    input_ids[0].tolist(), skip_special_tokens=False,
+                    clean_up_tokenization_spaces=False,
+                )
+                active["answer"] = question_text in prompt
+                active["position"] = 0
+            if not active["answer"]:
+                return output
+            active["position"] += 1
+            position = active["position"]
+            if plan_name == "eos":
+                chosen_id = eos_id if position == stop_at else safe_id
+            elif plan_name == "newline":
+                chosen_id = newline_id if position == stop_at else safe_id
+            elif plan_name == "cap":
+                chosen_id = safe_id
+            else:
+                raise AssertionError(plan_name)
+            output.logits.fill_(-1000.0)
+            output.logits[..., chosen_id] = 1000.0
+            return output
+
+        handles.append(backend._model.register_forward_hook(force_logits, with_kwargs=True))
+        return backend
+
+    harness.arguments["config"] = replace(
+        harness.arguments["config"], model_dir=str(model_dir),
+    )
+    harness.arguments["open_backend"] = open_real_backend
+    harness.payload = {**harness.payload, "base": "local:fcl-tests/random-init-tiny"}
+    try:
+        run = harness.play()
+    finally:
+        for handle in handles:
+            handle.remove()
+    manifest = records.read_manifest(run)
+    assert manifest["model"]["files"]["config.json"]
+    assert manifest["model"]["files"]["tokenizer.json"] == manifest["model"]["tokenizer_sha256"]
+    assert manifest["execution"]["decode"]["max_new_tokens"] == 40
+    assert eos_id in manifest["execution"]["decode"]["stop_token_ids"]
+    assert manifest["model"]["files"]["tokenizer.json"] == canon.sha256_hex(
+        (model_dir / "tokenizer.json").read_bytes()
+    )
+    assert json.loads((model_dir / "config.json").read_bytes())["vocab_size"] == vocab_size
+    return run, vocab_size
+
+
+@pytest.mark.parametrize(
+    "eos_position,target",
+    [(2, "answer"), (40, "answer"), (7, "answer"), (7, "retry")],
+    ids=["eos-second-answer", "eos-at-cap-answer", "eos-seventh-answer", "eos-seventh-retry"],
+)
+def test_np0_red_completed_generation_cannot_drop_early_eos(
+    tmp_path, f1, _np0_red_real_cpu_model, eos_position, target,
+):
+    source, _ = _real_cpu_generation_run(
+        tmp_path / "source", f1, _np0_red_real_cpu_model, stop_plan=("eos", eos_position),
+    )
+    code, result, meta = _score_without_exit_assertion(source, f1, _np0_red_real_cpu_model)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    metric = _generation_call(source, target=target)
+    assert metric["tokens_out"] == metric["n_forward"] == eos_position
+
+    run = copy_run(source, tmp_path / "stripped-eos")
+    metric = _generation_call(run, target=target)
+
+    def strip_terminal_eos(rows):
+        raw = next(row for row in rows if row["call_index"] == metric["call_index"])
+        assert raw["token_ids"][-1] == json.loads((run / "manifest.json").read_bytes())["execution"]["decode"]["stop_token_ids"][0]
+        raw["token_ids"].pop()
+        raw["top_logprobs"].pop()
+        return rows
+
+    _edit_jsonl(run / "outputs/calls.jsonl", strip_terminal_eos)
+    metrics = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    _write_rebound_metrics(run, [
+        {**row, "tokens_out": eos_position - 1, "n_forward": eos_position - 1}
+        if row.get("call_index") == metric["call_index"] else row
+        for row in metrics
+    ])
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert result["invalid_reasons"]
+    assert code == 3
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+@pytest.mark.parametrize(
+    "stop_plan,expected_tokens",
+    [(('cap', None), 40), (('newline', 2), 2)],
+    ids=["max-cap-without-stop", "newline-after-text"],
+)
+def test_np0_red_completion_stop_controls_remain_valid(
+    tmp_path, f1, _np0_red_real_cpu_model, stop_plan, expected_tokens,
+):
+    run, _ = _real_cpu_generation_run(
+        tmp_path / "control", f1, _np0_red_real_cpu_model, stop_plan=stop_plan,
+    )
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    assert _generation_call(run, target="answer")["tokens_out"] == expected_tokens
+
+
+def _replay_restore_boundary_run(root, world, operation):
+    harness = _np0_harness(root, world, tiers=("near",))
+    first, second = harness.stream[:2]
+    old_root = root_id(second.piece_id, second.text)
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("experience_add", {"pieces": [_piece_row(harness, first), _piece_row(harness, second)]})
+        client.ok("save", {"snapshot": "both"})
+        client.ok("restore", {"snapshot": "both", "reopen": True})
+        if operation == "retract":
+            client.ok("source_retract", {"root_id": old_root, "reopen": True})
+        elif operation == "replace":
+            client.ok("source_replace", {
+                "root_id": old_root, "text": "A replacement source fragment for replay.",
+                "reopen": True,
+            })
+        else:
+            raise AssertionError(operation)
+        client.ok("end_feed")
+        for item_id in harness.asked_in("near"):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+    return harness.run
+
+
+def _move_restore_row_after_first_replay_call(run):
+    events = [json.loads(line) for line in (run / "events.jsonl").read_bytes().splitlines()]
+    restore = next(row for row in events if row.get("event") == "restore" and row.get("segment") == "feed")
+    rows = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    matching = [
+        (position, row) for position, row in enumerate(rows)
+        if row.get("row_type") == "state" and row.get("segment") == "feed"
+        and row.get("input_index") is None and row.get("state_bytes") == restore["state_bytes"]
+    ]
+    assert matching
+    restore_position, restore_row = matching[0]
+    first_call = next(
+        row for row in rows[restore_position + 1:]
+        if row.get("row_type") == "call" and row.get("segment") == "feed"
+    )
+    rows.remove(restore_row)
+    first_call_position = rows.index(first_call)
+    rows.insert(first_call_position + 1, restore_row)
+    _write_rebound_metrics(run, rows)
+
+
+@pytest.mark.parametrize("operation", ["retract", "replace"], ids=["retract-replay", "replace-replay"])
+def test_np0_red_restore_state_cannot_split_source_replay_calls(
+    tmp_path, f1, prompt_tokenizer, operation,
+):
+    source = _replay_restore_boundary_run(tmp_path / operation, f1, operation)
+    code, result, meta = _score_without_exit_assertion(source, f1, prompt_tokenizer)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(source, tmp_path / "copy")
+    _move_restore_row_after_first_replay_call(run)
+    code, result, meta = _score_without_exit_assertion(run, f1, prompt_tokenizer)
+    assert result["invalid_reasons"]
+    assert code == 3
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def _suspended_only_run(root, world):
+    harness = _np0_harness(root, world, tiers=("in",))
+    arguments = {
+        **harness.arguments,
+        "config": replace(harness.arguments["config"], on_shutdown="suspend"),
+    }
+    with doubles.running(**arguments) as client:
+        client.ok("session_start", harness.payload)
+        harness.feed(client, "in")
+        client.ok("save", {"snapshot": "user-state"})
+        client.ok("shutdown")
+    return harness.run
+
+
+@pytest.mark.parametrize(
+    "field", ["events_sha256", "calls_sha256", "model_records_sha256"],
+    ids=["suspend-events-hash", "suspend-calls-hash", "suspend-decisions-hash"],
+)
+def test_np0_red_completed_resume_preserves_suspend_prefix_hashes(
+    tmp_path, f1, prompt_tokenizer, field,
+):
+    suspended = _suspended_only_run(tmp_path / "suspended", f1)
+    assert runtime_session.read_suspension(suspended).event[field]
+    altered_suspension = copy_run(suspended, tmp_path / "altered-suspended")
+    _edit_jsonl(altered_suspension / "events.jsonl", lambda rows: [
+        {**row, field: "1" * 64} if row.get("event") == "suspend" else row for row in rows
+    ])
+    with pytest.raises(ContractError) as caught:
+        runtime_session.read_suspension(altered_suspension)
+    assert caught.value.code == LEDGER_MISMATCH
+
+    resumed = _suspend_reusing_save_run(tmp_path / "resumed", f1)
+    code, result, meta = _score_without_exit_assertion(resumed, f1, prompt_tokenizer)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(resumed, tmp_path / "copy")
+    _edit_jsonl(run / "events.jsonl", lambda rows: [
+        {**row, field: "1" * 64} if row.get("event") == "suspend" else row for row in rows
+    ])
+    relist(run)
+    code, result, meta = _score_without_exit_assertion(run, f1, prompt_tokenizer)
+    assert result["invalid_reasons"]
+    assert code == 3
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def _near_restore_boundary_run(root, world):
+    harness = _np0_harness(root, world, tiers=("near",), backend=_DecodedNp0Scripted)
+    first, second = harness.stream[:2]
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("experience_add", {"pieces": [_piece_row(harness, first)]})
+        client.ok("save", {"snapshot": "first"})
+        client.ok("restore", {"snapshot": "first", "reopen": True})
+        client.ok("experience_add", {"pieces": [_piece_row(harness, second)], "reopen": True})
+        client.ok("save", {"snapshot": "both"})
+        client.ok("end_feed")
+        for item_id in harness.asked_in("near"):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+    return harness.run
+
+
+def _insert_unattributed_state_row(run, state_bytes):
+    rows = ledger.parse_metrics((run / "metrics.jsonl").read_bytes())
+    events = [json.loads(line) for line in (run / "events.jsonl").read_bytes().splitlines()]
+    restore = next(row for row in events if row.get("event") == "restore" and row.get("snapshot") == "first")
+    restore_position, restore_row = next(
+        (position, row) for position, row in enumerate(rows)
+        if row.get("row_type") == "state" and row.get("segment") == "feed"
+        and row.get("input_index") is None and row.get("state_bytes") == restore["state_bytes"]
+    )
+    assert restore["state_bytes"] == 2487
+    clone = {**restore_row, "state_bytes": state_bytes}
+    rows.insert(restore_position + 1, clone)
+    _write_rebound_metrics(run, rows)
+
+
+@pytest.mark.parametrize(
+    "state_bytes", [2487, 1000000], ids=["duplicate-known-state", "unattributed-million-byte-state"],
+)
+def test_np0_red_state_rows_must_have_one_producing_event(
+    tmp_path, f1, monkeypatch, state_bytes,
+):
+    _install_decoded_tokenizer(monkeypatch)
+    source = _near_restore_boundary_run(tmp_path / "source", f1)
+    tokenizer = tmp_path / "fixture-tokenizer"
+    code, result, meta = _score_without_exit_assertion(source, f1, tokenizer)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["ledger_checks"]["made_texts"] is True
+    run = copy_run(source, tmp_path / "copy")
+    _insert_unattributed_state_row(run, state_bytes)
+    code, result, meta = _score_without_exit_assertion(run, f1, tokenizer)
+    assert result["invalid_reasons"]
+    assert code == 3
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
+
+
+def _external_replace_then_near_run(root, world):
+    harness = _np0_harness(root, world, tiers=("near",))
+    first = harness.stream[0]
+    second = harness.stream[1]
+    old_root = root_id(first.piece_id, first.text)
+    with doubles.running(**harness.arguments) as client:
+        client.ok("session_start", harness.payload)
+        client.ok("experience_add", {"pieces": [_piece_row(harness, first)]})
+        client.ok("source_replace", {
+            "root_id": old_root, "text": "A changed source fragment.", "reopen": True,
+        })
+        client.ok("experience_add", {"pieces": [_piece_row(harness, second)], "reopen": True})
+        client.ok("end_feed")
+        for item_id in harness.asked_in("near"):
+            harness.ask(client, item_id)
+        client.ok("shutdown")
+    harness.write_carried()
+    return harness.run, old_root
+
+
+@pytest.mark.parametrize(
+    "setup,mutation",
+    [
+        ("replaced-near", "piece-only-replacement"),
+        ("replaced-near", "append-replaced-piece"),
+        ("replaced-in", "swap-observed-pieces"),
+        ("replaced-in", "prepend-original-piece"),
+        ("replaced-in", "append-unreferenced-made"),
+    ],
+    ids=[
+        "context-piece-replaced", "context-piece-appended", "context-pieces-reordered",
+        "context-old-piece-added", "context-made-outside-generated-refs-added",
+    ],
+)
+def test_np0_red_unknown_question_state_reports_observable_context_difference(
+    tmp_path, f1, prompt_tokenizer, setup, mutation,
+):
+    if setup == "replaced-near":
+        source = _external_replace_repeated_made_run(tmp_path / "source", f1)
+        item_id = "F1-q2"
+        tier = "near"
+        target_context = lambda row: row.get("kind") == "context" and row.get("item_id") == item_id and row.get("tier") == tier and row.get("ask_index") == 2
+        decision_rows = [
+            json.loads(line) for line in (source / "model_records.jsonl").read_bytes().splitlines()
+        ]
+        new_piece_root = next(row["new_root_id"] for row in decision_rows if row.get("op") == "replace_source")
+        first_piece = files.read_stream(f1 / files.STREAM_FILES["doc"])[0]
+        original_piece_root = root_id(first_piece.piece_id, first_piece.text)
+    elif setup == "replaced-in":
+        source, original_piece_root = _external_replace_then_near_run(tmp_path / "source", f1)
+        item_id = "F1-q4"
+        tier = "near"
+        target_context = lambda row: row.get("kind") == "context" and row.get("item_id") == item_id and row.get("tier") == tier
+        new_piece_root = None
+    else:
+        raise AssertionError(setup)
+
+    code, result, meta = _score_without_exit_assertion(source, f1, prompt_tokenizer)
+    assert code == 0
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["question_match"] is None
+    assert meta["question_difference"] is None
+    run = copy_run(source, tmp_path / "copy")
+
+    def change_context(rows):
+        context = next(row for row in rows if target_context(row))
+        pieces = [index for index, part in enumerate(context["parts"]) if "piece" in part]
+        if mutation == "piece-only-replacement":
+            assert pieces and new_piece_root is not None
+            context["parts"][pieces[0]] = {"piece": new_piece_root}
+        elif mutation == "append-replaced-piece":
+            assert new_piece_root is not None
+            context["parts"].append({"piece": new_piece_root})
+        elif mutation == "swap-observed-pieces":
+            assert len(pieces) == 2
+            first, second = pieces
+            context["parts"][first], context["parts"][second] = (
+                context["parts"][second], context["parts"][first],
+            )
+        elif mutation == "prepend-original-piece":
+            context["parts"].insert(0, {"piece": original_piece_root})
+        elif mutation == "append-unreferenced-made":
+            made_one = next(
+                row for row in rows if row.get("kind") == "made" and row.get("index") == 1
+            )
+            decisions = [
+                json.loads(line)
+                for line in (run / "model_records.jsonl").read_bytes().splitlines()
+            ]
+            ask = next(
+                row for row in decisions
+                if row.get("op") == "ask" and row.get("item_id") == item_id
+            )
+            identity = made_one["text_sha256"], tuple(made_one["root_ids"])
+            assert identity not in {
+                (ref["text_sha256"], tuple(ref["root_ids"])) for ref in ask["generated_refs"]
+            }
+            context["parts"].append({"made": 1})
+        else:
+            raise AssertionError(mutation)
+        return rows
+
+    _edit_jsonl(run / "outputs/derived.jsonl", change_context)
+    relist(run)
+    code, result, meta = _score_without_exit_assertion(run, f1, prompt_tokenizer)
+    assert result["invalid_reasons"] == []
+    assert result["ledger_match"] is True
+    assert meta["question_match"] is False
+    assert meta["question_difference"]["kind"] == "context"
+    assert meta["evidence_eligible"] is False
+
+
+@pytest.mark.parametrize("mutation", ["positive-logprob", "truncate-top-k"], ids=["positive-score", "short-candidate-list"])
+def test_np0_red_real_backend_candidates_match_verified_vocab_and_logprob_domain(
+    tmp_path, f1, _np0_red_real_cpu_model, mutation,
+):
+    source, vocab_size = _real_cpu_generation_run(
+        tmp_path / "source", f1, _np0_red_real_cpu_model, stop_plan=("cap", None),
+    )
+    code, baseline, baseline_meta = _score_without_exit_assertion(
+        source, f1, _np0_red_real_cpu_model,
+    )
+    assert code == 0
+    assert baseline["invalid_reasons"] == []
+    assert baseline["ledger_match"] is True
+    assert baseline_meta["ledger_checks"]["made_texts"] is True
+    metric = _generation_call(source, target="answer")
+    run = copy_run(source, tmp_path / "copy")
+
+    def change_candidates(rows):
+        raw = next(row for row in rows if row["call_index"] == metric["call_index"])
+        first = raw["top_logprobs"][0]
+        assert len(first) == 5
+        assert all(0 <= pair[0] < vocab_size for pair in first)
+        if mutation == "positive-logprob":
+            first[0][1] = 1.0
+        else:
+            raw["top_logprobs"][0] = [first[0]]
+        return rows
+
+    _edit_jsonl(run / "outputs/calls.jsonl", change_candidates)
+    relist(run)
+    code, result, meta = _score_without_exit_assertion(run, f1, _np0_red_real_cpu_model)
+    assert result["invalid_reasons"]
+    assert code == 3
+    assert result["ledger_match"] is False
+    assert meta["ledger_checks"]["made_texts"] is False
